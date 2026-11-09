@@ -260,6 +260,7 @@ class Query503DurableReceiptSessionTest {
         scheduler: ManualScheduler = ManualScheduler(),
         deviceId: String = "device-503",
         failFirst: Int = 0,
+        observed: MutableList<Boolean>? = null,
     ): DeviceSessionLoop {
         val credentials = DeviceCredentials(
             deviceId = deviceId, deviceTokenHex = tokenHex, tokenVersion = 1,
@@ -284,6 +285,7 @@ class Query503DurableReceiptSessionTest {
             transportFactory = FakeTransport.Factory(transport),
             executionQueueFactory = { DirectCommandExecutionQueue() },
             onEvent = { events.add(it) },
+            onLocalExecResult = { _, _, _, success, _, _ -> observed?.add(success) },
         )
     }
 
@@ -473,26 +475,22 @@ class Query503DurableReceiptSessionTest {
         loop.stop()
     }
 
-    // ---- ⑤ 版本缺失 = 旧路径不变（不建记录、legacy 语义保持） ----
-
     @Test
-    fun `版本缺失走旧路径-不建持久确认记录`() {
+    fun `missing version refuses UI and never uses legacy publication`() {
         val transport = FakeTransport()
         val journal = InMemoryJournalStore()
         val executions = AtomicInteger()
         val loop = newLoop(transport, journal, executions)
         loop.start()
         transport.serverMessage(helloAckText())
-        transport.serverMessage(command503Frame("11111111-aaaa-4bbb-8ccc-000000000005", epoch = 1, receiptVersion = null))
-        assertEquals(1, executions.get())
-        assertEquals("旧路径正文仍发送", 1, bodyFrames(transport).size)
-        assertEquals("不建持久确认记录", 0, journal.query503Receipts(now).size)
-        assertEquals("legacy 语义：本地成功即台账 success（不为 503 新链路改变全体消息语义）", "success",
-            ledgerOutcome(transport, "11111111-aaaa-4bbb-8ccc-000000000005"))
+        val id = "11111111-aaaa-4bbb-8ccc-000000000005"
+        transport.serverMessage(command503Frame(id, epoch = 1, receiptVersion = null))
+        assertEquals(0, executions.get())
+        assertEquals(0, bodyFrames(transport).size)
+        assertEquals(101010, codec.beans(resultFrames(transport, id).single()["list"]!!).single().errorCode)
+        assertTrue(journal.entries().none { it.frameText.contains(id) })
         loop.stop()
     }
-
-    // ---- ⑥ 不支持版本 → 明确失败，不执行不退回旧路径 ----
 
     @Test
     fun `不支持版本明确失败-不执行`() {
@@ -632,4 +630,28 @@ class Query503DurableReceiptSessionTest {
         assertEquals("无记录零 probe（不扫描历史任务修复状态）", 0, probeFrames(transport).size)
         loop.stop()
     }
+    @Test
+    fun `UI outcome waits for result ACK and preserves failure`() {
+        for (failure in listOf(0, 201099)) {
+            val transport = FakeTransport()
+            val journal = InMemoryJournalStore()
+            val observed = mutableListOf<Boolean>()
+            serverSequencer = SendSequencer()
+            val loop = newLoop(transport, journal, AtomicInteger(), failFirst = failure, observed = observed)
+            val id = java.util.UUID.randomUUID().toString()
+            loop.start()
+            transport.serverMessage(helloAckText())
+            transport.serverMessage(command503Frame(id, 1))
+            assertTrue("local send must not update UI", observed.isEmpty())
+            journal.query503Receipt(id, Query503Phase.BODY)?.let {
+                transport.serverMessage(ackFrame(id, "body", it.eventId, it.payloadDigest))
+            }
+            assertTrue(observed.isEmpty())
+            val result = recordOf(journal, id, Query503Phase.RESULT)
+            transport.serverMessage(ackFrame(id, "result", result.eventId, result.payloadDigest))
+            assertEquals(listOf(failure == 0), observed)
+            loop.stop()
+        }
+    }
+
 }

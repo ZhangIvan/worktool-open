@@ -31,6 +31,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -135,6 +136,7 @@ class DeviceSessionLoopSerialExecutionTest {
         val started: CountDownLatch,
         val release: CountDownLatch,
         val executions: AtomicInteger,
+        val after: (() -> Unit)? = null,
     ) : CommandExecutor {
         override val commandType: Int get() = MessageTypes.SEND_MESSAGE
         override fun riskLevel(intent: CommandIntent) = cn.worktool.open.feature.executor.risk.RiskLevel.L1
@@ -148,7 +150,7 @@ class DeviceSessionLoopSerialExecutionTest {
                 started.countDown()
                 release.await(10, TimeUnit.SECONDS)
                 StepOutcome.success()
-            }),
+            }) + listOfNotNull(after?.let { action -> PlanStep("after", "after") { action(); StepOutcome.success() } }),
         )
     }
 
@@ -487,4 +489,48 @@ class DeviceSessionLoopSerialExecutionTest {
         val leaked = Thread.getAllStackTraces().keys.count { it.isAlive && it.name.startsWith("wt-command-executor") }
         assertEquals("退役 worker 全部退出（无泄漏）", 0, leaked)
     }
+    @Test
+    fun `replacement loop cannot overlap an already running old loop`() {
+        val oldTransport = FakeTransport()
+        val oldStarted = CountDownLatch(1)
+        val oldRelease = CountDownLatch(1)
+        val oldAfter = AtomicInteger()
+        val oldLoop = newLoop(oldTransport, InMemoryJournalStore(), BlockingExecutor(oldStarted, oldRelease, AtomicInteger(), { oldAfter.incrementAndGet() }), ManualScheduler())
+        oldLoop.start()
+        oldTransport.serverMessage(helloAckText())
+        oldTransport.serverMessage(commandFrame("11111111-aaaa-4bbb-8ccc-0000000000f1", 1))
+        assertTrue(oldStarted.await(5, TimeUnit.SECONDS))
+        oldLoop.stop()
+        serverSequencer.reset()
+        val freshTransport = FakeTransport()
+        val freshStarted = CountDownLatch(1)
+        val freshRelease = CountDownLatch(1)
+        val freshLoop = newLoop(freshTransport, InMemoryJournalStore(), BlockingExecutor(freshStarted, freshRelease, AtomicInteger()), ManualScheduler())
+        try {
+            freshLoop.start()
+            freshTransport.serverMessage(helloAckText())
+            freshTransport.serverMessage(commandFrame("11111111-aaaa-4bbb-8ccc-0000000000f2", 1))
+            assertFalse("fresh loop must wait until old execution retires", freshStarted.await(300, TimeUnit.MILLISECONDS))
+            oldRelease.countDown()
+            assertTrue(freshStarted.await(5, TimeUnit.SECONDS))
+            assertEquals("old scope must not reach its next action", 0, oldAfter.get())
+        } finally {
+            oldRelease.countDown()
+            freshRelease.countDown()
+            freshLoop.stop()
+        }
+    }
+
+    @Test
+    fun `fault observer cannot terminate worker`() {
+        val queue = SerialCommandExecutionQueue(onFault = { error("observer failure") })
+        val ran = CountDownLatch(1)
+        queue.start()
+        try {
+            assertTrue(queue.submit(Runnable { error("task failure") }))
+            assertTrue(queue.submit(Runnable { ran.countDown() }))
+            assertTrue(ran.await(5, TimeUnit.SECONDS))
+        } finally { queue.shutdown() }
+    }
+
 }

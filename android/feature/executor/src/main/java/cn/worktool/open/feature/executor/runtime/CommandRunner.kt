@@ -78,6 +78,7 @@ data class DryRunReport(
 class CommandRunner(
     private val driver: UiDriver,
     private val pauseManager: PauseManager,
+    private val executionValid: () -> Boolean = { true },
 ) {
 
     /** 干跑（FR-54）：只构建计划并产出报告，不执行任何步骤动作。 */
@@ -172,8 +173,9 @@ class CommandRunner(
         if (plan.commandType == cn.worktool.open.core.protocol.MessageTypes.GET_MY_INFO) {
             queryDriver?.prepareProfileNavigation()
         }
+        queryDriver?.bindExecutionValidity(executionValid)
         val executionDriver = queryDriver ?: driver
-        if (!executionDriver.ensureTargetForeground()) {
+        if (!executionValid() || !executionDriver.ensureTargetForeground()) {
             queryDriver?.close()
             return report(
                 ExecutionStatus.FAILED,
@@ -227,10 +229,12 @@ class CommandRunner(
                 )
             }
             val outcome = try {
+                check(executionValid()) { "Execution scope invalidated" }
                 (executionDriver as? QueryWindowGuard)?.verifyWindow()
                 (if (plan.batchCellCollector != null)
                     plan.batchCellCollector.inScope(cellLease) { step.action(executionDriver) }
                 else step.action(executionDriver)).also {
+                    check(executionValid()) { "Execution scope invalidated" }
                     (executionDriver as? QueryWindowGuard)?.verifyWindow()
                 }
             } catch (t: Throwable) {

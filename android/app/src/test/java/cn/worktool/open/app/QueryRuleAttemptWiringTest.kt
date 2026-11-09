@@ -90,7 +90,7 @@ class QueryRuleAttemptWiringTest {
         socketType = MessageTypes.SOCKET_MESSAGE_LIST,
         commandId = commandId,
         apiSend = 1,
-        list = listOf(WeworkMessageBean(type = 503, extras = mapOf("epoch" to JsonPrimitive(1)))),
+        list = listOf(WeworkMessageBean(type = 503, extras = mapOf("epoch" to JsonPrimitive(1), "queryReceiptVersion" to JsonPrimitive(1)))),
     ).text
 
     private class Node(
@@ -186,11 +186,12 @@ class QueryRuleAttemptWiringTest {
         val wire = FakeTransport()
         val driver = SwitchingDriver(World("attempt-one"))
         val results = mutableListOf<Boolean>()
+        val journal = InMemoryJournalStore()
         val loop = DeviceSessionLoop(
             credentials = DeviceCredentials(deviceId = "device-rules", deviceTokenHex = tokenHex, tokenVersion = 1,
                 wsPath = "/api/v2/device-sessions/rules"),
             baseUrl = "wss://example.com", sessionCrypto = null,
-            journal = InMemoryJournalStore(), scheduler = ImmediateScheduler(), clock = { now },
+            journal = journal, scheduler = ImmediateScheduler(), clock = { now },
             registry = baseRegistry, queryRegistryFactory = factory,
             driverProvider = { driver }, pauseManager = NeverPausedPauseManager(),
             transportFactory = FakeTransport.Factory(wire), retryCountProvider = { 0 },
@@ -201,8 +202,19 @@ class QueryRuleAttemptWiringTest {
         loop.start()
         wire.serverMessage(helloAckText())
         try {
-            fun command(suffix: String) = wire.serverMessage(commandFrame(builder,
-                "11111111-aaaa-4bbb-8ccc-0000000000$suffix"))
+            fun command(suffix: String) {
+                val id = "11111111-aaaa-4bbb-8ccc-0000000000$suffix"
+                val before = results.size
+                wire.serverMessage(commandFrame(builder, id))
+                assertEquals("local publication is not a confirmed outcome", before, results.size)
+                for (phase in cn.worktool.open.core.protocol.delivery.Query503Phase.values()) {
+                    val receipt = journal.query503Receipt(id, phase) ?: continue
+                    wire.serverMessage(builder.build(socketType = 3, commandId = id, apiSend = 1,
+                        list = listOf(WeworkMessageBean(type = 503, extras = mapOf(
+                            "queryReceipt" to JsonPrimitive(phase.wireName), "eventId" to JsonPrimitive(receipt.eventId),
+                            "payloadDigest" to JsonPrimitive(receipt.payloadDigest))))).text)
+                }
+            }
             fun reports() = wire.sent.map { Json.parseToJsonElement(it).jsonObject }
                 .filter { it["socketType"]?.jsonPrimitive?.intOrNull == 2 }
             fun assertReport(index: Int, suffix: String, name: String) {

@@ -175,6 +175,7 @@ class DeviceSessionLoopGateTest {
                     put("targetRoom", JsonPrimitive("e2e群"))
                     put("receivedContent", JsonPrimitive("x"))
                     put("epoch", JsonPrimitive(1))
+                    if (type == 503) put("queryReceiptVersion", JsonPrimitive(1))
                     // U4：载荷 ts = 指令原创建时间（server flushQueued 注入点；帧 meta.ts
                     // 恒新鲜——FrameVerifier ±30s 冻结规则，TTL 判定源不可用帧时间戳）
                     payloadTs?.let { put("ts", JsonPrimitive(it)) }

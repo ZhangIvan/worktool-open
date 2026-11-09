@@ -91,6 +91,22 @@ class ReconnectingWsClient(
     fun send(text: String): Boolean =
         synchronized(lock) { if(stopped || state != State.OPEN) false else transport?.send(text) ?: false }
 
+    /**
+     * A caller allocated a signed sequence but cannot prove the frame was sent.
+     * Retire this socket before any heartbeat/ordinary sender can use it again.
+     * This uses the existing backoff path, never restarts a stopped/auth-held client.
+     */
+    fun retireUncertainSend() = synchronized(lock) {
+        if (stopped || state != State.OPEN) return@synchronized
+        val retired = transport ?: return@synchronized
+        generation++ // callbacks and timers belonging to the old socket lose authority
+        try {
+            handleDown("signed-send-uncertain")
+        } finally {
+            try { retired.close(1000, "signed-send-uncertain") } catch (_: Exception) { /* already detached */ }
+        }
+    }
+
     /** Final-generation check and sequence allocation happen while holding the socket write authority. */
     fun sendGenerated(build: () -> String?): Boolean = synchronized(lock) {
         if(stopped || state != State.OPEN) return@synchronized false

@@ -28,6 +28,9 @@ interface JournalStore {
     fun recordInboundStart(commandId: String, type: Int, epoch: Long): Boolean
 
     /** 端侧已应用的最小命令 epoch（hello.lastEpoch 来源，服务端不得下发更小 epoch）。 */
+    /** Persisted command type, used only to classify legacy replay safely. */
+    fun inboundType(commandId: String): Int? = null
+
     fun appliedEpoch(): Long
 
     fun setAppliedEpoch(epoch: Long)
@@ -65,11 +68,16 @@ interface JournalStore {
         phase: Query503Phase,
         eventId: String,
         payloadDigest: String,
+        expectedDeviceId: String,
+        expectedEndpoint: String,
         now: Long,
     ): Boolean = false
 
     /** 未确认且未过期的记录（重连 probe 输入；已确认/过期/跨配对由调用方过滤）。 */
     fun query503Receipts(now: Long): List<Query503ReceiptEntry> = emptyList()
+
+    /** Includes expired confirmations solely to hold legacy queued payloads, never to probe/ACK them. */
+    fun isQuery503ReceiptEvent(eventId: String): Boolean = false
 
     /** 单条查询（诊断/测试面）。 */
     fun query503Receipt(commandId: String, phase: Query503Phase): Query503ReceiptEntry? = null
@@ -88,7 +96,7 @@ enum class Query503Phase(val wireName: String) {
 }
 
 /**
- * 503 持久确认记录。**只存确认身份，不存第二份正文**——正文帧本身在出向 journal；
+ * 503 持久确认记录。**只存确认身份，不保存可重放正文**——正文仅允许首次发送；
  * 本记录承载「本地已持久 → 已尝试发送 → 服务端持久接纳」状态机及 probe 所需的
  * 原事件身份（eventId/payloadDigest）。作用域绑定原 deviceId+endpoint：跨配对/
  * 换端点即失效（[query503Receipts] 消费方必须比对作用域）。
@@ -134,6 +142,7 @@ class InMemoryJournalStore : JournalStore {
     private val lock = Any()
     private val outbound = LinkedHashMap<String, JournalEntry>()
     private val inbound = HashMap<String, Long>()
+    private val inboundTypes = HashMap<String, Int>()
     private var epoch = 0L
 
     override fun append(entry: JournalEntry) {
@@ -155,9 +164,12 @@ class InMemoryJournalStore : JournalStore {
             false
         } else {
             inbound[commandId] = epoch
+            inboundTypes[commandId] = type
             true
         }
     }
+
+    override fun inboundType(commandId: String): Int? = synchronized(lock) { inboundTypes[commandId] }
 
     override fun appliedEpoch(): Long = synchronized(lock) { epoch }
 
@@ -201,10 +213,14 @@ class InMemoryJournalStore : JournalStore {
         phase: Query503Phase,
         eventId: String,
         payloadDigest: String,
+        expectedDeviceId: String,
+        expectedEndpoint: String,
         now: Long,
     ): Boolean = synchronized(lock) {
         val entry = query503["${commandId}|${phase.name}"] ?: return@synchronized false
-        if (entry.eventId != eventId || entry.payloadDigest != payloadDigest) return@synchronized false
+        if (entry.eventId != eventId || entry.payloadDigest != payloadDigest ||
+            expectedDeviceId.isBlank() || expectedEndpoint.isBlank() || entry.deviceId != expectedDeviceId ||
+            entry.endpoint != expectedEndpoint || entry.expired(now)) return@synchronized false
         if (entry.confirmedAt > 0) return@synchronized false // 已确认：无新状态（幂等）
         query503[keyOf(entry)] = entry.copy(confirmedAt = now)
         true
@@ -212,6 +228,10 @@ class InMemoryJournalStore : JournalStore {
 
     override fun query503Receipts(now: Long): List<Query503ReceiptEntry> = synchronized(lock) {
         query503.values.filter { it.confirmedAt == 0L && !it.expired(now) }
+    }
+
+    override fun isQuery503ReceiptEvent(eventId: String): Boolean = synchronized(lock) {
+        query503.values.any { it.eventId == eventId }
     }
 
     override fun query503Receipt(commandId: String, phase: Query503Phase): Query503ReceiptEntry? =
@@ -225,7 +245,7 @@ class InMemoryJournalStore : JournalStore {
     }
 
     override fun pruneQuery503Receipts(now: Long) {
-        synchronized(lock) { query503.entries.removeIf { it.value.expired(now) } }
+        synchronized(lock) { query503.entries.removeIf { record -> record.value.expired(now) && !outbound.containsKey(record.value.eventId) } }
     }
 
     private fun keyOf(entry: Query503ReceiptEntry) = "${entry.commandId}|${entry.phase.name}"
@@ -236,6 +256,7 @@ class InMemoryJournalStore : JournalStore {
         synchronized(lock) {
             copy.outbound.putAll(outbound.mapValues { it.value.copy() })
             copy.inbound.putAll(inbound)
+            copy.inboundTypes.putAll(inboundTypes)
             copy.epoch = epoch
             copy.query503.putAll(query503.mapValues { it.value.copy() })
         }

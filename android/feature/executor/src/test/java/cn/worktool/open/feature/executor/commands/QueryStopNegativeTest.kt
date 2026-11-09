@@ -11,16 +11,15 @@ class QueryStopNegativeTest {
  @Test fun samePayloadAndSuccessCannotDescribeStopObservation() {
   fun run(pages: List<List<String>>, clearAfterFirst:Boolean=false): Pair<ExecutionReport,QueryResult> {
    val w=FriendListWorld(friendPages=pages);val sink=RecordingQuerySink()
-   var reads=0
    val driver=object:UiDriver by w.driver {
-    override fun currentRoot():cn.worktool.open.core.accessibility.tree.UiNode? { if(w.driver.currentRoot()===w.contacts.screen.root) reads++;return w.driver.currentRoot() }
     override fun scroll(node:cn.worktool.open.core.accessibility.tree.UiNode,direction:cn.worktool.open.core.accessibility.tree.ScrollDirection):Boolean {
-     if(clearAfterFirst) { w.contacts.friendList!!.children.clear();return true }
+     if(clearAfterFirst) { w.contacts.friendList!!.children.removeAll { it.text != "企业通讯录" };return true }
      return w.driver.scroll(node,direction)
     }
    }
    val report=CommandRunner(driver,w.gate).execute(CommandIntent.GetFriendList(maxPages=3),ExecutorRegistry.of(GetFriendListExecutor(sink)))
-   assertEquals(if(clearAfterFirst) 2 else 1,reads)
+   assertEquals(if(clearAfterFirst) 2 else 1,report.queryStopDiagnostics?.observedPages)
+   assertEquals(if(clearAfterFirst) QueryStopReason.EMPTY_REGION else QueryStopReason.SCROLL_REJECTED, report.queryStopDiagnostics?.reason)
    return report to sink.results.single().second
   }
   val first=run(listOf(listOf("same")))

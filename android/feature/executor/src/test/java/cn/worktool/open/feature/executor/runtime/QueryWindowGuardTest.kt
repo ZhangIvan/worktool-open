@@ -337,4 +337,31 @@ class QueryWindowGuardTest {
         }.status)
         assertEquals(1, w.backs); assertEquals(2, w.root.actions)
     }
+    @Test fun invalidatedExecutionCannotUsePreviouslyObservedNode() {
+        val world = World()
+        var valid = true
+        world.driver.bindExecutionValidity { valid }
+        val node = world.driver.currentRoot()
+        valid = false
+        try { world.driver.click(node); fail("invalid scope accepted an action") }
+        catch (_: QueryWindowRejected) { }
+        assertEquals(0, world.root.actions)
+    }
+
+    @Test fun runnerStopsBeforeNextStepAfterScopeRevocation() {
+        var valid = true
+        var later = 0
+        val executor = object : CommandExecutor {
+            override val commandType = 503
+            override fun riskLevel(intent: CommandIntent) = RiskLevel.L0
+            override fun buildPlan(intent: CommandIntent) = ExecutionPlan(503, RiskLevel.L0, "synthetic", "scope",
+                listOf(PlanStep("revoke", "revoke") { valid = false; StepOutcome.Success },
+                    PlanStep("later", "later") { later++; StepOutcome.Success }))
+        }
+        val report = CommandRunner(FakeUiDriver(), NeverPausedPauseManager(), executionValid = { valid })
+            .execute(CommandIntent.GetMyInfo(), ExecutorRegistry.of(executor))
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(0, later)
+    }
+
 }

@@ -34,6 +34,9 @@ class QueryWindowGuard(
     private var stageWindow: Int? = null
     private var lastRoot: GuardedNode? = null
     private var profileNavigation = false
+    private var executionValid: () -> Boolean = { true }
+
+    internal fun bindExecutionValidity(valid: () -> Boolean) { executionValid = valid }
 
     /** Only the 503 runner opts in, before its first observation. This moves the
      * existing post-navigation check after a fixed settling interval; it does not
@@ -63,7 +66,7 @@ class QueryWindowGuard(
     }
 
     private fun observation(): QueryWindowObservation {
-        if (closed || rejected) reject()
+        if (closed || rejected || !executionValid()) reject()
         val found = try { observe() } catch (_: Exception) { reject() } ?: reject()
         if (stageWindow != null && stageWindow != found.windowId) reject()
         stageWindow = found.windowId

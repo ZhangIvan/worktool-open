@@ -272,4 +272,114 @@ class ProtocolClientTest {
         // stop 已由门面自动执行（鉴权类失败关闭会话）；FakeTransport.open == false
         assertTrue(!transport.open)
     }
+    private fun durableSession(journal: InMemoryJournalStore, transport: FakeTransport, now: Long): ProtocolClient.V2Session =
+        ProtocolClient.V2Session(credentials, "wss://example.com", null, journal, ManualScheduler(), { now },
+            ProtocolClient.Capabilities("fixture", 0, listOf(503)), onCommand = { _, _, _ -> },
+            onRejected = {}, transportFactory = FakeTransport.Factory(transport))
+
+    @Test
+    fun `durable503 send false has no replayable payload and old pending503 remains held`() {
+        val now = 1_793_613_604_000L
+        for (result in listOf(false, true)) {
+            val journal = InMemoryJournalStore()
+            val transport = FakeTransport()
+            val session = durableSession(journal, transport, now)
+            session.start(); transport.serverMessage(helloAckText(now))
+            val generation = session.queryOutputGeneration()
+            transport.open = false // WS authority still OPEN; transport rejects the single send
+            var identityPersisted = false
+            val persist: (String, String) -> Unit = { event, digest ->
+                identityPersisted = journal.recordQuery503Receipt(cn.worktool.open.core.protocol.delivery.Query503ReceiptEntry(
+                    "durable", if(result) cn.worktool.open.core.protocol.delivery.Query503Phase.RESULT else cn.worktool.open.core.protocol.delivery.Query503Phase.BODY,
+                    event, digest, credentials.deviceId, "wss://example.com", now, now + 86_400_000))
+            }
+            val sent = if(result) session.sendDurableQuery503Result(generation, "durable", WeworkMessageBean(type=503), persist)
+                else session.sendDurableQuery503Body(generation, "durable", WeworkMessageBean(type=503), persist)
+            assertTrue(identityPersisted); assertTrue(sent != null && !sent.wireAccepted)
+            assertTrue(journal.entries().isEmpty())
+            assertTrue(!session.canPublishQueryOutput(generation))
+            session.stop()
+            // Seed an old failed 503 frame from the preceding implementation, plus
+            // an ordinary message whose established retry semantics must survive.
+            val old = cn.worktool.open.core.protocol.session.FrameBuilder(EnvelopeCodec(), { credentials.deviceToken }, { 1 }, clock={now}, sequencer=cn.worktool.open.core.protocol.session.SendSequencer())
+            for (type in listOf(503, 101)) {
+                val frame=old.build(socketType=2,commandId="old-$type",list=listOf(WeworkMessageBean(type=type)))
+                journal.append(cn.worktool.open.core.protocol.delivery.JournalEntry(frame.eventId,frame.text,now,JournalState.INFLIGHT,1))
+            }
+            val nextTransport=FakeTransport(); val next=durableSession(journal,nextTransport,now)
+            next.start();nextTransport.serverMessage(helloAckText(now))
+            assertEquals(2,nextTransport.sent.size) // hello + ordinary101, never durable or old503
+            assertTrue(journal.query503Receipts(now).single().confirmedAt==0L)
+            assertTrue(next.sendQuery503ReceiptProbe("durable",sent!!.eventId,if(result) cn.worktool.open.core.protocol.delivery.Query503Phase.RESULT else cn.worktool.open.core.protocol.delivery.Query503Phase.BODY,sent.payloadDigest))
+            assertEquals(3,nextTransport.sent.size)
+            assertTrue(nextTransport.sent.last().contains("query503_receipt_v1"))
+            next.stop()
+        }
+    }
+
+    @Test
+    fun `durable result requires original ready generation and rechecks after persistence`() {
+        val now=1_793_613_604_000L;val journal=InMemoryJournalStore();val transport=FakeTransport()
+        val session=durableSession(journal,transport,now)
+        session.start();var persisted=0
+        var gen=session.queryOutputGeneration()
+        assertTrue(session.sendDurableQuery503Result(gen,"not-ready",WeworkMessageBean(type=503)){_,_->persisted++}==null)
+        transport.serverMessage(helloAckText(now));gen=session.queryOutputGeneration()
+        assertTrue(session.sendDurableQuery503Result(gen-1,"old-generation",WeworkMessageBean(type=503)){_,_->persisted++}==null)
+        assertEquals(0,persisted)
+        val sent=session.sendDurableQuery503Result(gen,"stopped-during-save",WeworkMessageBean(type=503)){_,_->persisted++;session.stop()}
+        assertTrue(sent!=null && !sent.wireAccepted);assertEquals(1,persisted);assertEquals(1,transport.sent.size)
+        assertTrue(session.sendDurableQuery503Result(gen,"stopped",WeworkMessageBean(type=503)){_,_->persisted++}==null)
+        assertTrue(!session.sendQuery503ReceiptProbe("stopped","event",cn.worktool.open.core.protocol.delivery.Query503Phase.RESULT,"a".repeat(64)))
+    }
+    @Test
+    fun `old encrypted503 and unknown queued command stay held while known non503 is unchanged`() {
+        val now=1_793_613_604_000L;val journal=InMemoryJournalStore()
+        val builder=cn.worktool.open.core.protocol.session.FrameBuilder(EnvelopeCodec(),{credentials.deviceToken},{1},clock={now},sequencer=cn.worktool.open.core.protocol.session.SendSequencer())
+        journal.recordInboundStart("old-encrypted503",503,1)
+        journal.recordInboundStart("old-known101",101,2)
+        for(id in listOf("old-encrypted503","old-unknown","old-known101","old-receipt-only")) {
+            val built=builder.build(socketType=2,commandId=id,list=listOf(WeworkMessageBean(type=101)))
+            // Opaque queued ciphertext is classified from durable local metadata;
+            // this fixture tests replay eligibility, not ciphertext decryption.
+            val map=Json.parseToJsonElement(built.text).jsonObject.toMutableMap()
+            map.remove("list");map["encryptType"]=kotlinx.serialization.json.JsonPrimitive(2)
+            map["encryptedList"]=kotlinx.serialization.json.JsonPrimitive("opaque-ciphertext")
+            journal.append(cn.worktool.open.core.protocol.delivery.JournalEntry(built.eventId,kotlinx.serialization.json.JsonObject(map).toString(),now,JournalState.INFLIGHT,1))
+            if(id=="old-receipt-only") journal.recordQuery503Receipt(cn.worktool.open.core.protocol.delivery.Query503ReceiptEntry(id,
+                cn.worktool.open.core.protocol.delivery.Query503Phase.BODY,built.eventId,built.payloadDigest,credentials.deviceId,"wss://example.com",now-100,now-1))
+        }
+        journal.pruneQuery503Receipts(now) // must not erase the sole opaque503 classification
+        val restored=journal.snapshot();val transport=FakeTransport();val session=durableSession(restored,transport,now)
+        session.start();transport.serverMessage(helloAckText(now))
+        assertEquals(2,transport.sent.size) // hello + known101 only
+        assertTrue(transport.sent.last().contains("old-known101"))
+        assertEquals(3,restored.entries().count{it.state!=JournalState.DONE})
+        assertTrue(restored.query503Receipts(now).isEmpty()) // expired fence never re-enters probes
+        session.stop()
+    }
+    @Test
+    fun `durable persistence failure and probe rejection retire transport before ordinary send`() {
+        val now=1_793_613_604_000L
+        for (failure in listOf("persist", "probe")) {
+            val journal=InMemoryJournalStore();val transport=FakeTransport();val session=durableSession(journal,transport,now)
+            session.start();transport.serverMessage(helloAckText(now));val generation=session.queryOutputGeneration()
+            if(failure=="persist") {
+                try {
+                    session.sendDurableQuery503Result(generation,"fails-before-send",WeworkMessageBean(type=503)){_,_->throw IllegalStateException("fixture-save-failure")}
+                    throw AssertionError("persistence failure swallowed")
+                } catch(_:IllegalStateException) { }
+                assertTrue(!transport.open) // retirement closes even a physically healthy socket
+            } else {
+                transport.open=false
+                assertTrue(!session.sendQuery503ReceiptProbe("probe-failure","event",cn.worktool.open.core.protocol.delivery.Query503Phase.BODY,"a".repeat(64)))
+            }
+            val sentBefore=transport.sent.size
+            session.sendReport(WeworkMessageBean(type=101),commandId="ordinary")
+            assertEquals(sentBefore,transport.sent.size)
+            assertTrue(!session.canPublishQueryOutput(generation))
+            assertTrue(session.reconnectAttempts()>0)
+            session.stop()
+        }
+    }
 }

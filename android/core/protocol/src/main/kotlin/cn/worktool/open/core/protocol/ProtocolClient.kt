@@ -87,7 +87,7 @@ object ProtocolClient {
         private val credentials: DeviceCredentials,
         private val baseUrl: String,
         sessionCrypto: SessionCrypto?,
-        journal: JournalStore?,
+        private val journal: JournalStore?,
         private val scheduler: Scheduler,
         private val clock: () -> Long,
         private val capabilities: Capabilities,
@@ -186,7 +186,7 @@ object ProtocolClient {
 
         /** 出向 AtLeastOnce 队列（journal 为 null 时退化为直接发送）。 */
         private val queue: AtLeastOnceQueue? = journal?.takeIf { reliableMode == null }?.let {
-            AtLeastOnceQueue(it, OutboundSinkWs(), refreshForResend = ::rebuildForResend)
+            AtLeastOnceQueue(it, OutboundSinkWs(), replayAllowed = ::ordinaryReplayAllowed, refreshForResend = ::rebuildForResend)
         }
 
         /**
@@ -360,27 +360,36 @@ object ProtocolClient {
                 commandId = commandId,
                 list = listOf(bean),
             )
-            beforeWire(built.eventId, built.payloadDigest) // 确认身份先落盘，后上网
-            val entry = queue.enqueue(built.eventId, built.text, clock())
-            Durable503Send(built.eventId, built.payloadDigest, wireAccepted = entry.state == cn.worktool.open.core.protocol.delivery.JournalState.DONE)
+            try { beforeWire(built.eventId, built.payloadDigest) } catch (e: Exception) {
+                retireUncertainQuerySend(generation) // sequence was allocated, but persistence/send did not complete
+                throw e
+            }
+            val accepted = canPublishQueryOutput(generation) && try { ws.send(built.text) } catch (_: Exception) { false }
+            if (!accepted) retireUncertainQuerySend(generation) // never continue this sequence after an uncertain send
+            Durable503Send(built.eventId, built.payloadDigest, wireAccepted = accepted)
         }
 
         /**
          * 新协议 503 真实执行回执（socketType=3，type503/errorCode/timeCost 原契约，
-         * 真实 timeCost 原样保留）。不经连接就绪门：传输 OPEN 即直发（hello 恒为每连接
-         * 首帧，TCP 序保证服务端先处理 hello 再处理本帧）；发送失败先落 journal，
-         * hello_ack 后由 flushPending 补投——确认丢失兜底 = probe（独审 MINOR-1 口径）。
+         * 真实 timeCost 原样保留）。仅原执行代次且 hello_ack 就绪时发送一次。
+         * 先持久确认身份；false/异常/崩溃后的未知结果仅允许 probe，不保存可重放正文。
          */
         fun sendDurableQuery503Result(
+            generation: Long,
             commandId: String,
             bean: WeworkMessageBean,
             beforeWire: (eventId: String, payloadDigest: String) -> Unit,
         ): Durable503Send? = synchronized(reliableLock) {
             if (reliableMode != null || queue == null) return@synchronized null
+            if (!canPublishQueryOutput(generation)) return@synchronized null
             val built = builder.buildExecResult(commandId, bean)
-            beforeWire(built.eventId, built.payloadDigest) // 确认身份先落盘，后上网
-            val entry = queue.enqueue(built.eventId, built.text, clock())
-            Durable503Send(built.eventId, built.payloadDigest, wireAccepted = entry.state == cn.worktool.open.core.protocol.delivery.JournalState.DONE)
+            try { beforeWire(built.eventId, built.payloadDigest) } catch (e: Exception) {
+                retireUncertainQuerySend(generation) // sequence was allocated, but persistence/send did not complete
+                throw e
+            }
+            val accepted = canPublishQueryOutput(generation) && try { ws.send(built.text) } catch (_: Exception) { false }
+            if (!accepted) retireUncertainQuerySend(generation) // never continue this sequence after an uncertain send
+            Durable503Send(built.eventId, built.payloadDigest, wireAccepted = accepted)
         }
 
         /**
@@ -395,7 +404,8 @@ object ProtocolClient {
             phase: cn.worktool.open.core.protocol.delivery.Query503Phase,
             payloadDigest: String,
         ): Boolean = synchronized(reliableLock) {
-            val q = queue ?: return@synchronized false
+            if (reliableMode != null || queue == null || !canPublishQueryOutput(queryConnectionGeneration)) return@synchronized false
+            val generation = queryConnectionGeneration
             val probe = WeworkMessageBean(
                 type = MessageTypes.JOURNAL_REPLAY,
                 extras = buildJsonObject {
@@ -411,8 +421,29 @@ object ProtocolClient {
                 commandId = commandId,
                 list = listOf(probe),
             )
-            q.enqueue(built.eventId, built.text, clock())
-            true
+            val accepted = try { ws.send(built.text) } catch (_: Exception) { false }
+            if (!accepted) retireUncertainQuerySend(generation)
+            accepted
+        }
+
+        private fun retireUncertainQuerySend(expectedGeneration: Long) {
+            // A synchronous transport callback may already have retired this
+            // connection (or established a newer one). Never retire its successor.
+            if (queryConnectionGeneration != expectedGeneration) return
+            invalidateQueryOutputs()
+            ws.retireUncertainSend()
+        }
+
+        // Existing pending 503 bodies/results are never promoted into a new send
+        // attempt during upgrade or reconnect. Other command queues retain their
+        // previous policy; newly durable 503 frames never enter this queue.
+        private fun ordinaryReplayAllowed(entry: cn.worktool.open.core.protocol.delivery.JournalEntry): Boolean {
+            if (journal?.isQuery503ReceiptEvent(entry.eventId) == true) return false
+            val frame = (codec.decode(entry.frameText) as? WireMessage.V2)?.frame ?: return false
+            val commandType = journal?.inboundType(frame.meta.commandId)
+            if (commandType == 503) return false
+            if (frame.encryptType == 2) return commandType != null && commandType != 503
+            return frame.list.none { it.type == 503 }
         }
 
         fun start() { synchronized(reliableLock) { reliableStopped = false }; ws.start() }

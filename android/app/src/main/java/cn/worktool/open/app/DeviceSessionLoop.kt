@@ -185,6 +185,10 @@ class DeviceSessionLoop(
 
     /** 执行台账（904 补报数据源）：commandId → 条目。 */
     private val replayLedger = LinkedHashMap<String, ReplayEntry>()
+    private val executionConnection = ThreadLocal<Long>()
+    private data class ConfirmedUiOutcome(val error: Int, val success: Boolean, val dryRun: Boolean,
+        val localTextSent: Boolean, val generation: Long)
+    private val pendingUiOutcomes = LinkedHashMap<String, ConfirmedUiOutcome>()
 
     private data class ReplayEntry(val epoch: Long, val started: Boolean, var outcome: String)
 
@@ -562,15 +566,11 @@ class DeviceSessionLoop(
         // 线上帧的 meta.ts 恒新鲜 → 退化路径下 TTL 门不触发（等价关闭）；服务端后续
         // 在积压载荷注入 ts 后本门即生效，端侧无需发版（契约联动点）。
         val receivedAt = payloadTsOf(bean).takeIf { it >= 0 } ?: frame.meta.ts
-        // 新协议 503（车道 B）：dispatch 载荷 queryReceiptVersion 由服务端对已登记
-        // commandId 注入（数值 1）；仅明确版本走新链路。字段**存在**即按登记指令对待：
-        // 数值非 1 或非数值形态（字符串等）一律明确失败，不静默退回旧路径
-        // （契约矩阵 R2 加固：防未来服务端形态变化被当作"未登记"误走旧语义）。
-        val receiptVersionDeclared = bean.type == MessageTypes.GET_MY_INFO &&
-            bean.extras.containsKey("queryReceiptVersion")
+        // Every new 503 requires explicit numeric v1; missing versions cannot
+        // fall back to the legacy unconfirmed-success path.
         val receiptVersion = queryReceiptVersionOf(bean)
-        val durable503 = receiptVersionDeclared
-        if (receiptVersionDeclared && receiptVersion != QUERY503_RECEIPT_VERSION) {
+        val durable503 = bean.type == MessageTypes.GET_MY_INFO
+        if (durable503 && receiptVersion != QUERY503_RECEIPT_VERSION) {
             pendingRefusal = EXEC_ERROR_QUERY_RECEIPT_UNSUPPORTED to
                 "queryReceiptVersion=${bean.extras["queryReceiptVersion"]} 不支持（本端仅数值 v${QUERY503_RECEIPT_VERSION}）"
         }
@@ -651,7 +651,12 @@ class DeviceSessionLoop(
      * 原 TTL——排队旧代次不执行；stop/重启不自动重跑。任一不过即明确登记/回执，
      * 不触 UI。
      */
-    private fun runAdmitted(ctx: AdmittedCommand) {
+    private fun runAdmitted(ctx: AdmittedCommand) = synchronized(PROCESS_EXECUTION_LOCK) {
+        executionConnection.set(ctx.connectionGeneration)
+        try { runAdmittedOwned(ctx) } finally { executionConnection.remove() }
+    }
+
+    private fun runAdmittedOwned(ctx: AdmittedCommand) {
         if (loopStopped || ctx.loopGeneration != reliableResumeGeneration.get()) {
             ledger(ctx.commandId, ctx.epoch, started = false, outcome = "dropped_stopped")
             onEvent?.invoke("commandId=${ctx.commandId} 回路停止/重启 → 排队任务丢弃（不自动重跑）")
@@ -683,6 +688,7 @@ class DeviceSessionLoop(
 
     /** 服务端 503 持久确认 ACK marker 消费（车道 B；帧已经当前会话验签）。 */
     private fun handleQuery503AckMarker(commandId: String, marker: WeworkMessageBean) {
+        if (loopStopped || !session.canPublishQueryOutput(session.queryOutputGeneration())) return
         val phase = when (marker.extraString("queryReceipt")) {
             Query503Phase.BODY.wireName -> Query503Phase.BODY
             Query503Phase.RESULT.wireName -> Query503Phase.RESULT
@@ -697,7 +703,7 @@ class DeviceSessionLoop(
             onEvent?.invoke("503 确认帧身份字段缺失 → 忽略（状态不变）")
             return
         }
-        val confirmed = journal.confirmQuery503Receipt(commandId, phase, eventId, digest, clock())
+        val confirmed = journal.confirmQuery503Receipt(commandId, phase, eventId, digest, credentials.deviceId, baseUrl, clock())
         if (!confirmed) {
             val existing = journal.query503Receipt(commandId, phase)
             if (existing != null && existing.confirmed() && existing.eventId == eventId && existing.payloadDigest == digest) {
@@ -710,10 +716,15 @@ class DeviceSessionLoop(
         if (phase == Query503Phase.RESULT) {
             // 成功台账只在真实回执被服务端持久接纳后推进——904 不再据本地 success
             // 合成 timeCost=0 成功；真实执行耗时保留在已发送回执帧内不动。
-            synchronized(replayLedger) {
-                replayLedger[commandId]?.let { if (it.outcome.isEmpty()) it.outcome = "success" }
+            val outcome = synchronized(pendingUiOutcomes) { pendingUiOutcomes.remove(commandId) }
+            if (outcome != null && !loopStopped && outcome.generation == reliableResumeGeneration.get()) {
+                synchronized(replayLedger) {
+                    replayLedger[commandId]?.outcome = if (outcome.success) "success" else "failure"
+                }
+                onExecResult?.invoke(commandId, 503, outcome.error, outcome.success)
+                onLocalExecResult?.invoke(commandId, 503, outcome.error, outcome.success, outcome.dryRun, outcome.localTextSent)
             }
-            onEvent?.invoke("503 result 服务端持久接纳确认 → 台账 success commandId=$commandId")
+            onEvent?.invoke("503 result durable receipt confirmed; execution outcome is independent commandId=$commandId")
         } else {
             onEvent?.invoke("503 body 服务端持久接纳确认 commandId=$commandId event=${eventId.take(8)}…")
         }
@@ -728,7 +739,7 @@ class DeviceSessionLoop(
     private fun payloadTsOf(bean: WeworkMessageBean): Long =
         (bean.extras["ts"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull ?: -1L
 
-    /** dispatch 载荷 queryReceiptVersion 字段（503 持久确认登记标记；缺失 = 旧路径不动）。 */
+    /** dispatch queryReceiptVersion: missing/unsupported versions refuse 503 execution. */
     private fun queryReceiptVersionOf(bean: WeworkMessageBean): Int? =
         (bean.extras["queryReceiptVersion"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull()
 
@@ -873,7 +884,7 @@ class DeviceSessionLoop(
     ): cn.worktool.open.feature.executor.runtime.ExecutionReport {
         takeQueryResults(commandId)
         val generation = reliableResumeGeneration.get()
-        val connection = session.queryOutputGeneration()
+        val connection = executionConnection.get() ?: session.queryOutputGeneration()
         val attemptValid = { !loopStopped && reliableResumeGeneration.get() == generation && session.canPublishQueryOutput(connection) }
         val scope = QueryOutputScope(type,
             valid = attemptValid,
@@ -881,7 +892,7 @@ class DeviceSessionLoop(
             publish = { t, value -> publishStructuredReport(connection, commandId, t, value, durable503) })
         var report = try {
             val bound = if (bindQueries && type in QUERY_OUTPUT_TYPES) queryRegistryFactory?.invoke(scope, scope) ?: fallback else fallback
-            runner.execute(intent, bound)
+            CommandRunner(driver = driver, pauseManager = pauseManager, executionValid = attemptValid).execute(intent, bound)
         } finally {
             scope.close()
         }
@@ -1085,7 +1096,11 @@ class DeviceSessionLoop(
         val admitted = if (captured != null) session.sendQueryExecResult(captured.connection, commandId, bean)
         else if (durable503) {
             try {
-                val outcome = session.sendDurableQuery503Result(commandId, bean) { eventId, digest ->
+                synchronized(pendingUiOutcomes) {
+                    pendingUiOutcomes[commandId] = ConfirmedUiOutcome(errorCode, success, deviceDryRun, localTextSent, reliableResumeGeneration.get())
+                    while (pendingUiOutcomes.size > 1024) pendingUiOutcomes.remove(pendingUiOutcomes.keys.first())
+                }
+                val outcome = session.sendDurableQuery503Result(executionConnection.get() ?: session.queryOutputGeneration(), commandId, bean) { eventId, digest ->
                     val recorded = journal.recordQuery503Receipt(
                         cn.worktool.open.core.protocol.delivery.Query503ReceiptEntry(
                             commandId = commandId,
@@ -1121,10 +1136,9 @@ class DeviceSessionLoop(
             onEvent?.invoke("Query result not admitted to local queue")
             return
         }
-        if (durable503 && !admitted) {
-            // 新协议 503：回执未被持久确认通道接纳（记录失败/装配不满足）——不上报
-            // 本地成功观察（onLocalExecResult），指令保持未闭环由对账收敛。
-            onEvent?.invoke("503 result 未被持久确认通道接纳 → 指令保持未闭环（不报本地成功）")
+        if (durable503) {
+            if (!admitted) synchronized(pendingUiOutcomes) { pendingUiOutcomes.remove(commandId) }
+            onEvent?.invoke("503 result awaits durable confirmation; local acceptance is not execution confirmation")
             return
         }
         if(reliableMode != null && !admitted) {
@@ -1244,6 +1258,8 @@ class DeviceSessionLoop(
     fun reconnectAttempts(): Int = session.reconnectAttempts()
 
     private companion object {
+        // Across SessionRuntime/Lab loop replacement; never acquired by transport callbacks.
+        val PROCESS_EXECUTION_LOCK = Any()
         val RUN_TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
 
         /** 重试次数钳制上限（防误配大值长占执行线程）。 */
@@ -1270,8 +1286,8 @@ class DeviceSessionLoop(
         const val QUERY503_RECEIPT_VERSION = 1
 
         /**
-         * 503 持久确认记录有效期（与服务端 receipt 24h 保留窗对齐；超期保持 UNKNOWN
-         * 不再探测——服务端确认亦已过期，无法恢复）。
+         * 503 本地确认探测预算为24h；不是服务端D2保留期。超期保持UNKNOWN，
+         * 不再探测，不修改服务端原A/B策略。
          */
         const val QUERY503_RECORD_TTL_MILLIS = 24L * 3_600_000L
 

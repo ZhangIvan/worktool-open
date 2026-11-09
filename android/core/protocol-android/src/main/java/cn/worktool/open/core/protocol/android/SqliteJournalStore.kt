@@ -83,6 +83,10 @@ class SqliteJournalStore(context: Context, dbName: String = "worktool_protocol_j
             count() > before
         }
 
+    override fun inboundType(commandId: String): Int? = synchronized(helper) {
+        helper.readableDatabase.rawQuery("SELECT type FROM inbound WHERE command_id = ?", arrayOf(commandId)).use { if (it.moveToFirst()) it.getInt(0) else null }
+    }
+
     override fun appliedEpoch(): Long = synchronized(helper) {
         helper.readableDatabase.rawQuery("SELECT value FROM meta WHERE key = 'appliedEpoch'", null).use {
             if (it.moveToFirst()) it.getLong(0) else 0L
@@ -145,14 +149,17 @@ class SqliteJournalStore(context: Context, dbName: String = "worktool_protocol_j
         phase: Query503Phase,
         eventId: String,
         payloadDigest: String,
+        expectedDeviceId: String,
+        expectedEndpoint: String,
         now: Long,
     ): Boolean = synchronized(helper) {
+        if (expectedDeviceId.isBlank() || expectedEndpoint.isBlank()) return@synchronized false
         val values = ContentValues().apply { put("confirmed_at", now) }
         // 全字段匹配 + 未确认才推进（伪造/旧会话/跨指令确认一律 0 行）
         helper.writableDatabase.update(
             "query503_receipt", values,
-            "command_id = ? AND phase = ? AND event_id = ? AND payload_digest = ? AND confirmed_at = 0",
-            arrayOf(commandId, phase.name, eventId, payloadDigest),
+            "command_id = ? AND phase = ? AND event_id = ? AND payload_digest = ? AND device_id = ? AND endpoint = ? AND expires_at > ? AND confirmed_at = 0",
+            arrayOf(commandId, phase.name, eventId, payloadDigest, expectedDeviceId, expectedEndpoint, now.toString()),
         ) > 0
     }
 
@@ -170,6 +177,10 @@ class SqliteJournalStore(context: Context, dbName: String = "worktool_protocol_j
             }
         }
         out
+    }
+
+    override fun isQuery503ReceiptEvent(eventId: String): Boolean = synchronized(helper) {
+        helper.readableDatabase.rawQuery("SELECT 1 FROM query503_receipt WHERE event_id = ? LIMIT 1", arrayOf(eventId)).use { it.moveToFirst() }
     }
 
     override fun query503Receipt(commandId: String, phase: Query503Phase): Query503ReceiptEntry? =
@@ -202,7 +213,7 @@ class SqliteJournalStore(context: Context, dbName: String = "worktool_protocol_j
     override fun pruneQuery503Receipts(now: Long) {
         synchronized(helper) {
             helper.writableDatabase.execSQL(
-                "DELETE FROM query503_receipt WHERE expires_at <= ?",
+                "DELETE FROM query503_receipt WHERE expires_at <= ? AND NOT EXISTS (SELECT 1 FROM outbound WHERE outbound.event_id = query503_receipt.event_id)",
                 arrayOf(now.toString()),
             )
         }

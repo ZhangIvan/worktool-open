@@ -36,6 +36,8 @@ class AtLeastOnceQueue(
      * 防回退窗口（服务端 eventId 去重兜底重放幂等，spec §5.4.3）。
      */
     private val doneRetention: Int = DONE_RETENTION_DEFAULT,
+    /** Caller-owned exclusions leave held entries unchanged; default preserves existing semantics. */
+    private val replayAllowed: (JournalEntry) -> Boolean = { true },
     /** 重放帧刷新钩子（eventId + 固化帧文本 → 重建帧文本）；null = 原样重放。
      *  置尾保持既有尾 lambda 调用形态（AtLeastOnceQueue(store, sink) { ... }）。 */
     private val refreshForResend: ((eventId: String, frameText: String) -> String)? = null,
@@ -90,7 +92,7 @@ class AtLeastOnceQueue(
 
     /** 重放所有未完成条目（连接建立/崩溃恢复时调用；注入 [refreshForResend] 时按同 eventId 重建信封）。 */
     fun flushPending() {
-        store.entries().filter { it.state != JournalState.DONE }.forEach { tryDeliver(it, refresh = true) }
+        store.entries().filter { it.state != JournalState.DONE && replayAllowed(it) }.forEach { tryDeliver(it, refresh = true) }
         pruneDoneRetainingWindow() // H1：flush 后清理本轮发送成功的 DONE（保留回退窗口）
     }
 

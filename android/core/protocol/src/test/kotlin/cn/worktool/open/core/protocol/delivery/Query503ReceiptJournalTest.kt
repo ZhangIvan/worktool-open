@@ -46,16 +46,16 @@ class Query503ReceiptJournalTest {
         store.recordQuery503Receipt(entry())
         assertTrue(store.markQuery503Sent("event-body-1", 2_000L))
 
-        assertFalse("eventId 不匹配 → 拒绝", store.confirmQuery503Receipt("cmd-1", Query503Phase.BODY, "forged", "a".repeat(64), 3_000L))
-        assertFalse("digest 不匹配 → 拒绝", store.confirmQuery503Receipt("cmd-1", Query503Phase.BODY, "event-body-1", "c".repeat(64), 3_000L))
-        assertFalse("phase 不匹配 → 拒绝", store.confirmQuery503Receipt("cmd-1", Query503Phase.RESULT, "event-body-1", "a".repeat(64), 3_000L))
-        assertFalse("commandId 不匹配 → 拒绝", store.confirmQuery503Receipt("cmd-other", Query503Phase.BODY, "event-body-1", "a".repeat(64), 3_000L))
-        assertFalse("无记录 → 拒绝", store.confirmQuery503Receipt("absent", Query503Phase.BODY, "event-body-1", "a".repeat(64), 3_000L))
+        assertFalse("eventId 不匹配 → 拒绝", store.confirmQuery503Receipt("cmd-1", Query503Phase.BODY, "forged", "a".repeat(64), "device-1", "wss://example.com", 3_000L))
+        assertFalse("digest 不匹配 → 拒绝", store.confirmQuery503Receipt("cmd-1", Query503Phase.BODY, "event-body-1", "c".repeat(64), "device-1", "wss://example.com", 3_000L))
+        assertFalse("phase 不匹配 → 拒绝", store.confirmQuery503Receipt("cmd-1", Query503Phase.RESULT, "event-body-1", "a".repeat(64), "device-1", "wss://example.com", 3_000L))
+        assertFalse("commandId 不匹配 → 拒绝", store.confirmQuery503Receipt("cmd-other", Query503Phase.BODY, "event-body-1", "a".repeat(64), "device-1", "wss://example.com", 3_000L))
+        assertFalse("无记录 → 拒绝", store.confirmQuery503Receipt("absent", Query503Phase.BODY, "event-body-1", "a".repeat(64), "device-1", "wss://example.com", 3_000L))
 
-        assertTrue("全字段匹配 → 确认", store.confirmQuery503Receipt("cmd-1", Query503Phase.BODY, "event-body-1", "a".repeat(64), 3_000L))
+        assertTrue("全字段匹配 → 确认", store.confirmQuery503Receipt("cmd-1", Query503Phase.BODY, "event-body-1", "a".repeat(64), "device-1", "wss://example.com", 3_000L))
         assertTrue(store.query503Receipt("cmd-1", Query503Phase.BODY)!!.confirmed())
         assertEquals(3_000L, store.query503Receipt("cmd-1", Query503Phase.BODY)!!.confirmedAt)
-        assertFalse("已确认同身份重复 → 幂等 false（无新状态）", store.confirmQuery503Receipt("cmd-1", Query503Phase.BODY, "event-body-1", "a".repeat(64), 4_000L))
+        assertFalse("已确认同身份重复 → 幂等 false（无新状态）", store.confirmQuery503Receipt("cmd-1", Query503Phase.BODY, "event-body-1", "a".repeat(64), "device-1", "wss://example.com", 4_000L))
     }
 
     @Test
@@ -76,7 +76,7 @@ class Query503ReceiptJournalTest {
         store.recordQuery503Receipt(entry(commandId = "fresh", eventId = "e-fresh"))
         store.recordQuery503Receipt(entry(commandId = "stale", eventId = "e-stale", expiresAt = 1_500L))
         store.recordQuery503Receipt(entry(commandId = "done", eventId = "e-done"))
-        store.confirmQuery503Receipt("done", Query503Phase.BODY, "e-done", "a".repeat(64), 1_200L)
+        store.confirmQuery503Receipt("done", Query503Phase.BODY, "e-done", "a".repeat(64), "device-1", "wss://example.com", 1_200L)
 
         val pending = store.query503Receipts(now = 2_000L)
         assertEquals(listOf("fresh"), pending.map { it.commandId })
@@ -93,7 +93,7 @@ class Query503ReceiptJournalTest {
         assertEquals(3, store.query503Receipt("cmd-1", Query503Phase.BODY)!!.probeAttempts)
         assertFalse(store.bumpQuery503Probe("absent", maxAttempts = 3))
 
-        store.confirmQuery503Receipt("cmd-1", Query503Phase.BODY, "event-body-1", "a".repeat(64), 2_000L)
+        store.confirmQuery503Receipt("cmd-1", Query503Phase.BODY, "event-body-1", "a".repeat(64), "device-1", "wss://example.com", 2_000L)
         // 已确认后 bump 不再允许（防确认后再发 probe）
         val before = store.query503Receipt("cmd-1", Query503Phase.BODY)!!.probeAttempts
         assertFalse(store.bumpQuery503Probe("event-body-1", maxAttempts = 99))
@@ -118,5 +118,15 @@ class Query503ReceiptJournalTest {
         assertTrue(record.sent())
         assertEquals(1, record.probeAttempts)
         assertFalse(record.confirmed())
+    }
+    @Test
+    fun `confirmation atomically rejects changed scope and expired record`() {
+        val store = InMemoryJournalStore()
+        store.recordQuery503Receipt(entry(expiresAt = 3_000L))
+        assertFalse(store.confirmQuery503Receipt("cmd-1", Query503Phase.BODY, "event-body-1", "a".repeat(64), "other", "wss://example.com", 2_000L))
+        assertFalse(store.confirmQuery503Receipt("cmd-1", Query503Phase.BODY, "event-body-1", "a".repeat(64), "device-1", "wss://other.example", 2_000L))
+        assertFalse(store.confirmQuery503Receipt("cmd-1", Query503Phase.BODY, "event-body-1", "a".repeat(64), "device-1", "wss://example.com", 3_000L))
+        assertFalse(store.query503Receipt("cmd-1", Query503Phase.BODY)!!.confirmed())
+        assertTrue(store.confirmQuery503Receipt("cmd-1", Query503Phase.BODY, "event-body-1", "a".repeat(64), "device-1", "wss://example.com", 2_999L))
     }
 }

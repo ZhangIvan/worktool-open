@@ -54,6 +54,7 @@ internal class SerialCommandExecutionQueue(
 ) : CommandExecutionQueue {
 
     private val lock = Any()
+    private val taskExecutionLock = Any()
     private var running = false
     private var backlog = ArrayBlockingQueue<Runnable>(capacity.coerceAtLeast(1))
     private var worker: Thread? = null
@@ -73,12 +74,8 @@ internal class SerialCommandExecutionQueue(
         }
     }
 
-    override fun submit(task: Runnable): Boolean {
-        val target = synchronized(lock) {
-            if (!running) return false
-            backlog
-        }
-        return target.offer(task) // 满=false：调用方明确拒绝
+    override fun submit(task: Runnable): Boolean = synchronized(lock) {
+        if (!running) false else backlog.offer(task)
     }
 
     override fun shutdown() {
@@ -101,7 +98,10 @@ internal class SerialCommandExecutionQueue(
                 drainRemaining(own)
                 return
             }
-            runTask(task)
+            synchronized(taskExecutionLock) {
+                val active = synchronized(lock) { running && backlog === own }
+                if (active) runTask(task)
+            }
         }
     }
 
@@ -123,7 +123,7 @@ internal class SerialCommandExecutionQueue(
             task.run()
         } catch (t: Throwable) {
             // 任务异常不杀 worker：记观测口后继续（线程存活语义明确）。
-            onFault?.invoke(t)
+            try { onFault?.invoke(t) } catch (_: Throwable) { /* observers cannot kill the worker */ }
         }
     }
 
