@@ -5,6 +5,7 @@ package wire
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -306,8 +307,37 @@ func IsExecResult(item json.RawMessage) bool {
 		*probe.Type >= minExecCallbackType && *probe.Type <= maxCommandType
 }
 
+var errExecResultList = errors.New("wire/envelope: result target list must contain only strings")
+
+// Validate every list occurrence using encoding/json's field-name matching.
+// In particular, a later duplicate must not hide an earlier null element.
+// Whole-list null remains compatible; the original decoder below preserves
+// omitted/nil versus explicit empty slices and every unrelated result field.
+type execResultListValidator struct{}
+
+func (*execResultListValidator) UnmarshalJSON(data []byte) error {
+	var values []json.RawMessage
+	if json.Unmarshal(data, &values) != nil {
+		return errExecResultList
+	}
+	for _, raw := range values {
+		var value string
+		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &value) != nil {
+			return errExecResultList
+		}
+	}
+	return nil
+}
+
 // DecodeExecResult 解析结果载荷。
 func DecodeExecResult(item json.RawMessage) (*ExecResult, error) {
+	var lists struct {
+		SuccessList execResultListValidator `json:"successList"`
+		FailList    execResultListValidator `json:"failList"`
+	}
+	if err := json.Unmarshal(item, &lists); errors.Is(err, errExecResultList) {
+		return nil, errExecResultList
+	}
 	var r ExecResult
 	if err := json.Unmarshal(item, &r); err != nil {
 		return nil, fmt.Errorf("wire/envelope: 结果载荷解析失败: %w", err)
@@ -328,9 +358,10 @@ type Hello struct {
 
 // HelloCaps 为端侧能力声明。
 type HelloCaps struct {
-	ClientVersion string `json:"clientVersion"`
-	EncryptMax    int    `json:"encryptTypeMax"`
-	Commands      []int  `json:"commands"`
+	ReliableIngest string `json:"reliableIngest,omitempty"`
+	ClientVersion  string `json:"clientVersion"`
+	EncryptMax     int    `json:"encryptTypeMax"`
+	Commands       []int  `json:"commands"`
 }
 
 // DecodeHello 解析 hello 首帧并校验 schema 约束。

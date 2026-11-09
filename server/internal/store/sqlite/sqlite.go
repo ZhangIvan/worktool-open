@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite" // driver: sqlite（纯 Go，免 CGO）
@@ -381,13 +382,18 @@ var ErrNotFound = errors.New("sqlite: 行未找到")
 
 // DB 为 SQLite 存储句柄。
 type DB struct {
-	sql *sql.DB
+	immutableRobotOwnership atomic.Bool     // Internal default-off candidate switch.
+	queryRetention          *QueryRetention // Attached only by explicit synthetic assembly, before workers start.
+	sql                     *sql.DB
 }
 
 // Open 打开（必要时创建）数据库文件并执行嵌入式迁移。
 // dsn 形如 "path/to/worktool.db"（或 ":memory:"——仅单连接时可靠，测试用
 // file:…?cache=shared 更稳）。并发写靠 busy_timeout 串行化（单写者模型）。
 func Open(dsn string) (*DB, error) {
+	if err := RejectLegacyOpen(dsn); err != nil {
+		return nil, err
+	}
 	if !strings.Contains(dsn, "?") && dsn != ":memory:" {
 		dsn += "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
 	}
@@ -395,6 +401,13 @@ func Open(dsn string) (*DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: 打开失败: %w", err)
 	}
+	// Resolve the registered modernc driver without opening a physical connection,
+	// retaining its registered functions/hooks. All real connections use commit cleanup.
+	base := sdb.Driver()
+	if err := sdb.Close(); err != nil {
+		return nil, fmt.Errorf("sqlite: close driver resolver: %w", err)
+	}
+	sdb = sql.OpenDB(commitCleanupConnector{base: base, dsn: dsn})
 	// modernc/sqlite 单写者：限制连接数避免 database is locked 自撞。
 	sdb.SetMaxOpenConns(1)
 	db := &DB{sql: sdb}
@@ -411,6 +424,31 @@ func OpenMem() (*DB, error) {
 }
 
 func (db *DB) migrate() error {
+	// Reject future schemas before any CREATE/seed writes by this binary.
+	var hasMigrations int
+	if err := db.sql.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='schema_migrations'`).Scan(&hasMigrations); err != nil {
+		return err
+	}
+	if hasMigrations != 0 {
+		var existing int
+		if err := db.sql.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&existing); err != nil {
+			return err
+		}
+		if existing > 6 {
+			return fmt.Errorf("sqlite: unsupported future schema version %d", existing)
+		}
+		if existing >= 5 {
+			if err := db.verifyCronSchemaShape(); err != nil {
+				return err
+			}
+		}
+		if existing == 6 {
+			if err := verifyCronCreationSchema(db.sql); err != nil {
+				return err
+			}
+		}
+	}
+
 	if _, err := db.sql.Exec(schema); err != nil {
 		return fmt.Errorf("sqlite: 建表失败: %w", err)
 	}
@@ -460,7 +498,10 @@ func (db *DB) migrate() error {
 			return fmt.Errorf("sqlite: 登记迁移 v4 失败: %w", err)
 		}
 	}
-	return nil
+	if err := db.migrateCronOccurrences(); err != nil {
+		return err
+	}
+	return db.migrateCronCreations()
 }
 
 // Close 关闭底层连接池。
@@ -521,7 +562,19 @@ func (db *DB) Tx(ctx context.Context) (*sql.Tx, error) { return db.sql.BeginTx(c
 // 设备重配对）→ 保留既有 v1 绑定（管理面 bind 不再被配对抹掉，显式传值仍可覆盖）；
 // 公钥变化（deviceId 复用/身份变更）→ 置 NULL，防旧绑定指向新凭据持有者。
 func (db *DB) UpsertDevice(ctx context.Context, d Device) error {
-	_, err := db.sql.ExecContext(ctx, `
+	return db.upsertDevice(ctx, nil, d)
+}
+
+func (db *DB) upsertDevice(ctx context.Context, tx *sql.Tx, d Device) error {
+	if db.ImmutableRobotOwnershipEnabled() {
+		if tx == nil {
+			return db.withTx(ctx, func(writer *sql.Tx) error { return db.upsertDevice(ctx, writer, d) })
+		}
+		if e := db.guardDeviceBindingCandidate(ctx, tx, d); e != nil {
+			return e
+		}
+	}
+	_, err := db.exec(ctx, tx)(`
 INSERT INTO devices(device_id, robot_id, device_name, ed25519_public_key, device_x25519_public, token_hash, token_version, status, epoch, paired_at, updated_at)
 VALUES (?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(device_id) DO UPDATE SET
@@ -723,7 +776,11 @@ func (db *DB) CleanupPairingCodes(ctx context.Context, now time.Time) (int64, er
 
 // CreateSession 登记会话（pair / device-sessions 两入口共用）。
 func (db *DB) CreateSession(ctx context.Context, s Session) error {
-	_, err := db.sql.ExecContext(ctx, `
+	return db.createSession(ctx, nil, s)
+}
+
+func (db *DB) createSession(ctx context.Context, tx *sql.Tx, s Session) error {
+	_, err := db.exec(ctx, tx)(`
 INSERT INTO device_sessions(session_id, device_id, server_x25519_private, server_x25519_public, device_x25519_public, state, last_epoch, last_received_seq, encrypt_type_max, created_at)
 VALUES (?,?,?,?,?,?,?,?,?,?)`,
 		s.SessionID, s.DeviceID, s.ServerX25519Private, s.ServerX25519Public, s.DeviceX25519Public,
@@ -852,35 +909,75 @@ const ClosedSessionRetain = 30 * 24 * time.Hour
 // closed_at 缺失的历史行按 created_at 兜底判龄）。open/pending 行不动（运行需要）。
 // 返回删除行数（幂等：再扫 = 0）。
 func (db *DB) CleanupClosedSessions(ctx context.Context, now time.Time, retain time.Duration) (int64, error) {
-	res, err := db.sql.ExecContext(ctx,
-		`DELETE FROM device_sessions WHERE state='closed' AND COALESCE(closed_at, created_at) <= ?`,
-		now.Add(-retain).UnixMilli())
+	var deleted int64
+	err := db.withPairingOwnerTx(ctx, func(tx *sql.Tx) error {
+		cutoff := now.Add(-retain).UnixMilli()
+		if err := cleanupClosedSessionOwnersTx(ctx, tx, cutoff); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx,
+			`DELETE FROM device_sessions WHERE state='closed' AND COALESCE(closed_at, created_at) <= ?`, cutoff)
+		if err != nil {
+			return err
+		}
+		deleted, err = res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		// A trigger that silently ignores session deletion must not leave a
+		// retained session without the owner removed earlier in this transaction.
+		var remaining int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM device_sessions WHERE state='closed' AND COALESCE(closed_at, created_at) <= ?`, cutoff).Scan(&remaining); err != nil {
+			return err
+		}
+		if remaining != 0 {
+			return errors.New("closed session cleanup did not delete all selected rows")
+		}
+		return nil
+	})
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	return deleted, nil
 }
 
 // ---- 指令 / 事件 / 幂等 / 墓碑 / outbox / 审计 / 入向去重 ----
 
 // InsertCommand 新建指令（E01 enqueue 或 E02 reject 前的载体落库）。
 func (db *DB) InsertCommand(ctx context.Context, tx *sql.Tx, c Command) error {
+	if db.queryRetention != nil && (c.CommandType == 503 || c.CommandType == 505 || c.CommandType == 506 || c.CommandType == 507) && tx == nil {
+		return db.queryRetention.transaction(ctx, func(tx *sql.Tx) error { return db.InsertCommand(ctx, tx, c) })
+	}
 	exec := db.exec(ctx, tx)
 	_, err := exec(`
 INSERT INTO commands(command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at)
 VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 		c.CommandID, c.Target, c.CommandType, c.Payload, c.State, c.Epoch, c.Seq, c.EventID, c.RiskClass, boolInt(c.DryRun), c.CreatedAt.UnixMilli())
-	return err
+	if err != nil {
+		return err
+	}
+	if db.queryRetention != nil && (c.CommandType == 503 || c.CommandType == 505 || c.CommandType == 506 || c.CommandType == 507) {
+		return db.queryRetention.enrollNewCommandTx(ctx, tx, c)
+	}
+	return nil
 }
 
 // UpdateCommandState 更新指令状态（迁移落库）。
 func (db *DB) UpdateCommandState(ctx context.Context, tx *sql.Tx, c Command) error {
+	if db.queryRetention != nil && (c.CommandType == 503 || c.CommandType == 505 || c.CommandType == 506 || c.CommandType == 507) && tx == nil {
+		return db.queryRetention.transaction(ctx, func(tx *sql.Tx) error { return db.UpdateCommandState(ctx, tx, c) })
+	}
+	if db.queryRetention != nil && (c.CommandType == 503 || c.CommandType == 505 || c.CommandType == 506 || c.CommandType == 507) {
+		if err := db.queryRetention.anchorTerminalTx(ctx, tx, c); err != nil {
+			return err
+		}
+	}
 	exec := db.exec(ctx, tx)
-	_, err := exec(`UPDATE commands SET state=?, epoch=?, seq=?, event_id=?, dry_run=?, dispatched_at=?, ack_deadline=?, terminal_at=?, terminal_state=? WHERE command_id=?`,
+	res, err := exec(`UPDATE commands SET state=?, epoch=?, seq=?, event_id=?, dry_run=?, dispatched_at=?, ack_deadline=?, terminal_at=?, terminal_state=? WHERE command_id=?`,
 		c.State, c.Epoch, c.Seq, c.EventID, boolInt(c.DryRun),
 		nullMilli(c.DispatchedAt), nullMilli(c.AckDeadline), nullMilli(c.TerminalAt), nullStrPtr(c.TerminalState),
 		c.CommandID)
-	return err
+	return reliableOne(res, err)
 }
 
 // GetCommand 按 commandID 查询。
@@ -1016,9 +1113,9 @@ func collectCommands(rows *sql.Rows) ([]Command, error) {
 // InsertEvent 留痕一条边（不变量①）。
 func (db *DB) InsertEvent(ctx context.Context, tx *sql.Tx, e CommandEvent) error {
 	exec := db.exec(ctx, tx)
-	_, err := exec(`INSERT INTO command_events(command_id, edge_id, from_state, to_state, event, detail, at) VALUES (?,?,?,?,?,?,?)`,
+	res, err := exec(`INSERT INTO command_events(command_id, edge_id, from_state, to_state, event, detail, at) VALUES (?,?,?,?,?,?,?)`,
 		e.CommandID, e.EdgeID, e.FromState, e.ToState, e.Event, e.Detail, e.At.UnixMilli())
-	return err
+	return reliableOne(res, err)
 }
 
 // Events 返回指令事件流（对账/测试）。
@@ -1056,8 +1153,8 @@ func (db *DB) HasEventEdge(ctx context.Context, tx *sql.Tx, commandID, edgeID st
 // InsertAudit 审计留痕（同事务接口）。
 func (db *DB) InsertAudit(ctx context.Context, tx *sql.Tx, kind, subject, detail string, at time.Time) error {
 	exec := db.exec(ctx, tx)
-	_, err := exec(`INSERT INTO audit_log(kind, subject, detail, at) VALUES (?,?,?,?)`, kind, subject, detail, at.UnixMilli())
-	return err
+	res, err := exec(`INSERT INTO audit_log(kind, subject, detail, at) VALUES (?,?,?,?)`, kind, subject, detail, at.UnixMilli())
+	return reliableOne(res, err)
 }
 
 // IdempotencyGet 查询幂等键（同键同参重放返回原响应）。
@@ -1128,9 +1225,9 @@ func (db *DB) EnqueueOutbox(ctx context.Context, tx *sql.Tx, kind, commandID str
 	if err != nil {
 		return err
 	}
-	_, err = db.exec(ctx, tx)(`INSERT INTO outbox(command_id, kind, payload, attempts, next_attempt, status, created_at, updated_at)
+	res, err := db.exec(ctx, tx)(`INSERT INTO outbox(command_id, kind, payload, attempts, next_attempt, status, created_at, updated_at)
 VALUES (?,?,?,0,?,'pending',?,?)`, commandID, kind, string(raw), at.UnixMilli(), at.UnixMilli(), at.UnixMilli())
-	return err
+	return reliableOne(res, err)
 }
 
 // DueOutbox 取到期待投递出站行（claim：仅 pending 且 next_attempt <= now）。
@@ -1238,7 +1335,10 @@ UPDATE inbound_events SET receipt=? WHERE device_id=? AND event_id=? AND receipt
 
 // InsertApproval 落一条审批请求（pending）。
 func (db *DB) InsertApproval(ctx context.Context, a Approval) error {
-	_, err := db.sql.ExecContext(ctx, `
+	return db.InsertApprovalTx(ctx, nil, a)
+}
+func (db *DB) InsertApprovalTx(ctx context.Context, tx *sql.Tx, a Approval) error {
+	_, err := db.exec(ctx, tx)(`
 INSERT INTO approvals(approval_id, tenant, actor, target, command_type, params_digest, risk_class, status, approver, reason, recurring, created_ms, decided_ms)
 VALUES (?,?,?,?,?,?,?,'pending','',?,?,?,NULL)`,
 		a.ApprovalID, a.Tenant, a.Actor, a.Target, a.CommandType, a.ParamsDigest, a.RiskClass, a.Reason, boolInt(a.Recurring), a.CreatedAt.UnixMilli())
@@ -1247,7 +1347,11 @@ VALUES (?,?,?,?,?,?,?,'pending','',?,?,?,NULL)`,
 
 // GetApproval 按 approvalID 查询。
 func (db *DB) GetApproval(ctx context.Context, approvalID string) (Approval, bool, error) {
-	row := db.sql.QueryRowContext(ctx, `
+	return db.GetApprovalTx(ctx, nil, approvalID)
+}
+
+func (db *DB) GetApprovalTx(ctx context.Context, tx *sql.Tx, approvalID string) (Approval, bool, error) {
+	row := db.query(ctx, tx)(`
 SELECT approval_id, tenant, actor, target, command_type, params_digest, risk_class, status, approver, reason, recurring, created_ms, decided_ms
 FROM approvals WHERE approval_id = ?`, approvalID)
 	var a Approval
@@ -1360,6 +1464,18 @@ func (db *DB) WhitelistForTarget(ctx context.Context, target string) ([]string, 
 
 // InsertAPIToken 登记兼容面令牌（仅 hash）。
 func (db *DB) InsertAPIToken(ctx context.Context, tokenHash, robotID, tenant string, at time.Time) error {
+	if db.ImmutableRobotOwnershipEnabled() && robotID != ReservedAdminScopeRobotID && robotID != ReservedApproverScopeRobotID {
+		return db.withTx(ctx, func(tx *sql.Tx) error {
+			if _, e := tx.ExecContext(ctx, `UPDATE robot_registry_candidate SET created_ms=created_ms WHERE robot_id=?`, robotID); e != nil {
+				return e
+			}
+			if e := db.registeredRobotTx(ctx, tx, robotID); e != nil {
+				return e
+			}
+			_, e := tx.ExecContext(ctx, `INSERT INTO api_tokens(token_hash,robot_id,tenant,status,created_ms) VALUES(?,?,?,'active',?)`, tokenHash, robotID, tenant, at.UnixMilli())
+			return e
+		})
+	}
 	_, err := db.sql.ExecContext(ctx, `
 INSERT INTO api_tokens(token_hash, robot_id, tenant, status, created_ms) VALUES (?,?,?,'active',?)`,
 		tokenHash, robotID, tenant, at.UnixMilli())
@@ -1419,7 +1535,11 @@ func (db *DB) TouchAPIToken(ctx context.Context, tokenHash string, at time.Time)
 
 // InsertCronJob 落一条 cron 任务。
 func (db *DB) InsertCronJob(ctx context.Context, j CronJob) error {
-	_, err := db.sql.ExecContext(ctx, `
+	return db.InsertCronJobTx(ctx, nil, j)
+}
+
+func (db *DB) InsertCronJobTx(ctx context.Context, tx *sql.Tx, j CronJob) error {
+	_, err := db.exec(ctx, tx)(`
 INSERT INTO cron_jobs(job_id, name, tenant, actor, target, command_type, payload, cron_expr, risk_class, approval_id, enabled, last_fire_ms, next_fire_ms, last_command_id, created_ms)
 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		j.JobID, j.Name, j.Tenant, j.Actor, j.Target, j.CommandType, j.Payload, j.CronExpr, j.RiskClass, j.ApprovalID,
@@ -1431,7 +1551,10 @@ VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 func (db *DB) DueCronJobs(ctx context.Context, now time.Time, limit int) ([]CronJob, error) {
 	rows, err := db.sql.QueryContext(ctx, `
 SELECT job_id, name, tenant, actor, target, command_type, payload, cron_expr, risk_class, approval_id, enabled, last_fire_ms, next_fire_ms, last_command_id, created_ms
-FROM cron_jobs WHERE enabled=1 AND next_fire_ms <= ? ORDER BY next_fire_ms LIMIT ?`, now.UnixMilli(), limit)
+FROM cron_jobs j WHERE enabled=1 AND next_fire_ms <= ? AND NOT EXISTS (
+ SELECT 1 FROM cron_occurrences o WHERE o.job_id=j.job_id AND (
+ o.state='manual_review' OR (o.state='retry_wait' AND o.next_attempt_ms>?) OR (o.state='claimed' AND o.lease_ms>?)))
+ ORDER BY next_fire_ms,job_id LIMIT ?`, now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1447,10 +1570,42 @@ UPDATE cron_jobs SET last_fire_ms=?, next_fire_ms=?, last_command_id=? WHERE job
 	return err
 }
 
+// AdvanceCronJobFireTx finalizes only the exact due slot observed by the caller.
+// A false result is a stale snapshot, not an error. The caller must not emit a
+// skip/rejection audit for a slot it did not advance.
+func (db *DB) AdvanceCronJobFireTx(ctx context.Context, tx *sql.Tx, jobID string, expectedNext time.Time, lastCommandID string, lastFire, nextFire time.Time) (bool, error) {
+	res, err := db.exec(ctx, tx)(`UPDATE cron_jobs SET last_fire_ms=?, next_fire_ms=?, last_command_id=? WHERE job_id=? AND next_fire_ms=?`, lastFire.UnixMilli(), nextFire.UnixMilli(), lastCommandID, jobID, expectedNext.UnixMilli())
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 // SetCronJobEnabled 启停任务。
 func (db *DB) SetCronJobEnabled(ctx context.Context, jobID string, enabled bool) error {
-	_, err := db.sql.ExecContext(ctx, `UPDATE cron_jobs SET enabled=? WHERE job_id=?`, boolInt(enabled), jobID)
-	return err
+	return db.SetCronJobEnabledTx(ctx, nil, jobID, enabled)
+}
+
+func (db *DB) SetCronJobEnabledTx(ctx context.Context, tx *sql.Tx, jobID string, enabled bool) error {
+	if tx == nil {
+		return db.withTx(ctx, func(tx *sql.Tx) error { return db.SetCronJobEnabledTx(ctx, tx, jobID, enabled) })
+	}
+	res, err := db.exec(ctx, tx)(`UPDATE cron_jobs SET enabled=? WHERE job_id=?`, boolInt(enabled), jobID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	if !enabled {
+		return db.stopPendingCronTx(ctx, tx, jobID, "job_disabled")
+	}
+	return nil
 }
 
 // CronJobs 列出全部任务（测试/运维面）。
@@ -1484,12 +1639,29 @@ FROM cron_jobs WHERE job_id = ?`, jobID)
 // DeleteCronJob 删除任务行（管理面；历史触发的指令行保留——审计不可毁）。
 // 返回是否确有删除。
 func (db *DB) DeleteCronJob(ctx context.Context, jobID string) (bool, error) {
-	res, err := db.sql.ExecContext(ctx, `DELETE FROM cron_jobs WHERE job_id = ?`, jobID)
+	return db.DeleteCronJobTx(ctx, nil, jobID)
+}
+
+func (db *DB) DeleteCronJobTx(ctx context.Context, tx *sql.Tx, jobID string) (bool, error) {
+	if tx == nil {
+		var deleted bool
+		err := db.withTx(ctx, func(tx *sql.Tx) error { var e error; deleted, e = db.DeleteCronJobTx(ctx, tx, jobID); return e })
+		return deleted, err
+	}
+	res, err := db.exec(ctx, tx)(`DELETE FROM cron_jobs WHERE job_id = ?`, jobID)
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n > 0, err
+	if err != nil {
+		return false, err
+	}
+	if n > 0 {
+		if err = db.stopPendingCronTx(ctx, tx, jobID, "job_deleted"); err != nil {
+			return false, err
+		}
+	}
+	return n > 0, nil
 }
 
 func collectCronJobs(rows *sql.Rows) ([]CronJob, error) {
