@@ -88,3 +88,9 @@ restart uncertainty, and default B without sending to a real device or receiver.
 These are offline integration checks, not 503 business acceptance. Real 503,
 ordinary-device provenance migration, deployment and visual acceptance remain
 NOT_RUN; 203 stays closed and no old 502 task is replayed.
+
+## Unsupported composition and revocation distinction
+
+Immutable robot registry and ordinary D2 activation currently cannot be combined: the registry event path rejects D2 query provenance. Configuration now rejects this combination before opening the database. Do not enable both pending a separate integration.
+
+Removing the scoped 503 flag or changing the configured receiver suspends that grant; restoring the original flag/URL can resume a previously pending grant. For permanent suppression use the D2 delivery policy switch; disabling then enabling that policy never replays suppressed rows. The scoped flag is not a permanent revocation action.

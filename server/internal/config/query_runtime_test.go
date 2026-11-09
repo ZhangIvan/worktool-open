@@ -11,7 +11,7 @@ func TestOrdinaryQueryRetentionConfig(t *testing.T) {
 	if _, err = Load(base, nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"-enable-query-retention=false", "-query-503-global-device=other-device", "-callback-url=", "-enable-v1-compat", "-controlled-query-retention-synthetic"} {
+	for _, bad := range []string{"-enable-query-retention=false", "-query-503-global-device=other-device", "-callback-url=", "-enable-v1-compat", "-enable-robot-registry", "-controlled-query-retention-synthetic"} {
 		if _, err = Load(append(append([]string{}, base...), bad), nil); err == nil {
 			t.Fatalf("accepted conflicting option %s", bad)
 		}

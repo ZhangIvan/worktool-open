@@ -232,6 +232,9 @@ func (c Config) Validate() error {
 	if c.Query503GlobalDevice != "" && (!c.EnableQueryRetention || c.Query503GlobalDevice != "lab-5e2abbae427894be" || c.CallbackURL == "") {
 		return fmt.Errorf("config: 503 global callback requires query retention, the authorized Lab device and an explicit callback URL")
 	}
+	if c.EnableQueryRetention && c.EnableRobotRegistry {
+		return fmt.Errorf("config: ordinary D2 retention cannot yet be combined with immutable robot registry")
+	}
 	if c.EnableQueryRetention && (c.ControlledQueryRetentionSynthetic || c.EnableV1Compat) {
 		return fmt.Errorf("config: ordinary query retention cannot use synthetic or v1 compatibility mode")
 	}
