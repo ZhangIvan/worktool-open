@@ -17,13 +17,21 @@ class ProductionProfileRulesTest {
         assertEquals(1, f.reads)
     }
 
-    @Test fun shippedCatalogIsEmptyIncludingHistoricalAndBroadCompatibilityVersions() {
-        for (name in listOf("5.0.13", "5.0.10", "4.1.8", "synthetic-profile-1")) {
+    @Test fun shippedCatalogRejectsOtherVersions() {
+        for (name in listOf("5.0.10", "4.1.8", "synthetic-profile-1")) {
             val rules = ProductionProfileRules(
                 { ProfileRuleFixture.build.copy(versionName = name, versionCode = 84802L) },
                 { error("Empty production catalog must not open any asset") })
             assertNull(rules.resolve())
         }
+    }
+
+    @Test fun packagedExactBuildAndHashResolveButOtherCodeDoesNot() {
+        val build = ProductionProfileRules.WeComBuild("com.tencent.wework", "5.0.13", 84802L)
+        val loader = ProductionProfileRules({ build }, { java.io.File("src/main/assets/$it").inputStream() })
+        assertNotNull(loader.resolve())
+        assertNull(ProductionProfileRules({ build.copy(versionCode = 84803L) }, { error("unlisted asset") }).resolve())
+        assertNull(ProductionProfileRules({ build }, { "altered".byteInputStream() }).resolve())
     }
 
     @Test fun missingOrMismatchedExactBuildNeverOpensAsset() {

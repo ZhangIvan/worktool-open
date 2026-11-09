@@ -1,0 +1,143 @@
+{
+  "version": 1,
+  "selectors": [
+    {
+      "id": "wework.profile503.message",
+      "match": {
+        "resourceId": "com.tencent.wework:id/ibi",
+        "text": "消息",
+        "className": "android.widget.TextView"
+      },
+      "chain": []
+    },
+    {
+      "id": "wework.profile503.contacts",
+      "match": {
+        "resourceId": "com.tencent.wework:id/ibi",
+        "text": "通讯录",
+        "className": "android.widget.TextView"
+      },
+      "chain": []
+    },
+    {
+      "id": "wework.profile503.menu",
+      "match": {
+        "resourceId": "com.tencent.wework:id/o7p",
+        "className": "android.widget.TextView"
+      },
+      "chain": []
+    },
+    {
+      "id": "wework.profile503.drawer",
+      "match": {
+        "resourceId": "com.tencent.wework:id/mfv",
+        "className": "android.widget.LinearLayout"
+      },
+      "chain": []
+    },
+    {
+      "id": "wework.profile503.nameEntry",
+      "match": {
+        "resourceId": "com.tencent.wework:id/n8x",
+        "className": "android.widget.TextView"
+      },
+      "chain": []
+    },
+    {
+      "id": "wework.profile503.card",
+      "match": {
+        "resourceId": "com.tencent.wework:id/n85",
+        "className": "android.widget.RelativeLayout"
+      },
+      "chain": []
+    },
+    {
+      "id": "wework.profile503.fields",
+      "match": {
+        "resourceId": "com.tencent.wework:id/j_9",
+        "className": "android.widget.ListView"
+      },
+      "chain": []
+    },
+    {
+      "id": "wework.profile503.title",
+      "match": {
+        "resourceId": "com.tencent.wework:id/o64",
+        "text": "个人信息",
+        "className": "android.widget.TextView"
+      },
+      "chain": []
+    },
+    {
+      "id": "wework.profile503.value",
+      "match": {
+        "resourceId": "com.tencent.wework:id/cxt",
+        "className": "android.widget.TextView"
+      },
+      "chain": []
+    },
+    {
+      "id": "wework.profile503.name",
+      "match": {
+        "resourceId": "com.tencent.wework:id/cxu",
+        "text": "姓名",
+        "className": "android.widget.TextView"
+      },
+      "chain": []
+    },
+    {
+      "id": "wework.profile503.alias",
+      "match": {
+        "resourceId": "com.tencent.wework:id/cx8",
+        "text": "别名",
+        "className": "android.widget.TextView"
+      },
+      "chain": []
+    },
+    {
+      "id": "wework.profile503.gender",
+      "match": {
+        "resourceId": "com.tencent.wework:id/cx8",
+        "text": "性别",
+        "className": "android.widget.TextView"
+      },
+      "chain": []
+    },
+    {
+      "id": "wework.profile503.showName",
+      "match": {
+        "resourceId": "com.tencent.wework:id/cxu",
+        "className": "android.widget.TextView",
+        "textContains": "对外信息显示"
+      },
+      "chain": []
+    },
+    {
+      "id": "wework.profile503.workSign",
+      "match": {
+        "resourceId": "com.tencent.wework:id/cxu",
+        "text": "工作签名",
+        "className": "android.widget.TextView"
+      },
+      "chain": []
+    },
+    {
+      "id": "wework.profile503.corporation",
+      "match": {
+        "resourceId": "com.tencent.wework:id/cxu",
+        "text": "所在企业",
+        "className": "android.widget.TextView"
+      },
+      "chain": []
+    },
+    {
+      "id": "wework.profile503.job",
+      "match": {
+        "resourceId": "com.tencent.wework:id/cxu",
+        "text": "职务",
+        "className": "android.widget.TextView"
+      },
+      "chain": []
+    }
+  ]
+}

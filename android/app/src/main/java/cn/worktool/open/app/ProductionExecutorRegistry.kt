@@ -3,6 +3,7 @@ package cn.worktool.open.app
 import android.content.Context
 import cn.worktool.open.core.protocol.MessageTypes
 import cn.worktool.open.feature.executor.commands.GetMyInfoExecutor
+import cn.worktool.open.feature.executor.commands.CalibratedMyInfoExecutor
 import cn.worktool.open.feature.executor.exec.ExecutorErrorCodes
 import cn.worktool.open.feature.executor.exec.ExecutorRegistry
 import cn.worktool.open.feature.executor.exec.ExecutionPlan
@@ -24,7 +25,11 @@ internal class ProductionExecutorRegistry(private val profileRules: ProductionPr
                 // Re-read for every plan, including a reused base registry. No session-start cache.
                 // This is not an atomic guarantee against an app upgrade during later UI actions.
                 val rules = profileRules.resolve()
-                if (rules != null) return GetMyInfoExecutor(bindings.structured, rules).buildPlan(intent)
+                if (rules != null) {
+                    if (runCatching { rules.def(CalibratedMyInfoExecutor.PREFIX + "title") }.isSuccess)
+                        return CalibratedMyInfoExecutor(bindings.structured, rules).buildPlan(intent)
+                    return GetMyInfoExecutor(bindings.structured, rules).buildPlan(intent)
+                }
                 return ExecutionPlan(commandType, RiskLevel.L0, intent.targetDescription,
                     "profileRules=uncalibrated", listOf(PlanStep("profile-rules-unavailable",
                         ProductionProfileRules.UNAVAILABLE_REASON) {

@@ -67,7 +67,8 @@ internal class ProductionProfileRules(
     }
 
     private fun completeProfile(config: RuleConfig): Boolean =
-        config.selectors.map { it.id }.toSet() == REQUIRED && config.selectors.size == REQUIRED.size &&
+        (config.selectors.map { it.id }.toSet() in listOf(REQUIRED, CALIBRATED_REQUIRED)) &&
+            config.selectors.map { it.id }.toSet().size == config.selectors.size &&
             config.selectors.all { selector ->
                 val m = selector.match
                 validMatch(m) && listOf(m.text, m.textContains, m.resourceId, m.contentDesc).any { !it.isNullOrBlank() } &&
@@ -120,9 +121,12 @@ internal class ProductionProfileRules(
             WeworkSelectorIds.ME_NAME, WeworkSelectorIds.ME_CORP)
         private val PLACEHOLDERS = setOf("com.tencent.wework:id/me_name", "com.tencent.wework:id/me_corp")
 
-        // Intentionally empty: no reviewed, exact-build 503 asset exists in this source baseline.
+        // Reviewed against 2026-11-09 important-only device evidence; exact build only.
         // Historical 501/502 results and broad UI compatibility ranges do not qualify a 503 entry.
-        private val REVIEWED_ASSETS: List<ReviewedAsset> = emptyList()
+        private val CALIBRATED_REQUIRED = cn.worktool.open.feature.executor.commands.CalibratedMyInfoExecutor.SELECTORS
+        private val REVIEWED_ASSETS: List<ReviewedAsset> = listOf(ReviewedAsset(
+            WeComBuild(PACKAGE, "5.0.13", 84802L), "wework-profile/wecom-5_0_13-84802.json",
+            "af6c240455d2eb8bea43176dfcc9630d08b7634c4e0f0f61bd04ed07bd26c8ac"))
 
         private fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
             .digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }

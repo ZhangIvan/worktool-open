@@ -13,6 +13,20 @@ import org.junit.Test
 
 /** Pure JVM composition and synthetic UI, plus a source assertion. Never starts a session or device. */
 class ProductionExecutorRegistryTest {
+    @Test fun exactPackagedCalibrationSelectsDrawerPlanInProductionRegistry() {
+        val build = ProductionProfileRules.WeComBuild("com.tencent.wework", "5.0.13", 84802L)
+        val loader = ProductionProfileRules({ build }, { File("src/main/assets/$it").inputStream() })
+        val output = mutableListOf<JsonObject>()
+        val plan = ProductionExecutorRegistry(loader).create(bindings(output)).executorFor(503)!!
+            .buildPlan(CommandIntent.GetMyInfo())
+        assertEquals(listOf("profile-home-once", "profile-pace-back", "profile-message-tab",
+            "profile-pace-message", "profile-menu", "profile-pace-menu", "profile-drawer-name",
+            "profile-pace-drawer", "profile-card-name", "profile-pace-card", "profile-read-visible-fields"),
+            plan.steps.map { it.id })
+        assertTrue(output.isEmpty())
+        assertTrue(plan.paramsSummary.contains("phone=unobserved"))
+    }
+
     @Test fun productionSourceWiresBothRegistries() {
         val source = File("src/main/java/cn/worktool/open/app/SessionRuntime.kt").readText()
         assertTrue("Production assembly must create its version-aware factory",
