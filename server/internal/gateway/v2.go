@@ -155,8 +155,10 @@ func (h *Hub) HandleCreateSession(w http.ResponseWriter, r *http.Request) {
 
 	cred := h.getCred(req.DeviceID)
 	resp := createSessionResponse{HeartbeatIntervalSecs: 15, SessionTimeoutSecs: 45}
-	// 服务端凭据失忆（重启/撤销后）→ §5.5.1 重协商：Ed25519 签名换发新凭据
-	if cred == nil {
+	// Missing credentials or explicit signed renewal (including a client recovering
+	// from 4404) must use the same verified, replay-protected renewal transaction.
+	// Never ignore a supplied proof merely because the server still has a cache.
+	if cred == nil || req.Renegotiate != nil {
 		if req.Renegotiate == nil {
 			writeJSONError(w, http.StatusUnauthorized, "RENEGOTIATION_REQUIRED",
 				"服务端无活动凭据（重启/撤销后），须携带 renegotiate{ts,nonce,signature}=Ed25519(deviceId|ts|nonce)（spec §5.5.1）")
