@@ -1,8 +1,10 @@
 package cn.worktool.open.feature.executor.commands
 
 import cn.worktool.open.feature.executor.fake.*
+import cn.worktool.open.core.accessibility.tree.UiNode
 import cn.worktool.open.feature.executor.fixture.FriendListWorld
 import cn.worktool.open.feature.executor.exec.ExecutorRegistry
+import cn.worktool.open.feature.executor.exec.ExecutorErrorCodes
 import cn.worktool.open.feature.executor.intent.CommandIntent
 import cn.worktool.open.feature.executor.query.QueryResult
 import cn.worktool.open.feature.executor.runtime.*
@@ -27,6 +29,54 @@ class ContactsMemberScopeTest {
         }
     }
     private fun names(root: FakeExecutorNode) = WeworkScreenRules().findAll(root, WeworkSelectorIds.CONTACT_LIST_ITEM)
+    private fun unreadable(root: UiNode, owner: UiNode, index: Int): UiNode = object : UiNode by root {
+        override fun childAt(childIndex: Int): UiNode? =
+            if (root === owner && childIndex == index) null
+            else root.childAt(childIndex)?.let { unreadable(it, owner, index) }
+    }
+    @Test fun unreadableMemberDoesNotReturnRemainingMembers() {
+        val page = captured()
+        val memberRow = ContactsMemberScope.read(page)!!.first().parent!!
+        val index = page.children.indexOf(memberRow)
+        assertTrue(index >= 0)
+        assertNull(ContactsMemberScope.read(unreadable(page, page, index)))
+    }
+    @Test fun unreadableRowChildDoesNotBecomeSingleLabelShape() {
+        val page = captured()
+        val row = ContactsMemberScope.read(page)!!.first().parent as FakeExecutorNode
+        row.add(fakeNode(text = "unavailable"))
+        assertNull(ContactsMemberScope.read(unreadable(page, row, 1)))
+    }
+    @Test fun incompleteTreeInNormalPlanFailsWithoutScrollingOrEmittingResults() {
+        for (missingMember in listOf(true, false)) {
+            val world = FriendListWorld(friendPages = listOf(emptyList()))
+            val region = world.contacts.friendList!!
+            region.children.clear()
+            captured().children.toList().forEach { region.add(it) }
+            val row = ContactsMemberScope.read(region)!!.first().parent as FakeExecutorNode
+            val owner: UiNode
+            val index: Int
+            if (missingMember) {
+                owner = region
+                index = region.children.indexOf(row)
+            } else {
+                row.add(fakeNode(text = "unavailable"))
+                owner = row
+                index = 1
+            }
+            val driver = object : UiDriver by world.driver {
+                override fun currentRoot(): UiNode? = world.driver.currentRoot()?.let {
+                    if (it === world.contacts.screen.root) unreadable(it, owner, index) else it
+                }
+            }
+            val sink = RecordingQuerySink()
+            val report = CommandRunner(driver, world.gate).execute(CommandIntent.GetFriendList(), ExecutorRegistry.of(GetFriendListExecutor(sink)))
+            assertEquals(ExecutionStatus.FAILED, report.status)
+            assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
+            assertTrue(sink.results.isEmpty())
+            assertEquals(0, world.driver.actionLog.count { it.startsWith("scroll(") })
+        }
+    }
     @Test fun capturedPageExcludesShortcutsThroughNormal502Plan() {
         val world=FriendListWorld(friendPages=listOf(emptyList()))
         val region=world.contacts.friendList!!
