@@ -32,6 +32,7 @@ class EnvelopeDecodeException(message: String) : Exception(message)
  * - 本类只做「结构」编解码；格式约束（pattern/enum/必含）见 validation/Validators.kt。
  */
 class EnvelopeCodec(
+    private val allowReliableWrappers: Boolean = false,
     internal val json: Json = Json { encodeDefaults = false; explicitNulls = false; ignoreUnknownKeys = false },
 ) {
 
@@ -92,6 +93,8 @@ class EnvelopeCodec(
         val extrasOf = { keys: Set<String> ->
             obj.entries.filter { it.key !in keys }.associate { it.key to it.value }
         }
+        val rawReliable = (obj["list"] as? JsonArray)?.takeIf { allowReliableWrappers && it.size == 1 &&
+            (it[0] as? JsonObject)?.get("kind")?.let { k -> (k as? JsonPrimitive)?.content?.startsWith("reliable_") } == true }
         val metaEl = obj["meta"]
         return when (metaEl) {
             null, is JsonNull -> WireMessage.V1(
@@ -114,7 +117,8 @@ class EnvelopeCodec(
                         ?: throw EnvelopeDecodeException("v2 帧缺少 messageId"),
                     meta = decodeMeta(metaEl),
                     apiSend = obj.intOrNull("apiSend"),
-                    list = decodeList(obj["list"]),
+                    list = if(rawReliable != null) emptyList() else decodeList(obj["list"]),
+                    reliableRawList = rawReliable,
                     listPresent = listPresent,
                     encryptedList = obj.stringOrNull("encryptedList"),
                     encryptType = obj.intOrNull("encryptType") ?: 0,
@@ -218,7 +222,7 @@ class EnvelopeCodec(
         out["meta"] = metaElement(frame.meta)
         frame.apiSend?.let { out["apiSend"] = JsonPrimitive(it) }
         if (frame.listPresent || frame.list.isNotEmpty() || frame.encryptedList == null) {
-            out["list"] = listElement(frame.list)
+            out["list"] = frame.reliableRawList ?: listElement(frame.list)
         }
         frame.encryptedList?.let { out["encryptedList"] = JsonPrimitive(it) }
         out["encryptType"] = JsonPrimitive(frame.encryptType)

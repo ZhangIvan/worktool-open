@@ -35,17 +35,19 @@ class AndroidKeystoreCredentialStore(
     override fun save(credentials: DeviceCredentials) {
         val plain = credentials.deviceTokenHex.toByteArray(Charsets.UTF_8)
         val cipher = Cipher.getInstance(TRANSFORM).apply {
-            init(Cipher.ENCRYPT_MODE, key())
+            init(Cipher.ENCRYPT_MODE, key(create = true))
         }
         val blob = cipher.iv + cipher.doFinal(plain)
-        prefs.edit()
+        val saved = prefs.edit()
             .putString(K_DEVICE_TOKEN, toHex(blob))
             .putString(K_DEVICE_ID, credentials.deviceId)
             .putInt(K_TOKEN_VERSION, credentials.tokenVersion)
             .putString(K_SESSION_ID, credentials.sessionId)
             .putString(K_SERVER_X25519, credentials.serverX25519PublicKeyHex)
             .putString(K_WS_PATH, credentials.wsPath)
-            .apply()
+            .putString(K_SIGNING_PUBLIC, credentials.pairedSigningPublicKeyHex)
+            .commit()
+        check(saved) { "Credential persistence failed" }
     }
 
     override fun load(): DeviceCredentials? {
@@ -58,7 +60,7 @@ class AndroidKeystoreCredentialStore(
             val iv = blob.copyOfRange(0, IV_LEN)
             val ct = blob.copyOfRange(IV_LEN, blob.size)
             val cipher = Cipher.getInstance(TRANSFORM).apply {
-                init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, iv))
+                init(Cipher.DECRYPT_MODE, key(create = false), GCMParameterSpec(TAG_BITS, iv))
             }
             val tokenHex = String(cipher.doFinal(ct), Charsets.UTF_8)
             DeviceCredentials(
@@ -71,6 +73,7 @@ class AndroidKeystoreCredentialStore(
                 heartbeatIntervalSeconds = 15,
                 sessionTimeoutSeconds = 45,
                 wsPath = prefs.getString(K_WS_PATH, null),
+                pairedSigningPublicKeyHex = prefs.getString(K_SIGNING_PUBLIC, null),
             )
         } catch (_: Exception) {
             // 解密失败（密钥轮换/数据损坏）= 无有效凭据 → 上层走重新配对/重协商
@@ -82,9 +85,10 @@ class AndroidKeystoreCredentialStore(
         prefs.edit().clear().apply()
     }
 
-    private fun key(): SecretKey {
+    private fun key(create: Boolean): SecretKey {
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        check(create) { "Credential wrapping key unavailable" }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         generator.init(
             KeyGenParameterSpec.Builder(
@@ -123,5 +127,6 @@ class AndroidKeystoreCredentialStore(
         private const val K_SESSION_ID = "session_id"
         private const val K_SERVER_X25519 = "server_x25519"
         private const val K_WS_PATH = "ws_path"
+        private const val K_SIGNING_PUBLIC = "paired_signing_public_key"
     }
 }

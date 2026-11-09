@@ -20,12 +20,12 @@ import org.junit.Test
 import java.util.concurrent.TimeUnit
 
 /**
- * T2.6 双路径等价 + 三级优先级（JCA 优先不变 / lab 资产次之 / 回退生成兜底）
+ * T2.6 双路径等价 + 保存身份优先（JCA 签名优先 / lab 公钥 / 新种子）
  * + 与重协商链路（spec §5.5.1）的集成。
  *
  * 宿主 JVM（JDK17 SunEC）恒有 JCA 路径 → 「JCA 缺席」分支经
  * [Ed25519Keys.resolveInternal]（jcaPreferred=false）确定性直打；
- * 「JCA 在场」分支即 [Ed25519Keys.resolve] 默认路径（真实宿主/真机 API 33+ 形态）。
+ * 「JCA 在场」分支即 [Ed25519Keys.resolve] 默认路径（只证明宿主路径，不推断 Android 平台可达性）。
  */
 class Ed25519T26DualPathTest {
 
@@ -41,7 +41,7 @@ class Ed25519T26DualPathTest {
         assertEquals(Ed25519Keys.Origin.DEVICE_JCA, key.origin)
         assertTrue(key.signCapable)
         assertTrue(key.publicHex.matches(Regex("^[0-9a-f]{64}$")))
-        assertEquals(null, key.fallbackSeedHex)
+        assertEquals(64, key.fallbackSeedHex!!.length)
 
         val msg = "device-9f2c7b41|1793613605000|4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d".toByteArray()
         val sig = Ed25519Keys.sign(key, msg)
@@ -106,14 +106,14 @@ class Ed25519T26DualPathTest {
     }
 
     @Test
-    fun `JCA在场时资产与种子均不抢占（优先级序冻结）`() {
+    fun `JCA在场时保存种子保持身份`() {
         val key = Ed25519Keys.resolveInternal(
             jcaPreferred = true,
             externalPublicKeyHex = vector1.publicHex,
             persistedFallbackSeedHex = vector1.seedHex,
         )
         assertEquals(Ed25519Keys.Origin.DEVICE_JCA, key.origin)
-        assertNotEquals(vector1.publicHex, key.publicHex) // 设备自有新钥，非注入值
+        assertEquals(vector1.publicHex, key.publicHex) // Existing saved identity is retained
     }
 
     @Test

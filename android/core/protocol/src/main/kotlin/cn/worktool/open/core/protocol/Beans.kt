@@ -220,6 +220,7 @@ data class V2Frame(
     val encryptedList: String? = null,
     val encryptType: Int = 0,
     val extras: Map<String, JsonElement> = emptyMap(),
+    val reliableRawList: JsonArray? = null,
 )
 
 /** 解码后的线上形态（信封外的裸心跳与建连 td 帧按独立形态建模，spec §3/§4.2）。 */

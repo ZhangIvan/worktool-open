@@ -20,6 +20,8 @@ data class DeviceCredentials(
     val heartbeatIntervalSeconds: Int = 15,
     val sessionTimeoutSeconds: Int = 45,
     val wsPath: String? = null,
+    /** Local successful-pair identity only; never a wire field or history grant. */
+    val pairedSigningPublicKeyHex: String? = null,
 ) {
     val deviceToken: ByteArray get() = Hex.decode(deviceTokenHex)
 }

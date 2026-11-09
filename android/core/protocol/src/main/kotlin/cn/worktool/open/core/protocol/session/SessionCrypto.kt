@@ -82,13 +82,14 @@ class SessionCrypto private constructor(private val sessionKey: ByteArray) {
     }
 
     /** 解密 encryptedList hex；验签失败抛 [javax.crypto.AEADBadTagException]。 */
-    fun decryptList(encryptedListHex: String, seq: Long, eventId: String, ts: Long): JsonElement {
+    fun decryptList(encryptedListHex: String, seq: Long, eventId: String, ts: Long, strictReliable: Boolean = false): JsonElement {
         val cipherText = Hex.decode(encryptedListHex)
         require(cipherText.size > 16) { "encryptedList 短于 GCM tag 长度" }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(sessionKey, "AES"), GCMParameterSpec(GCM_TAG_BITS, gcmNonce(eventId)))
         cipher.updateAAD(aad(seq, eventId, ts))
         val plain = cipher.doFinal(cipherText)
-        return Json.parseToJsonElement(plain.toString(Charsets.UTF_8))
+        val text=plain.toString(Charsets.UTF_8)
+        return if(strictReliable) cn.worktool.open.core.protocol.reliable.ReliableJson.parse(text) else Json.parseToJsonElement(text)
     }
 }

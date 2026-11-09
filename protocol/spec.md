@@ -108,6 +108,11 @@
 - `roomType`：0=未知 1=外部群 2=外部联系人 3=内部群 4=内部联系人。
 - `textType`：0=未知 1=文本 2=图片 3=语音 4=名片 5=视频 6=定位 7=小程序 8=链接 9=文件 10=警告 11=腾讯文档 12=群接龙 13=合并聊天记录 14=群收集表 15=引用回复 16=内部群机器人通知 17=视频号视频 18=视频号直播。
 - `SubMessageBean{sender(0 他人/1 自己/2 系统), textType, itemMessageList[], nameList[], imageRepeat, imageSize, image}`；`ItemMessageBean{feature(0 消息头上方系统信息/2 消息内容), text}`；`Friend{phone, name, markName, markCorp, markExtra, tagList[], newFriend, leavingMsg}`。
+- 203 可选本机执行限定：`errorCode=0` 表示执行结果，**不表示收件方送达**。可信发送适配器的回执可在 `metaJson` 中成对携带 `executionEvidence="LOCAL_SENT"`、`recipientDelivery="UNKNOWN"`。仅表示设备报告本机发送已确认；无字段的旧回执不得升级为该证据。
+  - 服务端仅对非干跑 203、匹配的结果 type、成功且无失败目标的回执投影这两个固定枚举到 outbox/回调与 OpenAPI；不透传任意 `metaJson`。元数据必须是至多 64 KiB 的单一 JSON 对象，限定字段重复、缺失、非字符串、不支持值，或存在 `deviceDryRun` 时均不授予本机发送证据；既有 `errorCode`/终态处理保持兼容。
+  - 203 设备干跑声明：匹配结果 type 的回执在 `metaJson` 中携带严格 JSON 布尔 `deviceDryRun: true` 时，服务端可另行投影同名白名单字段到 outbox、单条/历史 OpenAPI 与回调。仅接受至多 64 KiB 的单一对象，拒绝重复的顶层解转义键、畸形或尾随数据；不复制任意元数据。该字段是客户端模式声明，不证明无副作用、历史尝试情况或收件方送达，不改变服务端 `dryRun` 或命令终态。缺字段的旧记录不回填；显式 false/null/错型字段不成为声明，也不能通过删除标记降级授予 `LOCAL_SENT`。
+  - 缺少或不合法的限定只表示没有该证据，不证明未发送，也不允许自动重发。管理页显示收件方送达未知；回调的 `delivered` 是回调投递状态，不是聊天消息送达。
+  - 当前产品没有满足动作关联稳定消息 ID、完整历史水位及原子窗口重验契约的 Android 适配器，该可选路径默认不启用。合成测试不构成真机发送或物理断电恢复证据。
 - 执行结果回执（socketType=3 载荷，schema：`schema/exec-callback.schema.json`）：`ExecCallbackBean{rawMsg, errorCode, errorReason, runTime, timeCost, successList, failList, metaJson}`；`rawMsg` 为 v1 兼容回显，v2 SHOULD 省略（泄露面收敛）。
 - 错误码族：`0`=成功；`10xxx`=格式/权限错误（已知 101012 单指令异常重试后仍失败）；`20xxx`=执行错误（已知 201011 建群失败、201108 文件存储异常）；`50xxx`=服务端错误（已知 501011 robotId 错、501012 robotKey 错、501013 重复登录）。已知值为上游已还原子集，完整表以 apifox 对照补齐（§9）。
 
@@ -267,6 +272,12 @@ K_session = HKDF-SHA256(ikm=shared, salt=UTF-8(sessionId), info="worktool-open/v
 - 键构成：**`tenant + actor + operation + key`**（四元组唯一；口径以 docs/02 §5 / AUD-02 C5 为准）。
 - 窗口 24h：同键同规范参数 → 返回原响应（重试安全）；同键**变参** → `409 IDEMPOTENCY_CONFLICT`。
 - 范围：**全部 POST 创建类端点**（docs/06 借鉴②教训）。参数见 `state-policy.json#idempotency`。
+
+Admin cron 创建的兼容落地例外与具体契约见 [创建意图](../docs/CRON-CREATION-INTENTS.md)：
+`POST /api/v1/admin/cron-jobs` 仅显式 JSON `idempotencyKey` 进入创建回执事务；
+无 key 的旧客户端保留旧行为，不宣称防重。该端点的 key 全局唯一、归属来自当前认证
+凭据及其服务端租户，`actor` 只绑定参数不授予权限；24h 后创建失败关闭，最小回执永久
+保留，历史创建与当前启用/停用/删除状态分离。定时 occurrence 幂等键不作创建意图。
 
 #### 5.6.2 设备墓碑
 - 保留 **≥7 天**（7d > 300s 投递 TTL + 24h 幂等窗 + 30s 时钟偏差，`state-policy.json#tombstone`）。

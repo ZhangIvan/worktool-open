@@ -150,6 +150,20 @@ class RebuildRenegotiateTest {
                 "WS 拨新 wsPath",
                 transport.urls.single().endsWith("/api/v2/device-sessions/9f8e7d6c-5b4a-4938-8271-0fedcba98765"),
             )
+            // Exercise the actual rotation path, then admit uploads only after signed hello_ack.
+            assertNull(session.logUploadAuthorization())
+            val now = 1_793_664_000_000L
+            val event = "11111111-aaaa-4bbb-8ccc-000000000099"
+            val nonce = "7e3b98e90a47796c8e86633fddac8d8f"
+            val mac = cn.worktool.open.core.protocol.crypto.FrameAuth.hmacHex(
+                cn.worktool.open.core.protocol.crypto.Hex.decode(newTokenHex), "", event, 1, now, nonce,
+                cn.worktool.open.core.protocol.crypto.FrameAuth.payloadDigestOfList(null))
+            val ack = """{"type":"hello_ack","serverTime":$now,"resumeFromSeq":1,"heartbeatIntervalSeconds":15,"sessionTimeoutSeconds":45,"meta":{"ver":2,"ts":$now,"nonce":"$nonce","hmac":"$mac","seq":1,"eventId":"$event","commandId":"","tokenVersion":2}}"""
+            transport.listener!!.onMessage(ack)
+            val upload = session.logUploadAuthorization()!!
+            assertEquals(server.url("/").toString(), upload.baseUrl)
+            assertEquals(newTokenHex, upload.tokenHex)
+            assertTrue(upload.isCurrent())
             val hello = Json.parseToJsonElement(transport.sent.first()).jsonObject
             assertEquals("hello 换发后 tokenVersion=2", 2, hello["meta"]!!.jsonObject["tokenVersion"]!!.jsonPrimitive.intOrNull)
             assertTrue("传输事件可观测（重协商留痕）", transportEvents.isNotEmpty())

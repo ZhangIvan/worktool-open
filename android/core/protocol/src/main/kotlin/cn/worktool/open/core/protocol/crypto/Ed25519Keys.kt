@@ -3,37 +3,20 @@
  */
 package cn.worktool.open.core.protocol.crypto
 
-import java.security.KeyPair
 import java.security.PrivateKey
 
 /**
- * Ed25519 签名密钥**双路径提供者**（T2.6 产品级回退，W-M4）。
- *
- * 背景（产品缺陷，W-M3R D1 实证 + 编排者裁决 dwfq-f63d4173-1）：API 24~32
- * 平台无任何 Ed25519 JCA/Keystore 路径（KeyPairGenerator/KeyFactory/Signature
- * 全缺，Conscrypt 未注册），spec §5.1.2 配对必填字段 `ed25519PublicKey` 在
- * Android 7~12 设备不可生成。
- *
- * 路径优先级（冻结，勿改序）：
- * 1. **设备 JCA**（API 33+ Conscrypt / AndroidKeystore / 宿主 JVM SunEC）——
- *    优先级不变（T2.6 约束「仅作 JCA 不可用时的回退」）；
- * 2. **外部注入公钥**（W-M3R 裁决 B：lab 一次性设备外生成密钥，资产存在则
- *    **优先于**回退生成——保持 D1 lab 连续性：同设备重复配对注册公钥不变）；
- * 3. **纯 JVM 回退生成**（[Ed25519Fallback]，仅上述两者皆不可用时）。
- *
- * 用法：`Ed25519Keys.resolve(externalPublicKeyHex = labAssetHex)`（lab 场景，
- * 与 LabPairingActivity 既有「JCA try/catch → lab 资产」语义一致并升级为
- * 三级）；产品场景 `resolve(persistedFallbackSeedHex = 加密存档的种子)`。
- *
- * SR-05 注意：API<33 AndroidKeystore 同样无 Ed25519（无法 KeyStore 托管回退
- * 私钥）——回退种子的加密持久化归 app 层（Keystore AES-GCM 包裹或等价），
- * 本层仅提供 `fallbackSeedHex` 导出与恢复入口，不落任何存储。
+ * Stable seed-backed Ed25519 identities. JCA is preferred for signing, not for
+ * replacing key material. Public derivation uses the existing pinned provider.
+ * Every newly generated private identity exposes a seed for encrypted persistence.
+ * A caller must persist it before pairing and bind its public key after pairing.
+ * This API alone cannot recover or prove ownership of a historical pairing.
  */
 object Ed25519Keys {
 
     /** 密钥来源（决定可签名性与审计标注）。 */
     enum class Origin {
-        /** 设备 JCA 生成（API 33+/JVM；可签名，可 Keystore 托管）。 */
+        /** JCA signing from the persisted seed; availability is provider-dependent. */
         DEVICE_JCA,
 
         /** 外部注入公钥（lab 裁决 B；**无私钥，不可签名**→重协商 NOT_RUN）。 */
@@ -56,7 +39,7 @@ object Ed25519Keys {
         /** EXTERNAL_PUBLIC_ONLY = false（无私钥；重协商 NOT_RUN，见 [sign]）。 */
         val signCapable: Boolean get() = origin != Origin.EXTERNAL_PUBLIC_ONLY
 
-        /** 回退种子 hex（origin=DEVICE_FALLBACK 时非空；调用方加密持久化后可经
+        /** Signing seed hex (both private-key origins); encrypted persistence permits
          *  [resolve] 的 persistedFallbackSeedHex 复用，保证重复配对公钥稳定）。 */
         val fallbackSeedHex: String? get() = fallbackSeed?.let(Hex::encode)
     }
@@ -68,7 +51,7 @@ object Ed25519Keys {
     fun jcaAvailable(): Boolean = jcaProbe ?: probe().also { jcaProbe = it }
 
     /**
-     * 解析签名密钥（三级优先级，见对象头注）。
+     * Resolve a stable identity, then choose the signing provider.
      *
      * @param externalPublicKeyHex 外部注入公钥（lab 资产；null=无）。形状非法
      *   （非 64 位小写 hex）**fail-closed 抛 [IllegalArgumentException]**，绝不
@@ -89,40 +72,32 @@ object Ed25519Keys {
         externalPublicKeyHex: String?,
         persistedFallbackSeedHex: String?,
     ): SigningKey {
-        // 1. 设备 JCA 优先（不变）
-        if (jcaPreferred) {
+        // Identity precedes provider selection. Never replace a saved identity on upgrade.
+        if (persistedFallbackSeedHex != null) {
+            require(persistedFallbackSeedHex.matches(HEX_32B)) { "Invalid saved signing identity" }
+            return signingKeyFromSeed(Hex.decode(persistedFallbackSeedHex), jcaPreferred)
+        }
+        // Preserve the public-only lab path when no JCA provider is selected.
+        if (!jcaPreferred && externalPublicKeyHex != null) {
+            require(externalPublicKeyHex.matches(HEX_32B)) { "Invalid external signing public key" }
+            return SigningKey(Hex.decode(externalPublicKeyHex), externalPublicKeyHex,
+                Origin.EXTERNAL_PUBLIC_ONLY, null, null)
+        }
+        val seed = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+        return signingKeyFromSeed(seed, jcaPreferred)
+    }
+
+    private fun signingKeyFromSeed(seed: ByteArray, preferJca: Boolean): SigningKey {
+        val publicRaw = Ed25519Fallback.publicFromSeed(seed)
+        if (preferJca) {
             try {
-                val pair: KeyPair = Ed25519.generateKeyPair()
-                return signingKeyFromJca(pair)
-            } catch (_: java.security.NoSuchAlgorithmException) {
-                // 探针与生成竞态（提供者被卸载等）：落入下一级，不静默失败
+                val privateKey = Ed25519.decodePrivatePkcs8(Ed25519.pkcs8FromSeed(seed))
+                return SigningKey(publicRaw, Hex.encode(publicRaw), Origin.DEVICE_JCA, privateKey, seed.copyOf())
+            } catch (_: java.security.GeneralSecurityException) {
+                // Provider lacks import support. Keep the identity, switch implementation only.
             }
         }
-        // 2. 外部注入公钥（lab 裁决 B：资产存在 → 优先于回退生成）
-        if (externalPublicKeyHex != null) {
-            require(externalPublicKeyHex.matches(HEX_32B)) { "外部注入 Ed25519 公钥形状非法（须 64 位小写 hex）" }
-            return SigningKey(
-                publicRaw = Hex.decode(externalPublicKeyHex),
-                publicHex = externalPublicKeyHex,
-                origin = Origin.EXTERNAL_PUBLIC_ONLY,
-                jcaPrivate = null,
-                fallbackSeed = null,
-            )
-        }
-        // 3. 纯 JVM 回退：持久化种子恢复优先，否则新生成
-        if (persistedFallbackSeedHex != null) {
-            require(persistedFallbackSeedHex.matches(HEX_32B)) { "回退 Ed25519 种子形状非法（须 64 位小写 hex）" }
-            val seed = Hex.decode(persistedFallbackSeedHex)
-            return signingKeyFromFallback(seed)
-        }
-        val fresh = Ed25519Fallback.generateKeyPair()
-        return SigningKey(
-            publicRaw = fresh.publicRaw,
-            publicHex = Hex.encode(fresh.publicRaw),
-            origin = Origin.DEVICE_FALLBACK,
-            jcaPrivate = null,
-            fallbackSeed = fresh.seed,
-        )
+        return signingKeyFromFallback(seed)
     }
 
     /**
@@ -169,14 +144,6 @@ object Ed25519Keys {
     } catch (_: java.security.NoSuchAlgorithmException) {
         false
     }
-
-    private fun signingKeyFromJca(pair: KeyPair): SigningKey = SigningKey(
-        publicRaw = Ed25519.publicRaw(pair.public),
-        publicHex = Hex.encode(Ed25519.publicRaw(pair.public)),
-        origin = Origin.DEVICE_JCA,
-        jcaPrivate = pair.private,
-        fallbackSeed = null,
-    )
 
     private fun signingKeyFromFallback(seed: ByteArray): SigningKey {
         val publicRaw = Ed25519Fallback.publicFromSeed(seed)

@@ -57,14 +57,16 @@ class FrameBuilder(
         list: List<WeworkMessageBean> = emptyList(),
         encrypt: Boolean = false,
         replayEventId: String? = null,
+        reliablePayload: kotlinx.serialization.json.JsonArray? = null,
     ): BuiltFrame {
+        require(reliablePayload == null || (encrypt && crypto != null && replayEventId == null)) { "Reliable attempts require encryption and fresh identity" }
         val eventId = replayEventId ?: UUID.randomUUID().toString()
         val seq = sequencer.next()
         val ts = clock()
         val nonce = newNonce()
         val token = deviceToken()
 
-        val listElement = codec.listElement(list)
+        val listElement = reliablePayload ?: codec.listElement(list)
         val encryptedList: String?
         val payloadDigest: String
         if (encrypt && crypto != null) {
@@ -108,6 +110,7 @@ class FrameBuilder(
         clientVersion: String,
         encryptTypeMax: Int,
         commands: List<Int>,
+        reliableIngest: String? = null,
     ): String {
         val eventId = UUID.randomUUID().toString()
         val seq = sequencer.next()
@@ -122,6 +125,7 @@ class FrameBuilder(
             put("lastEpoch", lastEpoch)
             put("lastReceivedSeq", lastReceivedSeq)
             put("capabilities", buildJsonObject {
+                reliableIngest?.let { put("reliableIngest", it) }
                 put("clientVersion", clientVersion)
                 put("encryptTypeMax", encryptTypeMax)
                 put(

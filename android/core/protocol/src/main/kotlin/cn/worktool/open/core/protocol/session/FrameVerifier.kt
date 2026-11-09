@@ -36,6 +36,7 @@ class FrameVerifier(
     sequencer: SessionSequencer = SessionSequencer(),
     dedup: EventDeduplicator = EventDeduplicator(clock = clock),
     private val clockSkewMillis: Long = 30_000,
+    private val strictReliable: Boolean = false,
 ) {
 
     private val receiveNonces = nonceWindow
@@ -81,8 +82,9 @@ class FrameVerifier(
     fun verify(text: String): Verification {
         // 1. 格式校验（schema 等价）→ 4400
         val decoded = try {
+            if(strictReliable) cn.worktool.open.core.protocol.reliable.ReliableJson.parse(text)
             codec.decode(text)
-        } catch (e: EnvelopeDecodeException) {
+        } catch (e: Exception) {
             return Verification.Rejected(4400, "format", e.message ?: "解码失败")
         }
         // 独立控制帧（hello_ack；spec §5.7.1）：同 §5.2.4 顺序的控制帧链
@@ -122,7 +124,7 @@ class FrameVerifier(
                     ?: return Verification.Rejected(4400, "format", "encryptType=2 缺 encryptedList"),
             )
         } else {
-            FrameAuth.payloadDigestOfList(codec.listElement(frame.list))
+            FrameAuth.payloadDigestOfList((frame.reliableRawList ?: codec.listElement(frame.list)))
         }
         if (!FrameAuth.verifyHmac(
                 deviceToken(), frame.meta.hmac,
@@ -170,10 +172,10 @@ class FrameVerifier(
 
     /** 取载荷：encryptType=0 → list 树；=2 → 解密（失败返回 null = 帧整体拒绝）。 */
     private fun payloadOrRejected(frame: V2Frame): JsonElement? {
-        if (frame.encryptType != 2) return codec.listElement(frame.list)
+        if (frame.encryptType != 2) return (frame.reliableRawList ?: codec.listElement(frame.list))
         val crypto = crypto ?: return null
         return try {
-            crypto.decryptList(frame.encryptedList ?: return null, frame.meta.seq, frame.meta.eventId, frame.meta.ts)
+            crypto.decryptList(frame.encryptedList ?: return null, frame.meta.seq, frame.meta.eventId, frame.meta.ts, strictReliable)
         } catch (_: Exception) {
             null
         }

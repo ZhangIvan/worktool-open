@@ -1,0 +1,8 @@
+allprojects { p ->
+    p.afterEvaluate {
+        if (p.path == ':app') {
+            p.android.sourceSets.test.java.srcDir(new File(p.rootProject.projectDir.parentFile, 'test/reliable-union/kotlin'))
+            p.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach { outputs.upToDateWhen { false } }
+        }
+    }
+}

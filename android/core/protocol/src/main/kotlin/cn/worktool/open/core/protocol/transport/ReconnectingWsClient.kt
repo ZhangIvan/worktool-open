@@ -27,6 +27,7 @@ class ReconnectingWsClient(
     private val clock: () -> Long,
     private val onConnected: () -> Unit = {},
     private val onEvent: ((Event) -> Unit)? = null,
+    private val strictSendLock: Any? = null,
 ) {
 
     sealed interface Event {
@@ -40,9 +41,10 @@ class ReconnectingWsClient(
 
     private enum class State { IDLE, CONNECTING, OPEN, WAITING_RETRY }
 
-    private val lock = Any()
+    private val lock = strictSendLock ?: Any()
     private var state = State.IDLE
     private var stopped = true
+    private var generation = 0L
     private var transport: WsTransport? = null
     private var lastServerActivity = 0L
 
@@ -77,6 +79,7 @@ class ReconnectingWsClient(
     fun stop() {
         synchronized(lock) {
             stopped = true
+            generation++
             state = State.IDLE
             cancelTimers()
             transport?.close(1000, "client-stop")
@@ -85,20 +88,43 @@ class ReconnectingWsClient(
     }
 
     /** 发送文本帧（未连接返回 false，由 AtLeastOnce 队列保持待发）。 */
-    fun send(text: String): Boolean = transport?.send(text) ?: false
+    fun send(text: String): Boolean = if(strictSendLock == null) transport?.send(text) ?: false else
+        synchronized(lock) { if(stopped || state != State.OPEN) false else transport?.send(text) ?: false }
+
+    /** Final-generation check and sequence allocation happen while holding the socket write authority. */
+    fun sendGenerated(build: () -> String?): Boolean = synchronized(lock) {
+        if(stopped || state != State.OPEN) return@synchronized false
+        val active = transport ?: return@synchronized false
+        val text = build() ?: return@synchronized false
+        if(stopped || state != State.OPEN || transport !== active) return@synchronized false
+        active.send(text)
+    }
 
     private fun connect() {
+        if(strictSendLock != null) synchronized(lock) { connectInner() } else connectInner()
+    }
+
+    private fun connectInner() {
+        val expectedGeneration: Long
         synchronized(lock) {
             if (stopped) return
             state = State.CONNECTING
+            if(strictSendLock != null) generation++
+            expectedGeneration = generation
         }
         val t = transportFactory.create()
+        if(strictSendLock != null && (stopped || generation != expectedGeneration)) { t.close(1000,"stale-create");return }
         transport = t
-        t.connect(urlProvider(), object : TransportListener {
-            override fun onOpen() = handleOpen()
-            override fun onMessage(text: String) = handleMessage(text)
-            override fun onFailure(t: Throwable?) = handleDown("failure: ${t?.message ?: "?"}")
-            override fun onClosed(code: Int, reason: String) = handleDown("closed: $code $reason")
+        val url=urlProvider()
+        if(strictSendLock != null && (stopped || generation != expectedGeneration || transport !== t)) { t.close(1000,"stale-connect");return }
+        t.connect(url, object : TransportListener {
+            override fun onOpen() = guarded { handleOpen() }
+            override fun onMessage(text: String) = guarded { handleMessage(text) }
+            override fun onFailure(error: Throwable?) = guarded { handleDown("failure: ${error?.message ?: "?"}") }
+            override fun onClosed(code: Int, reason: String) = guarded { handleDown("closed: $code $reason") }
+            private fun guarded(action: () -> Unit) {
+                if(strictSendLock == null) action() else synchronized(lock) { if(!stopped && generation == expectedGeneration && transport === t) action() }
+            }
         })
     }
 
@@ -111,7 +137,8 @@ class ReconnectingWsClient(
             lastServerActivity = clock()
             lastSendOk = clock() // greeting 发送成功亦为活性证据（无心跳帧客户端的看门狗基准）
         }
-        greeting?.invoke()?.let { transport?.send(it) }
+        if(strictSendLock == null) greeting?.invoke()?.let { transport?.send(it) }
+        else sendGenerated { greeting?.invoke() }
         onConnected()
         onEvent?.invoke(Event.Connected)
         scheduleHeartbeat()
@@ -135,16 +162,30 @@ class ReconnectingWsClient(
         }
         onEvent?.invoke(Event.Disconnected(cause))
         onEvent?.invoke(Event.ReconnectScheduled(delay))
-        scheduler.schedule(delay) { connect() }
+        val expectedGeneration = synchronized(lock) { generation }
+        scheduler.schedule(delay) {
+            if(strictSendLock == null) connect() else synchronized(lock) {
+                if(!stopped && generation==expectedGeneration && state==State.WAITING_RETRY) connect()
+            }
+        }
+    }
+
+    private fun guardedTimer(expectedGeneration: Long, expectedTransport: WsTransport?, action: () -> Unit) {
+        if(strictSendLock == null) action() else synchronized(lock) {
+            if(!stopped && state==State.OPEN && generation==expectedGeneration && transport===expectedTransport) action()
+        }
     }
 
     private fun scheduleHeartbeat() {
         val frame = heartbeatFrame ?: return
         synchronized(lock) {
             if (state != State.OPEN) return
+            val expectedGeneration=generation
+            val expectedTransport=transport
             heartbeatHandle = scheduler.schedule(heartbeatIntervalMillis) {
+                guardedTimer(expectedGeneration,expectedTransport) {
                 val now = clock()
-                val ok = transport?.send(frame.invoke()) ?: false
+                val ok = if(strictSendLock == null) transport?.send(frame.invoke()) ?: false else sendGenerated { frame.invoke() }
                 if (ok) {
                     synchronized(lock) { lastSendOk = clock() }
                     onEvent?.invoke(Event.HeartbeatSent(now))
@@ -154,6 +195,7 @@ class ReconnectingWsClient(
                     onEvent?.invoke(Event.HeartbeatSendFailed(now))
                     handleDown("heartbeat-send-failed")
                 }
+                }
             }
         }
     }
@@ -162,7 +204,10 @@ class ReconnectingWsClient(
         val timeout = inactivityTimeoutMillis ?: return
         synchronized(lock) {
             if (state != State.OPEN) return
+            val expectedGeneration=generation
+            val expectedTransport=transport
             timeoutHandle = scheduler.schedule(heartbeatIntervalMillis) {
+                guardedTimer(expectedGeneration,expectedTransport) {
                 val idle = clock() - maxOf(lastServerActivity, lastSendOk)
                 if (idle > timeout) {
                     onEvent?.invoke(Event.InactivityTimeout(idle))
@@ -170,6 +215,7 @@ class ReconnectingWsClient(
                     handleDown("inactivity-${idle}ms")
                 } else {
                     scheduleInactivityCheck()
+                }
                 }
             }
         }

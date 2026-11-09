@@ -19,6 +19,11 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.security.PrivateKey
+import cn.worktool.open.core.protocol.reliable.*
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import java.util.UUID
 
 /**
  * core:protocol 对外门面（T2.2）。
@@ -48,7 +53,7 @@ object ProtocolClient {
         transportFactory: cn.worktool.open.core.protocol.transport.WsTransport.Factory? = null,
     ) {
         private val codec = EnvelopeCodec()
-        private val ws = ReconnectingWsClient(
+        private val ws: ReconnectingWsClient = ReconnectingWsClient(
             transportFactory = transportFactory ?: OkHttpWsTransport.Factory(httpClient),
             urlProvider = { wsUrl },
             greeting = { codec.connectionHelloJson(clock()) },
@@ -110,16 +115,26 @@ object ProtocolClient {
         private val renegotiationSigner: ((deviceId: String, ts: Long, nonce: String) -> String)? = null,
         /** 传输层事件观察口（断连原因/会话重建留痕；诊断面，不参与控制流）。 */
         private val onTransportEvent: ((String) -> Unit)? = null,
+        val reliableMode: ReliableMode? = null,
     ) {
         private val httpClient = httpClient
-        private val codec = EnvelopeCodec()
+        private val codec = EnvelopeCodec(allowReliableWrappers = reliableMode != null)
+        private val reliableLock = Any()
+        private var reliableStopped = true
+        private var retryHandle: cn.worktool.open.core.protocol.transport.Cancellable? = null
         private val sendSequencer = SendSequencer()
 
         /**
          * 凭据（var：401 重协商换发后本类内原位换新 token/tokenVersion，verifier/
          * builder 经 `activeCredentials` 属性引用读取即见新值；spec §5.5.1）。
          */
-        private var activeCredentials = credentials
+        @Volatile private var activeCredentials = credentials
+        private var logUploadCredentialInvalidated = false
+
+        /** An externally announced rotation must not leave uploads using old credentials. */
+        fun invalidateLogUploadAuthorization() = synchronized(reliableLock) {
+            logUploadCredentialInvalidated = true
+        }
 
         // 会话 21b：最近一次 WS 关闭码（4404 tokenVersion 校验失败 → 下轮 rebuild
         // 预携重协商材料；重协商自愈此前只挂 HTTP 401，凭据轮换场景 POST 仍 201
@@ -127,7 +142,7 @@ object ProtocolClient {
         private var lastWsCloseCode: Int? = null
         private var activeCrypto: SessionCrypto? = sessionCrypto
         private var verifier = FrameVerifier(
-            codec = codec,
+            strictReliable = reliableMode != null,            codec = codec,
             deviceToken = { activeCredentials.deviceToken },
             tokenVersion = { activeCredentials.tokenVersion },
             crypto = activeCrypto,
@@ -150,7 +165,7 @@ object ProtocolClient {
         private fun refreshSessionCrypto(newCrypto: SessionCrypto) {
             activeCrypto = newCrypto
             verifier = FrameVerifier(
-                codec = codec,
+            strictReliable = reliableMode != null,                codec = codec,
                 deviceToken = { activeCredentials.deviceToken },
                 tokenVersion = { activeCredentials.tokenVersion },
                 crypto = newCrypto,
@@ -167,7 +182,7 @@ object ProtocolClient {
         }
 
         /** 出向 AtLeastOnce 队列（journal 为 null 时退化为直接发送）。 */
-        private val queue: AtLeastOnceQueue? = journal?.let {
+        private val queue: AtLeastOnceQueue? = journal?.takeIf { reliableMode == null }?.let {
             AtLeastOnceQueue(it, OutboundSinkWs(), refreshForResend = ::rebuildForResend)
         }
 
@@ -180,7 +195,7 @@ object ProtocolClient {
         @Volatile
         private var wsPathUsedAndExpired = false
 
-        private val ws = ReconnectingWsClient(
+        private val ws: ReconnectingWsClient = ReconnectingWsClient(
             transportFactory = transportFactory ?: OkHttpWsTransport.Factory(httpClient),
             urlProvider = {
                 // 2026-11-03 重连修复 v2（会话 4/5 根因）：
@@ -213,7 +228,10 @@ object ProtocolClient {
                         capabilities.encryptTypeMax
                     },
                     commands = capabilities.commands,
-                )
+                    reliableIngest = reliableMode?.let { RELIABLE_PROTOCOL },
+                ).also { hello ->
+                    reliableMode?.beginHello((codec.decode(hello) as WireMessage.Control).control.meta.eventId)
+                }
             },
             onServerMessage = { text -> handleInbound(text, onCommand, onRejected, onHelloAck) },
             heartbeatFrame = { builder.buildHeartbeat().text },
@@ -222,13 +240,18 @@ object ProtocolClient {
             backoff = BackoffPolicy.v2(),
             scheduler = scheduler,
             clock = clock,
+            strictSendLock = if(reliableMode != null) reliableLock else null,
             onConnected = {
                 // 出向计数复位已移至 greeting 构造处（hello=1 后帧连续 +1，见上）。
                 // spec §5.4.2 v1.2.0：端侧接收计数器以持久确认点预置（期望服务端
                 // 首帧 = lastReceivedSeq+1，即 hello_ack.seq）
                 if (!wsPathUsedAndExpired) wsPathUsedAndExpired = true // 首连消耗一次性 wsPath
+                synchronized(reliableLock) {
+                    invalidateQueryOutputs()
+                    queryConnectionOpen = true
+                }
                 verifier.resetForReconnect(lastReceivedSeq())
-                queue?.flushPending()
+                if(reliableMode == null) queue?.flushPending()
             },
             // 会话 21 诊断面：断连原因（含 OkHttpWsTransport 端点策略拒拨、TLS 失败
             // 等此前完全不可见的本地失败）上抛 onTransportEvent——真机 lab 日志从此
@@ -237,6 +260,8 @@ object ProtocolClient {
                 when (event) {
                     is ReconnectingWsClient.Event.Connected -> onTransportEvent?.invoke("WS 已连接")
                     is ReconnectingWsClient.Event.Disconnected -> {
+                        invalidateQueryOutputs()
+                        reliableMode?.disconnect()
                         onTransportEvent?.invoke("WS 断开: ${event.cause}")
                         Regex("""closed: (\d+)""").find(event.cause)?.groupValues?.get(1)
                             ?.toIntOrNull()?.let { lastWsCloseCode = it }
@@ -250,12 +275,137 @@ object ProtocolClient {
             },
         )
 
+        private var queryConnectionGeneration = 0L
+        private var queryConnectionReady = false
+        private var queryConnectionOpen = false
+        /** Pure local provenance boundary, separate from reliable ACK negotiation. */
+        private fun invalidateQueryOutputs() = synchronized(reliableLock) {
+            queryConnectionGeneration++
+            queryConnectionReady = false
+            queryConnectionOpen = false
+        }
+        /** Bound to this session, origin, connection generation and current in-memory token.
+         * A request already sent cannot be recalled by a later stop or rotation.
+         */
+        fun logUploadAuthorization(): LogUploadAuthorization? = synchronized(reliableLock) {
+            val generation = queryConnectionGeneration
+            if (logUploadCredentialInvalidated || !canPublishQueryOutput(generation)) return@synchronized null
+            val current = activeCredentials
+            LogUploadAuthorization(baseUrl, current.deviceId, current.deviceTokenHex) {
+                synchronized(reliableLock) {
+                    !logUploadCredentialInvalidated && activeCredentials === current && canPublishQueryOutput(generation)
+                }
+            }
+        }
+
+        fun queryOutputGeneration(): Long = synchronized(reliableLock) { queryConnectionGeneration }
+        fun canPublishQueryOutput(generation: Long): Boolean = synchronized(reliableLock) {
+            !reliableStopped && queryConnectionOpen && queryConnectionReady && queryConnectionGeneration == generation &&
+                (reliableMode == null || reliableMode.canSend())
+        }
+        /** Check and local admission share the invalidation lock; this is not server delivery. */
+        fun sendQueryReport(generation: Long, commandId: String, bean: WeworkMessageBean): Boolean =
+            synchronized(reliableLock) {
+                if (!canPublishQueryOutput(generation)) false
+                else sendReport(bean, commandId = commandId)
+            }
+
+        /** The same boundary applies to rawMsg query data on the existing result channel. */
+        fun sendQueryExecResult(generation: Long, commandId: String, bean: WeworkMessageBean): Boolean =
+            synchronized(reliableLock) {
+                if (!canPublishQueryOutput(generation)) false
+                else sendExecResult(commandId, bean)
+            }
+
         private inner class OutboundSinkWs : cn.worktool.open.core.protocol.delivery.OutboundSink {
             override fun send(frameText: String): Boolean = ws.send(frameText)
         }
 
-        fun start() = ws.start()
-        fun stop() = ws.stop()
+        fun start() { synchronized(reliableLock) { reliableStopped = false }; ws.start() }
+        fun stop() = synchronized(reliableLock) {
+            invalidateQueryOutputs()
+            reliableStopped = true; retryHandle?.cancel(); retryHandle = null; reliableMode?.disconnect(); ws.stop()
+        }
+
+        fun withReliableReady(action: () -> Unit) = synchronized(reliableLock) {
+            if(!reliableStopped && reliableMode?.canSend()==true) action()
+        }
+
+        private fun reliableFailure(error: Exception): Boolean {
+            reliableMode?.hold("storage_or_protocol_failure:${error.javaClass.simpleName}")
+            onTransportEvent?.invoke("Reliable work HELD: ${error.javaClass.simpleName}")
+            return false
+        }
+        private fun reliableEnqueue(purpose: String, commandId: String, beans: List<WeworkMessageBean>): Boolean = synchronized(reliableLock) {
+            val mode = reliableMode ?: return@synchronized false
+            if(reliableStopped) return@synchronized false
+            try {
+                val command = if(purpose == "result") mode.journal.command(commandId) else null
+                val known = if(purpose == "result") mode.journal.resultForCommand(commandId) else null
+                if(known != null) {
+                    check(known.body["payload"]==codec.listElement(beans)) { "Completed result content conflict" }
+                    flushReliable();return@synchronized true
+                }
+                check(command?.state != CommandState.COMPLETED) { "Missing durable result" }
+                val payload=codec.listElement(beans)
+                val event = try {
+                    ReliablePayload.validate(purpose,payload,command?.body?.get("type")?.jsonPrimitive?.content?.toIntOrNull())
+                    LogicalEvent.create(mode.scope, UUID.randomUUID().toString(), commandId, purpose, payload, clock())
+                }
+                catch(e: Exception) {
+                    if(command?.state==CommandState.STARTED) mode.journal.holdResultRaw(commandId,payload,"unsupported_reliable_result_shape_or_profile")
+                    throw e
+                }
+                val accepted = if(command != null) mode.journal.complete(commandId,event) else mode.journal.append(event)
+                if(accepted) flushReliable() else onTransportEvent?.invoke("Reliable capacity exhausted: not admitted")
+                accepted // admission only, never confirmation
+            } catch(e: Exception) { reliableFailure(e) }
+        }
+        fun flushReliable(): Unit = synchronized(reliableLock) {
+            val mode = reliableMode ?: return@synchronized
+            if(reliableStopped || !mode.canSend()) return@synchronized
+            try {
+                if(activeCrypto == null || activeCredentials.deviceId != mode.scope.deviceId || activeCredentials.tokenVersion != mode.scope.tokenVersion) {
+                    mode.hold("crypto_or_identity_unavailable"); return@synchronized
+                }
+                mode.journal.due(clock()).forEach { candidate ->
+                    ws.sendGenerated {
+                        // A previously read record is not a send permit: reload it under final send lock.
+                        if(reliableStopped || !mode.canSend()) return@sendGenerated null
+                        val record = mode.journal.get(candidate.event.id) ?: return@sendGenerated null
+                        if(record.event.canonical != candidate.event.canonical || !mode.scope.matches(record.event.body)) error("Record changed")
+                        if(!mode.journal.attempted(record.event.id,clock())) return@sendGenerated null
+                        val body=record.event.body
+                        builder.build(socketType=body.getValue("socketType").jsonPrimitive.content.toInt(),
+                            apiSend=body.getValue("apiSend").jsonPrimitive.content.toInt(),commandId=record.event.commandId,
+                            encrypt=true,reliablePayload=JsonArray(listOf(body))).text
+                    }
+                }
+                retryHandle?.cancel()
+                retryHandle=scheduler.schedule(1000) { flushReliable() }
+            } catch(e: Exception) { reliableFailure(e) }
+        }
+
+        private fun handleReliable(v: FrameVerifier.Verification.Accepted): Boolean {
+            val mode=reliableMode ?: return false
+            val array=v.payload as? JsonArray ?: return false
+            val body=array.singleOrNull() as? JsonObject ?: return false
+            return when((body["kind"] as? JsonPrimitive)?.content) {
+                "reliable_ready" -> {
+                    if(v.frame.socketType==3 && v.frame.meta.commandId.isEmpty() && mode.acceptReady(body)) flushReliable()
+                    true
+                }
+                "reliable_ack" -> {
+                    if(mode.canSend() && v.frame.socketType==3 && mode.scope.matches(body) &&
+                        body["commandId"]==JsonPrimitive(v.frame.meta.commandId)) {
+                        try { mode.journal.confirm(body.getValue("logicalEventId").jsonPrimitive.content,body) }
+                        catch(e: Exception) { reliableFailure(e) }
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
 
         /**
          * 重连时同步 POST /api/v2/device-sessions 创建新会话 → 返回新 wsPath（会话 4/5 根因修复）。
@@ -267,6 +417,7 @@ object ProtocolClient {
          * 以新 wsPath 建连。签名器未注入或重协商仍失败 → fallback 重试（历史行为）。
          */
         private fun rebuildSessionUrl(): String {
+            invalidateQueryOutputs()
             val base = baseUrl.trimEnd('/')
             return try {
                 // 2026-11-04 W-M6：无外部 cryptoRebuilder 且初始 crypto 存在（加密
@@ -408,7 +559,10 @@ object ProtocolClient {
             val rotatedToken = json["deviceToken"]?.jsonPrimitive?.content
             val rotatedVersion = json["tokenVersion"]?.jsonPrimitive?.longOrNull?.toInt()
             if (rotatedToken != null && rotatedVersion != null) {
-                activeCredentials = activeCredentials.copy(deviceTokenHex = rotatedToken, tokenVersion = rotatedVersion)
+                synchronized(reliableLock) {
+                    activeCredentials = activeCredentials.copy(deviceTokenHex = rotatedToken, tokenVersion = rotatedVersion)
+                    logUploadCredentialInvalidated = false
+                }
                 onTransportEvent?.invoke("重协商成功 → tokenVersion=$rotatedVersion（凭据已换发，内存生效）")
             }
         }
@@ -427,6 +581,7 @@ object ProtocolClient {
          * pending）；常规上报（101 等）留空。
          */
         fun sendReport(vararg beans: WeworkMessageBean, encrypt: Boolean = false, commandId: String = ""): Boolean {
+            if(reliableMode != null) return reliableEnqueue("report",commandId,beans.toList())
             val built = builder.build(
                 socketType = MessageTypes.SOCKET_MESSAGE_LIST,
                 apiSend = 0,
@@ -445,6 +600,7 @@ object ProtocolClient {
 
         /** 发送指令执行结果回执（socketType=3，回填 commandId）。 */
         fun sendExecResult(commandId: String, vararg beans: WeworkMessageBean): Boolean {
+            if(reliableMode != null) return reliableEnqueue("result",commandId,beans.toList())
             val built = builder.buildExecResult(commandId, *beans)
             rememberResult(commandId, built.eventId, beans.toList())
             val q = queue
@@ -468,6 +624,14 @@ object ProtocolClient {
          * @return false = 无原回执可重放（首次执行前崩溃等；静默，journal 重放兜底）
          */
         fun resendExecResult(commandId: String): Boolean {
+            if(reliableMode != null) return synchronized(reliableLock) {
+                try {
+                    val known=reliableMode.journal.resultForCommand(commandId) ?: return@synchronized false
+                    val record=reliableMode.journal.get(known.id) ?: return@synchronized false
+                    flushReliable()
+                    record.event.commandId==commandId
+                } catch(e: Exception) { reliableFailure(e) }
+            }
             val record = synchronized(lastResults) { lastResults[commandId] } ?: return false
             val built = builder.build(
                 socketType = MessageTypes.SOCKET_RAW_CONFIRM,
@@ -496,7 +660,7 @@ object ProtocolClient {
 
         /** 幂等回执源（诊断/测试面）：commandId → 原回执 eventId。 */
         fun lastResultEventId(commandId: String): String? =
-            synchronized(lastResults) { lastResults[commandId]?.eventId }
+            if(reliableMode != null) reliableMode.journal.resultForCommand(commandId)?.id else synchronized(lastResults) { lastResults[commandId]?.eventId }
 
         /**
          * 出向重放帧重建（AtLeastOnce flushPending 路径的 [AtLeastOnceQueue] 刷新钩子）：
@@ -528,10 +692,23 @@ object ProtocolClient {
             onRejected: (FrameVerifier.Verification.Rejected) -> Unit,
             onHelloAck: ((ControlFrame) -> Unit)?,
         ) {
+            // This gates query output only; it does not reclassify ordinary inbound frames.
+            val queryGeneration = queryOutputGeneration()
             when (val v = verifier.verify(text)) {
-                is FrameVerifier.Verification.Accepted -> onCommand(v.frame, v.payload, v.duplicateReAck)
-                is FrameVerifier.Verification.AcceptedControl -> onHelloAck?.invoke(v.control)
+                is FrameVerifier.Verification.Accepted -> {
+                    if(!handleReliable(v) && (reliableMode == null || reliableMode.canSend())) onCommand(v.frame, v.payload, v.duplicateReAck)
+                }
+                is FrameVerifier.Verification.AcceptedControl -> {
+                    synchronized(reliableLock) {
+                        if (!reliableStopped && queryConnectionOpen && queryGeneration == queryConnectionGeneration) {
+                            queryConnectionReady = true
+                        }
+                    }
+                    reliableMode?.helloAccepted(); onHelloAck?.invoke(v.control)
+                }
                 is FrameVerifier.Verification.Rejected -> {
+                    // ws.stop does not emit Disconnected; revoke before observers can throw.
+                    if (v.shouldClose) invalidateQueryOutputs()
                     onRejected(v)
                     if (v.shouldClose) {
                         // 鉴权类失败关闭会话（spec §5.2.4/§5.2.5）；
