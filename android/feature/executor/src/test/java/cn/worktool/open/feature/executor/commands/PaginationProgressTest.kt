@@ -26,12 +26,13 @@ class PaginationProgressTest {
         override fun sleep(ms: Long) { sleeps.add(ms) }
         override fun nowMillis(): Long = 0 // A stalled clock must not create a loop.
     }
-    @Test fun real502TraversesRepeatedNamesAndKeepsTrimmedDedup() {
+    @Test fun real502TraversesRepeatedNamesAndPreservesTrimmedObservations() {
         val w=FriendListWorld(friendPages=listOf(listOf(" same ","same"),listOf("same"),listOf("later","same")))
         val sink=RecordingQuerySink()
         val report=CommandRunner(w.driver,w.gate).execute(CommandIntent.GetFriendList(),ExecutorRegistry.of(GetFriendListExecutor(sink)))
         assertEquals(ExecutionStatus.SUCCEEDED,report.status)
-        assertEquals(listOf("same","later"),(sink.results.single().second as QueryResult.FriendList).friends)
+        assertEquals(listOf("same", "same") + listOf("same", "same", "same") + listOf("same", "same", "same", "later", "same"),
+            (sink.results.single().second as QueryResult.FriendList).friends)
         assertEquals(3,w.driver.actionLog.count { it.startsWith("scroll(") })
     }
     @Test fun repeatedNamesUseAllBudgetAndNeverPublishPartialOutput() {
@@ -49,7 +50,7 @@ class PaginationProgressTest {
         val sink=RecordingQuerySink()
         val report=CommandRunner(w.driver,w.gate).execute(CommandIntent.GetFriendList(maxPages=3),ExecutorRegistry.of(GetFriendListExecutor(sink)))
         assertEquals(ExecutionStatus.SUCCEEDED,report.status)
-        assertEquals(listOf("same"),(sink.results.single().second as QueryResult.FriendList).friends)
+        assertEquals(List(6) { "same" },(sink.results.single().second as QueryResult.FriendList).friends)
         assertEquals(3,w.driver.actionLog.count { it.startsWith("scroll(") })
     }
     @Test fun eachStepScrollsAtMostOnceWithBoundedPacingEvenWhenClockStalls() {

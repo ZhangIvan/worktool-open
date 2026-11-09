@@ -336,6 +336,31 @@ await test('UI execution payload retains genuine diagnostics while callback erro
  assert.ok(!h.sandbox.stateConclusion(j.command,j.results).detail.includes('synthetic-http-error'));
 });
 
+for (const [name, rawMsg, expected, overrides] of [
+ ['repeated observations', '[{"type":502,"nameList":["same","same","later"]}]', /3 条显示名观察/],
+ ['empty observation', '[{"type":502,"nameList":[]}]', /可能仍在加载/],
+ ['missing body', undefined, /未取得可核对的名单正文/],
+ ['request echo', '{"type":502}', /未取得可核对的名单正文/],
+ ['wrong list shape', '[{"type":502,"nameList":[null]}]', /未取得可核对的名单正文/],
+ ['different command', '[{"type":502,"nameList":[]}]', /未取得可核对的名单正文/, {commandId:'B'}],
+]) await test(`502 distinguishes ${name} from completeness`, async () => {
+ const h=await start(), j=body('A','succeeded');
+ j.command.type=502;
+ j.results=[{kind:'exec_result',status:'pending',attempts:0,payload:{type:'exec_result',commandType:502,
+   commandId:'A',dryRun:false,finalState:'succeeded',errorCode:0,rawMsg,...overrides}}];
+ latest(main(h)).resolve(response(j));await settle();
+ const text=h.el('tc-body').textContent;
+ assert.match(text,expected);
+ assert.match(text,/名单完整性未知/);
+ assert.doesNotMatch(text,/任务成功|已读全/);
+});
+await test('502 server dry run displays no device read', async () => {
+ const h=await start(), j=body('A','succeeded');
+ Object.assign(j.command,{type:502,dryRun:true});
+ latest(main(h)).resolve(response(j));await settle();
+ assert.match(h.el('tc-body').textContent,/服务端模拟，未读取设备联系人/);
+});
+
 await settle();await test('No unhandled rejection' ,async()=>assert.deepEqual(errors,[]));
 console.log(JSON.stringify({passed,failed,actualSource:process.env.ADMIN_SOURCE || path.join(root,'admin/index.html')}));
 if(failed)process.exitCode=1;

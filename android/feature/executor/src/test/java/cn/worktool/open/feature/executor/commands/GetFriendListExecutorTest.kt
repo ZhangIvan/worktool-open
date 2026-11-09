@@ -29,10 +29,10 @@ class GetFriendListExecutorTest {
 
     private fun runner(world: FriendListWorld) = CommandRunner(world.driver, world.gate)
 
-    // ---- ① 成功：两页好友全量收集 ----
+    // ---- ① 两次读取，保留追加式列表中的重复观察 ----
 
     @Test
-    fun `成功-两页好友全量收集并输出结构化结果`() {
+    fun `两次读取保留重叠观察并输出结构化结果`() {
         val world = FriendListWorld()
         val report = runner(world).execute(CommandIntent.GetFriendList(), registry())
 
@@ -40,10 +40,10 @@ class GetFriendListExecutorTest {
         assertEquals(MessageTypes.GET_FRIEND_INFO, report.commandType)
         assertEquals(RiskLevel.L0, report.riskLevel)
         assertEquals(
-            listOf("张三", "李四", "王五", "赵六"),
+            listOf("张三", "李四", "王五", "张三", "李四", "王五", "赵六"),
             (sink.results.single().second as QueryResult.FriendList).friends,
         )
-        // 滚动次数 = 2（第 1 页滚动载入第 2 页 + 第 2 页尾部滚动确认无更多即收敛）
+        // 一次滚动获接受，下一次滚动被拒后按兼容条件停止。
         assertEquals(2, world.driver.actionLog.count { it.startsWith("scroll(") })
         assertEquals("emit-result", report.executedSteps.last().id)
     }

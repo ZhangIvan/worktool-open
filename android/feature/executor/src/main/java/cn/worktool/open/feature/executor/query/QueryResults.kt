@@ -30,7 +30,7 @@ sealed interface QueryResult {
      */
     data class GroupList(val groups: List<String>) : QueryResult
 
-    /** 502 好友列表（[friends] = 联系人显示名，界面读取序）。 */
+    /** 502 按读取顺序观察到的联系人显示名，同名及重复观察均保留。 */
     data class FriendList(val friends: List<String>) : QueryResult
 
     /**

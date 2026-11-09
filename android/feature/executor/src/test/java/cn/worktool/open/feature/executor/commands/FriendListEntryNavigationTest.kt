@@ -120,7 +120,8 @@ class FriendListEntryNavigationTest {
             val elapsed = after.second - before.second
             assertTrue("${before.first} to ${after.first}: ${elapsed}ms", elapsed in 800L..850L)
         }
-        assertEquals(listOf("first", "second", "last"), (s.sink.results.single().second as QueryResult.FriendList).friends)
+        assertEquals(listOf("first", "first", "second", "first", "second", "last"),
+            (s.sink.results.single().second as QueryResult.FriendList).friends)
     }
 
     @Test fun interruptedPacingStopsBeforeTheNextActionAndDoesNotPublish() {

@@ -103,7 +103,9 @@ const (
 // structured={503~508,511~515}，510 上传日志与动作类无数据本体轨道）。
 func rawMsgNote(commandType int) string {
 	switch commandType {
-	case 501, 502, 509:
+	case 502:
+		return rawMsgNoteQueryData + "。nameList 为按读取顺序返回的显示名，可能重复；联系人范围与完整性待核对。"
+	case 501, 509:
 		return rawMsgNoteQueryData
 	case 503, 504, 505, 506, 507, 508, 511, 512, 513, 514, 515:
 		return rawMsgNoteStructured

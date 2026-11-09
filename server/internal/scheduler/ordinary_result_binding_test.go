@@ -15,6 +15,43 @@ import (
 	"cn.worktool.open/server/internal/wire"
 )
 
+func TestOrdinaryFriendListObservationReceiptNoSocket(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.OpenMem()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	svc := New(db, statemachine.Default())
+	now := time.Unix(1800000000, 0)
+	svc.Now = func() time.Time { return now }
+	const id, target = "synthetic-friends", "synthetic-device"
+	if err := db.InsertCommand(ctx, nil, sqlite.Command{CommandID: id, Target: target, CommandType: 502,
+		Payload: `{"type":502}`, State: "running", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	const raw = `[{"type":502,"nameList":["same","same","later"]}]`
+	result, err := wire.DecodeExecResult(json.RawMessage(`{"type":502,"errorCode":0,"rawMsg":` + fmt.Sprintf("%q", raw) + `}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state, err := svc.HandleResultFromTarget(ctx, target, id, result); err != nil || state != "succeeded" {
+		t.Fatalf("result state=%q err=%v", state, err)
+	}
+	rows, err := db.OutboxByCommand(ctx, id)
+	if err != nil || len(rows) != 1 || rows[0].Kind != "exec_result" {
+		t.Fatalf("outbox rows=%v err=%v", rows, err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(rows[0].Payload), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["rawMsg"] != raw || payload["commandId"] != id || payload["commandType"] != float64(502) ||
+		payload["dryRun"] != false || payload["errorCode"] != float64(0) || payload["finalState"] != "succeeded" {
+		t.Fatalf("unexpected receipt payload: %v", payload)
+	}
+}
+
 // Direct ordinary business-module test. No transport, authentication, signing,
 // canonicalization, Submit, credentials, or existing session fixtures execute.
 func TestOrdinaryResultTypeBinding(t *testing.T) {

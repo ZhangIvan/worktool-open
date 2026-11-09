@@ -12,7 +12,7 @@ import cn.worktool.open.feature.executor.exec.StepOutcome
 /**
  * 分页列表读取器（502/507/508/511 共用）。采集与滚动限定在同一次根观察中的唯一容器。
  *
- * 显示名去重仅决定输出内容，不代表翻页进度；重复显示名页仍可继续滚动。
+ * 名称聚合方式只决定输出内容。重复显示名页仍可继续滚动。
  * 保留既有空区域 / scroll(false) 停止兼容，不将这些信号解释为真实末页证明。
  * 完整性证据、加载空态与滚动拒绝的区分仍需单独校准。
  *
@@ -25,14 +25,17 @@ internal class PaginatedListReader(
     private val containerSelector: String,
     private val itemSelector: String,
     private val what: String,
+    preserveRepeatedNames: Boolean = false,
     private val afterAcceptedScroll: (UiDriver) -> StepOutcome = { driver ->
         driver.sleep(200L)
         StepOutcome.Success
     },
 ) {
 
-    /** 已收集条目（界面读取序，文本去重）。 */
-    val collected = LinkedHashSet<String>()
+    private val names: MutableCollection<String> = if (preserveRepeatedNames) mutableListOf() else linkedSetOf()
+
+    /** 已观察到的显示名，按读取顺序排列。 */
+    val collected: Collection<String> get() = names
 
     /** 是否命中既有停止条件（空区域 / 滚动被拒），不是完整性证明。 */
     var converged = false
@@ -49,7 +52,7 @@ internal class PaginatedListReader(
         // while keeping child/sibling chains inside the region. Never expose wrappers to actions.
         val items = rules.findAll(RegionNode(container), itemSelector)
         val texts = items.mapNotNull { it.text?.trim() }.filter { it.isNotEmpty() }
-        collected.addAll(texts)
+        names.addAll(texts)
         // Preserve the existing empty-region behavior, but never stop on display-name dedup.
         observedPages += 1
         if (texts.isEmpty()) {

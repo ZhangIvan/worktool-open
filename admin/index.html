@@ -849,6 +849,22 @@ function hasLocalSendEvidence(c, p) {
     (p.failList === null || (Array.isArray(p.failList) && p.failList.length === 0)) &&
     p.executionEvidence === "LOCAL_SENT" && p.recipientDelivery === "UNKNOWN");
 }
+function friendListObservationCount(c, results) {
+  var receipts = (results || []).filter(function (r) {
+    var p = r && r.kind === "exec_result" && r.payload;
+    return p && p.type === "exec_result" && p.commandId === c.commandId && p.commandType === 502 &&
+      p.dryRun === false && p.finalState === "succeeded" && p.errorCode === 0;
+  });
+  if (receipts.length !== 1 || typeof receipts[0].payload.rawMsg !== "string") return null;
+  try {
+    var body = JSON.parse(receipts[0].payload.rawMsg);
+    var item = Array.isArray(body) && body.length === 1 && body[0];
+    if (item && item.type === 502 && Array.isArray(item.nameList) && item.nameList.every(function (name) {
+      return typeof name === "string" && name.trim() !== "";
+    })) return item.nameList.length;
+  } catch (_) { /* Missing or malformed data remains unknown. */ }
+  return null;
+}
 function stateConclusion(c, results) {
   var st = (c && c.state) || "";
   var ts = (c && c.terminalState) || "";
@@ -858,6 +874,14 @@ function stateConclusion(c, results) {
     if (preview) return { tone: "unk", title: "设备报告干跑", detail: "设备声明本次为干跑；这不是无副作用或收件方送达的证明", next: ["服务端提交的干跑标记与设备声明是不同来源", "不能据此判断历史尝试，也不要自动重发"] };
     var local = (results || []).some(function (r) { return r && r.kind === "exec_result" && hasLocalSendEvidence(c, r.payload); });
     return { tone: "ok", title: local ? "本机发送已确认" : "执行回执成功", detail: local ? "设备报告本机发送已确认；收件方送达未知" : "未提供可信本机发送证据；收件方送达未知", next: ["执行结果、消息送达和回调投递是不同状态", "勿因送达未知自动重发，可能造成重复消息"] };
+  }
+  if (st === "succeeded" && c.type === 502) {
+    if (c.dryRun) return { tone: "ok", title: "干跑完成", detail: "服务端模拟，未读取设备联系人", next: [] };
+    var count = friendListObservationCount(c, results);
+    var detail = count === null ? "未取得可核对的名单正文" : count === 0
+      ? "本次未观察到联系人名称，可能仍在加载" : "回执含 " + count + " 条显示名观察，可能包含同名或重复条目";
+    return { tone: "unk", title: count === null ? "读取结果待核对" : "读取已结束", detail: detail + "；名单完整性未知",
+      next: ["按指令 ID 对照设备停止信号及人工基准，核对联系人范围、翻页和末页"] };
   }
   if (st === "succeeded") return { tone: "ok", title: "任务成功", detail: ts && ts !== st ? "终态：" + stName(ts) : "设备执行回执成功", next: ["执行回执见下方「结果与查询记录」区", "通知投递结果与业务成败相互独立——投递失败不改变本结论"] };
   if (st === "failed") return { tone: "err", title: "任务失败", detail: "设备执行回执失败（详见结果区错误码）", next: ["核对失败原因与错误码", "如需重做：用「复制为新任务」重走预检/审批（原任务保留可追溯）"] };

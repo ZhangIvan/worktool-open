@@ -181,6 +181,8 @@ func TestCatalogRawMsgAnnotations(t *testing.T) {
 	for _, c := range adminCommandCatalog {
 		want := rawMsgNotePayloadEcho
 		switch {
+		case c.Type == 502:
+			want = rawMsgNoteQueryData + "。nameList 为按读取顺序返回的显示名，可能重复；联系人范围与完整性待核对。"
 		case querySink[c.Type]:
 			want = rawMsgNoteQueryData
 		case structured[c.Type]:

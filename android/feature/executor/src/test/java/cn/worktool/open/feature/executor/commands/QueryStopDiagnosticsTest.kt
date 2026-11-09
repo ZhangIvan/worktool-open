@@ -119,6 +119,7 @@ class QueryStopDiagnosticsTest {
         val second=run(listOf(listOf("same"),listOf("same")),clearOnSecondScroll=true)
         assertDiagnostic(first,QueryStopReason.SCROLL_REJECTED,1,ExecutionStatus.SUCCEEDED)
         assertDiagnostic(second,QueryStopReason.EMPTY_REGION,3,ExecutionStatus.SUCCEEDED)
+        assertEquals(listOf("same", "same", "same"), (sink.results.last().second as QueryResult.FriendList).friends)
         assertDiagnostic(first,QueryStopReason.SCROLL_REJECTED,1,ExecutionStatus.SUCCEEDED)
         val failed=CommandRunner(FakeUiDriver(),FakePauseGate()).execute(CommandIntent.GetFriendList(),ExecutorRegistry.of(executor))
         assertDiagnostic(failed,QueryStopReason.NOT_REACHED,0,ExecutionStatus.FAILED)
