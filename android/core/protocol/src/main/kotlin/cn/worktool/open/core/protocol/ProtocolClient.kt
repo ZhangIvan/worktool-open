@@ -23,6 +23,8 @@ import cn.worktool.open.core.protocol.reliable.*
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.util.UUID
 
 /**
@@ -252,7 +254,10 @@ object ProtocolClient {
                     queryConnectionOpen = true
                 }
                 verifier.resetForReconnect(lastReceivedSeq())
-                if(reliableMode == null) queue?.flushPending()
+                // 2026-11-09 503 闭环修复：业务帧 flush 已移至 hello_ack
+                // （handleInbound AcceptedControl 分支）——连接打开 ≠ 会话建立，
+                // 握手/归属/验签未完成前不得发业务帧（不得在 onConnected 直接
+                // flush 业务队列）。
             },
             // 会话 21 诊断面：断连原因（含 OkHttpWsTransport 端点策略拒拨、TLS 失败
             // 等此前完全不可见的本地失败）上抛 onTransportEvent——真机 lab 日志从此
@@ -320,6 +325,92 @@ object ProtocolClient {
 
         private inner class OutboundSinkWs : cn.worktool.open.core.protocol.delivery.OutboundSink {
             override fun send(frameText: String): Boolean = ws.send(frameText)
+        }
+
+        // ---- 503 专用持久确认发送口（2026-11-09 503 闭环修复车道）----
+        // 与普通 sendReport/sendExecResult 的区别：帧构造与 [beforeWire] 落盘回调在
+        // strictSendLock 内完成（帧序分配→确认身份落盘→上网尝试 原子串行），
+        // 调用方以返回的 eventId/payloadDigest 持久化确认身份；**上网接纳
+        // （wireAccepted）≠ 服务端持久接纳**，完成只能由匹配的服务端确认帧推进。
+
+        /** 503 持久发送结果：确认身份 + 本地出向接纳（非服务端确认）。 */
+        data class Durable503Send(
+            val eventId: String,
+            val payloadDigest: String,
+            /** ws.send 返回 true（本地出向接纳）——不是服务端持久接纳。 */
+            val wireAccepted: Boolean,
+        )
+
+        /**
+         * 新协议 503 查询正文（socketType=2 单项 type503，既有 D2 契约字段不变）。
+         * null = 不具备投递条件（会话未 hello_ack 就绪/reliable 装配/journal 缺失）——
+         * 调用方按明确失败处理，不得静默走普通假成功路径。
+         */
+        fun sendDurableQuery503Body(
+            generation: Long,
+            commandId: String,
+            bean: WeworkMessageBean,
+            beforeWire: (eventId: String, payloadDigest: String) -> Unit,
+        ): Durable503Send? = synchronized(reliableLock) {
+            if (reliableMode != null || queue == null) return@synchronized null
+            if (!canPublishQueryOutput(generation)) return@synchronized null
+            val built = builder.build(
+                socketType = MessageTypes.SOCKET_MESSAGE_LIST,
+                apiSend = 0,
+                commandId = commandId,
+                list = listOf(bean),
+            )
+            beforeWire(built.eventId, built.payloadDigest) // 确认身份先落盘，后上网
+            val entry = queue.enqueue(built.eventId, built.text, clock())
+            Durable503Send(built.eventId, built.payloadDigest, wireAccepted = entry.state == cn.worktool.open.core.protocol.delivery.JournalState.DONE)
+        }
+
+        /**
+         * 新协议 503 真实执行回执（socketType=3，type503/errorCode/timeCost 原契约，
+         * 真实 timeCost 原样保留）。不经连接就绪门（结果可先落盘，hello_ack 后补投）。
+         */
+        fun sendDurableQuery503Result(
+            commandId: String,
+            bean: WeworkMessageBean,
+            beforeWire: (eventId: String, payloadDigest: String) -> Unit,
+        ): Durable503Send? = synchronized(reliableLock) {
+            if (reliableMode != null || queue == null) return@synchronized null
+            val built = builder.buildExecResult(commandId, bean)
+            beforeWire(built.eventId, built.payloadDigest) // 确认身份先落盘，后上网
+            val entry = queue.enqueue(built.eventId, built.text, clock())
+            Durable503Send(built.eventId, built.payloadDigest, wireAccepted = entry.state == cn.worktool.open.core.protocol.delivery.JournalState.DONE)
+        }
+
+        /**
+         * 503 receipt probe（socketType=2 单项 {type:904, request:'query503_receipt_v1',
+         * eventId:原事件ID, phase, payloadDigest}；probe 自身 meta.commandId=原指令、
+         * meta.eventId=新 ID）。**不含正文**——只读查询服务端原持久确认，命中回 ACK、
+         * 未命中无响应（以服务端最终契约为准，不猜测负响应形状）。
+         */
+        fun sendQuery503ReceiptProbe(
+            commandId: String,
+            originalEventId: String,
+            phase: cn.worktool.open.core.protocol.delivery.Query503Phase,
+            payloadDigest: String,
+        ): Boolean = synchronized(reliableLock) {
+            val q = queue ?: return@synchronized false
+            val probe = WeworkMessageBean(
+                type = MessageTypes.JOURNAL_REPLAY,
+                extras = buildJsonObject {
+                    put("request", "query503_receipt_v1")
+                    put("eventId", originalEventId)
+                    put("phase", phase.wireName)
+                    put("payloadDigest", payloadDigest)
+                },
+            )
+            val built = builder.build(
+                socketType = MessageTypes.SOCKET_MESSAGE_LIST,
+                apiSend = 0,
+                commandId = commandId,
+                list = listOf(probe),
+            )
+            q.enqueue(built.eventId, built.text, clock())
+            true
         }
 
         fun start() { synchronized(reliableLock) { reliableStopped = false }; ws.start() }
@@ -600,36 +691,43 @@ object ProtocolClient {
          * [commandId]：结构化查询推送（511~515）回填提交侧指令号（events.md 对账键，
          * W-M6 回调闭环实证：缺此键则服务端 query_result 行路由回退全局 URL 而静默
          * pending）；常规上报（101 等）留空。
+         * 2026-11-09 503 闭环修复：业务执行已移出连接回调线程（DeviceSessionLoop
+         * 串行执行队列）——帧构造（seq 分配）须与心跳/flush 的构造在 strictSendLock
+         * 内串行，防跨线程 seq 交错上网被 4405+903 拒收。
          */
         fun sendReport(vararg beans: WeworkMessageBean, encrypt: Boolean = false, commandId: String = ""): Boolean {
             if(reliableMode != null) return reliableEnqueue("report",commandId,beans.toList())
-            val built = builder.build(
-                socketType = MessageTypes.SOCKET_MESSAGE_LIST,
-                apiSend = 0,
-                commandId = commandId,
-                list = beans.toList(),
-                encrypt = encrypt,
-            )
-            val q = queue
-            return if (q != null) {
-                q.enqueue(built.eventId, built.text, clock())
-                true
-            } else {
-                ws.send(built.text)
+            synchronized(reliableLock) {
+                val built = builder.build(
+                    socketType = MessageTypes.SOCKET_MESSAGE_LIST,
+                    apiSend = 0,
+                    commandId = commandId,
+                    list = beans.toList(),
+                    encrypt = encrypt,
+                )
+                val q = queue
+                return if (q != null) {
+                    q.enqueue(built.eventId, built.text, clock())
+                    true
+                } else {
+                    ws.send(built.text)
+                }
             }
         }
 
-        /** 发送指令执行结果回执（socketType=3，回填 commandId）。 */
+        /** 发送指令执行结果回执（socketType=3，回填 commandId；帧构造同 sendReport 入锁串行）。 */
         fun sendExecResult(commandId: String, vararg beans: WeworkMessageBean): Boolean {
             if(reliableMode != null) return reliableEnqueue("result",commandId,beans.toList())
-            val built = builder.buildExecResult(commandId, *beans)
-            rememberResult(commandId, built.eventId, beans.toList())
-            val q = queue
-            return if (q != null) {
-                q.enqueue(built.eventId, built.text, clock())
-                true
-            } else {
-                ws.send(built.text)
+            synchronized(reliableLock) {
+                val built = builder.buildExecResult(commandId, *beans)
+                rememberResult(commandId, built.eventId, beans.toList())
+                val q = queue
+                return if (q != null) {
+                    q.enqueue(built.eventId, built.text, clock())
+                    true
+                } else {
+                    ws.send(built.text)
+                }
             }
         }
 
@@ -654,14 +752,16 @@ object ProtocolClient {
                 } catch(e: Exception) { reliableFailure(e) }
             }
             val record = synchronized(lastResults) { lastResults[commandId] } ?: return false
-            val built = builder.build(
-                socketType = MessageTypes.SOCKET_RAW_CONFIRM,
-                commandId = commandId,
-                apiSend = 1,
-                list = record.beans,
-                replayEventId = record.eventId,
-            )
-            return ws.send(built.text)
+            synchronized(reliableLock) { // 帧构造入锁串行（同 sendReport，防 seq 交错）
+                val built = builder.build(
+                    socketType = MessageTypes.SOCKET_RAW_CONFIRM,
+                    commandId = commandId,
+                    apiSend = 1,
+                    list = record.beans,
+                    replayEventId = record.eventId,
+                )
+                return ws.send(built.text)
+            }
         }
 
         /** 最近一次结果回执（commandId → eventId + 载荷；幂等重建源）。 */
@@ -724,6 +824,10 @@ object ProtocolClient {
                         if (!reliableStopped && queryConnectionOpen && queryGeneration == queryConnectionGeneration) {
                             queryConnectionReady = true
                         }
+                        // hello_ack 后才恢复业务发送（2026-11-09 503 闭环修复）：
+                        // 未完成握手（含 hello_ack 缺失/失败）的连接不发业务帧/查询确认。
+                        // 此处在 reader 线程 strictSendLock 内 → 帧序分配与发送串行。
+                        if (reliableMode == null) queue?.flushPending()
                     }
                     reliableMode?.helloAccepted(); onHelloAck?.invoke(v.control)
                 }

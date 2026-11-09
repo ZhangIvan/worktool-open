@@ -236,6 +236,7 @@ class DeviceSessionLoopGateTest {
             pauseManager = pause,
             transportFactory = FakeTransport.Factory(transport),
             onEvent = { events.add(it) },
+            executionQueueFactory = { DirectCommandExecutionQueue() },
             onDeferred = onDeferred,
             expiredTtlMillis = ttlMillis,
             retryCountProvider = retryCount,
@@ -381,7 +382,10 @@ class DeviceSessionLoopGateTest {
         assertEquals("暂停期不得执行", 0, clicks.get())
         assertEquals(listOf("11111111-aaaa-4bbb-8ccc-000000000006"), deferred.map { it.first })
         assertEquals(MessageTypes.SEND_MESSAGE, deferred.single().second)
-        assertTrue(events.any { it.contains("已入待执行队列") })
+        // 0bbf0f2 起暂停路径经 consumePausedCommand：入队动作即 onDeferred 上抛
+        // （上方已断言），事件面为暂停拦截留痕（旧「已入待执行队列」文案已随重构移除——
+        // 基线即红的陈旧断言，本轮按现行为修正，不改变生产语义）。
+        assertTrue(events.any { it.contains("暂停拦截") })
         loop.stop()
     }
 

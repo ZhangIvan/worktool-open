@@ -14,6 +14,7 @@ import cn.worktool.open.core.protocol.V2Frame
 import cn.worktool.open.core.protocol.WeworkMessageBean
 import cn.worktool.open.core.protocol.delivery.InboundCommandGate
 import cn.worktool.open.core.protocol.delivery.JournalStore
+import cn.worktool.open.core.protocol.delivery.Query503Phase
 import cn.worktool.open.core.protocol.transport.Scheduler
 import cn.worktool.open.core.protocol.validation.ControlPayloadValidator
 import cn.worktool.open.feature.executor.exec.ExecutorErrorCodes
@@ -165,6 +166,13 @@ class DeviceSessionLoop(
      */
     private val onLocalExecResult: ((commandId: String, commandType: Int, errorCode: Int,
         success: Boolean, deviceDryRun: Boolean, localTextSent: Boolean) -> Unit)? = null,
+    /**
+     * 已验证业务指令执行队列工厂（2026-11-09 503 闭环修复车道 A）。
+     * null = [SerialCommandExecutionQueue]（单线程有界串行——生产 SessionRuntime
+     * 与 Lab 同此默认装配，不能只在测试中实例化）；JVM 级联测试注入
+     * [DirectCommandExecutionQueue] 保持同步确定性（真实队列有专项异步回归）。
+     */
+    private val executionQueueFactory: (() -> CommandExecutionQueue)? = null,
 ) {
 
     private val codec = EnvelopeCodec()
@@ -180,15 +188,39 @@ class DeviceSessionLoop(
 
     private data class ReplayEntry(val epoch: Long, val started: Boolean, var outcome: String)
 
-    /** 入向准入上下文（admit → gate.apply → execute 的传参桥，单线程会话回调内使用）。 */
-    private var pendingBean: WeworkMessageBean? = null
-    private var pendingEpoch: Long = 0L
-    private var pendingReceivedAt: Long = -1L
+    /** 入向准入上下文（admit → gate.apply → enqueue 的传令桥，reader 线程内同步置空）。 */
+    private var pendingCommand: AdmittedCommand? = null
+    private var pendingRefusal: Pair<Int, String>? = null
+
+    /** 入向准入上下文（admit → gate.apply → execute 的传令载体；随任务走，不落实例字段）。 */
+    private data class AdmittedCommand(
+        val commandId: String,
+        val type: Int,
+        val bean: WeworkMessageBean,
+        val epoch: Long,
+        val receivedAtMillis: Long,
+        /** 新协议 503（dispatch 载荷 queryReceiptVersion=1）：正文/回执双相位持久确认。 */
+        val durable503: Boolean,
+        /** 提交时刻回路代次（stop/重启推进；执行前不等则丢弃）。 */
+        val loopGeneration: Long,
+        /** 提交时刻连接代次（断连/重连推进；执行前须 hello-ready 且代次一致）。 */
+        val connectionGeneration: Long,
+    )
+
+    /**
+     * 已验证业务指令串行执行队列（2026-11-09 503 闭环修复车道 A）：耗时 UI 执行
+     * 移出连接回调线程（心跳/确认帧/控制帧不再排在 49s 页面读取后面）。队满明确
+     * 拒绝（显式失败回执）；stop/重启清空积压不自动重跑。
+     */
+    private val executionQueue: CommandExecutionQueue = executionQueueFactory?.invoke()
+        ?: SerialCommandExecutionQueue(onFault = { t ->
+            onEvent?.invoke("执行线程任务异常（已跳过，线程继续）: ${t.javaClass.simpleName}: ${t.message}")
+        })
 
     /** 入向命令门禁（journal 持久化先于副作用，E09 guard；U4 TTL 门注入）。 */
     private val gate = InboundCommandGate(
         store = journal,
-        effect = { command -> executeCommand(command.commandId, command.type) },
+        effect = { command -> enqueueAdmitted(command) },
         clock = clock,
         expiredTtlMillis = { expiredTtlMillis?.invoke() },
     )
@@ -237,6 +269,8 @@ class DeviceSessionLoop(
             reliableResumeGeneration.incrementAndGet()
             loopStopped=false
         }
+        journal.pruneQuery503Receipts(clock()) // 503 持久确认：过期记录机会性清理（防表增长）
+        executionQueue.start() // 串行执行队列先行（首条指令到来前 worker 已就绪）
         session.start()
         if(reliableMode != null) scheduleReliableResume()
         onEvent?.invoke("执行回路启动 deviceId=${credentials.deviceId}")
@@ -251,6 +285,7 @@ class DeviceSessionLoop(
             reliableResumeGeneration.incrementAndGet()
         }
         reliableResume?.cancel()
+        executionQueue.shutdown() // 积压任务丢弃（不自动重跑；台账如实登记 UNKNOWN）
         session.stop()
         onEvent?.invoke("执行回路停止")
     }
@@ -268,6 +303,33 @@ class DeviceSessionLoop(
         onEvent?.invoke(
             "hello_ack 会话建立 resumeFromSeq=${ack.longField("resumeFromSeq")} serverTime=${ack.longField("serverTime")}",
         )
+        // 2026-11-09 503 闭环修复车道 C：hello_ack 后只查确认不补投——对未确认的
+        // 新协议 503 记录发**不含正文**的 receipt probe（服务端命中回确认、未命中
+        // 无响应保持 UNKNOWN）。协议层已在 hello_ack 分支 flushPending（业务帧/
+        // probe 同为 hello_ack 后发送）；旧 DONE/旧任务/历史 a18125cf 无持久确认
+        // 记录，天然不参与，绝不复活或补投。
+        if (reliableMode == null) probePendingQuery503Receipts()
+    }
+
+    /** 重连只读对账：未确认 503 记录 → probe（原配对/端点作用域内、未过期、未超次）。 */
+    private fun probePendingQuery503Receipts() {
+        val now = clock()
+        journal.query503Receipts(now).forEach { record ->
+            // 作用域闸：跨配对/跨端点一律停止（记录保留，不探测不补投）。
+            if (record.deviceId != credentials.deviceId || record.endpoint != baseUrl) {
+                onEvent?.invoke("503 确认记录作用域不符（跨配对/端点）→ 保持 UNKNOWN 不探测 commandId=${record.commandId}")
+                return@forEach
+            }
+            if (!journal.bumpQuery503Probe(record.eventId, QUERY503_PROBE_MAX_ATTEMPTS)) {
+                onEvent?.invoke("503 确认 probe 次数用尽/已确认 → 保持现状 commandId=${record.commandId} phase=${record.phase.wireName}")
+                return@forEach
+            }
+            val sent = session.sendQuery503ReceiptProbe(record.commandId, record.eventId, record.phase, record.payloadDigest)
+            onEvent?.invoke(
+                "503 receipt probe 已入队（只读查询，不补投正文）commandId=${record.commandId} " +
+                    "phase=${record.phase.wireName} event=${record.eventId.take(8)}… admitted=$sent",
+            )
+        }
     }
 
     // ---- 载荷分发 ----
@@ -284,6 +346,22 @@ class DeviceSessionLoop(
         // 去重命中走 reAckOriginal 又与服务端回执重写互为因果（乒乓循环）。
         // 执行只源于 socketType=2 指令载荷（spec §5.4 帧表语义）。
         if (frame.socketType == MessageTypes.SOCKET_RAW_CONFIRM) {
+            // 先识别 503 持久确认 ACK marker（{type:503, queryReceipt, eventId,
+            // payloadDigest}，经当前会话验签）——不匹配任何持久记录即忽略（伪造/
+            // 旧会话/跨指令确认一律拒绝），绝不当作业务指令或普通执行回执，也不回发
+            // 任何帧（防确认乒乓）。
+            val ackBeans = try {
+                codec.beans(payload)
+            } catch (e: Exception) {
+                onEvent?.invoke("回执帧载荷解析失败: ${e.message}")
+                return
+            }
+            val ackMarker = ackBeans.singleOrNull()
+                ?.takeIf { it.type == MessageTypes.GET_MY_INFO && it.extraString("queryReceipt") != null }
+            if (ackMarker != null) {
+                handleQuery503AckMarker(frame.meta.commandId, ackMarker)
+                return
+            }
             onEvent?.invoke(
                 "回执帧已消费（socketType=3 commandId=${frame.meta.commandId} 单向确认，不入门禁）",
             )
@@ -426,16 +504,20 @@ class DeviceSessionLoop(
         val loopGeneration = reliableResumeGeneration.get()
         val connectionGeneration = mode.executionGeneration
         if(!mode.journal.claim(record.id)) return
-        pendingBean=bean;pendingEpoch=record.epoch;pendingReceivedAt=originalTs
+        val ctx = AdmittedCommand(
+            commandId = record.id, type = bean.type, bean = bean, epoch = record.epoch,
+            receivedAtMillis = originalTs, durable503 = false, // reliable 专用装配不走 503 新链路
+            loopGeneration = loopGeneration, connectionGeneration = connectionGeneration,
+        )
         try {
-            if(ttl>0 && clock()-originalTs>ttl) reportResult(record.id,bean.type,EXEC_ERROR_SKIPPED_EXPIRED,"Expired before execution",null,0L,false,skippedExpired=true)
+            if(ttl>0 && clock()-originalTs>ttl) reportResult(record.id,bean.type,EXEC_ERROR_SKIPPED_EXPIRED,"Expired before execution",null,0L,false,skippedExpired=true,epoch=record.epoch)
             else {
                 // Mint only from this successful durable CAS, never from a STARTED lookup.
                 val authority = ClaimedTextAuthority(record, mode, loopGeneration, connectionGeneration)
-                try { executeCommand(record.id,bean.type,authority) }
+                try { executeCommand(ctx, authority) }
                 finally { authority.close() }
             }
-        } finally { pendingBean=null }
+        } finally { takeQueryResults(record.id) }
     }
 
     private fun admitReliable(frame: V2Frame, bean: WeworkMessageBean) {
@@ -473,40 +555,165 @@ class DeviceSessionLoop(
             onEvent?.invoke("业务载荷缺 meta.commandId → 拒收 type=${bean.type}")
             return
         }
-        pendingBean = bean
-        pendingEpoch = epochOf(bean)
+        val epoch = epochOf(bean)
         // U4 指令接收时间：**载荷 ts 优先**（数值 epoch 毫秒，服务端 flushQueued 对积压
         // 指令重建签名帧时注入原创建时间的位置——server/gateway withEpoch 同一注入点）；
         // 缺失时退化 frame.meta.ts。如实登记：FrameVerifier 冻结规则 ts±30s（4403），
         // 线上帧的 meta.ts 恒新鲜 → 退化路径下 TTL 门不触发（等价关闭）；服务端后续
         // 在积压载荷注入 ts 后本门即生效，端侧无需发版（契约联动点）。
-        pendingReceivedAt = payloadTsOf(bean).takeIf { it >= 0 } ?: frame.meta.ts
-        val decision = gate.apply(
-            InboundCommandGate.InboundCommand(commandId, bean.type, pendingEpoch, pendingReceivedAt),
+        val receivedAt = payloadTsOf(bean).takeIf { it >= 0 } ?: frame.meta.ts
+        // 新协议 503（车道 B）：dispatch 载荷 queryReceiptVersion 由服务端对已登记
+        // commandId 注入；仅明确版本走新链路——不支持版本明确失败，不静默退回旧路径。
+        val receiptVersion = queryReceiptVersionOf(bean)
+        val durable503 = bean.type == MessageTypes.GET_MY_INFO && receiptVersion != null
+        if (receiptVersion != null && receiptVersion != QUERY503_RECEIPT_VERSION) {
+            pendingRefusal = EXEC_ERROR_QUERY_RECEIPT_UNSUPPORTED to
+                "queryReceiptVersion=$receiptVersion 不支持（本端仅 v${QUERY503_RECEIPT_VERSION}）"
+        }
+        pendingCommand = AdmittedCommand(
+            commandId = commandId,
+            type = bean.type,
+            bean = bean,
+            epoch = epoch,
+            receivedAtMillis = receivedAt,
+            durable503 = durable503,
+            loopGeneration = reliableResumeGeneration.get(),
+            connectionGeneration = session.queryOutputGeneration(),
         )
-        when (decision) {
-            InboundCommandGate.Decision.Applied -> Unit
-            InboundCommandGate.Decision.AlreadyApplied -> {
-                onEvent?.invoke("commandId=$commandId 已执行（journal 去重）→ 幂等回执")
-                reAckOriginal(commandId)
+        try {
+            val decision = gate.apply(
+                InboundCommandGate.InboundCommand(commandId, bean.type, epoch, receivedAt),
+            )
+            when (decision) {
+                InboundCommandGate.Decision.Applied -> Unit
+                InboundCommandGate.Decision.AlreadyApplied -> {
+                    onEvent?.invoke("commandId=$commandId 已执行（journal 去重）→ 幂等回执")
+                    reAckOriginal(commandId)
+                }
+                is InboundCommandGate.Decision.RejectedOld ->
+                    onEvent?.invoke("commandId=$commandId epoch=${decision.epoch} < 水位 ${decision.appliedEpoch} → 拒旧")
+                is InboundCommandGate.Decision.Expired -> {
+                    // U4：过期积压门——不下发执行器，回执 SKIPPED(过期)；journal 已记录
+                    // 去重（重复投递/回放 → AlreadyApplied 幂等回执，防旧指令复活）。
+                    ledger(commandId, epoch, started = false, outcome = "skipped_expired")
+                    reportResult(
+                        commandId, bean.type, EXEC_ERROR_SKIPPED_EXPIRED,
+                        "指令已过期跳过执行", null, clock() - receivedAt,
+                        success = false, skippedExpired = true, durable503 = durable503, epoch = epoch,
+                    )
+                    onEvent?.invoke(
+                        "commandId=$commandId 指令已过期跳过执行（age=${decision.ageMillis}ms > TTL=${decision.ttlMillis}ms）",
+                    )
+                }
             }
-            is InboundCommandGate.Decision.RejectedOld ->
-                onEvent?.invoke("commandId=$commandId epoch=${decision.epoch} < 水位 ${decision.appliedEpoch} → 拒旧")
-            is InboundCommandGate.Decision.Expired -> {
-                // U4：过期积压门——不下发执行器，回执 SKIPPED(过期)；journal 已记录
-                // 去重（重复投递/回放 → AlreadyApplied 幂等回执，防旧指令复活）。
-                ledger(commandId, pendingEpoch, started = false, outcome = "skipped_expired")
-                reportResult(
-                    commandId, bean.type, EXEC_ERROR_SKIPPED_EXPIRED,
-                    "指令已过期跳过执行", null, clock() - pendingReceivedAt,
-                    success = false, skippedExpired = true,
-                )
-                onEvent?.invoke(
-                    "commandId=$commandId 指令已过期跳过执行（age=${decision.ageMillis}ms > TTL=${decision.ttlMillis}ms）",
-                )
+        } finally {
+            pendingCommand = null
+            pendingRefusal = null
+        }
+    }
+
+    /**
+     * 门禁 effect：持久化/去重通过后把已验证指令转入串行执行队列（车道 A）。
+     * 队列满/未启动 → 明确拒绝（显式失败回执），不静默成功、不无界积压。
+     */
+    private fun enqueueAdmitted(command: InboundCommandGate.InboundCommand) {
+        val ctx = pendingCommand ?: return
+        val refusal = pendingRefusal
+        if (refusal != null) {
+            ledger(ctx.commandId, ctx.epoch, started = false, outcome = "unsupported_query_receipt")
+            reportResult(
+                ctx.commandId, ctx.type, refusal.first, refusal.second, null, 0L,
+                success = false, durable503 = ctx.durable503, epoch = ctx.epoch,
+            )
+            onEvent?.invoke("commandId=${ctx.commandId} ${refusal.second} → 明确失败（不执行不退回旧路径）")
+            return
+        }
+        val admitted = executionQueue.submit { runAdmitted(ctx) }
+        if (!admitted) {
+            ledger(ctx.commandId, ctx.epoch, started = false, outcome = "refused_queue_full")
+            reportResult(
+                ctx.commandId, ctx.type, EXEC_ERROR_EXECUTION_QUEUE_FULL,
+                "执行队列已满，指令被明确拒绝（不积压）", null, 0L,
+                success = false, durable503 = ctx.durable503, epoch = ctx.epoch,
+            )
+            onEvent?.invoke("commandId=${ctx.commandId} 执行队列满 → 明确拒绝")
+        } else {
+            onEvent?.invoke("commandId=${ctx.commandId} 已入串行执行队列（代次=${ctx.loopGeneration}）")
+        }
+    }
+
+    /**
+     * 串行 worker 执行入口：执行前复核 stop、回路代次、连接代次（hello-ready）、
+     * 原 TTL——排队旧代次不执行；stop/重启不自动重跑。任一不过即明确登记/回执，
+     * 不触 UI。
+     */
+    private fun runAdmitted(ctx: AdmittedCommand) {
+        if (loopStopped || ctx.loopGeneration != reliableResumeGeneration.get()) {
+            ledger(ctx.commandId, ctx.epoch, started = false, outcome = "dropped_stopped")
+            onEvent?.invoke("commandId=${ctx.commandId} 回路停止/重启 → 排队任务丢弃（不自动重跑）")
+            return
+        }
+        val ttl = expiredTtlMillis?.invoke()
+        if (ttl != null && ttl > 0 && ctx.receivedAtMillis >= 0 && clock() - ctx.receivedAtMillis > ttl) {
+            ledger(ctx.commandId, ctx.epoch, started = false, outcome = "skipped_expired")
+            reportResult(
+                ctx.commandId, ctx.type, EXEC_ERROR_SKIPPED_EXPIRED,
+                "指令已过期跳过执行（排队期间超 TTL）", null, clock() - ctx.receivedAtMillis,
+                success = false, skippedExpired = true, durable503 = ctx.durable503, epoch = ctx.epoch,
+            )
+            onEvent?.invoke("commandId=${ctx.commandId} 排队期间超 TTL → 跳过执行")
+            return
+        }
+        if (!session.canPublishQueryOutput(ctx.connectionGeneration)) {
+            ledger(ctx.commandId, ctx.epoch, started = false, outcome = "refused_connection_superseded")
+            reportResult(
+                ctx.commandId, ctx.type, EXEC_ERROR_EXECUTION_SUPERSEDED,
+                "连接代次已变化或会话未就绪，排队任务不再执行", null, 0L,
+                success = false, durable503 = ctx.durable503, epoch = ctx.epoch,
+            )
+            onEvent?.invoke("commandId=${ctx.commandId} 连接代次变化/hello 未就绪 → 明确拒绝执行（旧代次不执行）")
+            return
+        }
+        executeCommand(ctx)
+    }
+
+    /** 服务端 503 持久确认 ACK marker 消费（车道 B；帧已经当前会话验签）。 */
+    private fun handleQuery503AckMarker(commandId: String, marker: WeworkMessageBean) {
+        val phase = when (marker.extraString("queryReceipt")) {
+            Query503Phase.BODY.wireName -> Query503Phase.BODY
+            Query503Phase.RESULT.wireName -> Query503Phase.RESULT
+            else -> {
+                onEvent?.invoke("503 确认帧 phase 非法 → 忽略（状态不变）")
+                return
             }
         }
-        pendingBean = null
+        val eventId = marker.extraString("eventId")
+        val digest = marker.extraString("payloadDigest")
+        if (eventId.isNullOrEmpty() || digest.isNullOrEmpty()) {
+            onEvent?.invoke("503 确认帧身份字段缺失 → 忽略（状态不变）")
+            return
+        }
+        val confirmed = journal.confirmQuery503Receipt(commandId, phase, eventId, digest, clock())
+        if (!confirmed) {
+            val existing = journal.query503Receipt(commandId, phase)
+            if (existing != null && existing.confirmed() && existing.eventId == eventId && existing.payloadDigest == digest) {
+                onEvent?.invoke("503 ${phase.wireName} 确认帧重复（已确认）→ 幂等忽略")
+            } else {
+                onEvent?.invoke("503 确认帧身份不匹配（无记录或 commandId/eventId/phase/digest 不一致）→ 拒绝，状态不变")
+            }
+            return
+        }
+        if (phase == Query503Phase.RESULT) {
+            // 成功台账只在真实回执被服务端持久接纳后推进——904 不再据本地 success
+            // 合成 timeCost=0 成功；真实执行耗时保留在已发送回执帧内不动。
+            synchronized(replayLedger) {
+                replayLedger[commandId]?.let { if (it.outcome.isEmpty()) it.outcome = "success" }
+            }
+            onEvent?.invoke("503 result 服务端持久接纳确认 → 台账 success commandId=$commandId")
+        } else {
+            onEvent?.invoke("503 body 服务端持久接纳确认 commandId=$commandId event=${eventId.take(8)}…")
+        }
+        // 不回发任何帧（防确认乒乓）
     }
 
     /** dispatch 载荷 epoch 字段（spec §5.7.2 v1.2.0 冻结；缺失按 0 = 不拒旧仅去重）。 */
@@ -517,23 +724,26 @@ class DeviceSessionLoop(
     private fun payloadTsOf(bean: WeworkMessageBean): Long =
         (bean.extras["ts"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull ?: -1L
 
-    // ---- 真实执行 + RAW_CONFIRM（本类唯一副作用入口，经 gate 调用）----
+    /** dispatch 载荷 queryReceiptVersion 字段（503 持久确认登记标记；缺失 = 旧路径不动）。 */
+    private fun queryReceiptVersionOf(bean: WeworkMessageBean): Int? =
+        (bean.extras["queryReceiptVersion"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull()
 
-    private fun executeCommand(commandId: String, type: Int, textAuthority: ClaimedTextAuthority? = null) {
+    // ---- 真实执行 + RAW_CONFIRM（本类唯一副作用入口，经 gate → 串行执行队列调用）----
+
+    private fun executeCommand(ctx: AdmittedCommand, textAuthority: ClaimedTextAuthority? = null) {
         // Even an observer exception or early return cannot retain raw query data.
         try {
-            executeCommandOwned(commandId, type, textAuthority)
+            executeCommandOwned(ctx, textAuthority)
         } finally {
-            takeQueryResults(commandId)
+            takeQueryResults(ctx.commandId)
         }
     }
 
-    private fun executeCommandOwned(commandId: String, type: Int, textAuthority: ClaimedTextAuthority?) {
-        val bean = pendingBean ?: run {
-            reportResult(commandId, type, ExecutorErrorCodes.PAYLOAD_INVALID, "执行上下文缺失", null, 0L, success = false)
-            return
-        }
-        val epoch = pendingEpoch
+    private fun executeCommandOwned(ctx: AdmittedCommand, textAuthority: ClaimedTextAuthority?) {
+        val commandId = ctx.commandId
+        val type = ctx.type
+        val bean = ctx.bean
+        val epoch = ctx.epoch
         val startedAt = clock()
         val normalized = normalizer.normalize(bean)
         if (normalized !is NormalizedIntent.Valid) {
@@ -545,7 +755,7 @@ class DeviceSessionLoop(
                 else -> ExecutorErrorCodes.STEP_ERROR to "不可达"
             }
             ledger(commandId, epoch, started = false, outcome = "never_started")
-            reportResult(commandId, type, code, reason, null, clock() - startedAt, success = false)
+            reportResult(commandId, type, code, reason, null, clock() - startedAt, success = false, durable503 = ctx.durable503, epoch = epoch)
             return
         }
         // FR-54 端侧干跑门（主界面快捷操作开关）：同引擎同路径仅构建计划，零副作用。
@@ -556,7 +766,7 @@ class DeviceSessionLoop(
             ledger(commandId, epoch, started = false, outcome = "device_dry_run")
             reportResult(
                 commandId, type, 0, null, dry.target,
-                clock() - startedAt, success = true, deviceDryRun = true,
+                clock() - startedAt, success = true, deviceDryRun = true, durable503 = ctx.durable503, epoch = epoch,
             )
             onEvent?.invoke(
                 "端侧干跑 commandId=$commandId type=$type target=${dry.target} 步骤=${dry.plannedSteps}（零副作用，FR-54）",
@@ -579,7 +789,7 @@ class DeviceSessionLoop(
         val executionRegistry = if (textSender != null) ExecutorRegistry.of(
             cn.worktool.open.feature.executor.commands.SendTextExecutor(trustedSend = textSender,
                 observed = { textResult = it })) else registry
-        var report = executeAttempt(commandId, type, normalized.intent, executionRegistry, textSender == null)
+        var report = executeAttempt(commandId, type, normalized.intent, executionRegistry, textSender == null, durable503 = ctx.durable503)
         if (textSender != null && textResult?.observation != cn.worktool.open.feature.executor.commands.SendObservation.LOCAL_SENT) {
             // A local failure cannot prove the remote service did not accept an earlier action.
             // Nor may this execution's refusal overwrite a historical uncertain attempt.
@@ -602,7 +812,7 @@ class DeviceSessionLoop(
             WholeCommandRetryPolicy.permits(normalized.intent, registry, report)) {
             attempt += 1
             onEvent?.invoke("commandId=$commandId 执行失败（code=${report.errorCode}）→ 第 $attempt/$maxRetries 次重试（513 本地采集失败，未发布）")
-            report = executeAttempt(commandId, type, normalized.intent, registry, true)
+            report = executeAttempt(commandId, type, normalized.intent, registry, true, durable503 = ctx.durable503)
         }
         when (report.status) {
             ExecutionStatus.PAUSED -> {
@@ -628,12 +838,17 @@ class DeviceSessionLoop(
                 val rawPending = synchronized(capturedQueryResults) { capturedQueryResults.containsKey(commandId) }
                 // 904 can reconcile a terminal server result. A captured raw query is only
                 // started until its data-bearing result is admitted locally, not merely read.
-                ledger(commandId, epoch, started = true, outcome = if (rawPending) "" else "success")
+                // 新协议 503（车道 B）：本地执行成功 ≠ 闭环——台账停在待确认（outcome=""），
+                // 直到服务端对真实回执的持久确认落地（handleQuery503AckMarker 推进）；
+                // 904 不得据本地 success 合成 timeCost=0 成功终态。
+                val pendingOutcome = rawPending || ctx.durable503
+                ledger(commandId, epoch, started = true, outcome = if (pendingOutcome) "" else "success")
                 reportResult(commandId, type, 0, null, target, report.finishedAtMillis - report.startedAtMillis, success = true,
                     localTextSent = textResult?.observation == cn.worktool.open.feature.executor.commands.SendObservation.LOCAL_SENT,
                     terminalDetails = if (terminalDetailsEnabled && type == normalized.intent.commandType)
                         report.terminalDetailsFor(normalized.intent) else null,
-                    onQueryAdmitted = if (rawPending) { { ledger(commandId, epoch, started = true, outcome = "success") } } else null)
+                    durable503 = ctx.durable503, epoch = epoch,
+                    onQueryAdmitted = if (rawPending && !ctx.durable503) { { ledger(commandId, epoch, started = true, outcome = "success") } } else null)
             }
             ExecutionStatus.FAILED -> {
                 ledger(commandId, epoch, started = true, outcome = "failure")
@@ -642,6 +857,7 @@ class DeviceSessionLoop(
                     report.finishedAtMillis - report.startedAtMillis, success = false,
                     terminalDetails = if (terminalDetailsEnabled && type == normalized.intent.commandType)
                         report.terminalDetailsFor(normalized.intent) else null,
+                    durable503 = ctx.durable503, epoch = epoch,
                 )
             }
         }
@@ -649,7 +865,7 @@ class DeviceSessionLoop(
 
     private fun executeAttempt(commandId: String, type: Int,
         intent: cn.worktool.open.feature.executor.intent.CommandIntent,
-        fallback: ExecutorRegistry, bindQueries: Boolean,
+        fallback: ExecutorRegistry, bindQueries: Boolean, durable503: Boolean = false,
     ): cn.worktool.open.feature.executor.runtime.ExecutionReport {
         takeQueryResults(commandId)
         val generation = reliableResumeGeneration.get()
@@ -658,7 +874,7 @@ class DeviceSessionLoop(
         val scope = QueryOutputScope(type,
             valid = attemptValid,
             query = { t, value -> captureQueryResult(connection, commandId, t, value) },
-            publish = { t, value -> publishStructuredReport(connection, commandId, t, value) })
+            publish = { t, value -> publishStructuredReport(connection, commandId, t, value, durable503) })
         var report = try {
             val bound = if (bindQueries && type in QUERY_OUTPUT_TYPES) queryRegistryFactory?.invoke(scope, scope) ?: fallback else fallback
             runner.execute(intent, bound)
@@ -800,6 +1016,8 @@ class DeviceSessionLoop(
         deviceDryRun: Boolean = false,
         skippedExpired: Boolean = false,
         localTextSent: Boolean = false,
+        durable503: Boolean = false,
+        epoch: Long = 0L,
         onQueryAdmitted: (() -> Unit)? = null,
         terminalDetails: JsonObject? = null,
     ) {
@@ -843,7 +1061,7 @@ class DeviceSessionLoop(
             // epoch。载荷级字段（exec-callback additionalProperties:true，同 spec
             // §5.7.2 dispatch 载荷注入的线缆对偶面；0 = 无已应用 epoch，与 904
             // entries epoch(≥0) 同语义）。服务端审计/对账证据面，不改变结果处理。
-            extras = mapOf("epoch" to JsonPrimitive(maxOf(if(reliableMode == null) journal.appliedEpoch() else 0L, pendingEpoch))),
+            extras = mapOf("epoch" to JsonPrimitive(maxOf(if(reliableMode == null) journal.appliedEpoch() else 0L, epoch))),
             metaJson = buildJsonObject {
                 put("dispatchId", commandId)
                 if (localTextSent) {
@@ -857,11 +1075,52 @@ class DeviceSessionLoop(
         val bean = if (terminalDetailsEnabled) try {
             cn.worktool.open.core.protocol.TerminalDetailsProjection.attach(legacyBean, terminalDetails)
         } catch (_: Throwable) { legacyBean } else legacyBean
+        // 新协议 503（车道 B）：真实回执走专用持久确认通道——确认身份（eventId/
+        // payloadDigest，取实际签名帧）先落盘后上网；**上网接纳 ≠ 服务端持久接纳**，
+        // 完成只能由匹配的服务端确认帧推进。真实 timeCost 原样保留在回执帧内。
         val admitted = if (captured != null) session.sendQueryExecResult(captured.connection, commandId, bean)
-            else session.sendExecResult(commandId, bean)
+        else if (durable503) {
+            try {
+                val outcome = session.sendDurableQuery503Result(commandId, bean) { eventId, digest ->
+                    val recorded = journal.recordQuery503Receipt(
+                        cn.worktool.open.core.protocol.delivery.Query503ReceiptEntry(
+                            commandId = commandId,
+                            phase = cn.worktool.open.core.protocol.delivery.Query503Phase.RESULT,
+                            eventId = eventId,
+                            payloadDigest = digest,
+                            deviceId = credentials.deviceId,
+                            endpoint = baseUrl,
+                            createdAt = clock(),
+                            expiresAt = clock() + QUERY503_RECORD_TTL_MILLIS,
+                        ),
+                    )
+                    check(recorded) { "503 result receipt identity conflict" }
+                }
+                if (outcome == null) {
+                    onEvent?.invoke("503 result 持久确认通道不可用（装配/会话不满足）→ 结果保持 UNKNOWN，不谎报")
+                    false
+                } else {
+                    if (outcome.wireAccepted) journal.markQuery503Sent(outcome.eventId, clock())
+                    onEvent?.invoke(
+                        "503 result 已落盘待服务端持久确认（本地接纳≠服务端接纳）event=${outcome.eventId.take(8)}… timeCost=${timeCostMillis}ms",
+                    )
+                    true
+                }
+            } catch (e: Exception) {
+                onEvent?.invoke("503 result 持久确认记录失败（${e.javaClass.simpleName}: ${e.message}）→ 保持 UNKNOWN")
+                false
+            }
+        }
+        else session.sendExecResult(commandId, bean)
         if (captured != null && !admitted) {
             reliableMode?.hold("query_result_not_admitted")
             onEvent?.invoke("Query result not admitted to local queue")
+            return
+        }
+        if (durable503 && !admitted) {
+            // 新协议 503：回执未被持久确认通道接纳（记录失败/装配不满足）——不上报
+            // 本地成功观察（onLocalExecResult），指令保持未闭环由对账收敛。
+            onEvent?.invoke("503 result 未被持久确认通道接纳 → 指令保持未闭环（不报本地成功）")
             return
         }
         if(reliableMode != null && !admitted) {
@@ -931,7 +1190,38 @@ class DeviceSessionLoop(
     @Suppress("UNUSED_PARAMETER")
     fun sendStructuredReport(commandType: Int, payload: JsonObject): Boolean = false
 
-    private fun publishStructuredReport(connection: Long, commandId: String, commandType: Int, payload: JsonObject) {
+    private fun publishStructuredReport(connection: Long, commandId: String, commandType: Int, payload: JsonObject, durable503: Boolean) {
+        // 新协议 503（车道 B）：正文走专用持久确认通道——确认身份（实际签名帧的
+        // eventId/payloadDigest）先落盘后上网；ws.send(true) 只算本地出向接纳，
+        // 完成只能由服务端匹配确认帧推进（断连/重启/确认丢失 = 未确认，非成功）。
+        if (durable503 && commandType == MessageTypes.GET_MY_INFO) {
+            val outcome = try {
+                session.sendDurableQuery503Body(connection, commandId, WeworkMessageBean(type = commandType, extras = payload)) { eventId, digest ->
+                    val recorded = journal.recordQuery503Receipt(
+                        cn.worktool.open.core.protocol.delivery.Query503ReceiptEntry(
+                            commandId = commandId,
+                            phase = cn.worktool.open.core.protocol.delivery.Query503Phase.BODY,
+                            eventId = eventId,
+                            payloadDigest = digest,
+                            deviceId = credentials.deviceId,
+                            endpoint = baseUrl,
+                            createdAt = clock(),
+                            expiresAt = clock() + QUERY503_RECORD_TTL_MILLIS,
+                        ),
+                    )
+                    check(recorded) { "503 body receipt identity conflict" }
+                }
+            } catch (e: Exception) {
+                onEvent?.invoke("503 body 持久确认记录失败（${e.javaClass.simpleName}: ${e.message}）→ 发布失败")
+                null
+            }
+            if (outcome == null) error("Durable query body not admitted to confirmable delivery")
+            if (outcome.wireAccepted) journal.markQuery503Sent(outcome.eventId, clock())
+            onEvent?.invoke(
+                "503 正文已持久待服务端确认（本地接纳≠服务端接纳）event=${outcome.eventId.take(8)}… digest=${outcome.payloadDigest.take(12)}…",
+            )
+            return
+        }
         val accepted = session.sendQueryReport(connection, commandId, WeworkMessageBean(type = commandType, extras = payload))
         if (!accepted) {
             reliableMode?.hold("structured_report_backpressure")
@@ -962,5 +1252,26 @@ class DeviceSessionLoop(
          * feature:executor 零改动）。
          */
         const val EXEC_ERROR_SKIPPED_EXPIRED = 101007
+
+        /** 车道 A：排队任务执行前连接代次/会话就绪复核不过 → 明确拒绝（不触 UI）。 */
+        const val EXEC_ERROR_EXECUTION_SUPERSEDED = 101008
+
+        /** 车道 A：串行执行队列满 → 明确拒绝（不积压、不静默）。 */
+        const val EXEC_ERROR_EXECUTION_QUEUE_FULL = 101009
+
+        /** 车道 B：dispatch queryReceiptVersion 不支持 → 明确失败（不退回旧假成功路径）。 */
+        const val EXEC_ERROR_QUERY_RECEIPT_UNSUPPORTED = 101010
+
+        /** 503 持久确认协议版本（与服务端 query503_receipt_v1 契约对齐；仅明确版本走新链路）。 */
+        const val QUERY503_RECEIPT_VERSION = 1
+
+        /**
+         * 503 持久确认记录有效期（与服务端 receipt 24h 保留窗对齐；超期保持 UNKNOWN
+         * 不再探测——服务端确认亦已过期，无法恢复）。
+         */
+        const val QUERY503_RECORD_TTL_MILLIS = 24L * 3_600_000L
+
+        /** 单条 503 记录 probe 次数上限（每 hello_ack 一轮；超限保持 UNKNOWN 不再探测）。 */
+        const val QUERY503_PROBE_MAX_ATTEMPTS = 16
     }
 }

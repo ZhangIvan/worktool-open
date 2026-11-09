@@ -195,6 +195,7 @@ class QueryRuleAttemptWiringTest {
             driverProvider = { driver }, pauseManager = NeverPausedPauseManager(),
             transportFactory = FakeTransport.Factory(wire), retryCountProvider = { 0 },
             onExecResult = { _, _, _, ok -> results.add(ok) },
+            executionQueueFactory = { DirectCommandExecutionQueue() },
         )
         val builder = serverBuilder(now)
         loop.start()

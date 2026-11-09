@@ -141,6 +141,7 @@ class BatchCellSessionWiringTest {
             }, transportFactory = object : WsTransport.Factory { override fun create(): WsTransport = wire },
             takeBatchOutcomes = { batch.also { batch = emptyList() } }, dryRunGate = { dryRun },
             terminalDetailsEnabled = enabled,
+            executionQueueFactory = { DirectCommandExecutionQueue() },
         )
         loop.start()
         wire.inbound(hello())

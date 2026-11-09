@@ -10,6 +10,8 @@ import android.database.sqlite.SQLiteOpenHelper
 import cn.worktool.open.core.protocol.delivery.JournalEntry
 import cn.worktool.open.core.protocol.delivery.JournalState
 import cn.worktool.open.core.protocol.delivery.JournalStore
+import cn.worktool.open.core.protocol.delivery.Query503Phase
+import cn.worktool.open.core.protocol.delivery.Query503ReceiptEntry
 
 /**
  * SQLite journal 落盘实现（T2.2 ④：AtLeastOnce 队列的持久层；
@@ -108,6 +110,118 @@ class SqliteJournalStore(context: Context, dbName: String = "worktool_protocol_j
         }
     }
 
+    // ---- 503 持久确认（durable receipt；与 InMemoryJournalStore 同语义，2026-11-09）----
+
+    override fun recordQuery503Receipt(entry: Query503ReceiptEntry): Boolean = synchronized(helper) {
+        val db = helper.writableDatabase
+        db.execSQL(
+            "INSERT OR IGNORE INTO query503_receipt(command_id,phase,event_id,payload_digest,device_id,endpoint," +
+                "created_at,expires_at,sent_at,confirmed_at,probe_attempts) VALUES (?,?,?,?,?,?,?,?,0,0,0)",
+            arrayOf(
+                entry.commandId, entry.phase.name, entry.eventId, entry.payloadDigest, entry.deviceId, entry.endpoint,
+                entry.createdAt, entry.expiresAt,
+            ),
+        )
+        // 身份一致性：同 commandId+phase 已存在且 eventId/digest 不同 = 冲突（不得发送）
+        db.rawQuery(
+            "SELECT event_id, payload_digest FROM query503_receipt WHERE command_id = ? AND phase = ?",
+            arrayOf(entry.commandId, entry.phase.name),
+        ).use { c ->
+            c.moveToFirst() &&
+                c.getString(0) == entry.eventId && c.getString(1) == entry.payloadDigest
+        }
+    }
+
+    override fun markQuery503Sent(eventId: String, now: Long): Boolean = synchronized(helper) {
+        val values = ContentValues().apply { put("sent_at", now) }
+        helper.writableDatabase.update(
+            "query503_receipt", values,
+            "event_id = ? AND sent_at = 0", arrayOf(eventId),
+        ) > 0
+    }
+
+    override fun confirmQuery503Receipt(
+        commandId: String,
+        phase: Query503Phase,
+        eventId: String,
+        payloadDigest: String,
+        now: Long,
+    ): Boolean = synchronized(helper) {
+        val values = ContentValues().apply { put("confirmed_at", now) }
+        // 全字段匹配 + 未确认才推进（伪造/旧会话/跨指令确认一律 0 行）
+        helper.writableDatabase.update(
+            "query503_receipt", values,
+            "command_id = ? AND phase = ? AND event_id = ? AND payload_digest = ? AND confirmed_at = 0",
+            arrayOf(commandId, phase.name, eventId, payloadDigest),
+        ) > 0
+    }
+
+    override fun query503Receipts(now: Long): List<Query503ReceiptEntry> = synchronized(helper) {
+        val out = mutableListOf<Query503ReceiptEntry>()
+        helper.readableDatabase.query(
+            "query503_receipt",
+            arrayOf("command_id", "phase", "event_id", "payload_digest", "device_id", "endpoint",
+                "created_at", "expires_at", "sent_at", "confirmed_at", "probe_attempts"),
+            "confirmed_at = 0 AND expires_at > ?", arrayOf(now.toString()),
+            null, null, "created_at ASC",
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                out += cursorToEntry(cursor)
+            }
+        }
+        out
+    }
+
+    override fun query503Receipt(commandId: String, phase: Query503Phase): Query503ReceiptEntry? =
+        synchronized(helper) {
+            helper.readableDatabase.query(
+                "query503_receipt",
+                arrayOf("command_id", "phase", "event_id", "payload_digest", "device_id", "endpoint",
+                    "created_at", "expires_at", "sent_at", "confirmed_at", "probe_attempts"),
+                "command_id = ? AND phase = ?", arrayOf(commandId, phase.name),
+                null, null, null,
+            ).use { cursor ->
+                if (cursor.moveToFirst()) cursorToEntry(cursor) else null
+            }
+        }
+
+    override fun bumpQuery503Probe(eventId: String, maxAttempts: Int): Boolean = synchronized(helper) {
+        // 先读后写（execSQL 无受影响行数）：未确认且未超上限才 +1（超限 false = 停止探测）
+        val current = helper.readableDatabase.rawQuery(
+            "SELECT probe_attempts, confirmed_at FROM query503_receipt WHERE event_id = ?",
+            arrayOf(eventId),
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) to c.getLong(1) else null }
+        if (current == null || current.second > 0L || current.first >= maxAttempts) return@synchronized false
+        helper.writableDatabase.execSQL(
+            "UPDATE query503_receipt SET probe_attempts = probe_attempts + 1 WHERE event_id = ?",
+            arrayOf(eventId),
+        )
+        true
+    }
+
+    override fun pruneQuery503Receipts(now: Long) {
+        synchronized(helper) {
+            helper.writableDatabase.execSQL(
+                "DELETE FROM query503_receipt WHERE expires_at <= ?",
+                arrayOf(now.toString()),
+            )
+        }
+    }
+
+    private fun cursorToEntry(cursor: android.database.Cursor): Query503ReceiptEntry = Query503ReceiptEntry(
+        commandId = cursor.getString(0),
+        phase = runCatching { Query503Phase.valueOf(cursor.getString(1)) }.getOrDefault(Query503Phase.BODY),
+        eventId = cursor.getString(2),
+        payloadDigest = cursor.getString(3),
+        deviceId = cursor.getString(4),
+        endpoint = cursor.getString(5),
+        createdAt = cursor.getLong(6),
+        expiresAt = cursor.getLong(7),
+        sentAt = cursor.getLong(8),
+        confirmedAt = cursor.getLong(9),
+        probeAttempts = cursor.getInt(10),
+    )
+
     private class Helper(context: Context, name: String) :
         SQLiteOpenHelper(context, name, null, SCHEMA_VERSION) {
 
@@ -130,14 +244,36 @@ class SqliteJournalStore(context: Context, dbName: String = "worktool_protocol_j
                 )""",
             )
             db.execSQL("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
+            createQuery503ReceiptTable(db)
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            // v1 起步：无历史版本迁移；破坏性变更须按 docs/03 流程登记
+            // v2（2026-11-09 503 闭环）：新增 query503_receipt 表（只存确认身份，
+            // 不存第二份正文）；v1 表不动、无数据迁移。
+            if (oldVersion < 2) createQuery503ReceiptTable(db)
+        }
+
+        private fun createQuery503ReceiptTable(db: SQLiteDatabase) {
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS query503_receipt (
+                    command_id TEXT NOT NULL,
+                    phase TEXT NOT NULL CHECK(phase IN ('BODY','RESULT')),
+                    event_id TEXT NOT NULL,
+                    payload_digest TEXT NOT NULL,
+                    device_id TEXT NOT NULL,
+                    endpoint TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    sent_at INTEGER NOT NULL DEFAULT 0,
+                    confirmed_at INTEGER NOT NULL DEFAULT 0,
+                    probe_attempts INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(command_id, phase)
+                )""",
+            )
         }
 
         companion object {
-            const val SCHEMA_VERSION = 1
+            const val SCHEMA_VERSION = 2
         }
     }
 }
