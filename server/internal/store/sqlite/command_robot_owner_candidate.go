@@ -7,8 +7,8 @@ import (
 	"strings"
 )
 
-// EnableImmutableRobotOwnershipCandidate is explicit isolated candidate assembly,
-// never called by Open, migrations, or production configuration. Call before
+// EnableImmutableRobotOwnershipCandidate is explicit ownership assembly,
+// never called by Open or migrations. Runtime activation adds compatibility checks. Call before
 // workers start. Schema setup must succeed before atomic, one-way publication;
 // there is deliberately no runtime downgrade switch or historical backfill.
 func (db *DB) EnableImmutableRobotOwnershipCandidate(ctx context.Context) error {

@@ -33,7 +33,8 @@ const (
 	EnvAllowNonLoopbackCb = "WT_ALLOW_NONLOOPBACK_CALLBACK" // 显式放行非 loopback 回调（默认 false）
 
 	// H-2（安全审计 TOP5）：v1 兼容 WS 面开关（默认 false = 不挂载）。
-	EnvEnableV1Compat = "WT_ENABLE_V1_COMPAT"
+	EnvEnableV1Compat      = "WT_ENABLE_V1_COMPAT"
+	EnvEnableRobotRegistry = "WT_ENABLE_ROBOT_REGISTRY"
 )
 
 // Config 为服务端启动配置。
@@ -67,6 +68,8 @@ type Config struct {
 	// 审计 TOP5：robotId 即身份的弱鉴权是上游已知事实，该面**默认不挂载**，
 	// 仅迁移期部署经 flag -enable-v1-compat / env WT_ENABLE_V1_COMPAT 显式开启）。
 	EnableV1Compat bool
+	// EnableRobotRegistry explicitly enables stable identities and immutable routing.
+	EnableRobotRegistry bool
 
 	// ---- 保留期 config 化（2026-11-05，秒数旗标；默认值 = 既有硬编码窗口）----
 
@@ -150,6 +153,12 @@ func Load(argv []string, environ []string) (Config, error) {
 			cfg.CallbackSecret = v
 		case EnvAllowNonLoopbackCb:
 			cfg.AllowNonLoopbackCallback = v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")
+		case EnvEnableRobotRegistry:
+			value, err := strconv.ParseBool(v)
+			if err != nil {
+				return Config{}, fmt.Errorf("config: invalid WT_ENABLE_ROBOT_REGISTRY boolean")
+			}
+			cfg.EnableRobotRegistry = value
 		case EnvEnableV1Compat:
 			cfg.EnableV1Compat = v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")
 		}
@@ -168,6 +177,7 @@ func Load(argv []string, environ []string) (Config, error) {
 	fs.BoolVar(&cfg.IssueAdminToken, "issue-admin-token", false, "签发一枚管理面令牌（打印原始值后退出；仅存 SHA-256 hash）")
 	fs.BoolVar(&cfg.IssueApproverToken, "issue-approver-token", false, "签发一枚审批决议令牌（approver scope，打印原始值后退出；仅存 SHA-256 hash）")
 	fs.BoolVar(&cfg.EnableV1Compat, "enable-v1-compat", cfg.EnableV1Compat, "挂载 v1 兼容 WS 面 /webserver/wework/{robotId}（默认 false；弱鉴权面仅迁移期显式开启，H-2）")
+	fs.BoolVar(&cfg.EnableRobotRegistry, "enable-robot-registry", cfg.EnableRobotRegistry, "enable stable Admin robot registry and immutable ownership; persistent opt-in, no historical backfill")
 	// 保留期 config 化（2026-11-05）：单位 = 秒；默认值 = 既有硬编码窗口。
 	var (
 		retentionOutboxDeliveredSec = int64(cfg.RetentionOutboxDelivered / time.Second)
@@ -214,10 +224,13 @@ func Load(argv []string, environ []string) (Config, error) {
 // DBPath 为空在 Load 阶段兜底为默认值（Default 非空，env/flag 空值回落），
 // 故此处不重复判空。
 func (c Config) Validate() error {
+	if c.EnableRobotRegistry && c.EnableV1Compat {
+		return fmt.Errorf("config: robot registry requires authenticated v2; v1 compatibility must remain disabled")
+	}
 	if c.ControlledQueryRetentionSynthetic {
 		host, _, err := net.SplitHostPort(c.Listen)
 		ip := net.ParseIP(host)
-		if err != nil || ip == nil || !ip.IsLoopback() || c.DBPath != ":memory:" || c.CallbackURL != "" || c.AllowNonLoopbackCallback || c.EnableV1Compat || c.IssueAdminToken || c.IssueApproverToken || c.CallbackSecret != "" || c.TLSCertFile != "" || c.TLSKeyFile != "" {
+		if err != nil || ip == nil || !ip.IsLoopback() || c.DBPath != ":memory:" || c.CallbackURL != "" || c.AllowNonLoopbackCallback || c.EnableV1Compat || c.EnableRobotRegistry || c.IssueAdminToken || c.IssueApproverToken || c.CallbackSecret != "" || c.TLSCertFile != "" || c.TLSKeyFile != "" {
 			return fmt.Errorf("controlled D2 requires numeric loopback, :memory: DB, no external callback, v1 or token-issuance operation")
 		}
 		if c.AdminUIDir == "" {

@@ -90,6 +90,11 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 	}
 	defer func() { _ = db.Close() }()
 
+	// Ownership must be established before recovery, credentials, listeners or workers.
+	if err := db.ConfigureRobotRegistryRuntime(ctx, cfg.EnableRobotRegistry); err != nil {
+		return fmt.Errorf("boot: robot registry: %w", err)
+	}
+
 	// M-4（安全审计）：启动一次性清零历史 closed 会话残留的会话私钥列
 	// （open/pending 保留——运行解密派生需要）；失败拒绝启动（与 guard 策略
 	// 恢复同 fail-fast 纪律，不留假成功）。
