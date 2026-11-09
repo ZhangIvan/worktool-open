@@ -1,7 +1,7 @@
 package sqlite
 
-// D2 is deliberately available only through an explicit synthetic opener. It
-// does not migrate/import historical commands or install a production worker.
+// D2 is explicitly assembled by a synthetic fixture or the persistent runtime.
+// Neither opener imports historical commands or invents device ownership.
 import (
 	"context"
 	"database/sql"
@@ -14,11 +14,12 @@ import (
 )
 
 type QueryRetentionOptions struct {
-	Digest                   func([]byte) (string, error)
-	MaxRows, MaxDeviceRows   int
-	MaxBytes, MaxDeviceBytes int64
-	MaxBodyBytes             int
-	CohortStart              time.Time
+	Digest                        func([]byte) (string, error)
+	MaxRows, MaxDeviceRows        int
+	MaxBytes, MaxDeviceBytes      int64
+	MaxBodyBytes                  int
+	CohortStart                   time.Time
+	global503Device, global503URL string
 }
 type QueryRetention struct {
 	db       *DB
@@ -69,8 +70,11 @@ CREATE INDEX IF NOT EXISTS query_retention_target_v1 ON query_retention_v1(targe
 CREATE TABLE IF NOT EXISTS query_retention_enrollment_v1(command_id TEXT PRIMARY KEY,target TEXT NOT NULL,type INTEGER NOT NULL,message_id TEXT NOT NULL,mode TEXT NOT NULL CHECK(mode IN ('A','B')),owner_realm TEXT NOT NULL,owner_incarnation TEXT NOT NULL,owner_robot TEXT NOT NULL,created_at INTEGER NOT NULL,terminal_at INTEGER NOT NULL DEFAULT 0,terminal_state TEXT NOT NULL DEFAULT '',terminal_conflict INTEGER NOT NULL DEFAULT 0);`
 
 func (db *DB) OpenSyntheticQueryRetention(ctx context.Context, o QueryRetentionOptions) (*QueryRetention, error) {
+	return db.openQueryRetention(ctx, o)
+}
+func (db *DB) openQueryRetention(ctx context.Context, o QueryRetentionOptions) (*QueryRetention, error) {
 	if o.Digest == nil || o.CohortStart.IsZero() {
-		return nil, errors.New("synthetic digest provider and explicit new-cohort boundary required; production key lifecycle unavailable")
+		return nil, errors.New("digest provider and explicit new-cohort boundary required")
 	}
 	if o.MaxRows == 0 {
 		o.MaxRows = 1000
@@ -291,7 +295,7 @@ func (q *QueryRetention) admitTx(ctx context.Context, tx *sql.Tx, target, id str
 		return zero, e
 	}
 	if digest == "" || len(digest) > 1024 {
-		return zero, errors.New("invalid synthetic digest")
+		return zero, errors.New("invalid query digest")
 	}
 	old, e := q.rowTx(ctx, tx, id)
 	if e == nil {
@@ -403,7 +407,7 @@ func (q *QueryRetention) ConfigTx(ctx context.Context, tx *sql.Tx) (QueryRetenti
 	return q.configTx(ctx, tx)
 }
 
-// DigestBytes uses only the caller-supplied synthetic provider; it creates no key.
+// DigestBytes delegates to the configured provider; runtime key creation occurs only at first activation.
 func (q *QueryRetention) DigestBytes(b []byte) (string, error) { return q.options.Digest(b) }
 func (q *QueryRetention) ReleaseTx(ctx context.Context, tx *sql.Tx, id string, now time.Time) error {
 	if e := q.lock(ctx, tx); e != nil {
@@ -620,7 +624,13 @@ func (q *QueryRetention) AcquireRecipientPermit(ctx context.Context, id string, 
 			return err
 		}
 		if owner.RobotID == "" {
-			return nil
+			recipient, err := q.Runtime503RecipientTx(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			if r.Type != 503 || recipient == "" || resolve == nil {
+				return nil
+			}
 		}
 		recipient := ""
 		if resolve != nil {

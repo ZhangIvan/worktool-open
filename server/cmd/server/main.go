@@ -104,8 +104,18 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 		logger.Printf("boot: 已清零 %d 条历史 closed 会话残留私钥（M-4）", n)
 	}
 
+	runtimeRetention, err := db.OpenRuntimeQueryRetention(ctx, cfg.EnableQueryRetention, cfg.Query503GlobalDevice, cfg.CallbackURL)
+	if err != nil {
+		return fmt.Errorf("boot: D2 runtime unavailable: %w", err)
+	}
+	if runtimeRetention != nil {
+		if err := runtimeRetention.RecoverInflight(ctx, time.Now().UTC()); err != nil {
+			return fmt.Errorf("boot: D2 recovery: %w", err)
+		}
+	}
 	machine := statemachine.Default()
 	pipeline := scheduler.New(db, machine)
+	pipeline.QueryRetention = runtimeRetention
 	unknowns, err := pipeline.RecoverInflight(ctx)
 	if err != nil {
 		return fmt.Errorf("recover inflight: %w", err)
@@ -160,7 +170,12 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 	srv.Outbox = worker
 
 	// 后台任务：ACK TTL 扫描（E17/E18）+ 调度泵 + 回调投递 + cron 定时调度（FR-38）
-	queryRetention, err = assembleControlledRetention(ctx, cfg, db, srv, hub)
+	queryRetention = runtimeRetention
+	if runtimeRetention != nil {
+		err = srv.EnableQueryRetention(runtimeRetention)
+	} else {
+		queryRetention, err = assembleControlledRetention(ctx, cfg, db, srv, hub)
+	}
 	if err != nil {
 		return err
 	}
@@ -171,7 +186,7 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 	if err := adminSrv.ApplyPersistedSettings(ctx); err != nil {
 		return fmt.Errorf("boot settings: %w", err)
 	}
-	if queryRetention != nil {
+	if cfg.ControlledQueryRetentionSynthetic {
 		token, err := adminSrv.IssueAdminToken(ctx)
 		if err != nil {
 			return fmt.Errorf("synthetic admin readiness: %w", err)
@@ -229,9 +244,13 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 		defer func() { bgStop(); <-done }()
 		go func() {
 			defer close(done)
-			if err := runControlledRetention(bgCtx, hub, time.Second); err != nil && bgCtx.Err() == nil {
+			runSweep := func() error { return runQueryRetentionSweep(bgCtx, queryRetention, time.Second) }
+			if cfg.ControlledQueryRetentionSynthetic {
+				runSweep = func() error { return runControlledRetention(bgCtx, hub, time.Second) }
+			}
+			if err := runSweep(); err != nil && bgCtx.Err() == nil {
 				lifecycleErrors <- err
-				logger.Printf("controlled D2 lifecycle failed; stopping listener: %v", err)
+				logger.Printf("D2 lifecycle failed; stopping listener: %v", err)
 				cancelRun()
 			}
 		}()
@@ -240,7 +259,7 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 	// H-2（安全审计 TOP5）：v1 兼容 WS 面默认不挂载，cfg.EnableV1Compat
 	// （flag -enable-v1-compat）显式开启才暴露 /webserver/wework/{robotId}。
 	mux := api.NewServeMux(api.Options{Server: srv, EnableV1Compat: cfg.EnableV1Compat})
-	if queryRetention != nil {
+	if cfg.ControlledQueryRetentionSynthetic {
 		// Acceptance listener exposes no device/pairing/public command/websocket routes.
 		mux = http.NewServeMux()
 	}
@@ -250,7 +269,7 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 	// 再开始接流量；恢复失败拒绝启动（fail-fast，不保留假成功）。
 
 	handler := http.Handler(mux)
-	if queryRetention != nil {
+	if cfg.ControlledQueryRetentionSynthetic {
 		handler = controlledAdminHandler(mux)
 	}
 	httpSrv := &http.Server{

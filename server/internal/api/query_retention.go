@@ -8,13 +8,16 @@ import (
 	"errors"
 )
 
-// EnableSyntheticQueryRetention assembles the candidate without a production flag.
+// EnableSyntheticQueryRetention preserves the isolated test hook. Runtime callers use EnableQueryRetention.
 func (s *Server) EnableSyntheticQueryRetention(q *sqlite.QueryRetention) error {
+	return s.EnableQueryRetention(q)
+}
+func (s *Server) EnableQueryRetention(q *sqlite.QueryRetention) error {
 	if q == nil || s.QueryRetention != nil {
 		return errors.New("invalid query retention assembly")
 	}
 	if s.Hub != nil {
-		if err := s.Hub.EnableSyntheticQueryRetention(q); err != nil {
+		if err := s.Hub.EnableQueryRetention(q); err != nil {
 			return err
 		}
 	}
@@ -31,7 +34,7 @@ func (s *Server) EnableSyntheticQueryRetention(q *sqlite.QueryRetention) error {
 
 func (s *Server) handleRetainedQuery(ctx context.Context, target, commandID string, item json.RawMessage) (bool, error) {
 	if s.QueryRetention == nil {
-		return false, errors.New("query retention synthetic candidate is not enabled")
+		return false, errors.New("query retention is not enabled")
 	}
 	if _, ok := sqlite.PairingOwnerFromContext(ctx); !ok {
 		if err := s.QueryRetention.Sweep(ctx, s.Now().UTC()); err != nil {
@@ -44,7 +47,7 @@ func (s *Server) handleRetainedQuery(ctx context.Context, target, commandID stri
 }
 func (s *Server) handleRetainedQueryTx(ctx context.Context, tx *sql.Tx, target, commandID string, item json.RawMessage) (bool, error) {
 	if s.QueryRetention == nil {
-		return false, errors.New("query retention synthetic candidate is not enabled")
+		return false, errors.New("query retention is not enabled")
 	}
 	if _, ok := sqlite.PairingOwnerFromContext(ctx); !ok {
 		return false, sqlite.ErrQueryEventOwnerMissing

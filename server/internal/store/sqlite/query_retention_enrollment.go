@@ -53,6 +53,12 @@ func (q *QueryRetention) enrollNewCommandTx(ctx context.Context, tx *sql.Tx, c C
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO query_retention_enrollment_v1(command_id,target,type,message_id,mode,owner_realm,owner_incarnation,owner_robot,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, c.CommandID, c.Target, c.CommandType, submitted.MessageID, cfg.Mode, owner.Realm, owner.Incarnation, owner.RobotID, c.CreatedAt.UnixMilli())
+	if err != nil {
+		return err
+	}
+	if c.CommandType == 503 && c.Target == q.options.global503Device && q.options.global503URL != "" {
+		_, err = tx.ExecContext(ctx, `INSERT INTO d2_runtime_503_grants_v1(command_id,recipient) VALUES(?,?)`, c.CommandID, q.options.global503URL)
+	}
 	return err
 }
 func (q *QueryRetention) anchorTerminalTx(ctx context.Context, tx *sql.Tx, c Command) error {

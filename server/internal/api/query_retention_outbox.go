@@ -11,7 +11,7 @@ import (
 )
 
 // The D2 managed outbox uses the existing receiver lookup, signing and HTTP
-// client. Tests inject a RoundTripper; no production startup enables this path.
+// client. Ordinary runtime requires explicit activation and trusted enrollment.
 func (w *OutboxWorker) deliverRetainedQueries(ctx context.Context, now time.Time) error {
 	ids, err := w.QueryRetention.PendingCommands(ctx, now, 32)
 	if err != nil {
@@ -20,12 +20,15 @@ func (w *OutboxWorker) deliverRetainedQueries(ctx context.Context, now time.Time
 	for _, id := range ids {
 		permit, ok, err := w.QueryRetention.AcquireRecipientPermit(ctx, id, w.now().UTC(), func(tx *sql.Tx, robot string) (string, error) {
 			var target string
+			if robot == "" {
+				return w.QueryRetention.Runtime503RecipientTx(ctx, tx, id)
+			}
 			err := tx.QueryRowContext(ctx, `SELECT callback_url FROM openapi_callbacks WHERE robot_id=? AND type=11 LIMIT 1`, robot).Scan(&target)
 			if errors.Is(err, sql.ErrNoRows) {
 				err = nil
 			}
 			if err == nil && target == "" {
-				// Only newly authorized 505 uses the configured global fallback.
+				// 505 retains its existing fallback; 503 additionally requires a frozen runtime grant.
 				// The permit transaction has already checked frozen robot/pair ownership.
 				var typ int
 				if e := tx.QueryRowContext(ctx, `SELECT type FROM query_retention_enrollment_v1 WHERE command_id=?`, id).Scan(&typ); e != nil {
@@ -33,6 +36,9 @@ func (w *OutboxWorker) deliverRetainedQueries(ctx context.Context, now time.Time
 				}
 				if typ == 505 {
 					return w.cfg.CallbackURL, nil
+				}
+				if typ == 503 {
+					return w.QueryRetention.Runtime503RecipientTx(ctx, tx, id)
 				}
 			}
 			return target, err

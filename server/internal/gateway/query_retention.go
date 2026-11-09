@@ -6,8 +6,11 @@ import (
 	"errors"
 )
 
-// EnableSyntheticQueryRetention is an explicit fixture hook, not a production flag.
+// EnableSyntheticQueryRetention preserves fixture compatibility; no identity is created here.
 func (h *Hub) EnableSyntheticQueryRetention(q *sqlite.QueryRetention) error {
+	return h.EnableQueryRetention(q)
+}
+func (h *Hub) EnableQueryRetention(q *sqlite.QueryRetention) error {
 	if q == nil || h.queryRetention != nil {
 		return errors.New("invalid query retention assembly")
 	}

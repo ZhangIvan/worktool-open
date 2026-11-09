@@ -39,6 +39,9 @@ const (
 
 // Config 为服务端启动配置。
 type Config struct {
+	EnableQueryRetention bool
+	Query503GlobalDevice string
+
 	// ControlledQueryRetentionSynthetic is ephemeral acceptance only, never production.
 	ControlledQueryRetentionSynthetic bool
 
@@ -165,6 +168,8 @@ func Load(argv []string, environ []string) (Config, error) {
 	}
 	fs := flag.NewFlagSet("server", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	fs.BoolVar(&cfg.EnableQueryRetention, "enable-query-retention", false, "enable persistent D2 query retention in ordinary runtime")
+	fs.StringVar(&cfg.Query503GlobalDevice, "query-503-global-device", "", "explicit Lab device allowed to deliver new 503 results to the configured trusted global callback")
 	fs.BoolVar(&cfg.ControlledQueryRetentionSynthetic, "controlled-query-retention-synthetic", false, "isolated ephemeral D2 acceptance only; requires -db=:memory: and numeric loopback")
 	fs.StringVar(&cfg.Listen, "listen", cfg.Listen, "host:port 监听地址（默认 "+DefaultListen+"）")
 	fs.StringVar(&cfg.TLSCertFile, "tls-cert", cfg.TLSCertFile, "TLS 证书 PEM 路径；与 -tls-key 同时设置即启用 TLS")
@@ -224,6 +229,13 @@ func Load(argv []string, environ []string) (Config, error) {
 // DBPath 为空在 Load 阶段兜底为默认值（Default 非空，env/flag 空值回落），
 // 故此处不重复判空。
 func (c Config) Validate() error {
+	if c.Query503GlobalDevice != "" && (!c.EnableQueryRetention || c.Query503GlobalDevice != "lab-5e2abbae427894be" || c.CallbackURL == "") {
+		return fmt.Errorf("config: 503 global callback requires query retention, the authorized Lab device and an explicit callback URL")
+	}
+	if c.EnableQueryRetention && (c.ControlledQueryRetentionSynthetic || c.EnableV1Compat) {
+		return fmt.Errorf("config: ordinary query retention cannot use synthetic or v1 compatibility mode")
+	}
+
 	if c.EnableRobotRegistry && c.EnableV1Compat {
 		return fmt.Errorf("config: robot registry requires authenticated v2; v1 compatibility must remain disabled")
 	}
