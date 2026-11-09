@@ -99,6 +99,49 @@ class FriendListEntryNavigationTest {
         }
     }
 
+    private fun nestedContacts(s: Scenario, depth: Int = 2, wide: Boolean = false): FakeExecutorNode {
+        val old = s.world.home.contactsTab!!
+        val host = old.parent as FakeExecutorNode
+        old.detachFromParent()
+        var child = FakeExecutorNode(initialText = "通讯录", cls = TEXT_VIEW,
+            bounds = NodeRect(864, 2300, 1080, 2337))
+        repeat(depth) { level ->
+            child = FakeExecutorNode(cls = "android.widget.RelativeLayout", isClickable = level == depth - 1,
+                bounds = NodeRect(if (wide && level == depth - 1) 0 else 864, 2202, 1080, 2356)).add(child)
+        }
+        host.add(child)
+        return child
+    }
+
+    @Test fun calibratedGrandparentIsClickedOnceWithoutProbingLabel() {
+        val s = Scenario(1)
+        val control = nestedContacts(s)
+        s.world.driver.onClick(s.world.home.screen, control) { push(s.world.contacts.screen) }
+        s.assertSuccess(s.run("calibrated-grandparent"), 1)
+        assertEquals(1, s.world.driver.actionLog.count { it.startsWith("click(") })
+        assertEquals(2, s.observed.sleepCalls) // after Back and after the one accepted click
+    }
+
+    @Test fun uncalibratedAncestorCannotBroadenNavigationScope() {
+        for ((depth, wide) in listOf(3 to false, 2 to true)) {
+            val s = Scenario(); nestedContacts(s, depth, wide)
+            val result = s.run("uncalibrated-ancestor-$depth-$wide")
+            assertEquals(ExecutionStatus.FAILED, result.status)
+            assertEquals("open-contacts-tab", result.errorStepId)
+            s.assertNoQueryActions()
+        }
+    }
+
+    @Test fun rejectedAncestorClickIsNotRetried() {
+        val s = Scenario(); val control = nestedContacts(s)
+        s.world.driver.onClick(s.world.home.screen, control) { /* no transition */ }
+        s.world.driver.onAfterAction = { s.observed.trusted = false }
+        val result = s.run("ancestor-window-loss")
+        assertEquals(ExecutionStatus.FAILED, result.status)
+        assertEquals(1, s.world.driver.actionLog.count { it.startsWith("click(") })
+        assertTrue(s.sink.results.isEmpty())
+    }
+
     @Test fun chatStartReturnsHomeThroughRealRegistryAndRunner() {
         val s = Scenario(); s.world.driver.push(ChatFixture("synthetic-chat").screen)
         s.assertSuccess(s.run("chat-start"), 1)

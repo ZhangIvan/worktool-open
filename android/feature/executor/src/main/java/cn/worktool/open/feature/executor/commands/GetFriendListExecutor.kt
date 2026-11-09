@@ -58,7 +58,7 @@ class GetFriendListExecutor(
                 PlanStep("pace-after-back", "Wait at least 800 ms before the contacts-tab click if Back ran") { driver ->
                     if (backAccepted) waitBetweenActions(driver) else StepOutcome.Success
                 },
-                CommonSteps.openContactsTab(rules),
+                openContactsTab(),
                 PlanStep("pace-after-contacts-tab", "Wait at least 800 ms before list actions", ::waitBetweenActions),
             ) + reader.pageSteps(intent.maxPages, PAGE_STEP_PREFIX) + listOf(
                 emitResultStep(reader),
@@ -104,6 +104,36 @@ class GetFriendListExecutor(
                 "Configured contacts-tab marker not observed within the read-only wait budget; no second Back")
         },
     )
+
+    /** 5.78 / WeCom 5.0.13: the label's second RelativeLayout ancestor owns CLICK.
+     * Resolve before acting; never click the label and then retry an ancestor.
+     * Keep the bounded same-column container inside the existing guarded window.
+     */
+    private fun openContactsTab() = PlanStep("open-contacts-tab", "Click the observed contacts tab control") { driver ->
+        val matches = driver.currentRoot()?.let { rules.findAll(it, WeworkSelectorIds.CONTACTS_TAB) }.orEmpty()
+        if (matches.size != 1) return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.NODE_NOT_FOUND, "Contacts tab marker missing or ambiguous; no click submitted")
+        val label = matches.single()
+        if (label.isClickable) return@PlanStep CommonSteps.clickOrReject(driver, label, "「通讯录」Tab")
+        val anchor = label.bounds
+        var candidate = label
+        repeat(2) {
+            val parent = candidate.parent ?: return@PlanStep StepOutcome.Failure(
+                ExecutorErrorCodes.ACTION_REJECTED, "Contacts tab has no calibrated clickable ancestor")
+            val box = parent.bounds
+            if (parent.className != "android.widget.RelativeLayout" || box.isEmpty || anchor.isEmpty ||
+                box.left != anchor.left || box.right != anchor.right ||
+                box.top > anchor.top || box.bottom < anchor.bottom ||
+                parent.isVisibleToUser != true || parent.isEnabled != true) {
+                return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.ACTION_REJECTED,
+                    "Contacts tab ancestor outside calibrated bounds; no click submitted")
+            }
+            if (parent.isClickable) return@PlanStep CommonSteps.clickOrReject(driver, parent, "「通讯录」Tab")
+            candidate = parent
+        }
+        StepOutcome.Failure(ExecutorErrorCodes.ACTION_REJECTED,
+            "Contacts tab has no clickable control within two ancestors; no click submitted")
+    }
 
     private fun waitBetweenActions(driver: UiDriver): StepOutcome {
         driver.sleep(MIN_ACTION_INTERVAL_MS + Random.nextLong(ACTION_JITTER_MS + 1))
