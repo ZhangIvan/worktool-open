@@ -15,8 +15,10 @@ import cn.worktool.open.feature.executor.query.QueryResultSink
 import cn.worktool.open.feature.executor.risk.RiskLevel
 import cn.worktool.open.feature.executor.runtime.PaginatedListReader
 import cn.worktool.open.feature.executor.runtime.QueryWindowGuard
+import cn.worktool.open.feature.executor.runtime.UiDriver
 import cn.worktool.open.feature.executor.runtime.WeworkScreenRules
 import cn.worktool.open.feature.executor.runtime.WeworkSelectorIds
+import kotlin.random.Random
 
 /**
  * 指令 502 GET_FRIEND_INFO（FR-29 好友列表查询；docs/05 P0 首批行 501/502）：
@@ -37,11 +39,13 @@ class GetFriendListExecutor(
     override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L0
 
     override fun buildTypedPlan(intent: CommandIntent.GetFriendList): ExecutionPlan {
+        var backAccepted = false
         val reader = PaginatedListReader(
             rules = rules,
             containerSelector = WeworkSelectorIds.CONTACTS_LIST_CONTAINER,
             itemSelector = WeworkSelectorIds.CONTACT_LIST_ITEM,
             what = "联系人列表",
+            afterAcceptedScroll = ::waitBetweenActions,
         )
         return ExecutionPlan(
             commandType = commandType,
@@ -49,8 +53,12 @@ class GetFriendListExecutor(
             target = intent.targetDescription,
             queryStopDiagnostics = reader::stopDiagnostics,
             paramsSummary = "maxPages=${intent.maxPages}",
-            steps = homeNavigationSteps() + listOf(
+            steps = homeNavigationSteps { backAccepted = true } + listOf(
+                PlanStep("pace-after-back", "Wait at least 800 ms before the contacts-tab click if Back ran") { driver ->
+                    if (backAccepted) waitBetweenActions(driver) else StepOutcome.Success
+                },
                 CommonSteps.openContactsTab(rules),
+                PlanStep("pace-after-contacts-tab", "Wait at least 800 ms before list actions", ::waitBetweenActions),
             ) + reader.pageSteps(intent.maxPages, PAGE_STEP_PREFIX) + listOf(
                 emitResultStep(reader),
             ),
@@ -62,7 +70,7 @@ class GetFriendListExecutor(
      * The configured tab is only a marker, not calibrated page identity. The existing guard
      * owns all observations/actions; it is not an atomic OS lock and exceptions must escape.
      */
-    private fun homeNavigationSteps(): List<PlanStep> = listOf(
+    private fun homeNavigationSteps(onBackAccepted: () -> Unit): List<PlanStep> = listOf(
         PlanStep("return-home-once", "Observe the configured contacts-tab marker or submit one guarded Back") { driver ->
             // Existing non-Android callers retain their direct-tab behavior and gain no Back.
             if (driver !is QueryWindowGuard) return@PlanStep StepOutcome.Success
@@ -74,6 +82,7 @@ class GetFriendListExecutor(
             if (!driver.goBack()) return@PlanStep StepOutcome.Failure(
                 ExecutorErrorCodes.ACTION_REJECTED, "Back was rejected; no retry",
             )
+            onBackAccepted()
             StepOutcome.Success
         },
         PlanStep("await-contacts-tab", "Observe the configured contacts-tab marker with a fixed read-only wait budget") { driver ->
@@ -95,6 +104,15 @@ class GetFriendListExecutor(
         },
     )
 
+    private fun waitBetweenActions(driver: UiDriver): StepOutcome {
+        driver.sleep(MIN_ACTION_INTERVAL_MS + Random.nextLong(ACTION_JITTER_MS + 1))
+        return if (Thread.currentThread().isInterrupted) {
+            StepOutcome.Failure(ExecutorErrorCodes.STEP_ERROR, "Contact-list action wait was interrupted")
+        } else {
+            StepOutcome.Success
+        }
+    }
+
     private fun emitResultStep(reader: PaginatedListReader): PlanStep = PlanStep(
         id = "emit-result",
         description = "输出结构化好友列表结果至查询结果端口",
@@ -107,6 +125,8 @@ class GetFriendListExecutor(
         // Same 5-second / 200-ms observation budget as the existing default StepTimeouts.
         const val MAX_CONTACTS_OBSERVATIONS = 26
         const val CONTACTS_POLL_MS = 200L
+        const val MIN_ACTION_INTERVAL_MS = 800L
+        const val ACTION_JITTER_MS = 50L
         const val PAGE_STEP_PREFIX = "collect-page"
     }
 }

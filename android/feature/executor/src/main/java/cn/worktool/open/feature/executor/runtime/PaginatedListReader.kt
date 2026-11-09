@@ -25,6 +25,10 @@ internal class PaginatedListReader(
     private val containerSelector: String,
     private val itemSelector: String,
     private val what: String,
+    private val afterAcceptedScroll: (UiDriver) -> StepOutcome = { driver ->
+        driver.sleep(200L)
+        StepOutcome.Success
+    },
 ) {
 
     /** 已收集条目（界面读取序，文本去重）。 */
@@ -96,7 +100,7 @@ internal class PaginatedListReader(
         } else {
             // One bounded pacing delay, not a settle/completeness test. The next page step
             // rechecks the pause gate before another action; no clock-dependent poll loop.
-            driver.sleep(200L)
+            return@PlanStep afterAcceptedScroll(driver)
         }
         StepOutcome.Success
     }

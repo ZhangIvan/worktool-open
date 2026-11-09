@@ -56,8 +56,8 @@ class FriendListEntryNavigationTest {
         })
     }
 
-    private class Scenario(depth: Int = 0) {
-        val world = FriendListWorld(friendPages = listOf(listOf("synthetic-contact")))
+    private class Scenario(depth: Int = 0, friendPages: List<List<String>> = listOf(listOf("synthetic-contact"))) {
+        val world = FriendListWorld(friendPages = friendPages)
         val observed = Observed(world.driver)
         val sink = RecordingQuerySink()
         var rules: WeworkScreenRules? = null
@@ -94,7 +94,7 @@ class FriendListEntryNavigationTest {
             assertEquals("await-contacts-tab", report.errorStepId)
             assertEquals(backs, observed.backAttempts)
             assertEquals(25, observed.sleepCalls)
-            assertEquals("open-contacts-tab", report.skippedStepIds.first())
+            assertEquals("pace-after-back", report.skippedStepIds.first())
             assertNoQueryActions()
         }
     }
@@ -104,12 +104,54 @@ class FriendListEntryNavigationTest {
         s.assertSuccess(s.run("chat-start"), 1)
     }
 
+    @Test fun guardedBackContactsClickAndConsecutiveScrollsArePaced() {
+        val s = Scenario(1, listOf(listOf("first"), listOf("second"), listOf("last")))
+        val actions = mutableListOf<Pair<String, Long>>()
+        s.world.driver.onAfterAction = {
+            actions += s.world.driver.actionLog.last().substringBefore('(') to s.observed.nowMillis()
+        }
+
+        val report = s.run("paced-actions")
+
+        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(1, s.observed.backAttempts)
+        assertEquals(listOf("back", "click", "scroll", "scroll", "scroll"), actions.map { it.first })
+        actions.zipWithNext().forEach { (before, after) ->
+            val elapsed = after.second - before.second
+            assertTrue("${before.first} to ${after.first}: ${elapsed}ms", elapsed in 800L..850L)
+        }
+        assertEquals(listOf("first", "second", "last"), (s.sink.results.single().second as QueryResult.FriendList).friends)
+    }
+
+    @Test fun interruptedPacingStopsBeforeTheNextActionAndDoesNotPublish() {
+        val waits = listOf("pace-after-back", "pace-after-contacts-tab", "collect-page-1")
+        waits.forEachIndexed { index, step ->
+            val s = Scenario(1, listOf(listOf("first"), listOf("last")))
+            s.observed.onSleep = {
+                if (s.observed.sleepCalls == index + 1) Thread.currentThread().interrupt()
+            }
+
+            val report = try {
+                s.run("interrupt-$step")
+            } finally {
+                Thread.interrupted()
+            }
+
+            assertEquals(ExecutionStatus.FAILED, report.status)
+            assertEquals(step, report.errorStepId)
+            assertEquals(1, s.observed.backAttempts)
+            assertEquals(listOf("back", "click", "scroll").take(index + 1),
+                s.world.driver.actionLog.filterNot { it.startsWith("sleep(") }.map { it.substringBefore('(') })
+            assertTrue(s.sink.results.isEmpty())
+        }
+    }
+
     @Test fun existingMarkerNeedsNoBackWithOrWithoutGuard() {
         for (guarded in listOf(false, true)) {
             val s = Scenario()
             s.assertSuccess(s.run("existing-marker:$guarded", if (guarded) s.observed else s.world.driver), 0)
             assertFalse(s.world.driver.actionLog.contains("back"))
-            assertEquals(0, s.observed.sleepCalls)
+            assertEquals(if (guarded) 1 else 0, s.observed.sleepCalls)
         }
     }
 
@@ -124,7 +166,7 @@ class FriendListEntryNavigationTest {
         s.observed.deferBack = true; s.observed.fixedWindow = true
         s.observed.onSleep = { if (s.observed.sleepCalls == 2) s.world.driver.pop() }
         s.assertSuccess(s.run("delayed-same-window"), 1)
-        assertEquals(2, s.observed.sleepCalls)
+        assertEquals(4, s.observed.sleepCalls)
     }
 
     @Test fun acceptedBackWithPersistentOldRootNeverSubmitsAnotherBack() {
@@ -246,7 +288,7 @@ class FriendListEntryNavigationTest {
         val report = s.run("pause-during-wait")
         assertEquals(ExecutionStatus.PAUSED, report.status)
         assertEquals(listOf("return-home-once", "await-contacts-tab"), report.executedSteps.map { it.id })
-        assertEquals("open-contacts-tab", report.skippedStepIds.first())
+        assertEquals("pace-after-back", report.skippedStepIds.first())
         assertEquals(1, s.observed.backAttempts); assertEquals(2, s.observed.sleepCalls)
         s.assertNoQueryActions()
     }
@@ -273,7 +315,8 @@ class FriendListEntryNavigationTest {
     @Test fun freshPlansHaveOnlyOneBackStepAndShareNoNavigationState() {
         val s = Scenario(); val registered = s.registry().executorFor(502)!!
         val first = registered.buildPlan(s.intent); val second = registered.buildPlan(s.intent)
-        assertEquals(listOf("return-home-once", "await-contacts-tab", "open-contacts-tab"), second.steps.take(3).map { it.id })
+        assertEquals(listOf("return-home-once", "await-contacts-tab", "pace-after-back", "open-contacts-tab"),
+            second.steps.take(4).map { it.id })
         val firstGuard = s.observed.openQueryWindowDriver()
         assertEquals(StepOutcome.Success, first.steps.first().action(firstGuard)); firstGuard.close()
         s.nested(2)
@@ -295,7 +338,8 @@ class FriendListEntryNavigationTest {
         val s = Scenario(3)
         val dry = CommandRunner(s.observed, s.world.gate).dryRun(s.intent, s.registry())
         val ids = dry.plannedSteps.map { it.substringBefore(':') }
-        assertEquals(listOf("return-home-once", "await-contacts-tab", "open-contacts-tab"), ids.take(3))
+        assertEquals(listOf("return-home-once", "await-contacts-tab", "pace-after-back", "open-contacts-tab", "pace-after-contacts-tab"),
+            ids.take(5))
         assertEquals("emit-result", ids.last())
         assertEquals(0, s.observed.backAttempts); assertEquals(0, s.observed.sleepCalls)
         assertTrue(s.world.driver.actionLog.isEmpty()); s.assertNoQueryActions()
