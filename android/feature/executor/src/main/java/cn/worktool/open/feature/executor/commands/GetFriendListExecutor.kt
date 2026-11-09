@@ -24,7 +24,8 @@ import kotlin.random.Random
  * 指令 502 GET_FRIEND_INFO（FR-29 好友列表查询；docs/05 P0 首批行 501/502）：
  * 通讯录 Tab → 联系人列表分页读取至收敛 → 结构化结果经 [QueryResultSink] 输出。
  *
- * 联系人列表就在通讯录页。保留同名行和跨页重叠的观察。
+ * 当前实机范围为通讯录页已校准的企业人员行；功能入口虽复用名称 ID 也不得进入结果。
+ * 不表示客户、外部联系人或全部好友；其他页面/版本须另行校准。保留同名行和跨页重叠的观察。
  * 空 [QueryResult.FriendList] 表示本次未读到名称，列表完整性仍未知。
  *
  * 只读指令 → 风险级 L0（FR-53 裁决③）。
@@ -46,6 +47,7 @@ class GetFriendListExecutor(
             itemSelector = WeworkSelectorIds.CONTACT_LIST_ITEM,
             what = "联系人列表",
             preserveRepeatedNames = true,
+            includeItem = ContactsMemberScope::includes,
             afterAcceptedScroll = ::waitBetweenActions,
         )
         return ExecutionPlan(

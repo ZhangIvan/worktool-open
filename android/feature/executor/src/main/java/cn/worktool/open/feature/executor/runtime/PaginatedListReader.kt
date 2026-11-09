@@ -26,6 +26,7 @@ internal class PaginatedListReader(
     private val itemSelector: String,
     private val what: String,
     preserveRepeatedNames: Boolean = false,
+    private val includeItem: (UiNode) -> Boolean = { true },
     private val afterAcceptedScroll: (UiDriver) -> StepOutcome = { driver ->
         driver.sleep(200L)
         StepOutcome.Success
@@ -51,7 +52,7 @@ internal class PaginatedListReader(
         // Selector chains can follow siblings through parent. Cut the region's parent edge,
         // while keeping child/sibling chains inside the region. Never expose wrappers to actions.
         val items = rules.findAll(RegionNode(container), itemSelector)
-        val texts = items.mapNotNull { it.text?.trim() }.filter { it.isNotEmpty() }
+        val texts = items.filter(includeItem).mapNotNull { it.text?.trim() }.filter { it.isNotEmpty() }
         names.addAll(texts)
         // Preserve the existing empty-region behavior, but never stop on display-name dedup.
         observedPages += 1
