@@ -574,6 +574,26 @@ func (h *Hub) handleV2Frame(ctx context.Context, s *v2Session, conn *websocket.C
 	if s.Reliable {
 		return h.handleReliableFrame(ctx, s, conn, env, meta)
 	}
+
+	// 加密帧：验签已过 → 解密（解密失败 = 帧整体拒绝，spec §5.3）
+	listJSON := env.List
+	if env.EncryptType == 2 {
+		key, err := s.sessionKey()
+		if err != nil {
+			h.rejectV2(s, conn, &wire.FrameError{Code: wire.CloseFrameInvalid, Msg: "会话密钥派生失败"})
+			return true
+		}
+		plain, err := wire.OpenList(key, wire.GCMNonce(meta.EventID), wire.GCMAAD(meta.Seq, meta.EventID, meta.Ts), env.EncryptedList)
+		if err != nil {
+			h.rejectV2(s, conn, &wire.FrameError{Code: wire.CloseFrameInvalid, Msg: "GCM 解密/认证失败"})
+			return true
+		}
+		listJSON = plain
+	}
+
+	if h.handleQuery503DurableFrame(ctx, s, env, meta, listJSON, digest, now) {
+		return false
+	}
 	dup, conflict, err := h.DB.RememberInboundEvent(ctx, s.DeviceID, meta.EventID, digest, "", now)
 	if err != nil {
 		h.Log.Printf("gateway: eventId 记录失败: %v", err)
@@ -599,22 +619,6 @@ func (h *Hub) handleV2Frame(ctx context.Context, s *v2Session, conn *websocket.C
 			}
 		}
 		return false
-	}
-
-	// 加密帧：验签已过 → 解密（解密失败 = 帧整体拒绝，spec §5.3）
-	listJSON := env.List
-	if env.EncryptType == 2 {
-		key, err := s.sessionKey()
-		if err != nil {
-			h.rejectV2(s, conn, &wire.FrameError{Code: wire.CloseFrameInvalid, Msg: "会话密钥派生失败"})
-			return true
-		}
-		plain, err := wire.OpenList(key, wire.GCMNonce(meta.EventID), wire.GCMAAD(meta.Seq, meta.EventID, meta.Ts), env.EncryptedList)
-		if err != nil {
-			h.rejectV2(s, conn, &wire.FrameError{Code: wire.CloseFrameInvalid, Msg: "GCM 解密/认证失败"})
-			return true
-		}
-		listJSON = plain
 	}
 
 	h.dispatchV2Payload(ctx, s, env, meta, listJSON)
@@ -970,7 +974,28 @@ func (s *v2Session) flushBatch(ctx context.Context, h *Hub) (int, error) {
 			}
 			list = canonical
 		} else {
-			list = json.RawMessage(`[` + string(withEpoch(cmd.Payload, epoch)) + `]`)
+			payload := withEpoch(cmd.Payload, epoch)
+			if h.queryRetention != nil {
+				durable, e := h.queryRetention.UsesQuery503Receipts(ctx, cmd.CommandID)
+				if e != nil {
+					buildErr = e
+					break
+				}
+				if durable {
+					var obj map[string]json.RawMessage
+					if e = json.Unmarshal(payload, &obj); e != nil || obj == nil {
+						buildErr = errors.New("invalid query503 command payload")
+						break
+					}
+					obj["queryReceiptVersion"] = json.RawMessage(`1`)
+					payload, e = json.Marshal(obj)
+					if e != nil {
+						buildErr = e
+						break
+					}
+				}
+			}
+			list = json.RawMessage(`[` + string(payload) + `]`)
 		}
 		meta, err := s.sendSignedFrame(h, wire.SocketMessageList, list, cmd.CommandID)
 		if err != nil {

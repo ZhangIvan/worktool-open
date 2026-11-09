@@ -59,6 +59,9 @@ func (q *QueryRetention) enrollNewCommandTx(ctx context.Context, tx *sql.Tx, c C
 	if c.CommandType == 503 && c.Target == q.options.global503Device && q.options.global503URL != "" {
 		_, err = tx.ExecContext(ctx, `INSERT INTO d2_runtime_503_grants_v1(command_id,recipient) VALUES(?,?)`, c.CommandID, q.options.global503URL)
 	}
+	if err == nil && c.CommandType == 503 && q.options.durable503Receipts {
+		_, err = tx.ExecContext(ctx, `INSERT INTO query503_protocol_v1(command_id) VALUES(?)`, c.CommandID)
+	}
 	return err
 }
 func (q *QueryRetention) anchorTerminalTx(ctx context.Context, tx *sql.Tx, c Command) error {

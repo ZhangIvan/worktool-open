@@ -20,6 +20,7 @@ type QueryRetentionOptions struct {
 	MaxBodyBytes                  int
 	CohortStart                   time.Time
 	global503Device, global503URL string
+	durable503Receipts            bool
 }
 type QueryRetention struct {
 	db       *DB
