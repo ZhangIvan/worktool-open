@@ -46,6 +46,8 @@
             android:layout_marginTop="16dp"
             android:text="@string/lab_pair_button" />
 
+        <Button android:id="@+id/lab_recovery" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="203 synthetic read-only recovery (off by default)" />
+
         <TextView
             android:id="@+id/lab_status"
             android:layout_width="match_parent"

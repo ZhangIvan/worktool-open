@@ -3,6 +3,8 @@
  */
 package cn.worktool.open.app
 
+import cn.worktool.open.feature.executor.risk.RiskLevel
+
 import cn.worktool.open.core.protocol.DeviceCredentials
 import cn.worktool.open.core.protocol.EnvelopeCodec
 import cn.worktool.open.core.protocol.FrameMeta
@@ -26,12 +28,18 @@ import cn.worktool.open.feature.executor.intent.CommandIntent
 import cn.worktool.open.feature.executor.runtime.PauseManager
 import cn.worktool.open.feature.executor.runtime.UiDriver
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import cn.worktool.open.feature.executor.commands.GetDeviceResourceExecutor
+import cn.worktool.open.feature.executor.ports.DeviceResourcePort
+import cn.worktool.open.feature.executor.ports.DeviceResourceSnapshot
+import cn.worktool.open.feature.executor.ports.StructuredResultSink
+import cn.worktool.open.feature.executor.exec.ExecutorErrorCodes
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -58,6 +66,7 @@ class DeviceSessionLoopGateTest {
         val failFirst: Int,
         /** 风险级可配（L0-only 重试护栏反例用；默认 L1=写指令形态） */
         private val risk: cn.worktool.open.feature.executor.risk.RiskLevel = cn.worktool.open.feature.executor.risk.RiskLevel.L1,
+        private val throwOnFailure: Boolean = false,
     ) : CommandExecutor {
         override val commandType: Int get() = MessageTypes.SEND_MESSAGE
         override fun riskLevel(intent: CommandIntent) = risk
@@ -69,6 +78,7 @@ class DeviceSessionLoopGateTest {
             steps = listOf(
                 PlanStep("flaky-step", "执行") { _ ->
                     val n = clicks.incrementAndGet()
+                    if (throwOnFailure && n <= failFirst) error("planned-throw-$n")
                     if (n <= failFirst) StepOutcome.failure(201001, "planned-fail-$n") else StepOutcome.success()
                 },
             ),
@@ -100,6 +110,7 @@ class DeviceSessionLoopGateTest {
         var listener: TransportListener? = null
         var open = false
         val sent = mutableListOf<String>()
+        var uncertainReportSend = false
         override fun connect(url: String, listener: TransportListener) {
             this.listener = listener
             open = true
@@ -108,6 +119,7 @@ class DeviceSessionLoopGateTest {
         override fun send(text: String): Boolean {
             if (!open) return false
             sent.add(text)
+            if (uncertainReportSend && text.contains("\"socketType\":2")) return false
             return true
         }
         override fun close(code: Int, reason: String) {
@@ -151,13 +163,13 @@ class DeviceSessionLoopGateTest {
         )
     }
 
-    private fun commandFrame(builder: FrameBuilder, commandId: String, payloadTs: Long? = null): String = builder.build(
+    private fun commandFrame(builder: FrameBuilder, commandId: String, payloadTs: Long? = null, type: Int = MessageTypes.SEND_MESSAGE, objectName: String? = null): String = builder.build(
         socketType = MessageTypes.SOCKET_MESSAGE_LIST,
         commandId = commandId,
         apiSend = 1,
         list = listOf(
             WeworkMessageBean(
-                type = MessageTypes.SEND_MESSAGE,
+                type = type,
                 roomType = 1,
                 extras = buildMap {
                     put("targetRoom", JsonPrimitive("e2e群"))
@@ -166,6 +178,7 @@ class DeviceSessionLoopGateTest {
                     // U4：载荷 ts = 指令原创建时间（server flushQueued 注入点；帧 meta.ts
                     // 恒新鲜——FrameVerifier ±30s 冻结规则，TTL 判定源不可用帧时间戳）
                     payloadTs?.let { put("ts", JsonPrimitive(it)) }
+                    objectName?.let { put("objectName", JsonPrimitive(it)) }
                 },
             ),
         ),
@@ -197,6 +210,11 @@ class DeviceSessionLoopGateTest {
         onDeferred: ((String, Int, Long) -> Unit)? = null,
         ttlMillis: (() -> Long?)? = null,
         retryCount: (() -> Int)? = null,
+        driver: UiDriver = StubDriver(),
+        dryRun: (() -> Boolean)? = null,
+        onResult: ((String, Int, Int, Boolean) -> Unit)? = null,
+        queryFactory: ((cn.worktool.open.feature.executor.query.QueryResultSink, StructuredResultSink) -> ExecutorRegistry)? = null,
+        batchHook: (() -> List<cn.worktool.open.feature.executor.ports.TargetOutcome>)? = null,
     ): DeviceSessionLoop {
         val credentials = DeviceCredentials(
             deviceId = "device-gate",
@@ -212,13 +230,17 @@ class DeviceSessionLoopGateTest {
             scheduler = ImmediateScheduler(),
             clock = { now },
             registry = registry,
-            driverProvider = { StubDriver() },
+            queryRegistryFactory = queryFactory,
+            takeBatchOutcomes = batchHook,
+            driverProvider = { driver },
             pauseManager = pause,
             transportFactory = FakeTransport.Factory(transport),
             onEvent = { events.add(it) },
             onDeferred = onDeferred,
             expiredTtlMillis = ttlMillis,
             retryCountProvider = retryCount,
+            dryRunGate = dryRun,
+            onExecResult = onResult,
         )
     }
 
@@ -423,7 +445,7 @@ class DeviceSessionLoopGateTest {
     fun `重试-2次-第3次尝试成功`() {
         val transport = FakeTransport()
         val clicks = AtomicInteger()
-        val registry = ExecutorRegistry.of(FlakyExecutor(clicks, failFirst = 2, risk = cn.worktool.open.feature.executor.risk.RiskLevel.L0))
+        val registry = ExecutorRegistry.of(resourceExecutor(clicks, failFirst = 2))
         val events = mutableListOf<String>()
         val loop = newLoop(
             transport, InMemoryJournalStore(), registry,
@@ -433,7 +455,7 @@ class DeviceSessionLoopGateTest {
         )
         loop.start()
         transport.serverMessage(helloAckText(serverBuilder(now)))
-        transport.serverMessage(commandFrame(serverBuilder(now), "11111111-aaaa-4bbb-8ccc-000000000009"))
+        transport.serverMessage(commandFrame(serverBuilder(now), "11111111-aaaa-4bbb-8ccc-000000000009", type = 513))
         assertEquals("2 次重试 = 共 3 次尝试", 3, clicks.get())
         assertTrue(events.any { it.contains("1/2 次重试") })
         // 终态回执成功（最后尝试成功）
@@ -447,7 +469,7 @@ class DeviceSessionLoopGateTest {
     fun `重试-耗尽仍失败-终态失败回执`() {
         val transport = FakeTransport()
         val clicks = AtomicInteger()
-        val registry = ExecutorRegistry.of(FlakyExecutor(clicks, failFirst = 99, risk = cn.worktool.open.feature.executor.risk.RiskLevel.L0))
+        val registry = ExecutorRegistry.of(resourceExecutor(clicks, failFirst = 99))
         val loop = newLoop(
             transport, InMemoryJournalStore(), registry,
             pause = cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(),
@@ -456,11 +478,12 @@ class DeviceSessionLoopGateTest {
         )
         loop.start()
         transport.serverMessage(helloAckText(serverBuilder(now)))
-        transport.serverMessage(commandFrame(serverBuilder(now), "11111111-aaaa-4bbb-8ccc-00000000000a"))
+        transport.serverMessage(commandFrame(serverBuilder(now), "11111111-aaaa-4bbb-8ccc-00000000000a", type = 513))
         assertEquals(2, clicks.get()) // 1 次初始 + 1 次重试
         val confirm = transport.sent.last { it.contains("\"socketType\":3") }
         val bean = codec.beans(Json.parseToJsonElement(confirm).jsonObject["list"]!!).single()
-        assertEquals(201001, bean.errorCode)
+        assertEquals(ExecutorErrorCodes.STEP_ERROR, bean.errorCode)
+        assertTrue(bean.errorReason.orEmpty().contains("planned-fail-2"))
         loop.stop()
     }
 
@@ -593,4 +616,602 @@ class DeviceSessionLoopGateTest {
         assertEquals("0", (bean.extras["epoch"] as? JsonPrimitive)?.content)
         loop.stop()
     }
+    @Test
+    fun `L0 send failure must not repeat whole command`() {
+        val transport = FakeTransport()
+        val attempts = AtomicInteger()
+        val loop = newLoop(
+            transport, InMemoryJournalStore(),
+            ExecutorRegistry.of(FlakyExecutor(attempts, failFirst = 2,
+                risk = cn.worktool.open.feature.executor.risk.RiskLevel.L0)),
+            pause = cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(),
+            events = mutableListOf(), retryCount = { 2 },
+        )
+        loop.start()
+        transport.serverMessage(helloAckText(serverBuilder(now)))
+        transport.serverMessage(commandFrame(serverBuilder(now), "11111111-aaaa-4bbb-8ccc-000000000099"))
+        assertEquals("203 side effects must execute at most once despite L0", 1, attempts.get())
+        val confirm = transport.sent.last { it.contains("\"socketType\":3") }
+        val result = codec.beans(Json.parseToJsonElement(confirm).jsonObject["list"]!!).single()
+        assertEquals(201001, result.errorCode)
+        assertEquals("planned-fail-1", result.errorReason)
+        loop.stop()
+    }
+
+    @Test
+    fun `L0 send exception must not repeat whole command`() {
+        val transport = FakeTransport()
+        val attempts = AtomicInteger()
+        val loop = newLoop(
+            transport, InMemoryJournalStore(),
+            ExecutorRegistry.of(FlakyExecutor(attempts, failFirst = 2,
+                risk = cn.worktool.open.feature.executor.risk.RiskLevel.L0, throwOnFailure = true)),
+            pause = cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(),
+            events = mutableListOf(), retryCount = { 2 },
+        )
+        loop.start()
+        transport.serverMessage(helloAckText(serverBuilder(now)))
+        transport.serverMessage(commandFrame(serverBuilder(now), "11111111-aaaa-4bbb-8ccc-000000000099"))
+        assertEquals("203 side effects must execute at most once despite L0", 1, attempts.get())
+        val confirm = transport.sent.last { it.contains("\"socketType\":3") }
+        val result = codec.beans(Json.parseToJsonElement(confirm).jsonObject["list"]!!).single()
+        assertEquals(ExecutorErrorCodes.STEP_ERROR, result.errorCode)
+        assertTrue(result.errorReason.orEmpty().contains("planned-throw-1"))
+        loop.stop()
+    }
+
+    private fun resourceExecutor(
+        attempts: AtomicInteger,
+        failFirst: Int,
+        afterSnapshot: () -> Unit = {},
+        publish: (kotlinx.serialization.json.JsonObject) -> Unit = {},
+    ) = GetDeviceResourceExecutor(
+        object : DeviceResourcePort {
+            override fun snapshot(): DeviceResourceSnapshot {
+                val n = attempts.incrementAndGet()
+                if (n <= failFirst) error("planned-fail-$n")
+                afterSnapshot()
+                return DeviceResourceSnapshot(100, 50, 10, 5, 1000, 500,
+                    deviceModel = "synthetic", androidVersion = "test", sdkVersion = 34)
+            }
+        },
+        object : StructuredResultSink {
+            override fun onStructuredResult(commandType: Int, payload: kotlinx.serialization.json.JsonObject) {
+                publish(payload)
+            }
+        },
+    )
+
+    @Test
+    fun `513 default zero negative and clamped retry counts preserve failure`() {
+        for ((retry, expected) in listOf(null to 1, 0 to 1, -2 to 1, 99 to 6)) {
+            val wire = FakeTransport()
+            val attempts = AtomicInteger()
+            val loop = newLoop(wire, InMemoryJournalStore(), ExecutorRegistry.of(resourceExecutor(attempts, 99)),
+                cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(), mutableListOf(),
+                retryCount = retry?.let { count -> { count } })
+            loop.start()
+            wire.serverMessage(helloAckText(serverBuilder(now)))
+            wire.serverMessage(commandFrame(serverBuilder(now), "11111111-aaaa-4bbb-8ccc-000000000091", type = 513))
+            assertEquals(expected, attempts.get())
+            val result = codec.beans(Json.parseToJsonElement(wire.sent.last { it.contains("\"socketType\":3") }).jsonObject["list"]!!).single()
+            assertEquals(ExecutorErrorCodes.STEP_ERROR, result.errorCode)
+            assertTrue(result.errorReason.orEmpty().contains("planned-fail-$expected"))
+            loop.stop()
+        }
+    }
+
+    @Test
+    fun `513 success after snapshot retries publishes once and reports success`() {
+        val wire = FakeTransport()
+        val attempts = AtomicInteger()
+        var publications = 0
+        lateinit var loop: DeviceSessionLoop
+        fun executor(sink: StructuredResultSink) = resourceExecutor(attempts, 2, publish = { payload ->
+            publications++
+            sink.onStructuredResult(513, payload)
+        })
+        loop = newLoop(wire, InMemoryJournalStore(), ExecutorRegistry.of(executor(StructuredResultSink { _, _ -> error("unbound") })),
+            cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(), mutableListOf(), retryCount = { 5 }, queryFactory = { _, sink -> ExecutorRegistry.of(executor(sink)) })
+        loop.start()
+        wire.serverMessage(helloAckText(serverBuilder(now)))
+        wire.serverMessage(commandFrame(serverBuilder(now), "11111111-aaaa-4bbb-8ccc-000000000092", type = 513))
+        assertEquals(3, attempts.get())
+        assertEquals(1, publications)
+        assertEquals(1, wire.sent.count { it.contains("\"socketType\":2") })
+        val result = codec.beans(Json.parseToJsonElement(wire.sent.last { it.contains("\"socketType\":3") }).jsonObject["list"]!!).single()
+        assertEquals(0, result.errorCode)
+        loop.stop()
+    }
+
+    @Test
+    fun `513 publishing failure never retries before or after attempted send`() {
+        for (sendFirst in listOf(false, true)) {
+            val wire = FakeTransport()
+            val attempts = AtomicInteger()
+            var publications = 0
+            lateinit var loop: DeviceSessionLoop
+            fun executor(sink: StructuredResultSink) = resourceExecutor(attempts, 0, publish = { payload ->
+                publications++
+                if (sendFirst) sink.onStructuredResult(513, payload)
+                error("synthetic publish failure")
+            })
+            loop = newLoop(wire, InMemoryJournalStore(), ExecutorRegistry.of(executor(StructuredResultSink { _, _ -> error("unbound") })),
+                cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(), mutableListOf(), retryCount = { 5 }, queryFactory = { _, sink -> ExecutorRegistry.of(executor(sink)) })
+            loop.start()
+            wire.serverMessage(helloAckText(serverBuilder(now)))
+            wire.serverMessage(commandFrame(serverBuilder(now), "11111111-aaaa-4bbb-8ccc-000000000093", type = 513))
+            assertEquals(1, attempts.get())
+            assertEquals(1, publications)
+            assertEquals(if (sendFirst) 1 else 0, wire.sent.count { it.contains("\"socketType\":2") })
+            val result = codec.beans(Json.parseToJsonElement(wire.sent.last { it.contains("\"socketType\":3") }).jsonObject["list"]!!).single()
+            assertEquals(ExecutorErrorCodes.STEP_ERROR, result.errorCode)
+            assertTrue(result.errorReason.orEmpty().contains("synthetic publish failure"))
+            loop.stop()
+        }
+    }
+
+    @Test
+    fun `513 uncertain publication followed by failure is never repeated`() {
+        for (sendFirst in listOf(true)) {
+            val wire = FakeTransport().apply { uncertainReportSend = true }
+            val attempts = AtomicInteger()
+            var publications = 0
+            lateinit var loop: DeviceSessionLoop
+            fun executor(sink: StructuredResultSink) = resourceExecutor(attempts, 0, publish = { payload ->
+                publications++
+                if (sendFirst) sink.onStructuredResult(513, payload)
+                error("synthetic publish failure")
+            })
+            loop = newLoop(wire, InMemoryJournalStore(), ExecutorRegistry.of(executor(StructuredResultSink { _, _ -> error("unbound") })),
+                cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(), mutableListOf(), retryCount = { 5 }, queryFactory = { _, sink -> ExecutorRegistry.of(executor(sink)) })
+            loop.start()
+            wire.serverMessage(helloAckText(serverBuilder(now)))
+            wire.serverMessage(commandFrame(serverBuilder(now), "11111111-aaaa-4bbb-8ccc-000000000093", type = 513))
+            assertEquals(1, attempts.get())
+            assertEquals(1, publications)
+            assertEquals(if (sendFirst) 1 else 0, wire.sent.count { it.contains("\"socketType\":2") })
+            val result = codec.beans(Json.parseToJsonElement(wire.sent.last { it.contains("\"socketType\":3") }).jsonObject["list"]!!).single()
+            assertEquals(ExecutorErrorCodes.STEP_ERROR, result.errorCode)
+            assertTrue(result.errorReason.orEmpty().contains("synthetic publish failure"))
+            loop.stop()
+        }
+    }
+
+    @Test
+    fun `513 pause after snapshot preserves deferred status and does not publish or repeat`() {
+        val wire = FakeTransport()
+        val attempts = AtomicInteger()
+        var paused = false
+        var publications = 0
+        val deferred = mutableListOf<String>()
+        val pause = object : PauseManager {
+            override fun isPaused() = paused
+            override fun pauseSource() = "synthetic pause"
+        }
+        val executor = resourceExecutor(attempts, 0, afterSnapshot = { paused = true }, publish = { publications++ })
+        val loop = newLoop(wire, InMemoryJournalStore(), ExecutorRegistry.of(executor), pause, mutableListOf(),
+            onDeferred = { id, _, _ -> deferred.add(id) }, retryCount = { 5 })
+        loop.start()
+        wire.serverMessage(helloAckText(serverBuilder(now)))
+        wire.serverMessage(commandFrame(serverBuilder(now), "11111111-aaaa-4bbb-8ccc-000000000094", type = 513))
+        assertEquals(1, attempts.get())
+        assertEquals(0, publications)
+        assertEquals(listOf("11111111-aaaa-4bbb-8ccc-000000000094"), deferred)
+        assertTrue(wire.sent.none { it.contains("\"socketType\":3") })
+        loop.stop()
+    }
+
+    @Test
+    fun `retry policy denies incomplete inconsistent unknown or published evidence`() {
+        val executor = resourceExecutor(AtomicInteger(), 99)
+        val registry = ExecutorRegistry.of(executor)
+        val intent = CommandIntent.GetDeviceResource()
+        val report = cn.worktool.open.feature.executor.runtime.CommandRunner(StubDriver(),
+            cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager()).execute(intent, registry)
+        assertTrue(WholeCommandRetryPolicy.permits(intent, registry, report))
+        val failed = report.executedSteps.single()
+        val invalid = listOf(
+            report.copy(commandType = 203), report.copy(errorCode = 0),
+            report.copy(status = cn.worktool.open.feature.executor.runtime.ExecutionStatus.PAUSED),
+            report.copy(status = cn.worktool.open.feature.executor.runtime.ExecutionStatus.SUCCEEDED),
+            report.copy(errorStepId = null), report.copy(executedSteps = emptyList()),
+            report.copy(plannedStepIds = emptyList()), report.copy(skippedStepIds = emptyList()),
+            report.copy(executedSteps = listOf(failed.copy(succeeded = true))),
+            report.copy(executedSteps = listOf(failed.copy(index = 1))),
+            report.copy(executedSteps = listOf(failed.copy(errorCode = 7))),
+            report.copy(executedSteps = listOf(failed.copy(errorReason = "mismatch"))),
+            report.copy(executedSteps = listOf(failed, failed)),
+            report.copy(errorStepId = GetDeviceResourceExecutor.PUBLISH_STEP_ID),
+        )
+        invalid.forEach { assertTrue("Inconsistent report must deny retry: $it",
+            !WholeCommandRetryPolicy.permits(intent, registry, it)) }
+        assertTrue(!WholeCommandRetryPolicy.permits(CommandIntent.GetMyInfo(), registry, report))
+        assertTrue(!WholeCommandRetryPolicy.permits(intent, ExecutorRegistry.of(), report))
+    }
+
+    private class SyntheticNode(
+        override var text: String? = null,
+        override val viewIdResourceName: String? = null,
+        override val className: String? = "android.widget.TextView",
+        val children: List<SyntheticNode> = emptyList(),
+    ) : cn.worktool.open.core.accessibility.tree.UiNode {
+        override val contentDescription: String? = null
+        override val isClickable = true
+        override val isScrollable = false
+        override val isEditable get() = className == "android.widget.EditText"
+        override val childCount get() = children.size
+        override val bounds = cn.worktool.open.core.accessibility.tree.NodeRect(0, 0, 10, 10)
+        override fun childAt(index: Int) = children.getOrNull(index)
+        override val parent: cn.worktool.open.core.accessibility.tree.UiNode? = null
+        override fun performAction(action: Int, textArgument: String?) = false
+    }
+
+    private class SendEffectDriver(private val throwAfterSend: Boolean) : UiDriver {
+        private val target = SyntheticNode("synthetic-target")
+        val input = SyntheticNode(viewIdResourceName = "com.tencent.wework:id/iu5", className = "android.widget.EditText")
+        private val send = SyntheticNode(viewIdResourceName = "com.tencent.wework:id/chat_send_btn")
+        private val history = SyntheticNode("synthetic-unique-text")
+        private val root = SyntheticNode(className = "android.widget.FrameLayout", children = listOf(target, input, send, history))
+        var sends = 0
+        var effects = 0
+        private var time = 0L
+        override fun currentRoot() = root
+        override fun click(node: cn.worktool.open.core.accessibility.tree.UiNode): Boolean {
+            effects++
+            if (node === send) {
+                sends++ // Synthetic accepted effect, deliberately no visible new outgoing row.
+                if (throwAfterSend) error("synthetic exception after send effect")
+            }
+            return true
+        }
+        override fun inputText(node: cn.worktool.open.core.accessibility.tree.UiNode, text: String): Boolean {
+            effects++
+            input.text = text
+            return true
+        }
+        override fun scroll(node: cn.worktool.open.core.accessibility.tree.UiNode, direction: cn.worktool.open.core.accessibility.tree.ScrollDirection) = false
+        override fun goBack() = false
+        override fun sleep(ms: Long) { time += ms }
+        override fun nowMillis() = time
+    }
+
+    @Test
+    fun `production 203 refuses unverified driver before effects and never retries`() {
+        for (throwAfterSend in listOf(false, true)) {
+            val wire = FakeTransport()
+            val driver = SendEffectDriver(throwAfterSend)
+            val events = mutableListOf<String>()
+            val executor = cn.worktool.open.feature.executor.commands.SendTextExecutor(
+                timeouts = cn.worktool.open.feature.executor.runtime.StepTimeouts(awaitNodeMs = 300, pollMs = 100))
+            val registry = ExecutorRegistry.of(executor)
+            // Independent one-attempt oracle verifies the exact production error and reason.
+            val expected = cn.worktool.open.feature.executor.runtime.CommandRunner(SendEffectDriver(throwAfterSend),
+                cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager()).execute(
+                CommandIntent.SendText("synthetic-target", "synthetic-unique-text"), registry)
+            assertEquals(cn.worktool.open.feature.executor.runtime.ExecutionStatus.FAILED, expected.status)
+            assertEquals(ExecutorErrorCodes.COMMAND_NOT_IMPLEMENTED, expected.errorCode)
+            val loop = newLoop(wire, InMemoryJournalStore(), registry,
+                cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(), events,
+                retryCount = { 5 }, driver = driver)
+            loop.start()
+            wire.serverMessage(helloAckText(serverBuilder(now)))
+            wire.serverMessage(serverBuilder(now).build(socketType = MessageTypes.SOCKET_MESSAGE_LIST,
+                commandId = "11111111-aaaa-4bbb-8ccc-000000000095", apiSend = 1,
+                list = listOf(WeworkMessageBean(type = 203, roomType = 1, extras = mapOf(
+                    "targetRoom" to JsonPrimitive("synthetic-target"), "receivedContent" to JsonPrimitive("synthetic-unique-text"),
+                    "epoch" to JsonPrimitive(1))))).text)
+            assertEquals("The real 203 send step must never run", 0, driver.sends)
+            assertEquals("Refusal must precede even navigation and focus", 0, driver.effects)
+            assertEquals(null, driver.input.text)
+            val result = codec.beans(Json.parseToJsonElement(wire.sent.last { it.contains("\"socketType\":3") }).jsonObject["list"]!!).single()
+            assertEquals(expected.errorCode, result.errorCode)
+            assertEquals(expected.errorReason, result.errorReason)
+            assertTrue(events.none { it.contains("1/5") })
+            loop.stop()
+        }
+    }
+
+    @Test
+    fun `production 203 wire dry run is only a marked preview and real execution is refused`() {
+        for (dry in listOf(true, false)) {
+            val wire = FakeTransport()
+            val driver = SendEffectDriver(false)
+            val events = mutableListOf<String>()
+            val successes = mutableListOf<Boolean>()
+            val loop = newLoop(wire, InMemoryJournalStore(), ExecutorRegistry.defaultP0(),
+                cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(), events,
+                retryCount = { 5 }, driver = driver, dryRun = { dry },
+                onResult = { _, _, _, success -> successes.add(success) })
+            loop.start()
+            wire.serverMessage(helloAckText(serverBuilder(now)))
+            wire.serverMessage(commandFrame(serverBuilder(now), "11111111-aaaa-4bbb-8ccc-000000000096"))
+            val result = codec.beans(Json.parseToJsonElement(wire.sent.last { it.contains("\"socketType\":3") }).jsonObject["list"]!!).single()
+            assertEquals(listOf(dry), successes)
+            assertEquals(if (dry) 0 else ExecutorErrorCodes.COMMAND_NOT_IMPLEMENTED, result.errorCode)
+            val metadata = Json.parseToJsonElement(result.metaJson!!).jsonObject
+            assertEquals(if (dry) JsonPrimitive(true) else null, metadata["deviceDryRun"])
+            if (dry) {
+                assertTrue(events.any { it.contains(cn.worktool.open.feature.executor.commands.SendTextExecutor.BLOCKED_REASON) })
+                assertTrue(result.successList.isNullOrEmpty())
+            } else {
+                assertEquals(cn.worktool.open.feature.executor.commands.SendTextExecutor.BLOCKED_REASON, result.errorReason)
+            }
+            assertEquals(0, driver.effects)
+            assertEquals(0, driver.sends)
+            assertEquals(null, driver.input.text)
+            loop.stop()
+        }
+    }
+
+    @Test
+    fun `513 plan snapshots are isolated and replacement executors are not trusted`() {
+        val reads = AtomicInteger()
+        val executor = resourceExecutor(reads, 0)
+        val intent = CommandIntent.GetDeviceResource()
+        val first = executor.buildPlan(intent)
+        val second = executor.buildPlan(intent)
+        first.steps.first().action(StubDriver())
+        assertEquals(1, reads.get())
+        // Reading one plan must not populate another plan's publication closure.
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) {
+            second.steps.last().action(StubDriver())
+        }
+        val failedExecutor = resourceExecutor(AtomicInteger(), 99)
+        val report = cn.worktool.open.feature.executor.runtime.CommandRunner(StubDriver(),
+            cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager()).execute(intent, ExecutorRegistry.of(failedExecutor))
+        val replacement = object : CommandExecutor by failedExecutor {}
+        assertTrue(!WholeCommandRetryPolicy.permits(intent, ExecutorRegistry.of(replacement), report))
+    }
+
+
+    @Test fun ownershipOldProducerCannotBorrowNewSameTypeCommand() {
+        val wire = FakeTransport()
+        lateinit var loop: DeviceSessionLoop
+        var oldProducer: (() -> Unit)? = null
+        var executions = 0
+        fun executor(sink: StructuredResultSink) = object : CommandExecutor {
+            override val commandType = 507
+            override fun riskLevel(intent: CommandIntent) = RiskLevel.L0
+            override fun buildPlan(intent: CommandIntent) = ExecutionPlan(507, RiskLevel.L0,
+                "synthetic", "synthetic", listOf(PlanStep("output", "synthetic") {
+                    executions++
+                    if (executions == 1) oldProducer = {
+                        sink.onStructuredResult(507, kotlinx.serialization.json.buildJsonObject {
+                            put("nameList", kotlinx.serialization.json.JsonArray(listOf(JsonPrimitive("old-synthetic"))))
+                        })
+                    } else { runCatching { oldProducer!!.invoke() } }
+                    StepOutcome.success()
+                }))
+        }
+        loop = newLoop(wire, InMemoryJournalStore(), ExecutorRegistry.of(executor(StructuredResultSink { _, _ -> error("unbound") })),
+            cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(), mutableListOf(),
+            queryFactory = { _, sink -> ExecutorRegistry.of(executor(sink)) })
+        loop.start(); wire.serverMessage(helloAckText(serverBuilder(now)))
+        val commands = serverBuilder(now)
+        wire.serverMessage(commandFrame(commands, "11111111-aaaa-4bbb-8ccc-000000000081", type=507))
+        wire.serverMessage(commandFrame(commands, "11111111-aaaa-4bbb-8ccc-000000000082", type=507))
+        assertEquals(2, executions)
+        assertEquals("old producer invoked in new scope must not publish", 0,
+            wire.sent.count { it.contains("\"socketType\":2") })
+        loop.stop()
+    }
+
+    private fun ownedExecutor(type: Int, output: () -> Unit, fail: Boolean = false) = object : CommandExecutor {
+        override val commandType = type
+        override fun riskLevel(intent: CommandIntent) = RiskLevel.L0
+        override fun buildPlan(intent: CommandIntent) = ExecutionPlan(type, RiskLevel.L0,
+            "synthetic", "synthetic", listOf(PlanStep("output", "synthetic") {
+                output()
+                if (fail) error("synthetic after output")
+                StepOutcome.success()
+            }))
+    }
+
+    @Test fun ownershipBuffers503506507UntilSuccessAndDropsFailures() {
+        for (type in listOf(503,506,507)) for (fail in listOf(false,true)) {
+            val wire = FakeTransport()
+            var during = -1
+            val factory: (cn.worktool.open.feature.executor.query.QueryResultSink, StructuredResultSink) -> ExecutorRegistry = { _, sink ->
+                ExecutorRegistry.of(ownedExecutor(type, {
+                    sink.onStructuredResult(type, buildJsonObject { put("synthetic", "frozen") })
+                    during = wire.sent.count { it.contains("\"socketType\":2") }
+                }, fail))
+            }
+            val loop = newLoop(wire, InMemoryJournalStore(), ExecutorRegistry.of(ownedExecutor(type, {})),
+                cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(), mutableListOf(), queryFactory=factory)
+            loop.start(); wire.serverMessage(helloAckText(serverBuilder(now)))
+            val cid = "11111111-aaaa-4bbb-8ccc-000000000071"
+            wire.serverMessage(commandFrame(serverBuilder(now), cid, type=type))
+            assertEquals(0, during)
+            val reports = wire.sent.map { Json.parseToJsonElement(it).jsonObject }.filter { it["socketType"]?.jsonPrimitive?.content == "2" }
+            assertEquals(if(fail) 0 else 1, reports.size)
+            if (!fail) assertEquals(cid, reports.single()["meta"]!!.jsonObject["commandId"]!!.jsonPrimitive.content)
+            val result = codec.beans(Json.parseToJsonElement(wire.sent.last { it.contains("\"socketType\":3") }).jsonObject["list"]!!).single()
+            assertEquals(if(fail) ExecutorErrorCodes.STEP_ERROR else 0, result.errorCode)
+            loop.stop()
+        }
+    }
+
+    @Test fun ownershipRaw501502PreservesEmptyAndNonemptyLists() {
+        for(type in listOf(501,502)) for(names in listOf(emptyList(), listOf("synthetic-name"))) {
+            val wire = FakeTransport()
+            val loop = newLoop(wire, InMemoryJournalStore(), ExecutorRegistry.of(ownedExecutor(type, {})),
+                cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(), mutableListOf(),
+                queryFactory = { sink, _ -> ExecutorRegistry.of(ownedExecutor(type, {
+                    sink.onQueryResult(type, if(type==501) cn.worktool.open.feature.executor.query.QueryResult.GroupList(names)
+                        else cn.worktool.open.feature.executor.query.QueryResult.FriendList(names))
+                })) })
+            loop.start(); wire.serverMessage(helloAckText(serverBuilder(now)))
+            wire.serverMessage(commandFrame(serverBuilder(now), "11111111-aaaa-4bbb-8ccc-000000000072", type=type))
+            val result = codec.beans(Json.parseToJsonElement(wire.sent.last { it.contains("\"socketType\":3") }).jsonObject["list"]!!).single()
+            assertEquals(0, result.errorCode)
+            val raw = Json.parseToJsonElement(result.rawMsg!!) as kotlinx.serialization.json.JsonArray
+            assertEquals(names.map { JsonPrimitive(it) }, raw.single().jsonObject["nameList"])
+            loop.stop()
+        }
+    }
+
+    @Test fun ownershipStopOrDisconnectRevokesProducerBeforePublication() {
+        for(stop in listOf(true,false)) {
+            val wire = FakeTransport()
+            lateinit var loop: DeviceSessionLoop
+            var rejected = false
+            loop = newLoop(wire, InMemoryJournalStore(), ExecutorRegistry.of(ownedExecutor(507, {})),
+                cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(), mutableListOf(),
+                queryFactory = { _, sink -> ExecutorRegistry.of(ownedExecutor(507, {
+                    if(stop) loop.stop() else wire.listener!!.onClosed(1006,"synthetic")
+                    rejected = runCatching { sink.onStructuredResult(507, buildJsonObject {}) }.isFailure
+                })) })
+            loop.start(); wire.serverMessage(helloAckText(serverBuilder(now)))
+            wire.serverMessage(commandFrame(serverBuilder(now), "11111111-aaaa-4bbb-8ccc-000000000073", type=507))
+            assertTrue(rejected)
+            assertEquals(0, wire.sent.count { it.contains("\"socketType\":2") })
+            loop.stop()
+        }
+    }
+
+    @Test fun ownershipObserverExceptionCannotReopenProducer() {
+        val wire = FakeTransport()
+        lateinit var producer: StructuredResultSink
+        val loop = newLoop(wire, InMemoryJournalStore(), ExecutorRegistry.of(ownedExecutor(507, {})),
+            cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(), mutableListOf(),
+            onResult = { _,_,_,_ -> error("synthetic observer") },
+            queryFactory = { _, sink -> producer=sink; ExecutorRegistry.of(ownedExecutor(507, {})) })
+        loop.start(); wire.serverMessage(helloAckText(serverBuilder(now)))
+        runCatching { wire.serverMessage(commandFrame(serverBuilder(now), "11111111-aaaa-4bbb-8ccc-000000000074", type=507)) }
+        assertTrue(runCatching { producer.onStructuredResult(507, buildJsonObject {}) }.isFailure)
+        assertEquals(0, wire.sent.count { it.contains("\"socketType\":2") })
+        loop.stop()
+    }
+
+    @Test fun ownershipPauseDropsBufferedOutputAndClosesProducer() {
+        var paused=false
+        val pause=object:PauseManager {
+            override fun isPaused()=paused
+            override fun pauseSource()=if(paused) "synthetic" else null
+        }
+        val wire=FakeTransport()
+        lateinit var producer:StructuredResultSink
+        val factory:(cn.worktool.open.feature.executor.query.QueryResultSink,StructuredResultSink)->ExecutorRegistry={_,sink->
+            producer=sink
+            ExecutorRegistry.of(object:CommandExecutor {
+                override val commandType=507
+                override fun riskLevel(intent:CommandIntent)=RiskLevel.L0
+                override fun buildPlan(intent:CommandIntent)=ExecutionPlan(507,RiskLevel.L0,"synthetic","synthetic",listOf(
+                    PlanStep("output","synthetic") { sink.onStructuredResult(507,buildJsonObject {});paused=true;StepOutcome.success() },
+                    PlanStep("after","synthetic") { StepOutcome.success() }))
+            })
+        }
+        val loop=newLoop(wire,InMemoryJournalStore(),ExecutorRegistry.of(ownedExecutor(507,{})),pause,mutableListOf(),queryFactory=factory)
+        loop.start();wire.serverMessage(helloAckText(serverBuilder(now)))
+        wire.serverMessage(commandFrame(serverBuilder(now),"11111111-aaaa-4bbb-8ccc-000000000075",type=507))
+        assertEquals(0,wire.sent.count { it.contains("\"socketType\":2") || it.contains("\"socketType\":3") })
+        assertTrue(runCatching { producer.onStructuredResult(507,buildJsonObject {}) }.isFailure)
+        loop.stop()
+    }
+
+    @Test fun ownershipRawResultStopBetweenCaptureAndFinalAdmissionDoesNotQueueDataOrClaimSuccess() {
+        val wire=FakeTransport();val journal=InMemoryJournalStore();var observed=0
+        lateinit var loop:DeviceSessionLoop
+        loop=newLoop(wire,journal,ExecutorRegistry.of(ownedExecutor(502,{})),
+            cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(),mutableListOf(),
+            onResult={_,_,_,_->observed++},batchHook={loop.stop();emptyList()},
+            queryFactory={sink,_->ExecutorRegistry.of(ownedExecutor(502,{
+                sink.onQueryResult(502,cn.worktool.open.feature.executor.query.QueryResult.FriendList(listOf("synthetic")))
+            }))})
+        loop.start();wire.serverMessage(helloAckText(serverBuilder(now)))
+        wire.serverMessage(commandFrame(serverBuilder(now),"11111111-aaaa-4bbb-8ccc-000000000076",type=502))
+        assertEquals(0,observed)
+        assertTrue(journal.entries().isEmpty())
+        loop.stop()
+    }
+
+    private fun rawLedgerAfterAdmission(mode: String, expected: String) {
+        val wire=FakeTransport();val journal=InMemoryJournalStore()
+        var captured=false;var observed=false
+        lateinit var loop:DeviceSessionLoop
+        loop=newLoop(wire,journal,ExecutorRegistry.of(ownedExecutor(502,{})),
+            cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(),mutableListOf(),
+            onResult={_,_,_,_->observed=true;if(mode=="after") error("synthetic after admission")},
+            batchHook={
+                if(mode=="stop") loop.stop()
+                if(mode=="before") error("synthetic before admission")
+                emptyList()
+            },queryFactory={sink,_->ExecutorRegistry.of(ownedExecutor(502,{
+                sink.onQueryResult(502,cn.worktool.open.feature.executor.query.QueryResult.FriendList(emptyList()))
+                captured=true
+            }))})
+        loop.start();wire.serverMessage(helloAckText(serverBuilder(now)))
+        val execution=runCatching { wire.serverMessage(commandFrame(serverBuilder(now),"11111111-aaaa-4bbb-8ccc-000000000077",type=502)) }
+        assertTrue(captured)
+        assertEquals(mode!="stop",execution.isFailure)
+        assertEquals(mode=="after",observed)
+        assertEquals(if(mode=="after") 1 else 0,journal.entries().size)
+        loop.sendJournalReplay()
+        val replay=codec.beans(Json.parseToJsonElement(journal.entries().last().frameText).jsonObject["list"]!!).single()
+        assertEquals(904,replay.type)
+        val entry=(replay.extras["entries"] as kotlinx.serialization.json.JsonArray).single().jsonObject
+        assertEquals("11111111-aaaa-4bbb-8ccc-000000000077",entry["commandId"]!!.jsonPrimitive.content)
+        assertEquals("true",entry["started"]!!.jsonPrimitive.content)
+        assertEquals("local",entry["source"]!!.jsonPrimitive.content)
+        assertEquals("904 raw query outcome mode=$mode",expected,entry["outcome"]!!.jsonPrimitive.content)
+        loop.stop()
+    }
+    @Test fun ownershipRaw904DoesNotClaimSuccessAfterRejectedAdmission() = rawLedgerAfterAdmission("stop", "")
+    @Test fun ownershipRaw904DoesNotClaimSuccessAfterPreAdmissionObserverException() = rawLedgerAfterAdmission("before", "")
+    @Test fun ownershipRaw904PreservesAcceptedSuccessDespiteLaterObserverException() = rawLedgerAfterAdmission("after", "success")
+    @Test fun queryWindowLossKeepsOutputOwnershipAndNeverRetriesBusiness() {
+        // Actual DeviceSessionLoop -> CommandRunner -> QueryWindowGuard -> QueryOutputScope.
+        // The window source and producer step are synthetic; no Android/service/network access.
+        for (type in listOf(502, 503, 506, 507, 508, 511)) {
+            val wire = FakeTransport()
+            var trusted = true
+            var executions = 0
+            val root = object : cn.worktool.open.core.accessibility.tree.UiNode {
+                override val text: String? = null
+                override val contentDescription: String? = null
+                override val viewIdResourceName: String? = null
+                override val className: String? = null
+                override val isClickable = false
+                override val isScrollable = false
+                override val isEditable = false
+                override val childCount = 0
+                override val bounds = cn.worktool.open.core.accessibility.tree.NodeRect(0, 0, 1, 1)
+                override val parent: cn.worktool.open.core.accessibility.tree.UiNode? = null
+                override fun childAt(index: Int): cn.worktool.open.core.accessibility.tree.UiNode? = null
+                override fun performAction(action: Int, textArgument: String?) = false
+            }
+            val timing = StubDriver()
+            val guarded = object : UiDriver by timing, cn.worktool.open.feature.executor.runtime.QueryWindowDriverFactory {
+                override fun openQueryWindowDriver() = cn.worktool.open.feature.executor.runtime.QueryWindowGuard(timing,
+                    { if (trusted) cn.worktool.open.feature.executor.runtime.QueryWindowObservation(root, 1) else null },
+                    { false })
+            }
+            val loop = newLoop(wire, InMemoryJournalStore(), ExecutorRegistry.of(ownedExecutor(type, {})),
+                cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(), mutableListOf(),
+                retryCount = { 3 }, driver = guarded, queryFactory = { raw, structured ->
+                    ExecutorRegistry.of(ownedExecutor(type, {
+                        executions++
+                        if (type == 502) raw.onQueryResult(type,
+                            cn.worktool.open.feature.executor.query.QueryResult.FriendList(listOf("private-synthetic")))
+                        else structured.onStructuredResult(type, buildJsonObject { put("synthetic", "frozen") })
+                        trusted = false // The post-step guard must convert this apparent success to failure.
+                    }))
+                })
+            loop.start(); wire.serverMessage(helloAckText(serverBuilder(now)))
+            wire.serverMessage(commandFrame(serverBuilder(now), "11111111-aaaa-4bbb-8ccc-000000000091", type = type,
+                objectName = if (type == 511) "2026-11-05" else null))
+            assertEquals("no whole-command retry", 1, executions)
+            val structuredCount = wire.sent.count { it.contains("\"socketType\":2") }
+            assertEquals(if (type in listOf(508, 511)) 1 else 0, structuredCount)
+            val terminal = wire.sent.last { it.contains("\"socketType\":3") }
+            val result = codec.beans(Json.parseToJsonElement(terminal).jsonObject["list"]!!).single()
+            assertEquals(ExecutorErrorCodes.STEP_ERROR, result.errorCode)
+            assertTrue(result.errorReason!!.contains("Query active window or node is no longer trusted"))
+            assertTrue(!terminal.contains("private-synthetic"))
+            loop.stop()
+        }
+    }
+
 }

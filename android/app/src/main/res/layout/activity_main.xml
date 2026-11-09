@@ -190,6 +190,7 @@
 
                 <TextView
                     android:id="@+id/main_event_log"
+                    android:saveEnabled="false"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
@@ -447,7 +448,7 @@
                     android:layout_marginTop="4dp"
                     android:text="@string/settings_ttl_button" />
 
-                <!-- 执行失败重试次数（docs/16 优化-采纳 #12，可配 0~5；默认 0=首错即停）。 -->
+                <!-- 513本地资源采集失败重试次数（docs/16 优化-采纳 #12，可配 0~5；默认 0=首错即停）。 -->
                 <Button
                     android:id="@+id/main_btn_retry_count"
                     android:layout_width="match_parent"
@@ -463,6 +464,9 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:text="@string/settings_stop_session" />
+
+                <Button android:id="@+id/main_btn_recovery" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:text="203 read-only recovery (not enabled)" />
 
                 <Button
                     android:id="@+id/main_btn_open_debug"

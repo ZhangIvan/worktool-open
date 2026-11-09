@@ -62,6 +62,7 @@ class MainActivity : Activity() {
         override fun run() {
             renderStatusCard()
             renderPausePanel()
+            renderRecentEvents()
             commandAdapter.refresh(runtime.snapshotOutcomeByType())
             if (::queueContent.isInitialized && queueContent.visibility == View.VISIBLE) refreshQueueSegment()
             mainHandler.postDelayed(this, TICK_MILLIS)
@@ -79,9 +80,9 @@ class MainActivity : Activity() {
     private lateinit var statusWecom: TextView
     private lateinit var statusWindow: TextView
 
-    /** U6 企微版本检测结果缓存（PackageManager 查询按 onResume 一次，不随 1s tick 刷新）。 */
+    /** U6 企微版本检测结果缓存（PackageManager 查询按 onStart 一次，不随 1s tick 刷新）。 */
     private var wecomResult: WecomCompatCheck.Result = WecomCompatCheck.Result(
-        WecomCompatCheck.Verdict.NOT_INSTALLED, null,
+        WecomCompatCheck.Verdict.NOT_CHECKED, null,
     )
 
     // 快捷操作
@@ -97,6 +98,7 @@ class MainActivity : Activity() {
     // 状态 tab
     private lateinit var sessionDetail: TextView
     private lateinit var eventLog: TextView
+    private lateinit var eventLogRenderer: RecentEventLogRenderer
 
     // 指令 tab 分段（docs/16 U3）：目录 / 待执行
     private lateinit var commandListView: ListView
@@ -140,6 +142,9 @@ class MainActivity : Activity() {
         }
 
         setContentView(R.layout.activity_main)
+        findViewById<Button>(R.id.main_btn_recovery).setOnClickListener {
+            startActivity(Intent(this, RecoveryHistoryActivity::class.java))
+        }
         // 进程级唯一运行时（SessionRuntimeHolder）：会话生命周期归前台服务，
         // 主界面只是观测面/控制面（BP-5/SP-2 改造）。
         runtime = SessionRuntimeHolder.get(this)
@@ -161,9 +166,6 @@ class MainActivity : Activity() {
                     },
                 )
             }
-        }
-        runtime.onEventLine = { line ->
-            mainHandler.post { appendEventLine(line) }
         }
 
         bindStatusCard()
@@ -192,8 +194,8 @@ class MainActivity : Activity() {
         // U4 TTL 门 + 采纳项 #12 重试次数（AppSettings → SessionRuntime → DeviceSessionLoop）。
         runtime.expiredTtlMillis = if (settings.skipExpiredEnabled) settings.expiredTtlHours * 3_600_000L else null
         runtime.retryCount = settings.retryCount
-        // U6 企微版本检测缓存刷新（onResume 一次；安装/升级企微后回到前台自然刷新）。
-        wecomResult = WecomCompatCheck.classify(WecomCompatCheck.readInstalledVersion(packageManager))
+        // U6 企微版本检测缓存刷新（onStart 一次；安装/升级企微后回到前台自然刷新）。
+        wecomResult = WecomCompatCheck.readInstalledResult(packageManager)
         // U2 悬浮窗：开关开 + 已授权 → 拉起（进程重启后恢复常驻气泡）。
         if (settings.floatWindowEnabled && Settings.canDrawOverlays(this)) {
             FloatControlService.start(this)
@@ -212,7 +214,13 @@ class MainActivity : Activity() {
             NotificationPermissionGate.requestOnce(this)
         }
         renderSessionDetail(creds.deviceId, creds.sessionId)
+        renderRecentEvents()
         mainHandler.post(tick)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!isFinishing && ::eventLogRenderer.isInitialized) renderRecentEvents()
     }
 
     override fun onStop() {
@@ -304,7 +312,7 @@ class MainActivity : Activity() {
         openA11yButton.visibility = if (a11yConnected) View.GONE else View.VISIBLE
     }
 
-    /** U6 企微版本行（docs/05 兼容矩阵只读副本；onResume 重查，tick 不重复查 PackageManager）。 */
+    /** U6 企微版本行（docs/05 兼容矩阵只读副本；onStart 重查，tick 不重复查 PackageManager）。 */
     private fun renderWecomRow() {
         val r = wecomResult
         when (r.verdict) {
@@ -316,9 +324,26 @@ class MainActivity : Activity() {
                 statusWecom.text = getString(R.string.main_wecom_compatible, r.versionName)
                 statusWecom.setTextColor(getColor(R.color.status_online))
             }
-            WecomCompatCheck.Verdict.UNVERIFIED, WecomCompatCheck.Verdict.UNKNOWN -> {
+            WecomCompatCheck.Verdict.UNVERIFIED -> {
                 statusWecom.text = getString(R.string.main_wecom_unverified, r.versionName ?: "?")
                 statusWecom.setTextColor(getColor(R.color.status_warn))
+            }
+            WecomCompatCheck.Verdict.UNKNOWN -> {
+                statusWecom.text = getString(R.string.main_wecom_unknown,
+                    r.versionName?.takeUnless { it.isBlank() } ?: "?")
+                statusWecom.setTextColor(getColor(R.color.status_warn))
+            }
+            WecomCompatCheck.Verdict.QUERY_DENIED -> {
+                statusWecom.text = getString(R.string.main_wecom_query_denied)
+                statusWecom.setTextColor(getColor(R.color.status_warn))
+            }
+            WecomCompatCheck.Verdict.QUERY_FAILED -> {
+                statusWecom.text = getString(R.string.main_wecom_query_failed)
+                statusWecom.setTextColor(getColor(R.color.status_warn))
+            }
+            WecomCompatCheck.Verdict.NOT_CHECKED -> {
+                statusWecom.text = getString(R.string.main_wecom_not_checked)
+                statusWecom.setTextColor(getColor(R.color.status_offline))
             }
             WecomCompatCheck.Verdict.INCOMPATIBLE -> {
                 statusWecom.text = getString(R.string.main_wecom_incompatible, r.versionName)
@@ -339,10 +364,12 @@ class MainActivity : Activity() {
                 nowMillis = System.currentTimeMillis(), actor = ACTOR,
             )
             renderPausePanel()
+            renderRecentEvents()
         }
         cancelResumeButton.setOnClickListener {
             runtime.pauseManager.cancelResumeRequest(System.currentTimeMillis())
             renderPausePanel()
+            renderRecentEvents()
         }
 
         // FR-54 端侧干跑开关：开 = 下发指令只产出「将要做什么」预览（零副作用），
@@ -400,16 +427,18 @@ class MainActivity : Activity() {
     private fun bindStatusTab() {
         sessionDetail = findViewById(R.id.main_session_detail)
         eventLog = findViewById(R.id.main_event_log)
+        eventLogRenderer = RecentEventLogRenderer(
+            getString(R.string.ui_events_empty), currentText = { eventLog.text },
+        ) { text -> eventLog.text = text }
+        renderRecentEvents()
     }
 
-    private fun renderSessionDetail(deviceId: String, sessionId: String?) {
-        sessionDetail.text = getString(R.string.main_session_detail, deviceId, sessionId ?: "—")
+    private fun renderSessionDetail(deviceId: String, pairedSessionId: String?) {
+        sessionDetail.text = getString(R.string.main_session_detail, deviceId, pairedSessionId ?: "—")
     }
 
-    private fun appendEventLine(line: String) {
-        if (::eventLog.isInitialized) {
-            eventLog.text = "${eventLog.text}$line\n".takeLast(LOG_TAIL_CHARS)
-        }
+    private fun renderRecentEvents() {
+        eventLogRenderer.render(runtime.events())
     }
 
     // ---- 指令 tab：目录 / 待执行 分段（docs/16 U3）----
@@ -671,7 +700,7 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 采纳项 #12：执行失败重试次数（0/1/2/3/5 单选；0 = 首错即停）。 */
+    /** 采纳项 #12：513本地资源采集失败重试次数（0/1/2/3/5 单选；0 = 首错即停）。 */
     private fun bindRetryCountSetting() {
         val retryButton = findViewById<Button>(R.id.main_btn_retry_count)
         val options = intArrayOf(0, 1, 2, 3, 5)
@@ -764,7 +793,6 @@ class MainActivity : Activity() {
 
     private companion object {
         const val TICK_MILLIS = 1_000L
-        const val LOG_TAIL_CHARS = 4_000
         const val ACTOR = "app-main"
     }
 }

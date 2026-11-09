@@ -14,6 +14,7 @@ import cn.worktool.open.app.AccessibilityUiDriver
 import cn.worktool.open.app.DevicePortImpls
 import cn.worktool.open.app.LogStoreWriter
 import kotlinx.serialization.json.put
+import cn.worktool.open.app.withQueryOutputs
 import cn.worktool.open.app.RuntimePortHub
 import cn.worktool.open.app.DeviceSessionLoop
 import cn.worktool.open.app.R
@@ -61,6 +62,7 @@ import java.util.Locale
 class LabPairingActivity : Activity() {
 
     private var loop: DeviceSessionLoop? = null
+    private val signingIdentity = cn.worktool.open.app.SessionSigningIdentity()
 
     /** RIG 自动化 prefill extras（见 onCreate 注释；仅 labDebug）。 */
     private companion object {
@@ -75,6 +77,9 @@ class LabPairingActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_lab_pairing)
+        findViewById<Button>(R.id.lab_recovery).setOnClickListener {
+            startActivity(android.content.Intent(this, LabRecoveryHistoryActivity::class.java))
+        }
         // RIG 自动化通道（会话 21；仅 labDebug 源集，产品零改动）：adb am start
         // 显式 prefill——MIUI 恢复已销毁 Activity 的视图状态（含陈旧/损坏的输入
         // 内容），uiautomator 在本机不可用，触摸注入被恢复态污染。显式 extra
@@ -123,17 +128,11 @@ class LabPairingActivity : Activity() {
         //    生成密钥对（UI 显示「设备生成密钥」）；回退种子 Keystore AES-GCM 加密持久化，
         //    重复配对公钥稳定（旧 lab 注入路径已按 ask 退役）。
         val seedStore = LabEd25519SeedStore(this)
-        val signingKey = Ed25519Keys.resolve(
-            persistedFallbackSeedHex = seedStore.loadSeedHex(),
+        val productSeedStore = cn.worktool.open.app.SigningSeedStore(this)
+        val signingKey = cn.worktool.open.app.prepareLabPairingSigningIdentity(
+            seedStore::loadSeedHex, seedStore::saveSeedHex,
+            productSeedStore::loadSeedHex, productSeedStore::saveSeedHex,
         )
-        signingKey.fallbackSeedHex?.let {
-            seedStore.saveSeedHex(it)
-            // 会话 21：同步镜像到产品面 SigningSeedStore——重装/进程重建后的会话自启
-            // 走 SessionRuntime（产品装配），其重协商签名器从产品店取种子；双店同种
-            // 子 = 配对注册公钥与重协商签名公钥同源（缺此镜像 → 签名公钥漂移 →
-            // 服务端 RENEGOTIATE_FAILED，设备永不在线）。
-            cn.worktool.open.app.SigningSeedStore(this).saveSeedHex(it)
-        }
         when (signingKey.origin) {
             Ed25519Keys.Origin.DEVICE_JCA ->
                 log("Ed25519 密钥：设备生成密钥 ✓（JCA 路径）pub=${signingKey.publicHex.take(16)}…")
@@ -168,8 +167,9 @@ class LabPairingActivity : Activity() {
             heartbeatIntervalSeconds = response.heartbeatIntervalSeconds,
             sessionTimeoutSeconds = response.sessionTimeoutSeconds,
             wsPath = response.wsPath,
+            pairedSigningPublicKeyHex = signingKey.publicHex,
         )
-        AndroidKeystoreCredentialStore(this).save(credentials)
+        cn.worktool.open.app.persistPairedCredentials(AndroidKeystoreCredentialStore(this), credentials)
         log("凭据已加密落盘（AndroidKeystore，SR-05/G5）")
 
         // 4. 会话密钥派生 + 执行回路（W-M4：DeviceSessionLoop 取代裸 V2Session）
@@ -180,6 +180,7 @@ class LabPairingActivity : Activity() {
             serverX25519PublicKeyRaw = Hex.decode(response.serverX25519PublicKeyHex),
             sessionId = response.sessionId,
         )
+        signingIdentity.invalidate()
         loop?.stop()
         val labFileDir = File(filesDir, "lab-509").apply { mkdirs() }
         // 2026-11-04 D1 真机校准（会话 9 系列 W-M3R 落地）：通讯录页联系人名 =
@@ -219,18 +220,8 @@ class LabPairingActivity : Activity() {
             },
             onEvent = { line -> log(line) },
         )
-        val registry = ExecutorRegistry.defaultFullBatch(
-            rules = calibratedRules,
-            bindings = cn.worktool.open.feature.executor.ports.ExecutorBindings(
-                querySink = QueryResultSink { type, result ->
-                    val summary = when (result) {
-                        is QueryResult.GroupList -> "群×${result.groups.size}: ${result.groups.take(5)}"
-                        is QueryResult.FriendList -> "好友×${result.friends.size}: ${result.friends.take(5)}"
-                        is QueryResult.LocalFile -> "${result.fileName} ${result.sizeBytes}B"
-                    }
-                    log("查询结果 type=$type → $summary")
-                    portHub.loop?.collectQueryResult(type, result) // apifox 契约：名单进 rawMsg
-                },
+        val bindings = cn.worktool.open.feature.executor.ports.ExecutorBindings(
+                querySink = QueryResultSink { _, _ -> error("No query execution owner") },
                 files = object : LocalFilePort {
                     override fun defaultLogFilePath(): String = File(labFileDir, "worktool-lab.log").absolutePath
                     override fun stat(path: String): FileInfo? = File(path).takeIf { it.isFile }?.let {
@@ -248,13 +239,16 @@ class LabPairingActivity : Activity() {
                 queue = portHub,
                 resources = DevicePortImpls.Resources(applicationContext),
                 logs = DevicePortImpls.Logs { labFileDir },
-                logUpload = DevicePortImpls.LogUpload { host },
+                logUpload = DevicePortImpls.LogUpload(authorization = { portHub.loop?.logUploadAuthorization() }),
                 remoteFiles = DevicePortImpls.RemoteFiles(applicationContext),
                 qrJoin = DevicePortImpls.QrJoin(applicationContext),
                 appConfig = DevicePortImpls.AppConfig { host },
                 corp = DevicePortImpls.CurrentCorp,
-            ),
         )
+        fun queryRegistry(querySink: QueryResultSink,
+            structured: cn.worktool.open.feature.executor.ports.StructuredResultSink) =
+            ExecutorRegistry.defaultFullBatch(bindings.withQueryOutputs(querySink, structured), rules = calibratedRules)
+        val registry = ExecutorRegistry.defaultFullBatch(bindings, rules = calibratedRules)
         val l = DeviceSessionLoop(
             credentials = credentials,
             baseUrl = host,
@@ -265,6 +259,7 @@ class LabPairingActivity : Activity() {
             scheduler = Scheduler.shared(),
             clock = System::currentTimeMillis,
             registry = registry,
+            queryRegistryFactory = ::queryRegistry,
             driverProvider = { AccessibilityUiDriver(foregroundActivityContext = { this }) },
             pauseManager = NeverPausedPauseManager(),
             clientVersion = "0.1.0-lab-wm6",
@@ -272,9 +267,9 @@ class LabPairingActivity : Activity() {
             takeBatchOutcomes = portHub::takeBatchOutcomes,
             // 会话 21 自愈（spec §5.5.1）：服务端重启凭据失忆 → 重建 POST 401 →
             // 同一配对签名密钥重协商换发新凭据（signingKey 上方已解析，公钥稳定）。
-            renegotiationSigner = { deviceId, ts, nonce ->
-                Hex.encode(Ed25519Keys.sign(signingKey, "$deviceId|$ts|$nonce".toByteArray(Charsets.UTF_8)))
-            },
+            renegotiationSigner = signingIdentity.capture(credentials,
+                loadSeed = { cn.worktool.open.app.SigningSeedStore(this).loadSeedHex() },
+                currentCredentials = { AndroidKeystoreCredentialStore(this).load() }),
         )
         portHub.attach(l)
         l.start()

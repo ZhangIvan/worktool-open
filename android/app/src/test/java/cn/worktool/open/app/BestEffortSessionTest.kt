@@ -1,0 +1,375 @@
+/*
+ * Copyright 2026 WorkTool-Open 贡献者（Apache-2.0，见仓库根 LICENSE）。
+ */
+package cn.worktool.open.app
+
+import cn.worktool.open.feature.executor.commands.*
+import cn.worktool.open.core.accessibility.tree.*
+
+import cn.worktool.open.core.protocol.DeviceCredentials
+import cn.worktool.open.core.protocol.EnvelopeCodec
+import cn.worktool.open.core.protocol.FrameMeta
+import cn.worktool.open.core.protocol.MessageTypes
+import cn.worktool.open.core.protocol.WeworkMessageBean
+import cn.worktool.open.core.protocol.crypto.FrameAuth
+import cn.worktool.open.core.protocol.crypto.Hex
+import cn.worktool.open.core.protocol.delivery.InMemoryJournalStore
+import cn.worktool.open.core.protocol.session.FrameBuilder
+import cn.worktool.open.core.protocol.session.SendSequencer
+import cn.worktool.open.core.protocol.transport.Cancellable
+import cn.worktool.open.core.protocol.transport.Scheduler
+import cn.worktool.open.core.protocol.transport.TransportListener
+import cn.worktool.open.core.protocol.transport.WsTransport
+import cn.worktool.open.feature.executor.exec.CommandExecutor
+import cn.worktool.open.feature.executor.exec.ExecutionPlan
+import cn.worktool.open.feature.executor.exec.ExecutorRegistry
+import cn.worktool.open.feature.executor.exec.PlanStep
+import cn.worktool.open.feature.executor.exec.StepOutcome
+import cn.worktool.open.feature.executor.intent.CommandIntent
+import cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager
+import cn.worktool.open.feature.executor.runtime.PauseManager
+import cn.worktool.open.feature.executor.runtime.UiDriver
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
+import cn.worktool.open.core.protocol.reliable.*
+import cn.worktool.open.core.protocol.session.SessionCrypto
+import cn.worktool.open.core.protocol.WireMessage
+import kotlinx.serialization.json.*
+import org.junit.Assert.*
+
+/**
+ * Real DeviceSessionLoop admission/session with synthetic journal, transport and UI nodes.
+ * The experimental branch executes directly after the durable claim: it does not execute
+ * CommandRunner steps, emit a RAW_CONFIRM terminal result, or prove recipient delivery.
+ * Store is a synthetic collaborator, not a new SQLite crash-durability experiment.
+ */
+class BestEffortSessionTest {
+
+    private val tokenHex = "5dbf5c6a4465c44060e763c9cff7711d7eae18c2ef75b96cab1790ef092d08a4"
+    private val token = Hex.decode(tokenHex)
+    private var now = 1_793_664_000_000L
+
+    private val codec = EnvelopeCodec()
+
+    /** 计数执行器（203）：无界面成功路径——验证回路接线，UI 语义归 feature:executor 车道测试。 */
+    private class CountingSendTextExecutor(val clicks: AtomicInteger) : CommandExecutor {
+        override val commandType: Int get() = MessageTypes.SEND_MESSAGE
+        override fun riskLevel(intent: CommandIntent) = cn.worktool.open.feature.executor.risk.RiskLevel.L1
+        override fun buildPlan(intent: CommandIntent): ExecutionPlan {
+            val send = intent as CommandIntent.SendText
+            return ExecutionPlan(
+                commandType = commandType,
+                riskLevel = cn.worktool.open.feature.executor.risk.RiskLevel.L1,
+                target = send.targetRoom,
+                paramsSummary = "content=${send.content.take(8)}…",
+                steps = listOf(
+                    PlanStep("noop-execute", "执行（计数）") { _ ->
+                        clicks.incrementAndGet()
+                        StepOutcome.success()
+                    },
+                ),
+            )
+        }
+    }
+
+    private class StubDriver : UiDriver {
+        var now = 0L
+        override fun currentRoot(): cn.worktool.open.core.accessibility.tree.UiNode? = null
+        override fun click(node: cn.worktool.open.core.accessibility.tree.UiNode) = true
+        override fun inputText(node: cn.worktool.open.core.accessibility.tree.UiNode, text: String) = true
+        override fun scroll(node: cn.worktool.open.core.accessibility.tree.UiNode, direction: cn.worktool.open.core.accessibility.tree.ScrollDirection) = true
+        override fun goBack() = true
+        override fun sleep(ms: Long) { now += ms }
+        override fun nowMillis(): Long = now
+    }
+
+    private class ImmediateScheduler : Scheduler {
+        val tasks=mutableListOf<Pair<Long,()->Unit>>()
+        override fun schedule(delayMillis: Long,task: ()->Unit): Cancellable {
+            val item=delayMillis to task;tasks+=item
+            return object: Cancellable { override fun cancel() { tasks.remove(item) } }
+        }
+        fun tick(delay: Long) { val selected=tasks.filter { it.first==delay };tasks.removeAll(selected.toSet());selected.forEach { it.second() } }
+    }
+
+    private class FakeTransport : WsTransport {
+        var listener: TransportListener? = null
+        var open = false
+        val sent = mutableListOf<String>()
+        override fun connect(url: String, listener: TransportListener) {
+            this.listener = listener
+            open = true
+            listener.onOpen()
+        }
+        override fun send(text: String): Boolean {
+            if (!open) return false
+            sent.add(text)
+            return true
+        }
+        override fun close(code: Int, reason: String) {
+            if (open) {
+                open = false
+                listener?.onClosed(code, reason)
+            }
+        }
+        fun serverMessage(text: String) = listener?.onMessage(text)
+        class Factory(private val t: FakeTransport) : WsTransport.Factory {
+            override fun create(): WsTransport = t
+        }
+    }
+
+
+    // Synthetic store collaborator only; these tests exercise the real DeviceSessionLoop, not SQLite durability.
+    private class Store(override val scope: ReliableScope): ReliableJournal {
+        val incoming=linkedMapOf<String,DurableCommand>();val outgoing=linkedMapOf<String,OutRecord>()
+        var onComplete: (() -> Unit)?=null
+        var capacity=32;var crashBeforeEffect=false;var failCompletion=false;var heldRaw: JsonArray?=null;var heldReason: String?=null
+        override fun append(event: LogicalEvent): Boolean { if(outgoing.size>=capacity)return false;outgoing[event.id]=OutRecord(event,OutState.PENDING,0,0);return true }
+        override fun get(id: String)=outgoing[id]
+        override fun resultForCommand(commandId: String)=outgoing.values.map { it.event }.firstOrNull { it.commandId==commandId && it.body["purpose"]==JsonPrimitive("result") }
+        override fun due(now: Long,limit: Int)=outgoing.values.filter { it.state==OutState.PENDING }.take(limit)
+        override fun attempted(id: String,now: Long): Boolean { val old=outgoing[id]?:return false;outgoing[id]=old.copy(state=OutState.WAIT_ACK,attempts=1);return true }
+        override fun confirm(id: String,ack: JsonObject)=false
+        override fun command(id: String)=incoming[id]
+        override fun admit(command: DurableCommand): DurableCommand {
+            incoming[command.id]?.let { check(it.canonical==command.canonical);return it }
+            check(incoming.size<capacity);incoming[command.id]=command;return command
+        }
+        override fun claim(id: String): Boolean {
+            val old=incoming[id]?:return false;if(old.state !in setOf(CommandState.ADMITTED,CommandState.DEFERRED))return false
+            incoming[id]=old.copy(state=CommandState.STARTED)
+            if(crashBeforeEffect) throw Error("synthetic claim checkpoint")
+            return true
+        }
+        override fun unknown(id: String) { incoming[id]=incoming.getValue(id).copy(state=CommandState.UNKNOWN) }
+        override fun complete(id: String,result: LogicalEvent): Boolean {
+            if(failCompletion)throw Error("synthetic completion checkpoint")
+            check(incoming.getValue(id).state==CommandState.STARTED);check(append(result));incoming[id]=incoming.getValue(id).copy(state=CommandState.COMPLETED,resultId=result.id);onComplete?.invoke();return true
+        }
+        override fun holdResultRaw(id: String,payload: JsonArray,reason: String) { heldRaw=payload;heldReason=reason;unknown(id) }
+        override fun commands(limit: Int)=incoming.values.take(limit)
+        override fun recoverStarted() { incoming.keys.toList().forEach { if(incoming[it]!!.state==CommandState.STARTED) unknown(it) } }
+        override fun close() {}
+    }
+    private val scope=ReliableScope("synthetic","synthetic-device","synthetic-pair",1)
+    private val crypto=SessionCrypto.fromSharedSecret(ByteArray(32){3},"synthetic")
+    private fun hello(): String {
+        val id=java.util.UUID.randomUUID().toString();val nonce=java.util.UUID.randomUUID().toString().replace("-","")
+        return buildJsonObject { put("type","hello_ack");put("serverTime",now);put("resumeFromSeq",1);put("heartbeatIntervalSeconds",15);put("sessionTimeoutSeconds",45)
+            put("meta",codec.metaElement(FrameMeta(2,now,nonce,FrameAuth.hmacHex(token,"",id,1,now,nonce,FrameAuth.payloadDigestOfList(null)),1,id,"",1))) }.toString()
+    }
+    private fun bean()=WeworkMessageBean(203,roomType=1,extras=mapOf("targetRoom" to JsonPrimitive("synthetic room"),"receivedContent" to JsonPrimitive("synthetic message"),"epoch" to JsonPrimitive(1),"ts" to JsonPrimitive(now),"originalCreatedAt" to JsonPrimitive(now)))
+    private data class Running(val loop: DeviceSessionLoop,val wire: FakeTransport,val builder: FrameBuilder,val scheduler: ImmediateScheduler)
+    private fun running(store: Store,effects: AtomicInteger,pause: PauseManager=NeverPausedPauseManager(), registry: ExecutorRegistry=ExecutorRegistry.of(CountingSendTextExecutor(effects)), trusted: TrustedTextConfiguration? = null, ui: UiDriver = StubDriver(), experimental: BestEffortTextConfiguration? = null): Running {
+        val wire=FakeTransport();val mode=ReliableMode(store);val scheduler=ImmediateScheduler()
+        val loop=DeviceSessionLoop(DeviceCredentials(scope.deviceId,tokenHex,1,wsPath="/synthetic"),"https://example.invalid",crypto,
+            InMemoryJournalStore(),scheduler,{now},registry,{ui},pause,
+            transportFactory=FakeTransport.Factory(wire),reliableMode=mode,retryCountProvider={5},trustedText=trusted,bestEffortText=experimental)
+        loop.start();wire.serverMessage(hello())
+        val builder=FrameBuilder(codec,{token},{1},crypto,{now},SendSequencer().apply { next() })
+        val helloId=(codec.decode(wire.sent.first()) as WireMessage.Control).control.meta.eventId
+        val ready=JsonObject(scope.fields()+mapOf("kind" to JsonPrimitive("reliable_ready"),"helloEventId" to JsonPrimitive(helloId)))
+        wire.serverMessage(builder.build(3,encrypt=true,reliablePayload=JsonArray(listOf(ready))).text)
+        return Running(loop,wire,builder,scheduler)
+    }
+    private fun deliver(r: Running,id: String="33333333-3333-4333-8333-333333333333",beans: List<WeworkMessageBean> = listOf(bean())) {
+        r.wire.serverMessage(r.builder.build(2,commandId=id,apiSend=1,list=beans,encrypt=true).text)
+    }
+
+    private class Screen : UiDriver {
+        val visibility = mutableMapOf<String, Boolean?>()
+        val enabled = mutableMapOf<String, Boolean?>()
+        var title = "synthetic room"
+        var packageValue: String? = "com.tencent.wework"
+        var windowValue: Int? = 7
+        var draft = ""
+        var foreground = true
+        var duplicateTitle = false
+        var noActiveRoot = false
+        var historicalText = true
+        var inputs = 0
+        var sends = 0
+        var inputReturn = true
+        var sendReturn = true
+        var inputError: Throwable? = null
+        var sendError: Throwable? = null
+        var beforeInput: () -> Unit = {}
+        var afterInput: () -> Unit = {}
+        var beforeSend: () -> Unit = {}
+        var readHook: (Int) -> Unit = {}
+        var reads = 0
+        var time = 0L
+        var actualRecipient = "synthetic room"
+        val deliveries = mutableListOf<String>()
+        inner class Node(val kind: String) : UiNode {
+            override val isVisibleToUser: Boolean? get() = if (visibility.containsKey(kind)) visibility[kind] else true
+            override val isEnabled: Boolean? get() = if (enabled.containsKey(kind)) enabled[kind] else true
+            override val packageName get() = packageValue
+            override val windowId get() = windowValue
+            override val text get() = when(kind) {
+                "title" -> title; "input" -> draft; "send" -> "send"; "history" -> "synthetic message"; else -> ""
+            }
+            override val contentDescription: String? = null
+            override val viewIdResourceName get() = "com.tencent.wework:id/" + when(kind) {
+                "title" -> "o6j"; "input" -> "iu5"; "send" -> "chat_send_btn"; else -> "other"
+            }
+            override val className get() = if(kind == "input") "android.widget.EditText" else "android.widget.TextView"
+            override val isClickable get() = kind == "send"
+            override val isScrollable = false
+            override val isEditable get() = kind == "input"
+            val children: List<UiNode> get() = if(kind == "root") listOf(Node("title"),Node("input"),Node("send")) +
+                (if(duplicateTitle) listOf(Node("title")) else emptyList()) +
+                (if(historicalText) listOf(Node("history")) else emptyList()) else emptyList()
+            override val childCount get() = children.size
+            override fun childAt(index: Int) = children.getOrNull(index)
+            override val parent: UiNode? = null
+            override val bounds = NodeRect(0,0,100,100)
+            override fun performAction(action: Int, textArgument: String?): Boolean {
+                when(action) {
+                    NodeAction.SET_TEXT -> { beforeInput(); inputs++; draft = textArgument!!; afterInput(); inputError?.let { throw it }; return inputReturn }
+                    NodeAction.CLICK -> { beforeSend(); sends++; deliveries += actualRecipient; draft = ""; sendError?.let { throw it }; return sendReturn }
+                    else -> error("unexpected fallback action")
+                }
+            }
+        }
+        override fun currentActiveRoot(): UiNode? { reads++; readHook(reads); return if(noActiveRoot) null else Node("root") }
+        override fun currentRoot(): UiNode? = error("background-root fallback forbidden")
+        override fun ensureTargetForeground() = foreground
+        override fun click(node: UiNode): Boolean = error("gesture fallback forbidden")
+        override fun inputText(node: UiNode,text: String): Boolean = error("paste fallback forbidden")
+        override fun scroll(node: UiNode,direction: ScrollDirection): Boolean = error("navigation forbidden")
+        override fun goBack(): Boolean = error("navigation forbidden")
+        override fun sleep(ms: Long) = error("polling/retry forbidden")
+        override fun nowMillis() = time
+    }
+    private data class Experiment(val store: Store, val run: Running, val observations: MutableList<BestEffortObservation>)
+    private fun experiment(ui: Screen, store: Store = Store(scope)): Experiment {
+        val observations = mutableListOf<BestEffortObservation>()
+        val r = running(store, AtomicInteger(), registry=ExecutorRegistry.defaultP0(), ui=ui,
+            experimental=BestEffortTextConfiguration(observed={observations.add(it)}))
+        return Experiment(store,r,observations)
+    }
+    private fun unresolved(e: Experiment) {
+        assertEquals(CommandState.UNKNOWN, e.store.incoming.values.single().state)
+        assertNull(e.store.incoming.values.single().resultId)
+        assertTrue(e.store.outgoing.values.none { it.event.body["purpose"] == JsonPrimitive("result") })
+    }
+    @Test fun historicalTextAndClearedDraftAreOnlyObservations() {
+        val ui=Screen(); val e=experiment(ui)
+        ui.beforeInput={assertEquals(CommandState.STARTED,e.store.incoming.values.single().state)}
+        deliver(e.run); unresolved(e)
+        assertEquals(1,ui.inputs); assertEquals(1,ui.sends)
+        val o=e.observations.single();assertEquals(BestEffortPhase.SEND_ATTEMPTED,o.phase)
+        assertEquals(true,o.draftEmptyObserved);assertEquals(1,o.matchingVisibleTexts)
+        deliver(e.run);e.run.scheduler.tick(1000);assertEquals(1,ui.sends)
+        e.run.loop.stop();val restarted=experiment(ui,e.store);deliver(restarted.run);restarted.run.scheduler.tick(1000)
+        assertEquals(1,ui.sends);assertTrue(restarted.observations.isEmpty());unresolved(restarted)
+    }
+    @Test fun falseAndThrowableNeverRetryEitherAction() {
+        for (input in listOf(true,false)) for (error in listOf<Throwable?>(null,IllegalStateException("synthetic"),AssertionError("synthetic"))) {
+            val ui=Screen()
+            if(input){ui.inputReturn=false;ui.inputError=error}else{ui.sendReturn=false;ui.sendError=error}
+            val e=experiment(ui);deliver(e.run);deliver(e.run);e.run.scheduler.tick(1000);unresolved(e)
+            assertEquals(1,ui.inputs);assertEquals(if(input) 0 else 1,ui.sends)
+            assertEquals(if(input) BestEffortPhase.INPUT_ATTEMPTED else BestEffortPhase.SEND_ATTEMPTED,e.observations.single().phase)
+        }
+    }
+    @Test fun missingAmbiguousOrWrongContextRefusesBeforeInput() {
+        val variants: List<(Screen)->Unit> = listOf(
+            {it.duplicateTitle=true},{it.packageValue=null},{it.windowValue=null},{it.packageValue="other"},
+            {it.title="other"},{it.foreground=false},{it.noActiveRoot=true},{it.draft="preserve"})
+        variants.forEach { alter -> val ui=Screen();alter(ui);val e=experiment(ui);deliver(e.run);unresolved(e)
+            assertEquals(0,ui.inputs);assertEquals(0,ui.sends);assertEquals(BestEffortPhase.NOT_ATTEMPTED,e.observations.single().phase) }
+    }
+    @Test fun targetWindowForegroundOrDeadlineChangedBetweenActionsStopsSend() {
+        val variants: List<(Screen)->Unit> = listOf(
+            {it.title="other"},{it.windowValue=8},{it.packageValue="other"},{it.foreground=false},
+            {it.noActiveRoot=true},{it.time=6000})
+        variants.forEach { alter -> val ui=Screen();ui.afterInput={alter(ui)};val e=experiment(ui);deliver(e.run);unresolved(e)
+            assertEquals(1,ui.inputs);assertEquals(0,ui.sends) }
+    }
+    @Test fun stopOrDisconnectBetweenActionsStopsSend() {
+        for(stop in listOf(true,false)) {
+            val ui=Screen();val e=experiment(ui)
+            ui.afterInput={if(stop)e.run.loop.stop() else e.run.wire.close(1006,"synthetic disconnect")}
+            deliver(e.run);unresolved(e);assertEquals(1,ui.inputs);assertEquals(0,ui.sends)
+        }
+    }
+    @Test fun changedSecondReadStopsInput() {
+        val ui=Screen();ui.readHook={if(it==2)ui.title="other"};val e=experiment(ui);deliver(e.run)
+        unresolved(e);assertEquals(0,ui.inputs);assertEquals(0,ui.sends)
+    }
+    @Test fun historicalStartedCannotMintAnExperimentalCapability() {
+        val ui=Screen();val e=experiment(ui);e.store.crashBeforeEffect=true
+        try { deliver(e.run) } catch (_: Error) {}
+        assertEquals(CommandState.STARTED,e.store.incoming.values.single().state);assertEquals(0,ui.inputs)
+        e.run.loop.stop();e.store.crashBeforeEffect=false
+        val restarted=experiment(ui,e.store);deliver(restarted.run);restarted.run.scheduler.tick(1000)
+        assertEquals(0,ui.inputs);assertEquals(0,ui.sends);assertTrue(restarted.observations.isEmpty())
+    }
+    @Test fun defaultLoopNeverInstallsExperiment() {
+        val ui=Screen();val r=running(Store(scope),AtomicInteger(),registry=ExecutorRegistry.defaultP0(),ui=ui)
+        deliver(r);assertEquals(0,ui.inputs);assertEquals(0,ui.sends)
+    }
+    // Called separately by the risk diagnostic suite, not a safety assertion.
+    fun demonstrateMisdelivery(sameVisibleName: Boolean) {
+        val ui=Screen();val e=experiment(ui)
+        ui.beforeSend={
+            ui.actualRecipient="WRONG synthetic recipient"
+            if(!sameVisibleName)ui.title="WRONG synthetic recipient"
+        }
+        deliver(e.run);unresolved(e)
+        assertEquals(listOf("WRONG synthetic recipient"),ui.deliveries)
+        assertEquals(1,ui.sends)
+        assertEquals(BestEffortPhase.SEND_ATTEMPTED,e.observations.single().phase)
+        println("UNSAFE_COUNTEREXAMPLE: recipient changed after final check; misdelivery reproduced; sameVisibleName=$sameVisibleName; durable UNKNOWN")
+    }
+
+    fun demonstrateDraftOverwrite() {
+        val ui=Screen();val e=experiment(ui)
+        ui.beforeInput={ui.draft="new human draft after empty check"}
+        ui.afterInput={assertEquals("synthetic message",ui.draft);ui.foreground=false}
+        deliver(e.run);unresolved(e)
+        assertEquals(1,ui.inputs);assertEquals(0,ui.sends);assertEquals("synthetic message",ui.draft)
+        println("UNSAFE_COUNTEREXAMPLE: human draft created after empty check was overwritten; no cleanup; durable UNKNOWN")
+    }
+
+    @Test fun hiddenDisabledOrUnknownNodesRefuseBeforeInput() {
+        for (kind in listOf("root", "title", "input", "send")) for (value in listOf(false, null)) {
+            val ui=Screen();ui.visibility[kind]=value;val e=experiment(ui);deliver(e.run);unresolved(e)
+            assertEquals("visibility=$value kind=$kind",0,ui.inputs);assertEquals(0,ui.sends)
+            assertEquals(BestEffortPhase.NOT_ATTEMPTED,e.observations.single().phase)
+        }
+        for (kind in listOf("input", "send")) for (value in listOf(false, null)) {
+            val ui=Screen();ui.enabled[kind]=value;val e=experiment(ui);deliver(e.run);unresolved(e)
+            assertEquals("enabled=$value kind=$kind",0,ui.inputs);assertEquals(0,ui.sends)
+        }
+    }
+    @Test fun hiddenDisabledOrUnknownNodesBeforeSendStopFurtherEffects() {
+        for (kind in listOf("root", "title", "input", "send")) for (value in listOf(false, null)) {
+            val ui=Screen();ui.afterInput={ui.visibility[kind]=value};val e=experiment(ui);deliver(e.run);unresolved(e)
+            assertEquals(1,ui.inputs);assertEquals("visibility=$value kind=$kind",0,ui.sends)
+            assertEquals("synthetic message",ui.draft)
+        }
+        for (kind in listOf("input", "send")) for (value in listOf(false, null)) {
+            val ui=Screen();ui.afterInput={ui.enabled[kind]=value};val e=experiment(ui);deliver(e.run);unresolved(e)
+            assertEquals(1,ui.inputs);assertEquals("enabled=$value kind=$kind",0,ui.sends)
+            assertEquals("synthetic message",ui.draft)
+        }
+    }
+    @Test fun hiddenOrUnknownSameTextIsNotAVisibleObservation() {
+        for(value in listOf(false,null)) {
+            val ui=Screen();ui.visibility["history"]=value;val e=experiment(ui);deliver(e.run);unresolved(e)
+            assertEquals(1,ui.sends);assertEquals(0,e.observations.single().matchingVisibleTexts)
+        }
+    }
+
+}

@@ -1,4 +1,10 @@
 import java.io.File
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.TaskAction
 
 /*
  * app 模块（T1.2）：壳工程 + 空引导页。
@@ -95,7 +101,6 @@ android {
         // 产品级回退提供者 = T2.6（W-M4，钉版本纯 Kotlin Ed25519，过 AUD-07 后生效）。
         getByName("labDebug") {
             assets.srcDir(layout.buildDirectory.dir("generated/labAssets"))
-            res.srcDir(layout.buildDirectory.dir("generated/labRes"))
         }
     }
 }
@@ -139,24 +144,25 @@ tasks.matching { it.name == "mergeLabDebugAssets" }.configureEach {
 // lab 网络安全配置构建期注入（2026-11-04 公开仓脱敏）：lab CA 信任域主机不再
 // 硬编码于入库 XML——经 gradle property worktoolLabHost / 环境变量
 // WORKTOOL_LAB_HOST 注入（真实部署传内网地址；缺省=RFC5737 合成段 192.0.2.10，
-// 合成段构建仅用于 CI 形状校验）。源集 res 指向 generated/labRes（同名静态
+// 合成段构建仅用于 CI 形状校验）。资源通过 AGP generated-source 注册，实际输出目录由 AGP 决定（同名静态
 // XML 已从 labDebug/res/xml 移除，避免资源合并冲突）。
-val labHost: String = providers.gradleProperty("worktoolLabHost")
-    .orElse(providers.environmentVariable("WORKTOOL_LAB_HOST"))
-    .orElse("192.0.2.10")
-    .get()
+abstract class GenerateLabNetworkConfig : DefaultTask() {
+    @get:Input
+    abstract val labHost: Property<String>
 
-val wtGenerateLabNetworkConfig = tasks.register("wtGenerateLabNetworkConfig") {
-    outputs.upToDateWhen { false }
-    doLast {
-        val dir = layout.buildDirectory.dir("generated/labRes/xml").get().asFile
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val dir = outputDirectory.dir("xml").get().asFile
         dir.mkdirs()
         File(dir, "network_security_config.xml").writeText(
             """
             |<?xml version="1.0" encoding="utf-8"?>
             |<network-security-config>
             |    <domain-config cleartextTrafficPermitted="false">
-            |        <domain includeSubdomains="false">$labHost</domain>
+            |        <domain includeSubdomains="false">${labHost.get()}</domain>
             |        <trust-anchors>
             |            <certificates src="@raw/ca_lab" />
             |        </trust-anchors>
@@ -167,8 +173,21 @@ val wtGenerateLabNetworkConfig = tasks.register("wtGenerateLabNetworkConfig") {
     }
 }
 
-tasks.matching { it.name.startsWith("mergeLabDebugResources") }.configureEach {
-    dependsOn(wtGenerateLabNetworkConfig)
+val wtGenerateLabNetworkConfig = tasks.register<GenerateLabNetworkConfig>("wtGenerateLabNetworkConfig") {
+    labHost.set(providers.gradleProperty("worktoolLabHost")
+        .orElse(providers.environmentVariable("WORKTOOL_LAB_HOST"))
+        .orElse("192.0.2.10"))
+    // Fallback only: AGP generated-source registration assigns the actual output directory.
+    outputDirectory.set(layout.buildDirectory.dir("generated/labRes"))
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("labDebug")) { variant ->
+        variant.sources.res?.addGeneratedSourceDirectory(
+            wtGenerateLabNetworkConfig,
+            GenerateLabNetworkConfig::outputDirectory,
+        )
+    }
 }
 
 dependencies {
@@ -183,4 +202,5 @@ dependencies {
     implementation(project(":feature:executor"))
 
     testImplementation(libs.junit)
+    testImplementation(libs.mockwebserver)
 }

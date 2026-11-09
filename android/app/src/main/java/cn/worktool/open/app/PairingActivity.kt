@@ -222,11 +222,11 @@ class PairingActivity : Activity() {
     }
 
     private fun tryPair(baseUrl: String, code: String) {
+        RecoveryReadOnlyRuntimeHolder.invalidate()
         try {
             // 1. Ed25519 签名密钥（JCA 优先；API 24~32 纯 JVM 回退，种子加密持久化 → 公钥稳定）
             val seedStore = SigningSeedStore(this)
-            val signingKey = Ed25519Keys.resolve(persistedFallbackSeedHex = seedStore.loadSeedHex())
-            signingKey.fallbackSeedHex?.let { seedStore.saveSeedHex(it) }
+            val signingKey = preparePairingSigningIdentity(seedStore::loadSeedHex, seedStore::saveSeedHex)
 
             // 2. X25519 临时对（spec §5.1：每次配对新生成）
             val ephemeralPair = X25519.generateKeyPair()
@@ -258,8 +258,9 @@ class PairingActivity : Activity() {
                 heartbeatIntervalSeconds = response.heartbeatIntervalSeconds,
                 sessionTimeoutSeconds = response.sessionTimeoutSeconds,
                 wsPath = response.wsPath,
+                pairedSigningPublicKeyHex = signingKey.publicHex,
             )
-            AndroidKeystoreCredentialStore(this).save(credentials)
+            cn.worktool.open.app.persistPairedCredentials(AndroidKeystoreCredentialStore(this), credentials)
             AppSettings(this).serverAddress = baseUrl
             mainHandler.post {
                 // BP-1/SP-1 ①：配对成功回调里直接 SessionRuntime.start——配对完=立即在线

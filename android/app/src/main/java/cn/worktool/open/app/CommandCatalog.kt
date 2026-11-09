@@ -20,7 +20,7 @@ import cn.worktool.open.core.task.Source
  *   不参与风险分级（risk=null，UI 显示「上报」）；
  * - 参数说明 = feature:executor [PayloadFields] 实际消费的候选字段（spec §4.4
  *   候选名，冻结前口径），非杜撰；
- * - 「上次执行状态」由 SessionRuntime 从执行回执回调回填（无回执 = 未执行），
+ * - 「上次执行状态」由 SessionRuntime 从执行回执回调回填（无记录不代表未执行），
  *   本类只提供渲染归一 [lastStatusText]。
  */
 object CommandCatalog {
@@ -37,10 +37,18 @@ object CommandCatalog {
         val risk: RiskLevel?,
         /** 参数说明（PayloadFields 候选字段口径）。 */
         val paramsNote: String,
-        /** 上次执行回执：null = 未执行过。 */
+        /** 上次执行回执：null = 内存快照中无执行结果记录，不能证明未执行。 */
         val lastOutcome: Outcome?,
     ) {
-        data class Outcome(val success: Boolean, val errorCode: Int, val atMillis: Long)
+        /** Immutable, volatile UI record. Flags are evidence from that result, not settings. */
+        data class Outcome(
+            val success: Boolean,
+            val errorCode: Int,
+            val atMillis: Long,
+            val commandType: Int? = null,
+            val deviceDryRun: Boolean = false,
+            val localTextSent: Boolean = false,
+        )
     }
 
     /** P0 目录（docs/05 §P0 全行；顺序按 docs/05 表序）。 */
@@ -58,7 +66,7 @@ object CommandCatalog {
             primary = MessageTypes.SEND_MESSAGE,
             all = listOf(MessageTypes.SEND_MESSAGE),
             risk = RiskLevels.of(MessageTypes.SEND_MESSAGE),
-            note = "titleList（目标会话名单，单元素必填；候选别名 targetRoom 迁移期兼容）· receivedContent（正文，必填）· atList（@名单，可空）",
+            note = "真实发送暂不可用：缺少可信发送证据适配器；干跑仅预览，不会发送。titleList（目标会话名单，单元素必填；候选别名 targetRoom 迁移期兼容）· receivedContent（正文，必填）· atList（@名单，可空）",
             lastOutcomeByType = lastOutcomeByType,
         ),
         row(
@@ -119,11 +127,26 @@ object CommandCatalog {
         RiskLevel.L2 -> "L2"
     }
 
-    /** 上次执行状态渲染：未执行 / 成功 / 失败(错误码)。 */
-    fun lastStatusText(outcome: Row.Outcome?): String = when {
-        outcome == null -> "未执行"
-        outcome.success -> "成功"
-        else -> "失败(code=${outcome.errorCode})"
+    /** Local result meaning only; neither preview nor local observation confirms delivery. */
+    fun lastStatusText(outcome: Row.Outcome?): String {
+        if (outcome == null) return "暂无执行结果记录（不代表未执行）"
+        val failure = "失败(code=${outcome.errorCode})"
+        // Only 203 gains evidence semantics. Every other/unknown type keeps its old boolean status.
+        if (outcome.commandType != MessageTypes.SEND_MESSAGE) {
+            return if (outcome.success) "成功" else failure
+        }
+        // A 203 report must not hide failure evidence behind inconsistent success/observation flags.
+        val failed = !outcome.success || outcome.errorCode != 0
+        if (outcome.deviceDryRun) {
+            val preview = "设备预览声明（非发送确认；收件方状态未知）"
+            return if (failed) "$failure；$preview" else preview
+        }
+        val local = when {
+            failed -> failure
+            outcome.localTextSent -> "本机发送观察"
+            else -> "本机报告成功"
+        }
+        return "$local（收件方状态未知）"
     }
 
     /**
@@ -147,5 +170,9 @@ object CommandCatalog {
         risk: RiskLevel?,
         note: String,
         lastOutcomeByType: Map<Int, Row.Outcome>,
-    ) = Row(title, primary, all, risk, note, lastOutcomeByType[primary])
+    ) = Row(title, primary, all, risk, note,
+        // Older three-field records get their known command context from the catalog key.
+        // Copying leaves the runtime snapshot and its historical flags untouched.
+        lastOutcomeByType[primary]?.copy(commandType = primary),
+    )
 }

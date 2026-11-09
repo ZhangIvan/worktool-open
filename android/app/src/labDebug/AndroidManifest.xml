@@ -18,6 +18,8 @@
         android:name="cn.worktool.open.app.lab.LabApp"
         android:networkSecurityConfig="@xml/network_security_config">
 
+        <activity android:name="cn.worktool.open.app.lab.LabRecoveryHistoryActivity" android:exported="false" />
+
         <activity
             android:name="cn.worktool.open.app.lab.LabPairingActivity"
             android:exported="true"

@@ -3,6 +3,7 @@
  */
 package cn.worktool.open.app
 
+import cn.worktool.open.feature.executor.diagnostic.terminalDetailsFor
 import cn.worktool.open.core.protocol.ControlFrame
 import cn.worktool.open.core.protocol.DeviceCredentials
 import cn.worktool.open.core.protocol.EnvelopeCodec
@@ -30,6 +31,12 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import cn.worktool.open.core.protocol.reliable.*
+import cn.worktool.open.core.protocol.crypto.Digests
+import cn.worktool.open.core.protocol.canonical.Jcs
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.int
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -114,7 +121,7 @@ class DeviceSessionLoop(
      */
     private val expiredTtlMillis: (() -> Long?)? = null,
     /**
-     * 采纳项（docs/16 优化-采纳 #12）：执行失败重试次数提供者（AppSettings.retryCount
+     * 采纳项（docs/16 优化-采纳 #12）：513本地资源采集失败重试次数提供者（AppSettings.retryCount
      * → app 装配层策略注入；0/null = 引擎「首错即停」历史语义）。重试在 app 层
      * 整单重跑（feature:executor CommandRunner 不动，计划归属表口径），每次重试
      * 照常过暂停门（暂停优先于重试）。上限钳制 0~5。
@@ -140,11 +147,28 @@ class DeviceSessionLoop(
      * null = 不自愈（fallback 重试，历史行为）。
      */
     private val renegotiationSigner: ((deviceId: String, ts: Long, nonce: String) -> String)? = null,
+    private val reliableMode: ReliableMode? = null,
+    /** Unprovisioned in SessionRuntime. Requires reviewed UI evidence and reliable durable admission. */
+    private val trustedText: TrustedTextConfiguration? = null,
+    /** Synthetic-only experiment, deliberately not provisioned in SessionRuntime. */
+    private val bestEffortText: BestEffortTextConfiguration? = null,
+    /** Fresh executors capture these attempt-owned sinks, including their plan callbacks. */
+    private val queryRegistryFactory: ((cn.worktool.open.feature.executor.query.QueryResultSink,
+        cn.worktool.open.feature.executor.ports.StructuredResultSink) -> ExecutorRegistry)? = null,
+    /** Isolated candidate only; deliberately unprovisioned by SessionRuntime. */
+    private val terminalDetailsEnabled: Boolean = false,
+    /** Local UI evidence only. These flags describe this result, never the current settings.
+     * Legacy onExecResult remains source-compatible and is invoked first, unchanged.
+     * This observer does not confirm receipt transmission or recipient delivery.
+     */
+    private val onLocalExecResult: ((commandId: String, commandType: Int, errorCode: Int,
+        success: Boolean, deviceDryRun: Boolean, localTextSent: Boolean) -> Unit)? = null,
 ) {
 
     private val codec = EnvelopeCodec()
     private val normalizer = IntentNormalizer(registry.supportedTypes)
-    private val runner = CommandRunner(driver = driverProvider(), pauseManager = pauseManager)
+    private val driver = driverProvider()
+    private val runner = CommandRunner(driver = driver, pauseManager = pauseManager)
 
     /** 端侧已确认的最高服务端→设备 seq（hello.lastReceivedSeq 来源；逐帧推进）。 */
     private val lastReceivedSeq = AtomicLong(0L)
@@ -168,6 +192,7 @@ class DeviceSessionLoop(
     )
 
     private val session: ProtocolClient.V2Session = ProtocolClient.V2Session(
+        reliableMode = reliableMode,
         credentials = credentials,
         baseUrl = baseUrl,
         sessionCrypto = sessionCrypto,
@@ -179,7 +204,7 @@ class DeviceSessionLoop(
             encryptTypeMax = if (sessionCrypto != null) 2 else 0,
             commands = registry.supportedTypes.sorted(),
         ),
-        lastEpoch = { journal.appliedEpoch() },
+        lastEpoch = { if(reliableMode == null) journal.appliedEpoch() else 0L },
         lastReceivedSeq = { lastReceivedSeq.get() },
         onHelloAck = { ack -> handleHelloAck(ack) },
         onCommand = { frame, payload, duplicateReAck ->
@@ -196,12 +221,30 @@ class DeviceSessionLoop(
         onTransportEvent = onEvent,
     )
 
+    private var reliableResume: cn.worktool.open.core.protocol.transport.Cancellable? = null
+    @Volatile private var loopStopped = true
+    private val reliableResumeGeneration=AtomicLong(0L)
+    private val sendAuthorityLock = Any()
+
     fun start() {
+        synchronized(sendAuthorityLock) {
+            reliableResumeGeneration.incrementAndGet()
+            loopStopped=false
+        }
         session.start()
+        if(reliableMode != null) scheduleReliableResume()
         onEvent?.invoke("执行回路启动 deviceId=${credentials.deviceId}")
     }
 
+    internal fun logUploadAuthorization() =
+        if (loopStopped) null else session.logUploadAuthorization()
+
     fun stop() {
+        synchronized(sendAuthorityLock) {
+            loopStopped=true
+            reliableResumeGeneration.incrementAndGet()
+        }
+        reliableResume?.cancel()
         session.stop()
         onEvent?.invoke("执行回路停止")
     }
@@ -246,6 +289,12 @@ class DeviceSessionLoop(
             onEvent?.invoke("载荷解析失败: ${e.message}")
             return
         }
+        if(reliableMode != null && beans.any { it.type !in MessageTypes.V2_CONTROL_RANGE }) {
+            if(beans.size != 1 || frame.socketType != MessageTypes.SOCKET_MESSAGE_LIST || frame.encryptType != 2) {
+                onEvent?.invoke("Reliable command rejected: one encrypted business bean required"); return
+            }
+            admitReliable(frame,beans.single()); return
+        }
         for (bean in beans) {
             when {
                 bean.type in MessageTypes.V2_CONTROL_RANGE -> handleControlPayload(frame, bean)
@@ -266,6 +315,148 @@ class DeviceSessionLoop(
             onEvent?.invoke("重复下发 commandId=$commandId → 幂等回执（同 eventId 重建帧：新 nonce/ts/seq + 重算 HMAC）")
         } else {
             onEvent?.invoke("重复下发 commandId=$commandId 无原回执（静默；journal 重放兜底）")
+        }
+    }
+
+    private fun scheduleReliableResume() {
+        val generation=reliableResumeGeneration.get()
+        reliableResume=scheduler.schedule(1000) {
+            if(loopStopped || generation!=reliableResumeGeneration.get()) return@schedule
+            session.withReliableReady {
+                if(loopStopped || generation!=reliableResumeGeneration.get()) return@withReliableReady
+                val mode=reliableMode ?: return@withReliableReady
+                try {
+                    mode.journal.commands().filter { it.state in setOf(CommandState.ADMITTED,CommandState.DEFERRED) }.forEach { record ->
+                        if(!loopStopped && mode.canSend() && !pauseManager.isPaused()) executeReliableRecord(record)
+                    }
+                } catch(e: Exception) { mode.hold("deferred_resume_failed");onEvent?.invoke("Reliable resume HELD") }
+            }
+            if(!loopStopped && generation==reliableResumeGeneration.get()) scheduleReliableResume()
+        }
+    }
+
+    /** Lifetime guard for a CAS already committed by executeReliableRecord; not a second journal. */
+    private inner class ClaimedTextAuthority(private val record: DurableCommand, private val mode: ReliableMode,
+        private val loopGeneration: Long, private val connectionGeneration: Long) {
+        private var open = true
+        private var consumed = false
+        fun close() = synchronized(sendAuthorityLock) { open = false }
+        private fun valid() = open && !loopStopped && !pauseManager.isPaused() && mode.canSend() &&
+            loopGeneration == reliableResumeGeneration.get() && connectionGeneration == mode.executionGeneration
+
+        fun bestEffort(intent: cn.worktool.open.feature.executor.intent.CommandIntent.SendText): cn.worktool.open.feature.executor.commands.BestEffortTextSend? {
+            val config = bestEffortText ?: return null
+            // Never silently replace strict evidence composition or relax its result contract.
+            if (trustedText != null || mode.scope.deviceId != credentials.deviceId) return null
+            val admittedIntent = normalizer.normalize(codec.beans(record.body.getValue("payload")).single())
+            if (admittedIntent !is NormalizedIntent.Valid || admittedIntent.intent != intent) return null
+            val authority = object : cn.worktool.open.feature.executor.commands.BestEffortAuthority {
+                override fun consume(request: cn.worktool.open.feature.executor.intent.CommandIntent.SendText) = synchronized(sendAuthorityLock) {
+                    if (!valid() || consumed || request != intent) return@synchronized false
+                    val persisted = mode.journal.command(record.id) ?: return@synchronized false
+                    if (persisted.state != CommandState.STARTED || persisted.canonical != record.canonical) return@synchronized false
+                    consumed = true
+                    true
+                }
+                override fun active() = synchronized(sendAuthorityLock) { valid() }
+                override fun withAction(action: () -> Unit): Boolean {
+                    var ran = false
+                    session.withReliableReady {
+                        synchronized(sendAuthorityLock) {
+                            if (valid() && consumed) { ran = true; action() }
+                        }
+                    }
+                    return ran
+                }
+            }
+            return cn.worktool.open.feature.executor.commands.BestEffortTextSend(driver, authority, config.rules)
+        }
+
+        fun sender(intent: cn.worktool.open.feature.executor.intent.CommandIntent.SendText): cn.worktool.open.feature.executor.commands.TrustedTextSend? {
+            val config = trustedText ?: return null
+            if (config.scope.device != mode.scope.deviceId || config.scope.device != credentials.deviceId || !config.scope.valid()) return null
+            val admittedIntent = normalizer.normalize(codec.beans(record.body.getValue("payload")).single())
+            if (admittedIntent !is NormalizedIntent.Valid || admittedIntent.intent != intent) return null
+            val attempt = object : cn.worktool.open.feature.executor.commands.DurableSendAttempt {
+                override fun claim(request: cn.worktool.open.feature.executor.intent.CommandIntent.SendText,
+                    scope: cn.worktool.open.feature.executor.commands.SendScope): Boolean = synchronized(sendAuthorityLock) {
+                    if (!valid() || consumed || request != intent || scope != config.scope) return@synchronized false
+                    val persisted = mode.journal.command(record.id) ?: return@synchronized false
+                    if (persisted.state != CommandState.STARTED || persisted.canonical != record.canonical) return@synchronized false
+                    consumed = true
+                    true
+                }
+            }
+            fun <T> mutate(action: () -> T): T? {
+                var result: T? = null
+                session.withReliableReady {
+                    synchronized(sendAuthorityLock) {
+                        if (valid() && consumed) result = action()
+                    }
+                }
+                return result
+            }
+            val guardedUi = object : cn.worktool.open.feature.executor.commands.TrustedTextUi {
+                override fun snapshot() = synchronized(sendAuthorityLock) {
+                    if (valid()) config.ui.snapshot() else null
+                }
+                override fun inputIfUnchanged(before: cn.worktool.open.feature.executor.commands.SendSnapshot, text: String) =
+                    mutate { config.ui.inputIfUnchanged(before, text) } == true
+                override fun sendIfUnchanged(before: cn.worktool.open.feature.executor.commands.SendSnapshot) =
+                    mutate { config.ui.sendIfUnchanged(before) }
+                override fun pause() = config.ui.pause()
+            }
+            return cn.worktool.open.feature.executor.commands.TrustedTextSend(guardedUi, attempt, config.scope)
+        }
+    }
+
+    private fun executeReliableRecord(record: DurableCommand) {
+        val mode=reliableMode ?: return
+        // Called under the session authority; a snapshot never grants future execution permission.
+        if(loopStopped || !mode.canSend() || pauseManager.isPaused()) return
+        val bean=codec.beans(record.body.getValue("payload")).single()
+        val originalTs=record.body.getValue("originalTs").jsonPrimitive.long
+        val ttl=record.body.getValue("originalTtlMillis").jsonPrimitive.long
+        val loopGeneration = reliableResumeGeneration.get()
+        val connectionGeneration = mode.executionGeneration
+        if(!mode.journal.claim(record.id)) return
+        pendingBean=bean;pendingEpoch=record.epoch;pendingReceivedAt=originalTs
+        try {
+            if(ttl>0 && clock()-originalTs>ttl) reportResult(record.id,bean.type,EXEC_ERROR_SKIPPED_EXPIRED,"Expired before execution",null,0L,false,skippedExpired=true)
+            else {
+                // Mint only from this successful durable CAS, never from a STARTED lookup.
+                val authority = ClaimedTextAuthority(record, mode, loopGeneration, connectionGeneration)
+                try { executeCommand(record.id,bean.type,authority) }
+                finally { authority.close() }
+            }
+        } finally { pendingBean=null }
+    }
+
+    private fun admitReliable(frame: V2Frame, bean: WeworkMessageBean) {
+        val mode=reliableMode ?: return
+        try {
+            val id=frame.meta.commandId
+            require(id.isNotEmpty())
+            val originalTs=(bean.extras["originalCreatedAt"] as? JsonPrimitive)?.longOrNull ?: -1L
+            require(originalTs > 0) { "Reliable command requires immutable payload timestamp" }
+            val payload=codec.listElement(listOf(bean))
+            val existing=mode.journal.command(id)
+            // Preserve the originally admitted TTL even if local configuration changed later.
+            val ttl=existing?.body?.get("originalTtlMillis")?.jsonPrimitive?.long ?: (expiredTtlMillis?.invoke() ?: 0L)
+            val body=JsonObject(mode.scope.fields()+mapOf("commandId" to JsonPrimitive(id), "type" to JsonPrimitive(bean.type),
+                "epoch" to JsonPrimitive(epochOf(bean)), "originalTs" to JsonPrimitive(originalTs), "originalTtlMillis" to JsonPrimitive(ttl),
+                "payload" to payload,"payloadDigest" to JsonPrimitive(Digests.sha256Hex(Jcs.canonicalize(payload).toByteArray(Charsets.UTF_8)))))
+            val record=mode.journal.admit(DurableCommand(body,if(pauseManager.isPaused()) CommandState.DEFERRED else CommandState.ADMITTED))
+            when(record.state) {
+                CommandState.COMPLETED -> { session.resendExecResult(id); return }
+                CommandState.STARTED,CommandState.UNKNOWN -> { onEvent?.invoke("Reliable command UNKNOWN: no automatic execution"); return }
+                else -> Unit
+            }
+            if(pauseManager.isPaused()) { onDeferred?.invoke(id,bean.type,originalTs); return }
+            executeReliableRecord(record)
+        } catch(e: Exception) {
+            mode.hold("command_storage_or_identity_failure")
+            onEvent?.invoke("Reliable command HELD: ${e.javaClass.simpleName}")
         }
     }
 
@@ -322,11 +513,16 @@ class DeviceSessionLoop(
 
     // ---- 真实执行 + RAW_CONFIRM（本类唯一副作用入口，经 gate 调用）----
 
-    private fun executeCommand(commandId: String, type: Int) {
-        // S4（泄漏 review）：解析前即设当前指令号——pendingBean==null 早退路径与
-        // collectQueryResult/sendStructuredReport 的对账键同为本指令，不残留上一条
-        // 指令的陈旧键（陈旧键会让 takeQueryResults 清槽落空）。
-        currentCommandId = commandId
+    private fun executeCommand(commandId: String, type: Int, textAuthority: ClaimedTextAuthority? = null) {
+        // Even an observer exception or early return cannot retain raw query data.
+        try {
+            executeCommandOwned(commandId, type, textAuthority)
+        } finally {
+            takeQueryResults(commandId)
+        }
+    }
+
+    private fun executeCommandOwned(commandId: String, type: Int, textAuthority: ClaimedTextAuthority?) {
         val bean = pendingBean ?: run {
             reportResult(commandId, type, ExecutorErrorCodes.PAYLOAD_INVALID, "执行上下文缺失", null, 0L, success = false)
             return
@@ -362,26 +558,53 @@ class DeviceSessionLoop(
             return
         }
         val target = normalized.intent.targetDescription
-        var report = runner.execute(normalized.intent, registry)
+        var textResult: cn.worktool.open.feature.executor.commands.TextSendResult? = null
+        val textIntent = normalized.intent as? cn.worktool.open.feature.executor.intent.CommandIntent.SendText
+        val experimentalSender = textIntent?.let { textAuthority?.bestEffort(it) }
+        if (experimentalSender != null) {
+            val observation = experimentalSender.execute(textIntent)
+            // No new durable schema, no weak LOCAL_SENT, no terminal success/failure envelope.
+            reliableMode!!.journal.unknown(commandId)
+            bestEffortText?.observed?.invoke(observation)
+            onEvent?.invoke("Experimental text ${observation.phase}: ${observation.reason}; durable UNKNOWN; phase not recoverable")
+            return
+        }
+        val textSender = textIntent?.let { textAuthority?.sender(it) }
+        val executionRegistry = if (textSender != null) ExecutorRegistry.of(
+            cn.worktool.open.feature.executor.commands.SendTextExecutor(trustedSend = textSender,
+                observed = { textResult = it })) else registry
+        var report = executeAttempt(commandId, type, normalized.intent, executionRegistry, textSender == null)
+        if (textSender != null && textResult?.observation != cn.worktool.open.feature.executor.commands.SendObservation.LOCAL_SENT) {
+            // A local failure cannot prove the remote service did not accept an earlier action.
+            // Nor may this execution's refusal overwrite a historical uncertain attempt.
+            reliableMode!!.journal.unknown(commandId)
+            onEvent?.invoke("Trusted text execution unresolved: ${textResult?.observation ?: "UNKNOWN_NO_RESULT"}; no automatic resend")
+            return
+        }
         // 采纳项（docs/16 #12）：失败重试可配（app 装配层整单重跑；0 = 首错即停）。
         // 重试不过暂停门捷径——每次重跑都经 CommandRunner 内置执行前/步间暂停门
         // （暂停优先于重试；PAUSED 时 report.status 已非 FAILED，不进本循环）。
-        // **L0-only 护栏**（第三方审计二-2 采纳，2026-11-04）：自动重试仅限只读
-        // 指令——写指令部分执行后失败（如 203 已上屏后校验失败）整单重跑会重复
-        // 副作用；L1/L2 失败交由上游（服务端重发或人工）处置。
-        val maxRetries = if (report.riskLevel == cn.worktool.open.feature.executor.risk.RiskLevel.L0) {
+        // L0 is a risk classification, not evidence that repeating a whole command is safe.
+        // Only an audited local-read failure, before any publication, may be repeated.
+        val maxRetries = if (reliableMode == null && report.riskLevel == cn.worktool.open.feature.executor.risk.RiskLevel.L0) {
             retryCountProvider?.invoke()?.coerceIn(0, MAX_RETRY_CLAMP) ?: 0
         } else {
             0
         }
         var attempt = 0
-        while (report.status == ExecutionStatus.FAILED && attempt < maxRetries) {
+        while (report.status == ExecutionStatus.FAILED && attempt < maxRetries &&
+            WholeCommandRetryPolicy.permits(normalized.intent, registry, report)) {
             attempt += 1
-            onEvent?.invoke("commandId=$commandId 执行失败（code=${report.errorCode}）→ 第 $attempt/$maxRetries 次重试（L0 只读护栏内）")
-            report = runner.execute(normalized.intent, registry)
+            onEvent?.invoke("commandId=$commandId 执行失败（code=${report.errorCode}）→ 第 $attempt/$maxRetries 次重试（513 本地采集失败，未发布）")
+            report = executeAttempt(commandId, type, normalized.intent, registry, true)
         }
         when (report.status) {
             ExecutionStatus.PAUSED -> {
+                if(reliableMode != null) {
+                    reliableMode.journal.unknown(commandId)
+                    onEvent?.invoke("Reliable command paused after claim: UNKNOWN; manual reconciliation required")
+                    return
+                }
                 // FR-52：接管暂停——只入队不执行；不发终态回执（服务端经对账收敛）。
                 // U1/U3：入队观察口上抛（SessionRuntime → PauseManager.enqueue，待执行
                 // 队列视图/运行时段休眠共用同一数据源）。
@@ -390,25 +613,88 @@ class DeviceSessionLoop(
                 // 积压指令堆积时键只增不减）。指令恢复执行时重新捕获，不影响后续回执。
                 takeQueryResults(commandId)
                 takeBatchOutcomes?.invoke()
-                ledger(commandId, epoch, started = false, outcome = "")
-                onDeferred?.invoke(commandId, type, startedAt)
-                onEvent?.invoke("commandId=$commandId 暂停拦截（${report.pausedBySource}）→ 不发终态回执（已入待执行队列）")
+                consumePausedCommand(report,
+                    ledger = { started, outcome -> ledger(commandId, epoch, started, outcome) },
+                    onDeferred = { onDeferred?.invoke(commandId, type, startedAt) })
+                onEvent?.invoke("commandId=$commandId 暂停拦截（${report.pausedBySource}）→ 不发终态回执（201内部中断不自动入队）")
             }
             ExecutionStatus.SUCCEEDED -> {
-                ledger(commandId, epoch, started = true, outcome = "success")
-                reportResult(commandId, type, 0, null, target, report.finishedAtMillis - report.startedAtMillis, success = true)
+                val rawPending = synchronized(capturedQueryResults) { capturedQueryResults.containsKey(commandId) }
+                // 904 can reconcile a terminal server result. A captured raw query is only
+                // started until its data-bearing result is admitted locally, not merely read.
+                ledger(commandId, epoch, started = true, outcome = if (rawPending) "" else "success")
+                reportResult(commandId, type, 0, null, target, report.finishedAtMillis - report.startedAtMillis, success = true,
+                    localTextSent = textResult?.observation == cn.worktool.open.feature.executor.commands.SendObservation.LOCAL_SENT,
+                    terminalDetails = if (terminalDetailsEnabled && type == normalized.intent.commandType)
+                        report.terminalDetailsFor(normalized.intent) else null,
+                    onQueryAdmitted = if (rawPending) { { ledger(commandId, epoch, started = true, outcome = "success") } } else null)
             }
             ExecutionStatus.FAILED -> {
                 ledger(commandId, epoch, started = true, outcome = "failure")
                 reportResult(
                     commandId, type, report.errorCode, report.errorReason, target,
                     report.finishedAtMillis - report.startedAtMillis, success = false,
+                    terminalDetails = if (terminalDetailsEnabled && type == normalized.intent.commandType)
+                        report.terminalDetailsFor(normalized.intent) else null,
                 )
             }
         }
     }
 
+    private fun executeAttempt(commandId: String, type: Int,
+        intent: cn.worktool.open.feature.executor.intent.CommandIntent,
+        fallback: ExecutorRegistry, bindQueries: Boolean,
+    ): cn.worktool.open.feature.executor.runtime.ExecutionReport {
+        takeQueryResults(commandId)
+        val generation = reliableResumeGeneration.get()
+        val connection = session.queryOutputGeneration()
+        val attemptValid = { !loopStopped && reliableResumeGeneration.get() == generation && session.canPublishQueryOutput(connection) }
+        val scope = QueryOutputScope(type,
+            valid = attemptValid,
+            query = { t, value -> captureQueryResult(connection, commandId, t, value) },
+            publish = { t, value -> publishStructuredReport(connection, commandId, t, value) })
+        var report = try {
+            val bound = if (bindQueries && type in QUERY_OUTPUT_TYPES) queryRegistryFactory?.invoke(scope, scope) ?: fallback else fallback
+            runner.execute(intent, bound)
+        } finally {
+            scope.close()
+        }
+        if (report.status == ExecutionStatus.SUCCEEDED) {
+            try {
+                scope.commit()
+            } catch (_: Exception) {
+                report = report.copy(status = ExecutionStatus.FAILED,
+                    errorCode = ExecutorErrorCodes.STEP_ERROR,
+                    errorReason = "Query output publication failed or was not admitted", errorStepId = "query-output")
+            }
+        }
+        if (report.status != ExecutionStatus.SUCCEEDED) { scope.discard(); takeQueryResults(commandId) }
+        // The status is final for this attempt (including output-scope commit failure).
+        // Existing onEvent routing may persist/upload logs; keep this message content-free.
+        if ((type == 502 || type == 507) && attemptValid()) report.queryStopDiagnostics?.let { diagnostic ->
+            try {
+                val signal = when (diagnostic.reason) {
+                    cn.worktool.open.feature.executor.runtime.QueryStopReason.NOT_REACHED -> "尚未观察到停止信号"
+                    cn.worktool.open.feature.executor.runtime.QueryStopReason.EMPTY_REGION -> "空区域"
+                    cn.worktool.open.feature.executor.runtime.QueryStopReason.SCROLL_REJECTED -> "滚动未获接受"
+                    cn.worktool.open.feature.executor.runtime.QueryStopReason.PAGE_BUDGET_EXHAUSTED -> "读取次数达到上限"
+                }
+                val outcome = when (report.status) {
+                    ExecutionStatus.SUCCEEDED -> "成功"
+                    ExecutionStatus.FAILED -> "失败"
+                    ExecutionStatus.PAUSED -> "暂停"
+                }
+                onEvent?.invoke("列表读取观察：$type；读取${diagnostic.observedPages}次；停止信号：$signal" +
+                    "（${diagnostic.reason.name}）；本次执行：$outcome；列表完整性未知")
+            } catch (_: Throwable) {
+                // A diagnostic observer must not change admission, receipt, or retry behavior.
+            }
+        }
+        return report
+    }
+
     private fun ledger(commandId: String, epoch: Long, started: Boolean, outcome: String) {
+        if(reliableMode != null) return
         synchronized(replayLedger) {
             replayLedger[commandId] = ReplayEntry(epoch, started, outcome)
             if (replayLedger.size > 1024) { // 有界（跨进程持久化 = dodDeferred，见类注）
@@ -438,6 +724,7 @@ class DeviceSessionLoop(
                 val version = (bean.extras["tokenVersion"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull()
                 val serverPub = bean.extraString("serverX25519PublicKey")
                 if (token != null && version != null && serverPub != null) {
+                    session.invalidateLogUploadAuthorization()
                     onCredentialRotated?.invoke(token, version, serverPub)
                     onEvent?.invoke("901 凭据轮换 → tokenVersion=$version（回调换发）")
                 } else {
@@ -463,7 +750,14 @@ class DeviceSessionLoop(
 
     /** 904 补报：执行台账 → journalReplay 载荷（socketType=2，AtLeastOnce 经队列）。 */
     fun sendJournalReplay() {
-        val entries = synchronized(replayLedger) {
+        val entries = if(reliableMode != null) reliableMode.journal.commands().map { command ->
+            buildJsonObject {
+                put("commandId",command.id);put("epoch",command.epoch);put("state",command.state.name)
+                put("started",command.state in setOf(CommandState.STARTED,CommandState.UNKNOWN,CommandState.COMPLETED))
+                put("outcome",if(command.state==CommandState.COMPLETED) "result_persisted" else "")
+                command.resultId?.let { put("resultEventId",it) };put("source","durable_reliable_v1")
+            }
+        } else synchronized(replayLedger) {
             replayLedger.map { (commandId, e) ->
                 buildJsonObject {
                     put("commandId", commandId)
@@ -482,7 +776,8 @@ class DeviceSessionLoop(
             type = MessageTypes.JOURNAL_REPLAY,
             extras = mapOf("entries" to buildJsonArray { entries.forEach { add(it) } }),
         )
-        session.sendReport(bean)
+        val accepted=session.sendReport(bean)
+        if(reliableMode != null && !accepted) { reliableMode.hold("replay_backpressure");onEvent?.invoke("904 not admitted") }
         onEvent?.invoke("904 补报已入队：${entries.size} 条")
     }
 
@@ -498,6 +793,9 @@ class DeviceSessionLoop(
         success: Boolean,
         deviceDryRun: Boolean = false,
         skippedExpired: Boolean = false,
+        localTextSent: Boolean = false,
+        onQueryAdmitted: (() -> Unit)? = null,
+        terminalDetails: JsonObject? = null,
     ) {
         // W-M6：批量结果并入回执（有逐格上报则覆盖单目标归档；空批=首批行为）。
         val batch = takeBatchOutcomes?.invoke().orEmpty()
@@ -509,7 +807,8 @@ class DeviceSessionLoop(
             if (!success && target != null) listOf(target) else emptyList()
         }
         // 查询类结果 → rawMsg（JSON；名单数据本体，契约字段）。干跑无结果不入。
-        val queryResults = takeQueryResults(commandId)
+        val captured = takeQueryResults(commandId)
+        val queryResults = captured?.payloads.orEmpty()
         val rawMsgJson: String? = if (queryResults.isNotEmpty()) {
             buildJsonArray {
                 queryResults.forEach { (_, payload) ->
@@ -522,7 +821,7 @@ class DeviceSessionLoop(
         } else {
             null
         }
-        val bean = WeworkMessageBean(
+        val legacyBean = WeworkMessageBean(
             type = commandType,
             errorCode = errorCode,
             errorReason = errorReason ?: "",
@@ -538,21 +837,38 @@ class DeviceSessionLoop(
             // epoch。载荷级字段（exec-callback additionalProperties:true，同 spec
             // §5.7.2 dispatch 载荷注入的线缆对偶面；0 = 无已应用 epoch，与 904
             // entries epoch(≥0) 同语义）。服务端审计/对账证据面，不改变结果处理。
-            extras = mapOf("epoch" to JsonPrimitive(maxOf(journal.appliedEpoch(), pendingEpoch))),
+            extras = mapOf("epoch" to JsonPrimitive(maxOf(if(reliableMode == null) journal.appliedEpoch() else 0L, pendingEpoch))),
             metaJson = buildJsonObject {
                 put("dispatchId", commandId)
+                if (localTextSent) {
+                    put("executionEvidence", "LOCAL_SENT")
+                    put("recipientDelivery", "UNKNOWN")
+                }
                 if (deviceDryRun) put("deviceDryRun", true) // FR-54 端侧干跑审计标记
                 if (skippedExpired) put("skipped", "expired") // U4 过期跳过审计标记
             }.toString(),
         )
-        session.sendExecResult(commandId, bean)
+        val bean = if (terminalDetailsEnabled) try {
+            cn.worktool.open.core.protocol.TerminalDetailsProjection.attach(legacyBean, terminalDetails)
+        } catch (_: Throwable) { legacyBean } else legacyBean
+        val admitted = if (captured != null) session.sendQueryExecResult(captured.connection, commandId, bean)
+            else session.sendExecResult(commandId, bean)
+        if (captured != null && !admitted) {
+            reliableMode?.hold("query_result_not_admitted")
+            onEvent?.invoke("Query result not admitted to local queue")
+            return
+        }
+        if(reliableMode != null && !admitted) {
+            reliableMode.hold("terminal_result_not_persisted")
+            onEvent?.invoke("Reliable result not admitted; command retained unresolved")
+            return
+        }
+        // Record actual local admission before an optional observer can throw.
+        if (captured != null && admitted) onQueryAdmitted?.invoke()
         onExecResult?.invoke(commandId, commandType, errorCode, success)
+        onLocalExecResult?.invoke(commandId, commandType, errorCode, success, deviceDryRun, localTextSent)
         onEvent?.invoke("RAW_CONFIRM commandId=$commandId type=$commandType errorCode=$errorCode")
     }
-
-    /** 当前执行指令号（结构化推送回填对账键用；回路单线程执行窗口内有效）。 */
-    @Volatile
-    private var currentCommandId: String? = null
 
     /**
      * 查询类指令结构化结果捕获（按 commandId；apifox 契约 2026-11-04 修正）：
@@ -560,14 +876,18 @@ class DeviceSessionLoop(
      * 原实现只进日志，回执 successList 塞步骤描述串=契约违约（所有者实测发现）。
      * 契约口径（api-44952776）：successList/failList **成功时不提供**。
      */
-    private val capturedQueryResults = LinkedHashMap<String, MutableList<Pair<Int, cn.worktool.open.core.protocol.WeworkMessageBean>>>()
+    private data class CapturedQueryOutput(val connection: Long,
+        val payloads: MutableList<Pair<Int, WeworkMessageBean>> = mutableListOf())
+    private val capturedQueryResults = LinkedHashMap<String, CapturedQueryOutput>()
 
     /**
      * 查询结果出口（装配层 querySink 转调；挂在当前执行指令下）。载荷字段对齐
      * 原 APK：名单 → nameList（WeworkMessageBean 序列化形态）。
      */
-    fun collectQueryResult(type: Int, result: cn.worktool.open.feature.executor.query.QueryResult) {
-        val cid = currentCommandId ?: return
+    @Suppress("UNUSED_PARAMETER")
+    fun collectQueryResult(type: Int, result: cn.worktool.open.feature.executor.query.QueryResult): Boolean = false
+
+    private fun captureQueryResult(connection: Long, cid: String, type: Int, result: cn.worktool.open.feature.executor.query.QueryResult) {
         fun nameListBean(t: Int, names: List<String>) = WeworkMessageBean(
             type = t,
             extras = buildJsonObject {
@@ -590,29 +910,27 @@ class DeviceSessionLoop(
                 )
         }
         synchronized(capturedQueryResults) {
-            capturedQueryResults.getOrPut(cid) { mutableListOf() }.add(type to payload)
+            capturedQueryResults.getOrPut(cid) { CapturedQueryOutput(connection) }.payloads.add(type to payload)
         }
     }
 
     /** 取走并清空该指令的查询结果（reportResult 组装 rawMsg 用）。 */
-    private fun takeQueryResults(commandId: String): List<Pair<Int, cn.worktool.open.core.protocol.WeworkMessageBean>> {
+    private fun takeQueryResults(commandId: String): CapturedQueryOutput? {
         synchronized(capturedQueryResults) {
-            return capturedQueryResults.remove(commandId) ?: emptyList()
+            return capturedQueryResults.remove(commandId)
         }
     }
 
-    /**
-     * 结构化查询结果上行（W-M6 RuntimePortHub.StructuredResultSink 出口）：
-     * socketType=2 上报帧（同 101/102 上报通道），载荷键值经 bean.extras 原样
-     * 上送（511/512/513/515 契约字段；网关侧 HandleQueryResult 消费）。
-     * meta.commandId=当前执行指令号（events.md 对账键——回调闭环实证：缺此键
-     * 服务端 query_result 行无法路由 per-robot 绑定而静默 pending）。
-     */
-    fun sendStructuredReport(commandType: Int, payload: JsonObject) {
-        session.sendReport(
-            WeworkMessageBean(type = commandType, extras = payload),
-            commandId = currentCommandId ?: "",
-        )
+    /** Unbound callers cannot establish provenance. Use the attempt-owned sink. */
+    @Suppress("UNUSED_PARAMETER")
+    fun sendStructuredReport(commandType: Int, payload: JsonObject): Boolean = false
+
+    private fun publishStructuredReport(connection: Long, commandId: String, commandType: Int, payload: JsonObject) {
+        val accepted = session.sendQueryReport(connection, commandId, WeworkMessageBean(type = commandType, extras = payload))
+        if (!accepted) {
+            reliableMode?.hold("structured_report_backpressure")
+            error("Structured report not admitted to local queue")
+        }
     }
 
     /**
@@ -620,7 +938,7 @@ class DeviceSessionLoop(
      * 全部成功才 true（任一失败=不可投递语义，调用方重试整批幂等）。
      */
     fun sendReportBeans(beans: List<WeworkMessageBean>): Boolean =
-        beans.fold(true) { acc, bean -> session.sendReport(bean) && acc }
+        if(reliableMode != null) session.sendReport(*beans.toTypedArray()) else beans.fold(true) { acc, bean -> session.sendReport(bean) && acc }
 
     /** 当前重连序号（采纳项「重连中(第N次)」文案；状态卡观测面透出）。 */
     fun reconnectAttempts(): Int = session.reconnectAttempts()
@@ -630,6 +948,7 @@ class DeviceSessionLoop(
 
         /** 重试次数钳制上限（防误配大值长占执行线程）。 */
         const val MAX_RETRY_CLAMP = 5
+        val QUERY_OUTPUT_TYPES = setOf(214, 239, 306, 501, 502, 503, 504, 505, 506, 507, 508, 509, 511, 512, 513, 514, 515)
 
         /**
          * U4 SKIPPED(过期) 回执码（端侧扩展语义，10xxx 格式/权限族；与

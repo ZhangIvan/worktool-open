@@ -42,7 +42,7 @@ class DevicePortImplsPortCleanupTest {
     @Test
     fun `S3-端口实例持复用client字段-多次调用不重建`() {
         // LogUpload/AppConfig 无 Context 依赖，可 JVM 直构；127.0.0.1:1 连接拒绝毫秒级快速失败
-        val up = DevicePortImpls.LogUpload({ "http://127.0.0.1:1" })
+        val up = DevicePortImpls.LogUpload({ null })
         val fUp = DevicePortImpls.LogUpload::class.java.getDeclaredField("client")
         fUp.isAccessible = true
         assertSame("LogUpload 字段接线到复用 client", PortHttpClients.logUpload, fUp.get(up))
@@ -62,7 +62,7 @@ class DevicePortImplsPortCleanupTest {
 
     @Test
     fun `R5-下载中途失败删除半文件`() {
-        val dir = File(System.getProperty("java.io.tmpdir"), "r5-${System.nanoTime()}").apply { mkdirs() }
+        val dir = java.nio.file.Files.createTempDirectory("r5-owned-").toFile().canonicalFile
         val partial = object : InputStream() {
             var n = 0
             override fun read(): Int {
@@ -71,20 +71,21 @@ class DevicePortImplsPortCleanupTest {
             }
         }
         val target = File(dir, "downloads/a.bin")
-        assertFalse("中途断流=失败", downloadTo(target) { partial })
+        check(target.canonicalFile.toPath().startsWith(dir.toPath()))
+        assertFalse("中途断流=失败", downloadTo(File(dir, "downloads"), "a.bin") { partial })
         assertFalse("半文件须删除（不留损坏产物）", target.exists())
 
-        assertFalse("空响应体=失败", downloadTo(File(dir, "downloads/b.bin")) { null })
+        assertFalse("空响应体=失败", downloadTo(File(dir, "downloads"), "b.bin") { null })
         assertFalse("空响应体不留空文件", File(dir, "downloads/b.bin").exists())
 
-        assertTrue("完整下载=成功", downloadTo(File(dir, "downloads/c.bin")) { "hello".byteInputStream() })
+        assertTrue("完整下载=成功", downloadTo(File(dir, "downloads"), "c.bin") { "hello".byteInputStream() })
         assertEquals("成功路径产物完整保留", "hello", File(dir, "downloads/c.bin").readText())
         dir.deleteRecursively()
     }
 
     @Test
     fun `R5-tmpPng用后即删-成败都清理`() {
-        val dir = File(System.getProperty("java.io.tmpdir"), "r5-${System.nanoTime()}").apply { mkdirs() }
+        val dir = java.nio.file.Files.createTempDirectory("r5-owned-").toFile().canonicalFile
         var seen: File? = null
         val path = withTempPng(dir) { tmp ->
             seen = tmp

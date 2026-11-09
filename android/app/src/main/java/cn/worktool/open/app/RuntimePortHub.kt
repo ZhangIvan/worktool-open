@@ -35,6 +35,7 @@ class RuntimePortHub(
     /** UI 侧提示出口（Toast/悬浮窗；null=仅事件日志）。 */
     private val notifier: ((errorCode: Int, errorReason: String, stopMain: Boolean) -> Unit)? = null,
     private val onEvent: ((String) -> Unit)? = null,
+    private val homeNavigationActive: () -> Boolean = { false },
 ) : SessionControlPort, ReceiveLoopPort, ConsoleNoticePort, CommandQueuePort,
     StructuredResultSink, BatchOutcomeSink {
 
@@ -68,16 +69,22 @@ class RuntimePortHub(
     // ---- StructuredResultSink：socketType=2 结构化上行（511/512/513/515 等） ----
 
     override fun onStructuredResult(commandType: Int, payload: JsonObject) {
-        val l = loop
-        if (l == null) {
-            onEvent?.invoke("结构化推送 type=$commandType 丢弃（回路未连接）")
-            return
-        }
-        l.sendStructuredReport(commandType, payload)
-        onEvent?.invoke("结构化推送 type=$commandType 已上行（socketType=2）")
+        // This shared hub has no command provenance. Production query executors receive
+        // attempt-owned sinks directly; never borrow the currently attached loop.
+        error("Structured output requires an execution-owned sink")
     }
 
     // ---- SessionControlPort（201）：接管暂停 ----
+
+    override fun pauseForHomeNavigation(source: String): cn.worktool.open.feature.executor.ports.HomeNavigationPermit? {
+        if (!homeNavigationActive()) return null
+        val lease = pauseManager.pauseForHomeNavigation(source, clock()) ?: return null
+        val permit = object : cn.worktool.open.feature.executor.ports.HomeNavigationPermit {
+            override fun isValid() = lease.isValid() && homeNavigationActive() && !Thread.currentThread().isInterrupted
+            override fun close() = lease.close()
+        }
+        return permit
+    }
 
     override fun requestTakeoverPause(source: String): Boolean {
         if (pauseManager.isPaused) return false // 已有更高优先级状态

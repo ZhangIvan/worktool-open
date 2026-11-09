@@ -32,7 +32,7 @@ data class SecurityGatesSnapshot(
     val skipExpiredEnabled: Boolean,
     /** U4 过期判定 TTL 小时数（默认 2h；与 skipExpiredEnabled 独立存储防丢用户设定）。 */
     val expiredTtlHours: Int,
-    /** 执行失败重试次数（默认 0 = 首错即停）。 */
+    /** 513本地资源采集失败重试次数（默认 0 = 首错即停）。 */
     val retryCount: Int,
     /** 会话事件日志落盘开关（默认关）。 */
     val logEnabled: Boolean,

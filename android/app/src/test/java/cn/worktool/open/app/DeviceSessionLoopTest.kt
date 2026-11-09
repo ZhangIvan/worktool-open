@@ -479,4 +479,18 @@ class DeviceSessionLoopTest {
         )
         loop.stop()
     }
+    @Test fun ownershipRejectsUnownedAndLateStructuredOutput() {
+        val transport = FakeTransport()
+        val loop = newLoop(transport, InMemoryJournalStore(), AtomicInteger())
+        loop.start(); transport.serverMessage(helloAckText())
+        val before = transport.sent.size
+        loop.sendStructuredReport(507, buildJsonObject { put("nameList", kotlinx.serialization.json.JsonArray(emptyList())) })
+        assertEquals("unowned output must not enter transport", before, transport.sent.size)
+        transport.serverMessage(commandFrame("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", epoch=1))
+        val after = transport.sent.size
+        loop.sendStructuredReport(507, buildJsonObject { put("nameList", kotlinx.serialization.json.JsonArray(emptyList())) })
+        assertEquals("late output must not borrow prior command", after, transport.sent.size)
+        loop.stop()
+    }
+
 }

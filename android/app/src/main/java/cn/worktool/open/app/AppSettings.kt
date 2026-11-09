@@ -95,9 +95,10 @@ class AppSettings(context: Context) {
         set(value) = prefs.edit().putInt(K_EXPIRED_TTL_HOURS, value).apply()
 
     /**
-     * 采纳项（docs/16 优化-采纳 #12）：执行失败重试次数（默认 0 = 保持引擎
+     * 采纳项（docs/16 优化-采纳 #12）：513本地资源采集失败重试次数（默认 0 = 保持引擎
      * 「首错即停」语义；可配 0~5，对齐 APK customOperationRetryCount 可配面）。
      */
+    // Only audited 513 local snapshot failures may retry; never publication or write operations.
     var retryCount: Int
         get() = prefs.getInt(K_RETRY_COUNT, 0)
         set(value) = prefs.edit().putInt(K_RETRY_COUNT, value).apply()

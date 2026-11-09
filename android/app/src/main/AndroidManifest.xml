@@ -33,12 +33,21 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
+    <!-- Android 11+: expose only the package used by the WeCom version checks. -->
+    <queries>
+        <package android:name="com.tencent.wework" />
+    </queries>
+
     <application
         android:allowBackup="false"
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.WorkToolOpen">
+
+        <activity android:name=".ControlledRecoveryActivity" android:exported="false" />
+
+        <activity android:name=".RecoveryHistoryActivity" android:exported="false" />
 
         <activity
             android:name=".MainActivity"

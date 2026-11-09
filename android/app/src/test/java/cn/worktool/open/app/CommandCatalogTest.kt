@@ -65,9 +65,9 @@ class CommandCatalogTest {
             MessageTypes.INIT_GROUP to CommandCatalog.Row.Outcome(success = false, errorCode = 20301, atMillis = 2),
         )
         val rows = CommandCatalog.p0(outcomes)
-        assertEquals("成功", CommandCatalog.lastStatusText(rows.first { it.commandType == MessageTypes.SEND_MESSAGE }.lastOutcome))
+        assertEquals("本机报告成功（收件方状态未知）", CommandCatalog.lastStatusText(rows.first { it.commandType == MessageTypes.SEND_MESSAGE }.lastOutcome))
         assertEquals("失败(code=20301)", CommandCatalog.lastStatusText(rows.first { it.commandType == MessageTypes.INIT_GROUP }.lastOutcome))
-        assertEquals("未执行", CommandCatalog.lastStatusText(rows.first { it.commandType == MessageTypes.GET_GROUP_INFO }.lastOutcome))
+        assertEquals("暂无执行结果记录（不代表未执行）", CommandCatalog.lastStatusText(rows.first { it.commandType == MessageTypes.GET_GROUP_INFO }.lastOutcome))
     }
 
     @Test
@@ -88,4 +88,14 @@ class CommandCatalogTest {
         assertEquals("L1", CommandCatalog.riskLabel(RiskLevel.L1))
         assertEquals("L2", CommandCatalog.riskLabel(RiskLevel.L2))
     }
+    @Test
+    fun `203 catalog discloses blocked sending and preserves parameter contract`() {
+        val row = CommandCatalog.p0().single { it.commandType == 203 }
+        assertTrue(row.paramsNote.contains("真实发送暂不可用"))
+        assertTrue(row.paramsNote.contains("干跑仅预览，不会发送"))
+        for (parameter in listOf("titleList", "targetRoom", "receivedContent", "atList")) {
+            assertTrue(row.paramsNote.contains(parameter))
+        }
+    }
+
 }

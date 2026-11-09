@@ -12,7 +12,6 @@ import cn.worktool.open.core.protocol.android.SqliteJournalStore
 import cn.worktool.open.core.protocol.transport.OkHttpWsTransport
 import cn.worktool.open.core.task.PauseManager
 import cn.worktool.open.core.task.RuntimeWindowConfig
-import cn.worktool.open.feature.executor.exec.ExecutorRegistry
 import cn.worktool.open.feature.executor.query.FileInfo
 import cn.worktool.open.feature.executor.query.LocalFilePort
 import cn.worktool.open.feature.executor.query.QueryResult
@@ -39,7 +38,7 @@ import java.util.Locale
  * 观测面（主界面数据源）：
  * - [statusTracker]：连接/心跳时间戳（经 [StatusTrackingTransportFactory] 包装 WS 传输）；
  * - [events]：回路事件环形缓冲（状态 tab 日志）；日志开关开 = 追加落盘 filesDir/logs/；
- * - [snapshotOutcomeByType]：指令列表「上次执行状态」（DeviceSessionLoop.onExecResult）。
+ * - [snapshotOutcomeByType]：指令列表「上次执行状态」（DeviceSessionLoop.onLocalExecResult）。
  *
  * 会话生命周期（BP-5/SP-2 改造，2026-11-03）：
  * - 单例经 [SessionRuntimeHolder] 装配，生命周期归 [SessionForegroundService]
@@ -60,6 +59,7 @@ class SessionRuntime(
 ) {
 
     /** FR-52 暂停状态机（task-engine 所有者；主界面暂停/恢复按钮直接绑定）。 */
+    private val homeNavigationGeneration = java.util.concurrent.atomic.AtomicLong()
     val pauseManager = PauseManager(clock)
 
     /** 状态卡数据源（主界面 1s 轮询 snapshot）。 */
@@ -169,7 +169,7 @@ class SessionRuntime(
             persistSecurityGates()
         }
 
-    /** 采纳项（docs/16 #12）：执行失败重试次数（AppSettings.retryCount 同步；0=首错即停）。写即落盘（恢复链）。 */
+    /** 采纳项（docs/16 #12）：513本地资源采集失败重试次数（AppSettings.retryCount 同步；0=首错即停）。写即落盘（恢复链）。 */
     @Volatile
     var retryCount: Int = 0
         set(value) {
@@ -230,37 +230,39 @@ class SessionRuntime(
      * 按已存凭据启动会话（幂等：已在跑 = 先停再起，凭据/地址以参数为准）。
      * @return false = 装配失败（如凭据缺 wsPath 且 sessionId 空——URL 不可构造）。
      */
+    private val signingIdentity = SessionSigningIdentity()
+
     fun start(credentials: DeviceCredentials, baseUrl: String): Boolean {
+        RecoveryReadOnlyRuntimeHolder.invalidate()
         val wsPath = credentials.wsPath
         if (wsPath.isNullOrBlank() && credentials.sessionId.isNullOrBlank()) {
             appendEvent("凭据缺 wsPath/sessionId，会话不可启动（请重新配对）")
             return false
         }
         stop()
+        val signer = signingIdentity.capture(credentials,
+            loadSeed = { SigningSeedStore(appContext).loadSeedHex() },
+            currentCredentials = {
+                cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore(appContext).load()
+            })
         // W-M6：全量批（62 执行器，docs/10 §B B1~B4）+ 16 端口真实装配。
         // 回路自有端口经 RuntimePortHub（batch/structured/sessionControl/receiveLoop/
         // console/queue），设备侧端口见 DevicePortImpls（边界如实：510/514 打包=
         // Phase B 日志落盘器、243 扫码=FR-56 未交付诚实失败、223 企业名=null）。
+        val homeGeneration = homeNavigationGeneration.get()
         val portHub = RuntimePortHub(
             pauseManager = pauseManager,
             clock = clock,
+            homeNavigationActive = { homeNavigationGeneration.get() == homeGeneration &&
+                synchronized(lock) { loop != null } },
             notifier = { errorCode, errorReason, stopMain ->
                 DevicePortImpls.ConsoleToast(appContext).notice(errorCode, errorReason, stopMain)
                 if (stopMain) this.stop()
             },
             onEvent = { appendEvent(it) },
         )
-        val registry = ExecutorRegistry.defaultFullBatch(
-            cn.worktool.open.feature.executor.ports.ExecutorBindings(
-                querySink = QueryResultSink { type, result ->
-                    val summary = when (result) {
-                        is QueryResult.GroupList -> "群×${result.groups.size}: ${result.groups.take(3)}"
-                        is QueryResult.FriendList -> "好友×${result.friends.size}: ${result.friends.take(3)}"
-                        is QueryResult.LocalFile -> "${result.fileName} ${result.sizeBytes}B"
-                    }
-                    appendEvent("查询结果 type=$type → $summary")
-                    loop?.collectQueryResult(type, result) // apifox 契约：名单数据进 RAW_CONFIRM rawMsg
-                },
+        val bindings = cn.worktool.open.feature.executor.ports.ExecutorBindings(
+                querySink = QueryResultSink { _, _ -> error("No query execution owner") },
                 files = object : LocalFilePort {
                     override fun defaultLogFilePath(): String = logFile.absolutePath
                     override fun stat(path: String): FileInfo? =
@@ -279,13 +281,17 @@ class SessionRuntime(
                 queue = portHub,
                 resources = DevicePortImpls.Resources(appContext),
                 logs = DevicePortImpls.Logs { logsDir },
-                logUpload = DevicePortImpls.LogUpload { baseUrl },
+                logUpload = DevicePortImpls.LogUpload(authorization = { portHub.loop?.logUploadAuthorization() }),
                 remoteFiles = DevicePortImpls.RemoteFiles(appContext),
                 qrJoin = DevicePortImpls.QrJoin(appContext),
                 appConfig = DevicePortImpls.AppConfig { baseUrl },
                 corp = DevicePortImpls.CurrentCorp,
-            ),
         )
+        val executorRegistries = ProductionExecutorRegistry.fromContext(appContext)
+        fun queryRegistry(querySink: QueryResultSink,
+            structured: cn.worktool.open.feature.executor.ports.StructuredResultSink) =
+            executorRegistries.create(bindings.withQueryOutputs(querySink, structured))
+        val registry = executorRegistries.create(bindings)
         val l = DeviceSessionLoop(
             credentials = credentials,
             baseUrl = baseUrl,
@@ -294,6 +300,7 @@ class SessionRuntime(
             scheduler = Scheduler.shared(),
             clock = clock,
             registry = registry,
+            queryRegistryFactory = ::queryRegistry,
             driverProvider = { AccessibilityUiDriver() },
             pauseManager = TaskEnginePauseGate(pauseManager),
             clientVersion = AppInfo.VERSION,
@@ -302,14 +309,19 @@ class SessionRuntime(
                 tracker = statusTracker,
                 clock = clock,
             ),
+            onCredentialRotated = { _, _, _ -> RecoveryReadOnlyRuntimeHolder.invalidate() },
             onCredentialRevoked = {
+                RecoveryReadOnlyRuntimeHolder.invalidate()
                 statusTracker.onSessionStopped()
                 onCredentialRevoked?.invoke()
             },
             onEvent = { line -> appendEvent(line) },
-            onExecResult = { _, commandType, errorCode, success ->
+            onLocalExecResult = { _, commandType, errorCode, success, deviceDryRun, localTextSent ->
                 synchronized(lock) {
-                    lastOutcome[commandType] = CommandCatalog.Row.Outcome(success, errorCode, clock())
+                    lastOutcome[commandType] = CommandCatalog.Row.Outcome(
+                        success, errorCode, clock(), commandType = commandType,
+                        deviceDryRun = deviceDryRun, localTextSent = localTextSent,
+                    )
                     if (lastOutcome.size > 64) { // 有界（指令号空间小，护栏而已）
                         val it = lastOutcome.entries.iterator()
                         it.next(); it.remove()
@@ -338,17 +350,7 @@ class SessionRuntime(
             // 以配对时注册的同一 Ed25519 签名密钥重协商换发新凭据（PairingActivity
             // 同源解析：JCA 优先/回退种子持久化 → 公钥稳定）。签名失败由协议层
             // 捕获落事件日志并回退重试路径，不撕裂重连循环。
-            renegotiationSigner = { deviceId, ts, nonce ->
-                val signingKey = cn.worktool.open.core.protocol.crypto.Ed25519Keys.resolve(
-                    persistedFallbackSeedHex = SigningSeedStore(appContext).loadSeedHex(),
-                )
-                cn.worktool.open.core.protocol.crypto.Hex.encode(
-                    cn.worktool.open.core.protocol.crypto.Ed25519Keys.sign(
-                        signingKey,
-                        "$deviceId|$ts|$nonce".toByteArray(Charsets.UTF_8),
-                    ),
-                )
-            },
+            renegotiationSigner = signer,
         )
         portHub.attach(l) // 端口解环：回路构造完成即挂（structured/report 经此转发）
         l.start()
@@ -397,6 +399,9 @@ class SessionRuntime(
     }
 
     fun stop() {
+        homeNavigationGeneration.incrementAndGet()
+        RecoveryReadOnlyRuntimeHolder.invalidate()
+        signingIdentity.invalidate()
         val l = synchronized(lock) { loop ?: return }
         // FR-49 ③：正常停止落 marker（下次启动 301 previousExitReason 数据源）
         runCatching {

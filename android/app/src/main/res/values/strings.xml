@@ -49,8 +49,8 @@
     <string name="main_tab_settings">设置</string>
 
     <!-- 状态 tab -->
-    <string name="main_session_detail">设备：%1$s\n会话：%2$s</string>
-    <string name="main_event_log_title">事件日志</string>
+    <string name="main_session_detail">设备：%1$s\n配对时会话：%2$s（非当前连接状态）</string>
+    <string name="main_event_log_title">本进程最近事件（最多200条、显示末尾4000字符；非持久历史）</string>
     <string name="main_credential_revoked">服务端已撤销本设备凭据，请重新配对</string>
 
     <!-- 指令 tab（列表行 + 详情） -->
@@ -183,7 +183,10 @@
     <string name="main_wecom_unverified">企微 %1$s · 矩阵内未验证（无用户确认基线）</string>
     <string name="main_wecom_incompatible">企微 %1$s · 当前企微版本不在兼容范围，功能可能异常（兼容矩阵见 docs/05）</string>
     <string name="main_wecom_not_installed">未检测到企业微信</string>
-    <string name="main_wecom_unknown">企微已安装，版本无法解析（%1$s）</string>
+    <string name="main_wecom_unknown">已检测到企业微信，版本信息缺失或无法解析（%1$s），兼容性未知</string>
+    <string name="main_wecom_query_denied">企业微信检测被系统拒绝，安装状态和版本未知</string>
+    <string name="main_wecom_query_failed">企业微信检测失败，安装状态和版本未知</string>
+    <string name="main_wecom_not_checked">企业微信尚未检测</string>
 
     <!-- 采纳项 #8 RTT 彩条 -->
     <string name="main_status_rtt">延迟：%1$d ms</string>
@@ -193,8 +196,8 @@
     <string name="settings_stop_session">停止会话</string>
     <string name="session_stopped_toast">会话已停止（重新打开 App 或重启设备将按凭据自动恢复）</string>
     <!-- 采纳项 #12 重试次数可配 -->
-    <string name="settings_retry_button">执行失败重试次数：%1$d（0 = 首错即停）</string>
-    <string name="settings_retry_title">执行失败重试次数</string>
+    <string name="settings_retry_button">资源采集失败重试次数：%1$d（仅513本地读取；发布及写操作不重试）</string>
+    <string name="settings_retry_title">资源采集失败重试次数（0 = 首错即停）</string>
 
     <!-- U7 引导「不再询问」 -->
     <string name="guide_skip_checkbox">不再询问</string>
@@ -206,4 +209,5 @@
     <string name="pair_probe_title">连接测试结果</string>
     <string name="pair_probe_overall_ok">三层探测通过 ✓</string>
     <string name="pair_probe_overall_fail">探测未通过（失败层：%1$s）</string>
+    <string name="ui_events_empty">本进程尚无事件记录；重启进程后不保留历史。</string>
 </resources>

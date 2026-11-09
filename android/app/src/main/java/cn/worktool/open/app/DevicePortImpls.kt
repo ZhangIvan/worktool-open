@@ -16,6 +16,7 @@ import cn.worktool.open.feature.executor.ports.DeviceResourceSnapshot
 import cn.worktool.open.feature.executor.ports.LogSnippet
 import cn.worktool.open.feature.executor.ports.LogStorePort
 import cn.worktool.open.feature.executor.ports.LogUploadPort
+import cn.worktool.open.feature.executor.ports.LogUploadAttempt
 import cn.worktool.open.feature.executor.ports.QrCodeJoinPort
 import cn.worktool.open.feature.executor.ports.QrJoinOutcome
 import cn.worktool.open.feature.executor.ports.RemoteFilePort
@@ -25,6 +26,12 @@ import java.util.Date
 import java.util.Locale
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import cn.worktool.open.core.protocol.LogUploadAuthorization
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import java.util.concurrent.TimeUnit
 
 /**
@@ -49,7 +56,7 @@ object DevicePortImpls {
      * 15s / 243 相册下载 60s。JVM 单测锚点 = [DevicePortImplsPortCleanupTest]。
      */
     internal object PortHttpClients {
-        val logUpload: OkHttpClient by lazy { OkHttpClient.Builder().callTimeout(60, TimeUnit.SECONDS).build() }
+        val logUpload: OkHttpClient by lazy { OkHttpClient.Builder().callTimeout(60, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build() }
         val remoteFiles: OkHttpClient by lazy { OkHttpClient.Builder().callTimeout(120, TimeUnit.SECONDS).build() }
         val appConfig: OkHttpClient by lazy { OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build() }
         val qrJoin: OkHttpClient by lazy { OkHttpClient.Builder().callTimeout(60, TimeUnit.SECONDS).build() }
@@ -159,14 +166,33 @@ object DevicePortImpls {
     }
 
     /** 510：multipart 上传 {base}/robot/clientLog/upload（OkHttp；同步调用在执行线程）。 */
-    class LogUpload(private val baseUrl: () -> String) : LogUploadPort {
+    class LogUpload(
+        private val authorization: () -> LogUploadAuthorization?,
+        private val client: OkHttpClient = PortHttpClients.logUpload,
+    ) : LogUploadPort {
         /** S3：client 构造一次字段复用（原每次上传新建）；callTimeout 60s 保留。 */
-        private val client = PortHttpClients.logUpload
+        override fun beginAttempt(): LogUploadAttempt? {
+            val auth = authorization()?.takeIf { it.isCurrent() } ?: return null
+            val used = java.util.concurrent.atomic.AtomicBoolean(false)
+            return LogUploadAttempt { fileName, zip ->
+                !used.getAndSet(true) && uploadAuthorized(auth, fileName, zip)
+            }
+        }
 
         override fun uploadLogZip(fileName: String, zip: ByteArray): Boolean = runCatching {
+            beginAttempt()?.uploadLogZip(fileName, zip) ?: false
+        }.getOrDefault(false)
+
+        private fun uploadAuthorized(auth: LogUploadAuthorization, fileName: String, zip: ByteArray): Boolean = runCatching {
+            if (!auth.isCurrent() || auth.deviceId.isBlank() || auth.tokenHex.isBlank()) return@runCatching false
+            val base = auth.baseUrl.toHttpUrl()
+            // Device credentials require TLS. Only literal loopback permits HTTP for local diagnostics.
+            if (!base.isHttps && base.host != "127.0.0.1" && base.host != "::1") return@runCatching false
+            // Never inherit userinfo, query credentials or fragments from a configured address.
+            if (base.username.isNotEmpty() || base.password.isNotEmpty() || base.query != null || base.fragment != null)
+                return@runCatching false
             val body = okhttp3.MultipartBody.Builder()
                 .setType(okhttp3.MultipartBody.FORM)
-                .addFormDataPart("robotId", "self")
                 .addFormDataPart("clientVersion", AppInfo.VERSION)
                 .addFormDataPart("deviceInfo", "Android ${Build.VERSION.RELEASE ?: "?"}")
                 .addFormDataPart(
@@ -175,22 +201,44 @@ object DevicePortImpls {
                 )
                 .build()
             val req = okhttp3.Request.Builder()
-                .url(baseUrl().trimEnd('/') + "/robot/clientLog/upload")
-                .post(body).build()
-            client.newCall(req).execute().use { it.isSuccessful }
+                .url(base.newBuilder().addPathSegments("robot/clientLog/upload").build())
+                .header("Authorization", "Bearer " + auth.tokenHex)
+                .header("X-Device-ID", auth.deviceId)
+                .post(object : okhttp3.RequestBody() {
+                    override fun contentType() = body.contentType()
+                    override fun contentLength() = body.contentLength()
+                    override fun writeTo(sink: okio.BufferedSink) = body.writeTo(sink)
+                    override fun isOneShot() = true
+                }).build()
+            if (!auth.isCurrent()) return@runCatching false
+            // Disable connection retries and body follow-ups; false remains an unknown server outcome.
+            client.newCall(req).execute().use { response ->
+                if (!response.isSuccessful) return@use false
+                // Bound response parsing; a proxy HTML page or missing/business error code is failure.
+                val source = response.body?.source() ?: return@use false
+                source.request(65537)
+                if (source.buffer.size > 65536) return@use false
+                val payload = Json.parseToJsonElement(source.readUtf8()) as? JsonObject
+                val code = payload?.get("code") as? JsonPrimitive
+                auth.isCurrent() && code != null && !code.isString && code.intOrNull == 0
+            }
         }.getOrDefault(false)
     }
 
-    /** 218/224/243：远端文件拉取（下载 → 落盘应用私有目录按 objectName）。 */
-    class RemoteFiles(private val context: Context) : RemoteFilePort {
-        /** S3：client 构造一次字段复用（原每次下载新建）；callTimeout 120s 保留。 */
-        private val client = PortHttpClients.remoteFiles
+    /** 218/224(icon)：单文件名下载到应用私有目录；已有同名目标时失败，不覆盖。 */
+    class RemoteFiles private constructor(
+        private val filesDir: () -> File,
+        private val client: OkHttpClient,
+    ) : RemoteFilePort {
+        constructor(context: Context) : this({ context.filesDir }, PortHttpClients.remoteFiles)
+        internal constructor(filesDir: File, client: OkHttpClient) : this({ filesDir }, client)
 
         override fun fetch(url: String, objectName: String): Boolean = runCatching {
+            if (!cn.worktool.open.feature.executor.ports.DownloadFileName.isValid(objectName)) return@runCatching false
             val req = okhttp3.Request.Builder().url(url).build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@runCatching false
-                downloadTo(File(context.filesDir, "downloads/$objectName")) { resp.body?.byteStream() }
+                downloadTo(File(filesDir().canonicalFile, "downloads"), objectName) { resp.body?.byteStream() }
             }
         }.getOrDefault(false)
     }
@@ -256,25 +304,6 @@ object DevicePortImpls {
     /** 日志文件名统一（FR-49 落盘器 Phase B 对齐 514 文件名正则）。 */
     fun logFileNameFor(date: Date = Date()): String =
         "worktool_(yyyy_MM_dd).log".let { SimpleDateFormat("worktool_(yyyy_MM_dd).log", Locale.US).format(date) }
-}
-
-/**
- * R5（code review 遗留）：下载落盘原子语义——落盘阶段任何失败（空响应体/IO 中断/
- * 写盘异常）删除半文件再返回 false，不留损坏产物（重传/复跑以「无残件」为前提）。
- * [RemoteFiles.fetch] 落盘路径唯一入口；纯 JVM 可测（见 DevicePortImplsPortCleanupTest）。
- */
-internal fun downloadTo(target: File, openBody: () -> java.io.InputStream?): Boolean {
-    target.parentFile?.mkdirs()
-    try {
-        target.outputStream().use { out ->
-            val src = openBody() ?: error("空响应体（无下载内容）")
-            src.copyTo(out)
-        }
-        return true
-    } catch (e: Exception) {
-        target.delete()
-        return false
-    }
 }
 
 /**

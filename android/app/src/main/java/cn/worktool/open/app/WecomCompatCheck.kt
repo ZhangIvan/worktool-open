@@ -55,6 +55,15 @@ object WecomCompatCheck {
 
         /** 已安装但 versionName 不可解析（按未验证处理，附原始串）。 */
         UNKNOWN,
+
+        /** The platform denied this query; not evidence of absence or a grantable permission. */
+        QUERY_DENIED,
+
+        /** The lookup failed for another reason; installation and version remain unknown. */
+        QUERY_FAILED,
+
+        /** No query has run in this Activity yet. */
+        NOT_CHECKED,
     }
 
     data class Result(val verdict: Verdict, val versionName: String?)
@@ -97,14 +106,25 @@ object WecomCompatCheck {
     }
 
     /**
-     * PackageManager 读取已安装企微 versionName（app 壳层 Android 面；测试经
-     * [classify] 覆盖判定，本方法仅做包查询）。查不到包 = null（未安装）。
+     * Query only the known package. A returned PackageInfo proves discovery even when
+     * versionName is missing. NameNotFound means not detected in this query context,
+     * not proof that the package is absent from every Android user/profile.
      */
-    fun readInstalledVersion(pm: PackageManager): String? {
+    fun readInstalledResult(pm: PackageManager): Result = readInstalledResult {
+        pm.getPackageInfo(WECOM_PACKAGE, 0).versionName
+    }
+
+    /** Synthetic query seam; the production adapter above and tests share exception handling. */
+    internal fun readInstalledResult(queryVersion: () -> String?): Result {
         return try {
-            pm.getPackageInfo(WECOM_PACKAGE, 0).versionName
+            val version = queryVersion()
+            if (version.isNullOrBlank()) Result(Verdict.UNKNOWN, version) else classify(version)
+        } catch (_: PackageManager.NameNotFoundException) {
+            Result(Verdict.NOT_INSTALLED, null)
+        } catch (_: SecurityException) {
+            Result(Verdict.QUERY_DENIED, null)
         } catch (_: Exception) {
-            null
+            Result(Verdict.QUERY_FAILED, null)
         }
     }
 }

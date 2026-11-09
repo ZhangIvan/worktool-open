@@ -4,12 +4,16 @@
 package cn.worktool.open.app
 
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import cn.worktool.open.core.accessibility.WorkToolAccessibilityService
 import cn.worktool.open.core.accessibility.android.AndroidUiNode
 import cn.worktool.open.core.accessibility.ops.AtomicOperations
 import cn.worktool.open.core.accessibility.tree.ScrollDirection
 import cn.worktool.open.core.accessibility.tree.UiNode
 import cn.worktool.open.feature.executor.runtime.UiDriver
+import cn.worktool.open.feature.executor.runtime.QueryWindowDriverFactory
+import cn.worktool.open.feature.executor.runtime.QueryWindowGuard
+import cn.worktool.open.feature.executor.runtime.QueryWindowObservation
 
 /**
  * 真机 UiDriver（T3.4 执行回路接线）：把 T2.4 无障碍通道（服务根节点 + 原子操作库）
@@ -32,7 +36,7 @@ class AccessibilityUiDriver(
      * （Lab/主界面运行时）持有前台 Activity 时注入；null = 仅服务上下文路径。
      */
     private val foregroundActivityContext: (() -> android.content.Context?)? = null,
-) : UiDriver {
+) : UiDriver, QueryWindowDriverFactory {
 
     private val service: WorkToolAccessibilityService?
         get() = WorkToolAccessibilityService.instance
@@ -50,6 +54,25 @@ class AccessibilityUiDriver(
         return opsHolder
     }
 
+    /** Query-only policy. Other commands retain currentRoot and AtomicOperations compatibility. */
+    override fun openQueryWindowDriver(): QueryWindowGuard = QueryWindowGuard(
+        timing = this,
+        observe = {
+            val s = service
+            val active = s?.rootInActiveWindow
+            val foreground = s?.windows.orEmpty().filter { it.isActive || it.isFocused }
+            val window = foreground.singleOrNull()
+            // Negative IDs are unknown/special selectors, not a concrete observed application window.
+            if (active?.packageName != WETARGET_PACKAGE || active.windowId < 0 || window == null ||
+                !window.isActive || !window.isFocused ||
+                window.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
+                window.id != active.windowId || window.root?.packageName != WETARGET_PACKAGE ||
+                window.root?.windowId != active.windowId) null
+            else QueryWindowObservation(AndroidUiNode(active), active.windowId)
+        },
+        back = { service?.performGlobalAction(AccessibilityServiceHelper.GLOBAL_ACTION_BACK) == true },
+    )
+
     override fun currentRoot(): UiNode? {
         val s = service ?: return null
         // 观测面（2026-11-04 会话 9l 修正）：企微多窗（主活动窗 + 半屏 Panel 窗）时
@@ -62,6 +85,8 @@ class AccessibilityUiDriver(
             ?.let { return AndroidUiNode(it) }
         return active?.let { AndroidUiNode(it) }
     }
+
+    override fun currentActiveRoot(): UiNode? = service?.rootInActiveWindow?.let(::AndroidUiNode)
 
     /**
      * 检测企微是否在前台（2026-11-04 所有者安全指令）：**只检测不操作**——
