@@ -429,7 +429,7 @@
     <span id="crumb-view" hidden></span>
     <span id="sync-time">尚未加载数据</span>
     <span class="tb-sep"></span>
-    <span class="env-pill">演示环境 · 合成数据</span>
+    <span class="env-pill">当前工作区</span>
     <span id="auth-state" class="pill warn">未设置令牌</span>
     <button id="open-session" class="mini ghost">会话</button>
   </div>
@@ -439,7 +439,7 @@
   <div id="okmsg"></div>
   <div id="view"></div>
   <div class="foot" id="foot">
-    WorkTool-Open 管理台 · 产品设计目标 · 全部为合成数据 · 未连接真实服务 · <span id="foot-date"></span> ·
+    WorkTool-Open 管理台 · <span id="foot-date"></span> ·
     数据全部来自本服务 API（零第三方资源/字体/统计）· 指令正文仅在任务详情面展示（列表仅元数据）·
     令牌仅存 SHA-256 hash（原始值一次返回）· TLS 部署下使用（SR-01/09）。
   </div>
@@ -472,11 +472,18 @@ function esc(s) {
     return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
   });
 }
-// 时间显示规格 §2.2：默认「2026-11-04 06:00:00 UTC」（毫秒尾数一并归一；ISO 原值在详情处另行保留）
+// Store/transport timestamps remain UTC; display in the browser's local timezone.
 function fmtMs(ms) {
-  if (!ms) return "—";
-  return new Date(ms).toISOString().replace("T", " ").replace(/\.\d{3}Z$/, " UTC");
+  if ((typeof ms !== "number" && typeof ms !== "string") || String(ms).trim() === "" || !Number.isFinite(Number(ms)) || Number(ms) === 0) return "—";
+  var d = new Date(Number(ms));
+  if (!Number.isFinite(d.getTime())) return "—";
+  var pad = function(n) { return String(n).padStart(2, "0"); };
+  var offset = -d.getTimezoneOffset(), abs = Math.abs(offset);
+  return d.getFullYear() + "-" + pad(d.getMonth()+1) + "-" + pad(d.getDate()) + " " +
+    pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds()) +
+    " UTC" + (offset >= 0 ? "+" : "-") + pad(Math.floor(abs/60)) + ":" + pad(abs%60);
 }
+
 function banner(msg) { var b = $("banner"); b.textContent = msg || ""; b.style.display = msg ? "block" : "none"; }
 function okmsg(msg) { var b = $("okmsg"); b.textContent = msg || ""; b.style.display = msg ? "block" : "none"; }
 // api 封装（保留语义：Bearer 头/JSON 体/401 引导/错误横幅；P0-3：第 4 参 tok 可选——
@@ -599,7 +606,7 @@ function pageHead(o) {
   if (o.crumb) h += "<div class='crumb'>" + o.crumb + "</div>";
   h += "<div class='pagehead'><div>" +
     (o.eyebrow ? "<p class='eyebrow'>" + esc(o.eyebrow) + "</p>" : "") +
-    "<h1>" + o.title + (o.date ? "<span class='title-date'>| " + new Date().toISOString().slice(0, 10) + "</span>" : "") + "</h1>" +
+    "<h1>" + o.title + (o.date ? "<span class='title-date'>| " + fmtMs(Date.now()).slice(0, 10) + "</span>" : "") + "</h1>" +
     (o.sub ? "<p class='pagesub'>" + o.sub + "</p>" : "") +
     "</div><div class='pageacts'>" + (o.actions || "") + "</div></div>";
   return h;
@@ -1313,7 +1320,7 @@ function renderDevices() {
   var devicePending = false;
   var deviceReady = false;
   $("view").innerHTML =
-    pageHead({ eyebrow: "ANDROID OPERATIONS", title: "设备中心", sub: "把连接状态与管理状态，清晰分开 · 型号含于设备名（App 上报「厂商 型号」）；版本/待处理任务服务端未上报，如实标注",
+    pageHead({ eyebrow: "ANDROID OPERATIONS", title: "设备中心", sub: "把连接状态与管理状态，清晰分开 · 型号含于设备名（App 上报「厂商 型号」）；客户端版本按设备上报显示；缺失信息如实标注",
       actions: btnPrimary("dv-add", "添加设备", "plus") + btnGhost("dv-refresh", "刷新", "refresh") + "<a class='btnlink' href='#/robots'>机器人登记与绑定</a>" }) +
     "<div class='statband'>" +
     "<div class='sb-item'><span class='k'>已登记</span><span class='v' id='dv-total'>—</span></div>" +
@@ -1445,8 +1452,9 @@ function renderDevices() {
       (d.status === "paused" ? "<span class='pill st-paused big'>已暂停</span>" : "<span class='pill big'>正常</span>") + "</div></div>" +
       "<div class='dp-foot'>" + ico("info", 13) + " 设备外观示意 · 非实时画面</div></div>" +
       "<div style='padding:12px 16px'>" +
-      "<div class='kvrow'><span class='k'>绑定机器人</span><span class='v mono'>" + (d.robotId ? esc(d.robotId) : "未绑定") + "</span></div>" +
-      "<div class='kvrow'><span class='k'>客户端版本</span><span class='v dim'>未上报</span></div>" +
+      "<div class='kvrow'><span class='k'>业务机器人绑定</span><span class='v mono'>" + (d.robotId ? esc(d.robotId) : "未绑定") + "</span></div>" +
+      "<div class='kvrow'><span class='k'>客户端版本</span><span class='v'>" + esc(d.clientVersion || "未上报") + "</span></div>" +
+      "<div class='kvrow'><span class='k'>版本上报时间</span><span class='v'>" + fmtMs(d.clientVersionReportedAtMs) + "</span></div>" +
       "<div class='kvrow'><span class='k'>最近会话</span><span class='v mono'>" + fmtMs(d.lastSessionMs) + "</span></div>" +
       "<div class='kvrow'><span class='k'>就绪状态</span><span class='v' style='font-size:12px'>" + esc(gate.reason) + "</span></div>" +
       "<div class='row' style='margin-top:12px'>" +
@@ -1736,10 +1744,12 @@ function renderDeviceDetail(continuedOperations) {
       "<div class='dp-foot'>" + ico("info", 13) + " 蓝色: 在线 · 暂停为独立管理状态</div></div>" +
       "<div><section class='card'><h3>设备信息</h3>" +
       "<div class='kvrow'><span class='k'>设备 ID</span><span class='v mono'>" + esc(d.deviceId) + "</span></div>" +
-      "<div class='kvrow'><span class='k'>绑定机器人</span><span class='v mono'>" + (d.robotId ? esc(d.robotId) : "未绑定") + "</span></div>" +
+      "<div class='kvrow'><span class='k'>安全配对</span><span class='v'>" + (d.pairedAtMs ? "已配对" : "配对时间未上报") + "</span></div>" +
+      "<div class='kvrow'><span class='k'>业务机器人绑定</span><span class='v mono'>" + (d.robotId ? esc(d.robotId) : "未绑定") + "</span></div>" +
       "<div class='kvrow'><span class='k'>设备型号</span><span class='v'>" + esc(d.deviceName || "—") + "（型号含于设备名）</span></div>" +
       "<div class='kvrow'><span class='k'>Android 版本</span><span class='v dim'>未上报</span></div>" +
-      "<div class='kvrow'><span class='k'>客户端版本</span><span class='v dim'>未上报</span></div>" +
+      "<div class='kvrow'><span class='k'>客户端版本</span><span class='v'>" + esc(d.clientVersion || "未上报") + "</span></div>" +
+      "<div class='kvrow'><span class='k'>版本上报时间</span><span class='v'>" + fmtMs(d.clientVersionReportedAtMs) + "</span></div>" +
       "<div class='kvrow'><span class='k'>最近会话</span><span class='v mono'>" + fmtMs(d.lastSessionMs) + "</span></div>" +
       "<div class='kvrow'><span class='k'>接入时间</span><span class='v mono'>" + fmtMs(d.pairedAtMs) + "</span></div>" +
       "<div class='kvrow'><span class='k'>epoch</span><span class='v mono'>" + esc(String(d.epoch)) + "</span></div>" +
@@ -4340,7 +4350,7 @@ function renderObsExecLogs() {
       var last = i === chrono.length - 1;
       var unk = EDGE_UNK[e.edge];
       return "<div class='mf-node" + (last ? " cur" : "") + "'><div class='c'" + (unk ? " style='border-color:#fbbf24'" : "") + "></div>" +
-        "<div class='t'>" + esc(stName(e.toState) || e.edge) + "</div><div class='d'>" + fmtMs(e.atMs).slice(11, 19) + "</div></div>";
+        "<div class='t'>" + esc(stName(e.toState) || e.edge) + "</div><div class='d'>" + fmtMs(e.atMs) + "</div></div>";
     }).join("");
   }
   function load() {
@@ -4407,7 +4417,7 @@ function renderAuditLogs() {
     "<div class='statband'>" +
     "<div class='sb-item'><span class='k'>当前页事件</span><span class='v' id='al-count'>—</span></div>" +
     "<div class='sb-item'><span class='k'>时间范围</span><span class='v' style='font-size:17px;font-family:inherit;font-weight:700'>最近一页</span></div>" +
-    "<div class='sb-item'><span class='k'>时区</span><span class='v' style='font-size:17px;font-family:inherit;font-weight:700'>UTC</span></div>" +
+    "<div class='sb-item'><span class='k'>时区</span><span class='v' style='font-size:17px;font-family:inherit;font-weight:700'>浏览器本地时区</span></div>" +
     "</div>" +
     "<div class='grid-main-side'>" +
     "<section class='card'><div class='row'>" +
@@ -4429,7 +4439,7 @@ function renderAuditLogs() {
       "<h3>变更详情 <span class='hint'>不可编辑</span></h3>" +
       "<div class='kvrow'><span class='k'>对象</span><span class='v mono'>" + esc(n.object) + "</span></div>" +
       "<div class='kvrow'><span class='k'>操作者</span><span class='v'>" + esc(n.actor) + "</span></div>" +
-      "<div class='kvrow'><span class='k'>时间</span><span class='v mono'>" + fmtMs(e.atMs) + " <span class='dim'>（ISO " + esc(new Date(e.atMs).toISOString()) + "）</span></span></div>" +
+      "<div class='kvrow'><span class='k'>时间</span><span class='v mono'>" + fmtMs(e.atMs) + " <span class='dim'>（ISO " + esc(fmtMs(e.atMs) === "—" ? "—" : new Date(Number(e.atMs)).toISOString()) + "）</span></span></div>" +
       "<div class='kvrow'><span class='k'>动作</span><span class='v'><b>" + esc(n.action) + "</b></span></div>" +
       "<div class='kvrow'><span class='k'>事件类型</span><span class='v mono'>" + esc(e.kind || "—") + "</span></div>" +
       (n.extra ? "<div class='kvrow'><span class='k'>证据摘要</span><span class='v mono' style='word-break:break-all'>" + esc(n.extra) + "</span></div>" : "") +
@@ -4649,7 +4659,7 @@ function renderSettings() {
   var retentionNode = document.createElement("section");
   retentionNode.className = "card";
   retentionNode.id = "query-retention-settings";
-  retentionNode.innerHTML = "<h3>查询结果保留策略（合成候选）</h3>" +
+  retentionNode.innerHTML = "<h3>查询结果保留策略</h3>" +
     "<p>只影响新接纳的 503/505/506/507 结果，不追溯、不续期、不恢复已抑制投递。角色权限为全局管理员，并非租户隔离。</p>" +
     "<label>模式 <select id='qr-mode' disabled><option value='' selected disabled>未读取</option><option value='A'>A：正文 24 小时，晚到 1 小时，去重 7 天</option><option value='B'>B：确认 7 天 / 未确认 48 小时，晚到 24 小时，去重 30 天</option></select></label> " +
     "<button id='qr-save' class='mini' disabled>保存保留模式</button><p id='qr-status'>读取中</p>" +
@@ -4845,11 +4855,11 @@ setInterval(function () {
   var el = $("sync-time");
   if (!el) return;
   el.textContent = window.__lastSync
-    ? "数据更新于 " + new Date(window.__lastSync).toISOString().replace("T", " ").slice(0, 19) + " UTC"
+    ? "数据更新于 " + fmtMs(window.__lastSync)
     : "尚未加载数据";
 }, 1000);
 var footDate = $("foot-date");
-if (footDate) footDate.textContent = new Date().toISOString().slice(0, 10);
+if (footDate) footDate.textContent = fmtMs(Date.now()).slice(0, 10);
 setAuthPill();
 route();
 </script>

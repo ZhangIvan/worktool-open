@@ -254,5 +254,13 @@ for(const outcome of ['success','failure','unauthorized','network','timeout']) a
 // Defensive entry probes, not claims that normal UI can manufacture these handoffs.
 for(const invalid of ['null','id','hash','auth','stale','throws','missing']) await test('defensive handoff '+invalid+' cannot render or request',async()=>{const h=harness();await finish(h.requests[0],'A');let owner={deviceId:'A',hash:h.sandbox.location.hash,authRevision:h.sandbox.AUTH_REVISION,current:()=>true};if(invalid==='null')owner=null;else if(invalid==='id')owner.deviceId='B';else if(invalid==='hash')owner.hash='#/devices-detail?id=B';else if(invalid==='auth')owner.authRevision--;else if(invalid==='stale')owner.current=()=>false;else if(invalid==='throws')owner.current=()=>{throw new Error('synthetic owner error');};else delete owner.current;const before=snapshot(h),count=h.requests.length;h.sandbox.renderDeviceDetail(owner);assert.deepEqual(snapshot(h),before);assert.equal(h.requests.length,count);});
 await test('captured actual internal handoff cannot revive page after navigation',async()=>{const h=harness();await finish(h.requests[0],'A');const original=h.sandbox.renderDeviceDetail;let owner;h.sandbox.renderDeviceDetail=function(continuation){owner=continuation;return original(continuation);};h.el('dd-unbind').click();h.el('modal-ok').click();await complete(h.requests.at(-1),{changed:true});const captured=owner;assert.ok(captured);h.nav('#/int-api');await settle();const before=snapshot(h),count=h.requests.length;original(captured);assert.deepEqual(snapshot(h),before);assert.equal(h.requests.length,count);});
+for (const clientVersion of ['', '<img src=x onerror=alert(1)>']) await test('reported client version rendered safely: '+clientVersion, async () => {
+  const h = harness();
+  h.requests[0].resolve(response({devices:[{...row('A'), clientVersion, clientVersionReportedAtMs:1762650123000}]})); await settle();
+  const html=h.el('view').innerHTML;
+  assert.ok(html.includes(clientVersion ? '&lt;img src=x onerror=alert(1)&gt;' : '未上报'));
+  assert.ok(!html.includes('<img src=x'));
+  assert.ok(h.el('view').textContent.includes('版本上报时间'));
+});
 console.log(`RESULT ${passed} passed; ${failed} failed; ${rejections.length} unhandled rejections`);
 process.exitCode = failed || rejections.length ? 1 : 0;

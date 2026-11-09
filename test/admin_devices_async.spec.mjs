@@ -328,5 +328,13 @@ await test('unbind confirmation explains consequences and preserves unknown bind
   assert.equal(h.requests.length, before, 'opening and dismissing confirmation sends no mutation');
   assert.ok(h.el('dv-body').textContent.includes('未绑定'));
 });
+for (const clientVersion of ['', '<img src=x onerror=alert(1)>']) await test('reported client version rendered safely: '+clientVersion, async () => {
+  const h = harness();
+  h.requests[0].resolve(response({devices:[{...row('A'), clientVersion, clientVersionReportedAtMs:1762650123000}]})); await settle();
+  const html=h.el('view').innerHTML;
+  assert.ok(html.includes(clientVersion ? '&lt;img src=x onerror=alert(1)&gt;' : '未上报'));
+  assert.ok(!html.includes('<img src=x'));
+  assert.ok(h.el('view').textContent.includes('版本上报时间'));
+});
 console.log(`RESULT ${passed} passed, ${failed} failed; unhandled=${rejections.length}`);
 process.exitCode = failed ? 1 : 0;
