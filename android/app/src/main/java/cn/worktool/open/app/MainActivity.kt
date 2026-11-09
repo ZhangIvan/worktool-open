@@ -573,9 +573,9 @@ class MainActivity : Activity() {
         logSwitch = findViewById(R.id.main_settings_log_switch)
 
         renderSettingsServer()
-        // 关于（版本 + License + 致谢）：版本取 AppInfo.VERSION 单一事实源
+        // 关于（版本 + License + 致谢）：版本取实际安装包（含 Lab 后缀）
         findViewById<TextView>(R.id.main_about_body).text =
-            getString(R.string.about_body, AppInfo.VERSION)
+            getString(R.string.about_body, AppInfo.installedVersion(this))
 
         findViewById<Button>(R.id.main_btn_change_server).setOnClickListener { confirmChangeServer() }
         findViewById<Button>(R.id.main_btn_unpair).setOnClickListener { confirmUnpair() }

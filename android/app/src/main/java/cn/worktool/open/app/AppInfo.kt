@@ -9,6 +9,10 @@ package cn.worktool.open.app
  */
 object AppInfo {
 
+    /** Read the installed variant, including its Lab suffix. */
+    fun installedVersion(context: android.content.Context): String =
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: VERSION
+
     /** applicationId，与 AndroidManifest/build.gradle.kts 保持一致。 */
     const val APPLICATION_ID: String = "cn.worktool.open"
 
