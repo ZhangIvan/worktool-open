@@ -28,10 +28,8 @@ jobs:
 
       - name: 产品零 hook 门禁（G12-lite，产品源码目录）
         run: |
-          dirs=$(ls -d android server admin protocol infra 2>/dev/null || true)
-          if [ -n "$dirs" ] && grep -rniE "frida|xposed|dexclassloader" $dirs --include='*.kt' --include='*.go' --include='*.ts'; then
-            echo "::error::产品源码出现 hook/注入类依赖（SR-13 / 门禁 G12；动态分析工具仅允许 test/ 与 lab 变体）"; exit 1
-          fi
+          python3 -B test/test_g12_markers.py
+          python3 -B test/check_g12_markers.py
 
       - name: 涉密路径零入库门禁（G13）
         run: |
