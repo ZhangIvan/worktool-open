@@ -563,12 +563,16 @@ class DeviceSessionLoop(
         // 在积压载荷注入 ts 后本门即生效，端侧无需发版（契约联动点）。
         val receivedAt = payloadTsOf(bean).takeIf { it >= 0 } ?: frame.meta.ts
         // 新协议 503（车道 B）：dispatch 载荷 queryReceiptVersion 由服务端对已登记
-        // commandId 注入；仅明确版本走新链路——不支持版本明确失败，不静默退回旧路径。
+        // commandId 注入（数值 1）；仅明确版本走新链路。字段**存在**即按登记指令对待：
+        // 数值非 1 或非数值形态（字符串等）一律明确失败，不静默退回旧路径
+        // （契约矩阵 R2 加固：防未来服务端形态变化被当作"未登记"误走旧语义）。
+        val receiptVersionDeclared = bean.type == MessageTypes.GET_MY_INFO &&
+            bean.extras.containsKey("queryReceiptVersion")
         val receiptVersion = queryReceiptVersionOf(bean)
-        val durable503 = bean.type == MessageTypes.GET_MY_INFO && receiptVersion != null
-        if (receiptVersion != null && receiptVersion != QUERY503_RECEIPT_VERSION) {
+        val durable503 = receiptVersionDeclared
+        if (receiptVersionDeclared && receiptVersion != QUERY503_RECEIPT_VERSION) {
             pendingRefusal = EXEC_ERROR_QUERY_RECEIPT_UNSUPPORTED to
-                "queryReceiptVersion=$receiptVersion 不支持（本端仅 v${QUERY503_RECEIPT_VERSION}）"
+                "queryReceiptVersion=${bean.extras["queryReceiptVersion"]} 不支持（本端仅数值 v${QUERY503_RECEIPT_VERSION}）"
         }
         pendingCommand = AdmittedCommand(
             commandId = commandId,

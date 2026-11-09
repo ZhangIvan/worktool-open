@@ -367,7 +367,9 @@ object ProtocolClient {
 
         /**
          * 新协议 503 真实执行回执（socketType=3，type503/errorCode/timeCost 原契约，
-         * 真实 timeCost 原样保留）。不经连接就绪门（结果可先落盘，hello_ack 后补投）。
+         * 真实 timeCost 原样保留）。不经连接就绪门：传输 OPEN 即直发（hello 恒为每连接
+         * 首帧，TCP 序保证服务端先处理 hello 再处理本帧）；发送失败先落 journal，
+         * hello_ack 后由 flushPending 补投——确认丢失兜底 = probe（独审 MINOR-1 口径）。
          */
         fun sendDurableQuery503Result(
             commandId: String,

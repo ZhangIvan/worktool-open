@@ -105,7 +105,7 @@ class Query503DurableReceiptSessionTest {
     private class FakeTransport : WsTransport {
         var listener: TransportListener? = null
         var open = false
-        val sent = mutableListOf<String>()
+        val sent = java.util.Collections.synchronizedList(mutableListOf<String>())
         override fun connect(url: String, listener: TransportListener) {
             this.listener = listener
             open = true
@@ -234,7 +234,7 @@ class Query503DurableReceiptSessionTest {
         ).text
     }
 
-    private fun frames(t: FakeTransport): List<JsonObject> = t.sent.map { Json.parseToJsonElement(it).jsonObject }
+    private fun frames(t: FakeTransport): List<JsonObject> = synchronized(t.sent) { t.sent.toList() }.map { Json.parseToJsonElement(it).jsonObject }
 
     private fun socketType(t: FakeTransport, type: Int) =
         frames(t).filter { it["socketType"]?.jsonPrimitive?.content == type.toString() }
