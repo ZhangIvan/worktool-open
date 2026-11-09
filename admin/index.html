@@ -2554,9 +2554,9 @@ function objCount(v) {
 }
 function submissionSummaryNote() {
   if (WIZ.submitting) return ico("clock") + " 正在提交…（响应前防重复）";
-  if (WIZ.submitOutcome === "unknown") return ico("warn") + " 提交结果待确认，服务端可能已受理。请先到「任务中心」核对记录，不要盲目重发。";
-  if (WIZ.submitOutcome === "accepted") return ico("info") + " 提交已受理，执行状态以「任务轨迹」为准。";
-  if (WIZ.submitOutcome === "approval") return ico("info") + " 审批申请已登记，尚未受理执行；请核对审批状态。";
+  if (WIZ.submitOutcome === "unknown") return ico("warn") + " 上一次提交结果待确认，服务端可能已受理。请先到「任务中心」核对记录，不要盲目重发；当前编辑不代表再次提交。";
+  if (WIZ.submitOutcome === "accepted") return ico("info") + " 上一次提交已受理，执行状态以「任务轨迹」为准；当前编辑不代表再次提交。";
+  if (WIZ.submitOutcome === "approval") return ico("info") + " 上一次提交的审批申请已登记，尚未受理执行；请核对审批状态。当前编辑不代表再次提交。";
   return ico("warn") + " 尚未提交，当前操作不会发送消息。";
 }
 function updateGate() {
@@ -2683,11 +2683,11 @@ function doSubmit() {
         okmsg(dec.replay ? "找到之前提交的任务（幂等重放）——已打开任务轨迹，状态以详情为准" : "⑥ 提交已受理——已打开「任务轨迹」");
         location.hash = "#/tasks-current";
       } else {
-        $("send-result").innerHTML = "<div class='warnbox'>响应无法识别（无 commandId 且非待审批）——未轮换幂等键，可原样重试。</div>";
+        $("send-result").innerHTML = "<div class='warnbox'>响应无法识别（无 commandId 且非待审批），结果待确认。请先到「任务中心」核对记录，不要盲目重发；幂等键保留。</div>";
       }
     }).catch(function (e) {
       $("send-result").innerHTML = "<div class='warnbox'>提交未完成：" + esc((e && e.message) || "") +
-        "（网络异常/超时/5xx 时结果待确认——请先到「任务中心」核对是否已受理；直接重试复用同一幂等键，不会重复入队）</div>";
+        "（网络异常/超时/5xx 时结果待确认——请先到「任务中心」核对是否已受理；不要盲目重发；幂等键保留）</div>";
     }).then(function () {
       WIZ.submitting = false;
       if ($("send-gate")) updateGate();
@@ -2769,10 +2769,10 @@ function submitWithApproval() {
       okmsg("⑥ 已受理——已打开「任务轨迹」");
       location.hash = "#/tasks-current";
     } else {
-      okmsg("服务端未受理执行（可能审批已消费/参数不符）——请核对审批状态");
+      banner("携审批号提交结果待确认：响应未确认 commandId。请先到「任务中心」核对记录及审批状态，不要盲目重发；幂等键保留。");
     }
   }).catch(function (e) {
-    banner("携审批号提交失败：" + (e && e.message ? e.message : "") + "（幂等键保留，可重试）");
+    banner("携审批号提交结果待确认：" + (e && e.message ? e.message : "") + "（请先到「任务中心」核对记录，不要盲目重发；幂等键保留）");
   }).then(function () { WIZ.submitting = false; if ($("send-gate")) updateGate(); });
 }
 

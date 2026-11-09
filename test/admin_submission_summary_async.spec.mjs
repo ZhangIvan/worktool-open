@@ -8,14 +8,14 @@ function source(name){const start=html.indexOf('function '+name+'(');assert.ok(s
 const settle=async()=>{for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r));};
 function harness(){
  const nodes=new Map();for(const id of ['send-go','send-dryrun','send-confirm','send-gate','send-notewarn','send-result','send-summary','send-actor'])nodes.set(id,{innerHTML:'',value:'',checked:true});
- const requests=[];let rotations=0;
+ const requests=[], messages=[];let rotations=0;
  const ctx={WIZ:{deviceId:'synthetic-lab',type:502,submitting:false,submitOutcome:'',devicesStale:false,manual:false},
   $:id=>nodes.get(id),ico:()=>'',esc:String,currentEntry:()=>({type:502,name:'query',risk:'L0'}),currentPayload:()=>({v:{type:502}}),currentDevice:()=>({online:true,status:'active'}),missingRequired:()=>[],TYPED_FORMS:{},wizardGate:()=>({blocked:false,reasons:[]}),markSteps:()=>{},riskPill:()=>'',objCount:()=>0,
-  buildBody:()=>({target:'synthetic-lab',type:502,idempotencyKey:'same-key'}),idemKey:()=> 'same-key',idemDone:()=>rotations++,renderApprovalCard:()=>{},okmsg:()=>{},banner:()=>{},location:{hash:'#/tasks-send'},
+  buildBody:()=>({target:'synthetic-lab',type:502,idempotencyKey:'same-key'}),idemKey:()=> 'same-key',idemDone:()=>rotations++,renderApprovalCard:()=>{},okmsg:msg=>messages.push(msg),banner:msg=>messages.push(msg),location:{hash:'#/tasks-send'},
   api:(method,path,body)=>new Promise((resolve,reject)=>requests.push({method,path,body,resolve,reject})),
  };
  vm.createContext(ctx);for(const name of ['submitRouteDecision','submissionSummaryNote','updateGate','doSubmit','submitWithApproval'])vm.runInContext(source(name),ctx);
- return {ctx,nodes,requests,rotations:()=>rotations};
+ return {ctx,nodes,requests,messages,rotations:()=>rotations};
 }
 for(const route of ['ordinary','approval'])for(const failure of ['timeout','network','500','unrecognized']){
  const h=harness();h.ctx.updateGate();assert.match(h.nodes.get('send-notewarn').innerHTML,/尚未提交/);
@@ -24,7 +24,8 @@ for(const route of ['ordinary','approval'])for(const failure of ['timeout','netw
  if(failure==='unrecognized')h.requests[0].resolve({});else{const e=new Error(failure);if(failure==='500')e.status=500;if(failure==='timeout')e.name='AbortError';h.requests[0].reject(e);}
  await settle();h.ctx.updateGate(); // A later draft/UI refresh must not erase uncertainty.
  const note=h.nodes.get('send-notewarn').innerHTML;
- assert.match(note,/结果待确认/);assert.match(note,/任务中心/);assert.ok(!note.includes('尚未提交'));assert.ok(!note.includes('不会发送'));
+ assert.match(note,/上一次提交结果待确认/);assert.match(note,/任务中心/);assert.ok(!note.includes('尚未提交'));assert.ok(!note.includes('不会发送'));
+ if(route==='approval'){assert.match(h.messages.at(-1),/结果待确认/);assert.match(h.messages.at(-1),/先到.*任务中心/);assert.ok(!h.messages.at(-1).includes('未受理执行'));}
  assert.equal(h.requests.length,1,'no automatic retry');assert.equal(h.rotations(),0,'idempotency key retained');
  console.log('PASS',route,failure,'summary remains uncertain without resend');
 }
@@ -33,6 +34,9 @@ for(const reply of [{commandId:'command-one'},{approvalId:'approval-one',state:'
  assert.ok(!h.nodes.get('send-notewarn').innerHTML.includes('尚未提交'));
  assert.equal(h.ctx.WIZ.submitOutcome,reply.commandId?'accepted':'approval');
  assert.equal(h.rotations(),1);
- assert.equal(h.requests.length,1);
+ h.ctx.WIZ.deviceId='new-draft-device';h.ctx.WIZ.type=503;h.ctx.updateGate();
+ const note=h.nodes.get('send-notewarn').innerHTML;
+ assert.match(note,/上一次提交/);assert.match(note,/当前编辑不代表再次提交/);
+ assert.equal(h.requests.length,1,'editing a new draft never submits it');
 }
 console.log('PASS submission summary actual async consumers');
