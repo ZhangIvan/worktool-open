@@ -97,7 +97,7 @@ class DeviceSessionLoopSerialExecutionTest {
     private class FakeTransport : WsTransport {
         var listener: TransportListener? = null
         var open = false
-        val sent = mutableListOf<String>()
+        val sent = java.util.Collections.synchronizedList(mutableListOf<String>())
         override fun connect(url: String, listener: TransportListener) {
             this.listener = listener
             open = true
@@ -231,7 +231,7 @@ class DeviceSessionLoopSerialExecutionTest {
     }
 
     private fun frames(transport: FakeTransport): List<kotlinx.serialization.json.JsonObject> =
-        transport.sent.map { Json.parseToJsonElement(it).jsonObject }
+        synchronized(transport.sent) { transport.sent.toList() }.map { Json.parseToJsonElement(it).jsonObject }
 
     /** 轮询等待出向帧（worker 异步完成回执）。 */
     private fun awaitFrame(transport: FakeTransport, timeoutMs: Long = 10_000, predicate: (kotlinx.serialization.json.JsonObject) -> Boolean): kotlinx.serialization.json.JsonObject? {
@@ -436,5 +436,55 @@ class DeviceSessionLoopSerialExecutionTest {
         assertEquals("101007 过期跳过", 101007, bean.errorCode)
         assertEquals("过期不得执行", 1, executions.get())
         loop.stop()
+    }
+
+    // ---- ⑥ 独审 MAJOR-1 对抗：queue stop/start 快速循环——至多一个任务并发、无双重执行、worker 不泄漏 ----
+
+    @Test
+    fun `queue-stop-start循环-至多一个任务并发执行-无双重执行`() {
+        val queue = SerialCommandExecutionQueue(capacity = 4)
+        val inside = AtomicInteger(0)
+        val maxConcurrent = AtomicInteger(0)
+        val executed = java.util.Collections.synchronizedList(mutableListOf<Int>())
+        var submitted = 0
+        fun submitOne(): Boolean {
+            val id = submitted
+            submitted += 1
+            return queue.submit(Runnable {
+                val n = inside.incrementAndGet()
+                maxConcurrent.updateAndGet { m -> kotlin.math.max(m, n) }
+                try {
+                    Thread.sleep(4)
+                } finally {
+                    inside.decrementAndGet()
+                }
+                executed.add(id)
+            })
+        }
+        queue.start()
+        repeat(10) {
+            repeat(4) { submitOne() }
+            queue.shutdown()
+            // 代间静默：旧 worker 毒丸退出且在途任务归零后才起新代——旧缺陷（共享队列
+            // 双 worker 并发消费）在此纪律下仍会稳定暴露并发>1；新每代隔离队列则恒 ≤1。
+            val quiet = System.currentTimeMillis() + 2_000
+            while (inside.get() > 0 && System.currentTimeMillis() < quiet) Thread.sleep(10)
+            queue.start()
+        }
+        repeat(4) { submitOne() }
+        Thread.sleep(400)
+        queue.shutdown()
+        assertTrue("至多一个任务同时执行（实测峰值=${maxConcurrent.get()}）", maxConcurrent.get() <= 1)
+        assertEquals("无双重执行（每任务至多一次）", executed.size, executed.toSet().size)
+
+        // worker 不泄漏：终局 shutdown 后全部 wt-command-executor 线组退出
+        val deadline = System.currentTimeMillis() + 2_000
+        while (System.currentTimeMillis() < deadline) {
+            val live = Thread.getAllStackTraces().keys.count { it.isAlive && it.name.startsWith("wt-command-executor") }
+            if (live == 0) break
+            Thread.sleep(50)
+        }
+        val leaked = Thread.getAllStackTraces().keys.count { it.isAlive && it.name.startsWith("wt-command-executor") }
+        assertEquals("退役 worker 全部退出（无泄漏）", 0, leaked)
     }
 }
