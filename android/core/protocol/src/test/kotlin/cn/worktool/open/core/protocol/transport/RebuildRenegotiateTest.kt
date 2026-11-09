@@ -443,4 +443,38 @@ class RebuildRenegotiateTest {
             assertEquals(2, server.requestCount)
         } finally { session.stop(); server.shutdown() }
     }
+
+    @Test fun failedPersistedPathIsConsumedBeforeTheFirstOpen() {
+        val server = MockWebServer()
+        server.start()
+        server.enqueue(MockResponse().setResponseCode(201).setBody(
+            """{"sessionId":"fresh","wsPath":"/fresh"}"""))
+        val scheduler = ManualScheduler()
+        val urls = mutableListOf<String>()
+        val transport = object : WsTransport {
+            override fun connect(url: String, listener: TransportListener) {
+                urls.add(url)
+                if (urls.size == 1) listener.onFailure(IllegalStateException("HTTP 404"))
+                else listener.onOpen()
+            }
+            override fun send(text: String) = true
+            override fun close(code: Int, reason: String) {}
+        }
+        val session = ProtocolClient.V2Session(
+            credentials = DeviceCredentials("device-9f2c7b41", oldTokenHex, 1, wsPath = "/persisted"),
+            baseUrl = server.url("/").toString(),
+            sessionCrypto = null, journal = null, scheduler = scheduler, clock = { 1000 },
+            capabilities = ProtocolClient.Capabilities("test", 0, listOf(502)),
+            onCommand = { _, _, _ -> }, onRejected = {},
+            transportFactory = object : WsTransport.Factory { override fun create() = transport },
+        )
+        try {
+            session.start()
+            assertEquals(0, server.requestCount)
+            scheduler.advance(5000)
+            assertEquals(1, server.requestCount)
+            assertTrue(urls[0].endsWith("/persisted"))
+            assertTrue(urls[1].endsWith("/fresh"))
+        } finally { session.stop(); server.shutdown() }
+    }
 }

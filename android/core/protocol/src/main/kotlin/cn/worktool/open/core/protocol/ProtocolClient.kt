@@ -190,7 +190,7 @@ object ProtocolClient {
         /**
          * 一次性 wsPath 消耗标记（2026-11-03 重连拨死 URL 修复）：
          * 配对签发的 wsPath 绑定单次 sessionId——首连后即失效（服务端会话结束/超时后
-         * 旧路径 404）。true = 已用 wsPath 完成过至少一次连接 → urlProvider 改拨
+         * 旧路径 404）。true = 已尝试使用 wsPath（包括首次握手失败） → urlProvider 改拨
          * 会话重建入口 /api/v2/device-sessions（服务端按持久凭据重开 deviceId 会话）。
          */
         @Volatile
@@ -205,6 +205,7 @@ object ProtocolClient {
                 // sessionId → 拨新 wsPath。首连仍优先用配对 wsPath（零额外 RTT）。
                 val wsPath = activeCredentials.wsPath
                 if (wsPath != null && !wsPathUsedAndExpired) {
+                    wsPathUsedAndExpired = true
                     baseUrl.trimEnd('/') + wsPath
                 } else {
                     rebuildSessionUrl()
@@ -246,7 +247,6 @@ object ProtocolClient {
                 // 出向计数复位已移至 greeting 构造处（hello=1 后帧连续 +1，见上）。
                 // spec §5.4.2 v1.2.0：端侧接收计数器以持久确认点预置（期望服务端
                 // 首帧 = lastReceivedSeq+1，即 hello_ack.seq）
-                if (!wsPathUsedAndExpired) wsPathUsedAndExpired = true // 首连消耗一次性 wsPath
                 synchronized(reliableLock) {
                     invalidateQueryOutputs()
                     queryConnectionOpen = true
