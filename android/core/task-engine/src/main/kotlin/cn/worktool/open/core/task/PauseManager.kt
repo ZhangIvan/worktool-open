@@ -98,6 +98,32 @@ class PauseManager(
     /** 显式确认缺失（从 PAUSED 直接确认恢复等非法迁移）。 */
     class PauseConfirmationRequired(message: String) : IllegalStateException(message)
 
+    private var navigationGeneration = 0L
+
+    /** 201 only: leaves business paused; never a resume capability. */
+    inner class HomeNavigationPermit internal constructor(private val generation: Long) {
+        private var closed = false
+        fun isValid(): Boolean = synchronized(lock) {
+            !closed && generation == navigationGeneration && pauseStateValue == State.PAUSED
+        }
+        fun close() = synchronized(lock) { closed = true }
+    }
+
+    fun pauseForHomeNavigation(actor: String, now: Long = clock()): HomeNavigationPermit? = synchronized(lock) {
+        if (pauseStateValue != State.RUNNING) return@synchronized null
+        val generation = navigationGeneration + 1
+        try {
+            pause(reason = "stop_and_go_home", actor = actor, now = now)
+        } catch (_: Throwable) {
+            // pause writes its state before invoking audit. Preserve that acquisition evidence,
+            // but never permit navigation after an observer failed. Old pause() still throws.
+            return@synchronized HomeNavigationPermit(generation).also { it.close() }
+        }
+        // An audit callback can reenter pause/resume. Do not grant its successor state.
+        // Return the acquired but invalid permit so the caller retains partial-pause evidence.
+        HomeNavigationPermit(generation)
+    }
+
     private val lock = Any()
     private var pauseStateValue: State = State.RUNNING
     private var pauseSourceValue: String? = null
@@ -118,6 +144,7 @@ class PauseManager(
     /** 一键暂停（RUNNING/RESUME_PENDING → PAUSED；重复暂停幂等）。 */
     fun pause(reason: String? = null, actor: String? = null, now: Long = clock()) {
         synchronized(lock) {
+            navigationGeneration++
             pauseStateValue = State.PAUSED
             pauseSourceValue = actor ?: pauseSourceValue
             val e = AuditEvent("paused", now, actor, reason)
@@ -145,6 +172,7 @@ class PauseManager(
     fun requestResume(actor: String? = null, now: Long = clock()) {
         synchronized(lock) {
             check(pauseStateValue == State.PAUSED) { "仅 PAUSED 态可发起恢复（当前 $pauseStateValue）" }
+            navigationGeneration++
             pauseStateValue = State.RESUME_PENDING
             val e = AuditEvent("resume_requested", now, actor)
             auditLog.add(e)
@@ -162,6 +190,7 @@ class PauseManager(
                 throw PauseConfirmationRequired("恢复须先 requestResume 显式确认（FR-52），当前 PAUSED")
             }
             check(pauseStateValue == State.RESUME_PENDING) { "仅 RESUME_PENDING 态可确认恢复（当前 $pauseStateValue）" }
+            navigationGeneration++
             pauseStateValue = State.RUNNING
             val flushed = deferredCommands.toList()
             deferredCommands.clear()
@@ -176,6 +205,7 @@ class PauseManager(
     fun cancelResumeRequest(now: Long = clock()) {
         synchronized(lock) {
             check(pauseStateValue == State.RESUME_PENDING) { "仅 RESUME_PENDING 态可撤回（当前 $pauseStateValue）" }
+            navigationGeneration++
             pauseStateValue = State.PAUSED
             val e = AuditEvent("resume_cancelled", now)
             auditLog.add(e)

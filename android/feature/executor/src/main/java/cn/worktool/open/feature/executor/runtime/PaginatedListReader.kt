@@ -10,18 +10,15 @@ import cn.worktool.open.feature.executor.exec.PlanStep
 import cn.worktool.open.feature.executor.exec.StepOutcome
 
 /**
- * 分页列表读取器（501/502 查询执行器共用，docs/05「导航+分页读取→结构化结果」）。
+ * 分页列表读取器（502/507/508/511 共用）。采集与滚动限定在同一次根观察中的唯一容器。
  *
- * 收敛语义：**翻页后读取无新增项 = 已到末页**（按条目文本去重判定，与真机
- * 「滚动到底不再出新条目」一致；滚动动作返回 false 视同到末页——读操作无
- * 副作用，两种信号都按安全收敛处理）。
+ * 显示名去重仅决定输出内容，不代表翻页进度；重复显示名页仍可继续滚动。
+ * 保留既有空区域 / scroll(false) 停止兼容，不将这些信号解释为真实末页证明。
+ * 完整性证据、加载空态与滚动拒绝的区分仍需单独校准。
  *
- * 每页一步（`<stepPrefix>-N`，对齐 PassFriendExecutor 每成员一步的粒度口径）：
- * FR-52 暂停门在页边界重查；已收敛的后续页**空过**（零滚动零读取副作用语义，
- * 仅重读当前页确认无新增）。
- *
- * @param maxPages 翻页护栏（防界面异常（条目文本反复变化）导致的无界翻页；
- *                 超限 = VERIFY_FAILED「翻页未收敛」）
+ * 每页一步（`<stepPrefix>-N`）：FR-52 暂停门在页边界重查，每步至多一次滚动。
+ * 接受滚动后只做一次有界节拍等待，不重试动作、不以等待证明页面已切换。
+ * 停止后的后续页空过；预算用尽仍由校验步骤失败，不外发部分结果。
  */
 internal class PaginatedListReader(
     private val rules: WeworkScreenRules,
@@ -33,17 +30,36 @@ internal class PaginatedListReader(
     /** 已收集条目（界面读取序，文本去重）。 */
     val collected = LinkedHashSet<String>()
 
-    /** 是否已到末页（读取无新增 / 滚动被拒）。 */
+    /** 是否命中既有停止条件（空区域 / 滚动被拒），不是完整性证明。 */
     var converged = false
         private set
 
-    /** 读取当前页：无新增 → 收敛。返回本页新增条数。 */
-    fun readPage(root: UiNode?): Int {
-        val items = root?.let { rules.findAll(it, itemSelector) } ?: emptyList()
+    private var stopReason = QueryStopReason.NOT_REACHED
+    private var observedPages = 0
+
+    fun stopDiagnostics(): QueryStopDiagnostics = QueryStopDiagnostics(stopReason, observedPages)
+
+    /** Read only within the declared region, including its root if configured to match. */
+    private fun readContainer(container: UiNode) {
+        // Selector chains can follow siblings through parent. Cut the region's parent edge,
+        // while keeping child/sibling chains inside the region. Never expose wrappers to actions.
+        val items = rules.findAll(RegionNode(container), itemSelector)
         val texts = items.mapNotNull { it.text?.trim() }.filter { it.isNotEmpty() }
-        val fresh = texts.filter { collected.add(it) }
-        if (fresh.isEmpty()) converged = true
-        return fresh.size
+        collected.addAll(texts)
+        // Preserve the existing empty-region behavior, but never stop on display-name dedup.
+        observedPages += 1
+        if (texts.isEmpty()) {
+            converged = true
+            stopReason = QueryStopReason.EMPTY_REGION
+        }
+    }
+
+    private class RegionNode(
+        private val node: UiNode,
+        override val parent: UiNode? = null,
+    ) : UiNode by node {
+        override fun childAt(index: Int): UiNode? =
+            node.childAt(index)?.let { RegionNode(it, this) }
     }
 
     /** 铺 maxPages 个分页步骤 + 收敛校验步骤。 */
@@ -52,29 +68,45 @@ internal class PaginatedListReader(
 
     private fun pageStep(index: Int, stepPrefix: String): PlanStep = PlanStep(
         id = "$stepPrefix-$index",
-        description = "读取$what 第 $index 页（无新增条目=已到末页，后续页空过）",
+        description = "读取$what 第 $index 页（重复显示名不结束翻页，停止后续页空过）",
     ) { driver ->
         if (converged) return@PlanStep StepOutcome.Success // 已收敛：空过（幂等重读也可，但零成本直接空过）
-        readPage(driver.currentRoot())
-        if (converged) return@PlanStep StepOutcome.Success
-        val container = driver.currentRoot()
-            ?.let { rules.find(it, containerSelector) }
+        val root = driver.currentRoot()
             ?: return@PlanStep StepOutcome.Failure(
                 ExecutorErrorCodes.NODE_NOT_FOUND,
-                "$what 滚动容器缺失（页面未就绪？）",
+                "$what 根节点不可得，不能判为空列表",
             )
+        val containers = rules.findAll(root, containerSelector)
+        if (containers.isEmpty()) return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.NODE_NOT_FOUND,
+            "$what 列表容器缺失，不能判为空列表",
+        )
+        // Do not merge lookalike regions by a weak value identity or choose the first match.
+        if (containers.size != 1) return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.VERIFY_FAILED,
+            "$what 列表容器不唯一，拒绝混合采集",
+        )
+        val container = containers.single()
+        readContainer(container)
+        if (converged) return@PlanStep StepOutcome.Success
         if (!driver.scroll(container, ScrollDirection.FORWARD)) {
-            // 滚动被拒 = 已在末页（列表不响应前向滚动）；读操作无副作用，安全收敛
+            // Preserve existing false-stop compatibility; refusal is not terminal UI evidence.
             converged = true
+            stopReason = QueryStopReason.SCROLL_REJECTED
+        } else {
+            // One bounded pacing delay, not a settle/completeness test. The next page step
+            // rechecks the pause gate before another action; no clock-dependent poll loop.
+            driver.sleep(200L)
         }
         StepOutcome.Success
     }
 
     private fun verifyStep(maxPages: Int): PlanStep = PlanStep(
         id = "verify-converged",
-        description = "校验翻页收敛（已达$what 末页；护栏 maxPages=$maxPages）",
+        description = "校验$what 已命中停止条件（护栏 maxPages=$maxPages）",
     ) { _ ->
         if (!converged) {
+            stopReason = QueryStopReason.PAGE_BUDGET_EXHAUSTED
             return@PlanStep StepOutcome.Failure(
                 ExecutorErrorCodes.VERIFY_FAILED,
                 "翻页未收敛（已达护栏上限 $maxPages 页，界面可能异常，已收集 ${collected.size} 项作废不外发）",

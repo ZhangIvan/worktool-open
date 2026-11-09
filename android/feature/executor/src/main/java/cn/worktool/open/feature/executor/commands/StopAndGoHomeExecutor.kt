@@ -1,84 +1,102 @@
-/*
- * Copyright 2026 WorkTool-Open 贡献者（Apache-2.0，见仓库根 LICENSE）。
- */
+/* Copyright 2026 WorkTool-Open contributors; Apache-2.0. */
 package cn.worktool.open.feature.executor.commands
 
 import cn.worktool.open.core.protocol.MessageTypes
-import cn.worktool.open.feature.executor.exec.ExecutorErrorCodes
-import cn.worktool.open.feature.executor.exec.ExecutionPlan
-import cn.worktool.open.feature.executor.exec.PlanStep
-import cn.worktool.open.feature.executor.exec.StepOutcome
-import cn.worktool.open.feature.executor.exec.TypedCommandExecutor
+import cn.worktool.open.feature.executor.exec.*
 import cn.worktool.open.feature.executor.intent.CommandIntent
 import cn.worktool.open.feature.executor.ports.SessionControlPort
 import cn.worktool.open.feature.executor.risk.RiskLevel
-import cn.worktool.open.feature.executor.runtime.StepTimeouts
-import cn.worktool.open.feature.executor.runtime.WeworkScreenRules
-import cn.worktool.open.feature.executor.runtime.WeworkSelectorIds
+import cn.worktool.open.feature.executor.runtime.*
 
-/**
- * 指令 201 STOP_AND_GO_HOME（docs/10 B1：停止任务回首页；FR-52 接管联动——
- * 暂停请求 + 回首页语义并入同一执行器）：
- * 请求用户接管暂停 → 逐层返回企微消息首页 → 等待首页就绪。
- *
- * 风险级（FR-53）：L0（导航归位 + 暂停请求，无业务副作用；未入 L1/L2 基线表）。
- */
+/** 201 pauses business, then navigates only under its own revocable local capability. */
 class StopAndGoHomeExecutor(
     private val session: SessionControlPort,
     private val rules: WeworkScreenRules = WeworkScreenRules(),
     private val timeouts: StepTimeouts = StepTimeouts(),
 ) : TypedCommandExecutor<CommandIntent.StopAndGoHome>() {
-
     override val commandType: Int get() = MessageTypes.STOP_AND_GO_HOME
-
     override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L0
+    private class InterruptedNavigation : RuntimeException()
 
-    override fun buildTypedPlan(intent: CommandIntent.StopAndGoHome): ExecutionPlan =
-        ExecutionPlan(
-            commandType = commandType,
-            riskLevel = riskLevel(intent),
-            target = intent.targetDescription,
-            paramsSummary = intent.reason?.let { "reason.length=${it.length}" } ?: "reason=未携带",
-            steps = listOf(
-                requestPauseStep(intent),
-                goHomeStep(),
-                awaitHomeReadyStep(),
-            ),
-        )
-
-    /** FR-52 联动：请求接管暂停（被拒 = 存在更高优先级状态，fail-closed 不再归位）。 */
-    private fun requestPauseStep(intent: CommandIntent.StopAndGoHome): PlanStep = PlanStep(
-        id = "request-takeover-pause",
-        description = "请求用户接管暂停（FR-52 联动，来源=${intent.reason ?: "cloud-201"}）",
-    ) { _ ->
-        if (!session.requestTakeoverPause(intent.reason ?: "cloud-201")) {
-            return@PlanStep StepOutcome.Failure(
-                ExecutorErrorCodes.ILLEGAL_OPERATION,
-                "接管暂停请求被拒（已有更高优先级接管态？未执行归位）",
-            )
-        }
-        StepOutcome.Success
-    }
-
-    private fun goHomeStep(): PlanStep = PlanStep(
-        id = "go-home",
-        description = "逐层返回至企微消息首页（已在首页则空过）",
-    ) { driver -> ChatFlowSteps.goHome(driver, rules) }
-
-    private fun awaitHomeReadyStep(): PlanStep = PlanStep(
-        id = "await-home-ready",
-        description = "等待消息首页就绪（底部「通讯录」Tab 可见，超时 ${timeouts.awaitNodeMs}ms）",
-    ) { driver ->
-        val ready = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "消息首页 Tab 栏") { root ->
-            rules.find(root, WeworkSelectorIds.CONTACTS_TAB)
-        }
-        if (ready == null) {
-            StepOutcome.Failure(
-                ExecutorErrorCodes.STEP_TIMEOUT,
-                "返回后首页 Tab 栏未在 ${timeouts.awaitNodeMs}ms 内出现",
-            )
-        } else {
-            StepOutcome.Success
-        }
+    override fun buildTypedPlan(intent: CommandIntent.StopAndGoHome): ExecutionPlan {
+        var progress: StopHomeProgress? = null
+        return ExecutionPlan(commandType, RiskLevel.L0, intent.targetDescription,
+            intent.reason?.let { "reason.length=${it.length}" } ?: "reason=absent",
+            steps = listOf(PlanStep("stop-and-go-home", "Pause business, return to enterprise WeChat home, verify home") { driver ->
+                progress = StopHomeProgress(false, 0, 0, false)
+                val permit = try {
+                    session.pauseForHomeNavigation(intent.reason ?: "cloud-201")
+                } catch (_: Throwable) {
+                    progress = progress!!.copy(pauseAcquisitionUnknown = true)
+                    return@PlanStep StepOutcome.Paused("201 pause acquisition could not be verified")
+                } ?: return@PlanStep StepOutcome.Paused("201 navigation permission refused")
+                progress = progress!!.copy(pauseAcquired = true)
+                fun checkpoint() {
+                    if (Thread.currentThread().isInterrupted || !permit.isValid()) throw InterruptedNavigation()
+                }
+                // Reuse only the strict adapter's read capability, never currentRoot fallback.
+                // Each observation is a new stage: a legitimate BACK can change application window ID.
+                fun observeWindow(homeEvidence: Boolean): Boolean {
+                    checkpoint()
+                    val factory = driver as? QueryWindowDriverFactory ?: throw InterruptedNavigation()
+                    val window = factory.openQueryWindowDriver()
+                    try {
+                        checkpoint()
+                        val home = if (homeEvidence) {
+                            rules.find(window.currentRoot(), WeworkSelectorIds.CONTACTS_TAB) != null
+                        } else false
+                        window.verifyWindow()
+                        checkpoint()
+                        return home
+                    } finally {
+                        window.close()
+                    }
+                }
+                fun atHome(): Boolean = observeWindow(homeEvidence = true)
+                fun ownedWindow() { observeWindow(homeEvidence = false) }
+                try {
+                    checkpoint()
+                    var home = atHome()
+                    while (!home && progress!!.backAttempts < 8) {
+                        ownedWindow()
+                        checkpoint()
+                        // Observation is not an atomic OS binding: check-to-BACK still races.
+                        // Once submitted, a BACK cannot be recalled; preserve the attempted effect.
+                        progress = progress!!.copy(backAttempts = progress!!.backAttempts + 1)
+                        val accepted = driver.goBack()
+                        if (accepted) progress = progress!!.copy(backsAccepted = progress!!.backsAccepted + 1)
+                        checkpoint()
+                        ownedWindow() // Verify even rejected BACK; lost ownership is held, not retried.
+                        if (!accepted) break
+                        home = atHome()
+                    }
+                    if (!home) home = atHome()
+                    if (!home) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "Home not reached after bounded navigation")
+                    val deadline = driver.nowMillis() + timeouts.awaitNodeMs
+                    while (!atHome()) {
+                        checkpoint()
+                        if (driver.nowMillis() >= deadline) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.STEP_TIMEOUT, "Home verification timed out")
+                        ownedWindow()
+                        driver.sleep(timeouts.pollMs)
+                        checkpoint()
+                        ownedWindow()
+                    }
+                    checkpoint()
+                    if (!atHome()) throw InterruptedNavigation()
+                    checkpoint()
+                    progress = progress!!.copy(homeVerified = true)
+                    StepOutcome.Success
+                } catch (_: InterruptedNavigation) {
+                    StepOutcome.Paused("201 navigation interrupted; no automatic replay")
+                } catch (_: Throwable) {
+                    // An attempted BACK with no verified home has an unresolved effect, not a retryable failure.
+                    StepOutcome.Paused("201 navigation could not be verified; manual reconciliation required")
+                } finally {
+                    try { permit.close() } catch (_: Throwable) {
+                        // Preserve an existing interruption/error. Cleanup failure cannot turn it into success.
+                        if (progress?.homeVerified == true) return@PlanStep StepOutcome.Paused("201 navigation permit cleanup failed")
+                    }
+                }
+            }), stopHomeProgress = { progress })
     }
 }

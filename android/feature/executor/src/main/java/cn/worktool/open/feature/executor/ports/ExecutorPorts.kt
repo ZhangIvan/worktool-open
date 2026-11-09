@@ -16,7 +16,15 @@ import kotlinx.serialization.json.JsonObject
  * 断言，生产接线归 app 装配层（W-M3R/W-M5R）。**无默认空实现**（fail-safe：
  * 缺省静默丢结果属接线错误，类型系统上强制显式装配，见 ExecutorRegistry 首批注）。
  */
+interface HomeNavigationPermit {
+    fun isValid(): Boolean
+    fun close()
+}
+
 interface SessionControlPort {
+    /** Only 201 may request this local, revocable navigation capability. Missing support refuses. */
+    fun pauseForHomeNavigation(source: String): HomeNavigationPermit? = null
+
 
     /**
      * 201 STOP_AND_GO_HOME：请求用户接管暂停（FR-52 联动）。
@@ -115,9 +123,22 @@ interface LogStorePort {
 }
 
 /** 510：日志包上传出口（生产=自建文件 API multipart 上传）。 */
-interface LogUploadPort {
+/** Token-free, single-use authority captured before log collection. */
+fun interface LogUploadAttempt {
+    fun uploadLogZip(fileName: String, zip: ByteArray): Boolean
+}
 
-    /** @return false = 上传失败（网络/服务端） */
+interface LogUploadPort {
+    /** Legacy/mock adapter only. Production must override with session-bound authorization. */
+    fun beginAttempt(): LogUploadAttempt? {
+        val used = java.util.concurrent.atomic.AtomicBoolean(false)
+        return LogUploadAttempt { fileName, zip ->
+            !used.getAndSet(true) && uploadLogZip(fileName, zip)
+        }
+    }
+
+
+    /** false means unconfirmed success; the server may already have received the upload. */
     fun uploadLogZip(fileName: String, zip: ByteArray): Boolean
 }
 

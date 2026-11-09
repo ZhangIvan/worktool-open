@@ -16,6 +16,12 @@ package cn.worktool.open.core.accessibility.tree
  */
 interface UiNode {
 
+    /** Optional OS observations, never account/conversation identity or a freshness token. */
+    val packageName: String? get() = null
+    val windowId: Int? get() = null
+    val isVisibleToUser: Boolean? get() = null
+    val isEnabled: Boolean? get() = null
+
     /** 节点文本（`AccessibilityNodeInfo.getText`），无则为 null。 */
     val text: String?
 

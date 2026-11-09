@@ -12,6 +12,7 @@ import cn.worktool.open.feature.executor.exec.TypedCommandExecutor
 import cn.worktool.open.feature.executor.intent.CommandIntent
 import cn.worktool.open.feature.executor.ports.StructuredResultSink
 import cn.worktool.open.feature.executor.risk.RiskLevel
+import cn.worktool.open.feature.executor.runtime.findUniqueListItem
 import cn.worktool.open.feature.executor.runtime.PaginatedListReader
 import cn.worktool.open.feature.executor.runtime.StepTimeouts
 import cn.worktool.open.feature.executor.runtime.WeworkScreenRules
@@ -46,6 +47,7 @@ class GetAllFriendInfoExecutor(
             commandType = commandType,
             riskLevel = riskLevel(intent),
             target = intent.targetDescription,
+            queryStopDiagnostics = reader::stopDiagnostics,
             paramsSummary = "maxPages=${DEFAULT_MAX_PAGES}",
             steps = listOf(
                 CommonSteps.openContactsTab(rules),
@@ -148,7 +150,9 @@ class GetAllGroupInfoExecutor(
         val groups = reader.collected.toList()
         var failed = 0
         for (group in groups) {
-            val node = driver.currentRoot()?.let { rules.findByText(it, group) }
+            val node = driver.currentRoot()?.let { root ->
+                findUniqueListItem(root, rules, WeworkSelectorIds.GROUP_LIST_CONTAINER, WeworkSelectorIds.GROUP_LIST_ITEM, group)
+            }
             if (node == null || !driver.click(node)) {
                 failed++
                 pushGroupResult(group, succeeded = false, reason = "未能进入群详情（已退出或不可搜索）")

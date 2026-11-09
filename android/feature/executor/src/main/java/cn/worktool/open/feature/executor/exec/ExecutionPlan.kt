@@ -43,11 +43,20 @@ class ExecutionPlan(
      * 释放」；幂等性归调用方，如 AtomicSingleFlightGuard.release）。null=无清理。
      */
     val cleanup: (() -> Unit)? = null,
+    /** Local 201 evidence, never a recovery token or wire payload. */
+    val stopHomeProgress: (() -> StopHomeProgress?)? = null,
+    /** Pure local snapshot only; not invoked by dryRun. Scoped to this plan's reader. */
+    val queryStopDiagnostics: (() -> cn.worktool.open.feature.executor.runtime.QueryStopDiagnostics)? = null,
+    /** Local-only, one-shot observation ownership; no wire or persistence contract. */
+    internal val batchCellCollector: cn.worktool.open.feature.executor.diagnostic.BatchCellCollector? = null,
 )
 
 /** 单步结果。 */
 sealed class StepOutcome {
     object Success : StepOutcome()
+
+    /** A step stopped at its internal safety boundary; not failure or successful completion. */
+    data class Paused(val reason: String, val source: String? = null) : StepOutcome()
 
     /** 失败：计划终止（首错即停），错误码见 [ExecutorErrorCodes]。 */
     data class Failure(val errorCode: Int, val reason: String) : StepOutcome()
@@ -57,4 +66,18 @@ sealed class StepOutcome {
 
         fun failure(errorCode: Int, reason: String): StepOutcome = Failure(errorCode, reason)
     }
+}
+
+/** Immutable observation of one 201 attempt. No automatic resumption is supported. */
+data class StopHomeProgress(
+    val pauseAcquired: Boolean,
+    val backAttempts: Int,
+    val backsAccepted: Int,
+    val homeVerified: Boolean,
+    val pauseAcquisitionUnknown: Boolean = false,
+) {
+    val effectUnknown: Boolean get() = pauseAcquisitionUnknown || (backAttempts > 0 && !homeVerified)
+    val resumeState: String? get() = null
+    val remainingStepIds: List<String> get() =
+        if (homeVerified) emptyList() else listOf("go-home", "await-home-ready")
 }

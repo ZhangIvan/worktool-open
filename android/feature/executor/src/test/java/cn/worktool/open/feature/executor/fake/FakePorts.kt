@@ -72,6 +72,15 @@ class FakeLocalFiles(
 class FakeSessionControl(var accept: Boolean = true) :
     cn.worktool.open.feature.executor.ports.SessionControlPort {
     val requests = mutableListOf<String>()
+    override fun pauseForHomeNavigation(source: String): cn.worktool.open.feature.executor.ports.HomeNavigationPermit? {
+        if (!requestTakeoverPause(source)) return null
+        return object : cn.worktool.open.feature.executor.ports.HomeNavigationPermit {
+            private var closed = false
+            override fun isValid() = !closed
+            override fun close() { closed = true }
+        }
+    }
+
     override fun requestTakeoverPause(source: String): Boolean {
         requests += source
         return accept

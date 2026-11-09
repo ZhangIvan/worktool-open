@@ -19,6 +19,7 @@ object WeworkSelectorIds {
      * 与底部 Tab 标签共用 ID——运行期定位先走 findByText 精确文本，ID 仅回退且带
      * text 复核（CommonSteps.openConversation），误中底栏无副作用）。
      */
+    const val CONVERSATION_LIST_CONTAINER = "wework.conversation.list_container"
     const val CONVERSATION_ITEM_NAME = "wework.conversation.item_name"
 
     /** 主界面底部「消息」Tab（501 会话定位入口，对齐原版 goHome）。 */
@@ -411,6 +412,11 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
         val DEFAULTS: Map<String, SelectorDef> = mapOf(
             // ---- 真机校准批（2026-11-04 D1 dump，企微当前版本实测；混淆短 ID 随版本
             // 可能漂移——漂移时优先用外置规则配置覆盖，其次改此处并附新 dump 证据）----
+            // Historical session21 home dumps: unique db5 RecyclerView; not scrollability.
+            WeworkSelectorIds.CONVERSATION_LIST_CONTAINER to sel(
+                resourceId = "com.tencent.wework:id/db5",
+                className = "androidx.recyclerview.widget.RecyclerView",
+            ),
             WeworkSelectorIds.CONVERSATION_ITEM_NAME to sel(
                 resourceId = "com.tencent.wework:id/ibi",
                 className = TEXT_VIEW,

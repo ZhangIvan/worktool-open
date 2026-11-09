@@ -53,7 +53,7 @@ class FakeUiDriver(
     private val transitions = mutableListOf<Registered>()
 
     /** 滚动效果注册（分页夹具用：滚动容器追加下一页条目，模拟懒加载）。 */
-    private data class RegisteredScroll(val screen: String, val node: FakeExecutorNode, val effect: FakeUiDriver.() -> Unit)
+    private data class RegisteredScroll(val screen: String, val node: FakeExecutorNode, val effect: FakeUiDriver.() -> Boolean)
 
     private val scrollTransitions = mutableListOf<RegisteredScroll>()
 
@@ -98,6 +98,11 @@ class FakeUiDriver(
 
     /** 注册滚动效果：在 [screen] 屏滚动 [node]（容器）触发 [effect]（如追加下一页）。 */
     fun onScroll(screen: FakeScreen, node: FakeExecutorNode, effect: FakeUiDriver.() -> Unit) {
+        scrollTransitions += RegisteredScroll(screen.name, node) { effect(); true }
+    }
+
+    /** Explicit action result for finite pagination fixtures; legacy onScroll stays accepted. */
+    fun onScrollResult(screen: FakeScreen, node: FakeExecutorNode, effect: FakeUiDriver.() -> Boolean) {
         scrollTransitions += RegisteredScroll(screen.name, node, effect)
     }
 
@@ -146,7 +151,6 @@ class FakeUiDriver(
         val hit = scrollTransitions.firstOrNull { it.screen == current?.name && it.node === node }
         val result = if (hit != null && node.isScrollable) {
             hit.effect(this)
-            true
         } else {
             atomic.scroll(node, direction) is OpResult.Ok
         }

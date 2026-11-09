@@ -23,6 +23,9 @@ import cn.worktool.open.core.accessibility.tree.UiNode
  */
 interface UiDriver {
 
+    /** Active-root observation only, with no background-window fallback. Missing support refuses. */
+    fun currentActiveRoot(): UiNode? = null
+
     /** 当前界面根节点快照；界面不可得（无窗/服务未连）返回 null。 */
     fun currentRoot(): UiNode?
 

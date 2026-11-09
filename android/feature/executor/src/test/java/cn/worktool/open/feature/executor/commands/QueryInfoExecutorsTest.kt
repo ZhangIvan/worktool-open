@@ -23,7 +23,7 @@ import org.junit.Test
 
 /**
  * 503/505/506 查询信息族执行器场景（docs/10 B2，L0）：
- * 503 我的信息推送 / 505 会话列表（<2 行静默不推送）/ 506 抽屉企业列表 /
+ * 503 我的信息推送 / 505 会话列表（单行也返回结果）/ 506 抽屉企业列表 /
  * 节点缺失 / 暂停拦截 / 干跑。
  */
 class QueryInfoExecutorsTest {
@@ -75,11 +75,22 @@ class QueryInfoExecutorsTest {
         assertEquals(0, structured.results.size)
     }
 
+    private fun recentHome(names: List<String>): HomeFixture {
+        val home = HomeFixture(conversations = names)
+        home.screen.root.children[1].detachFromParent()
+        home.screen.root.add(cn.worktool.open.feature.executor.fake.fakeNode(
+            cls = "androidx.recyclerview.widget.RecyclerView", resId = "com.tencent.wework:id/db5") {
+            home.conversationNodes.values.forEach { add(it) }
+        })
+        home.screen.root.add(cn.worktool.open.feature.executor.fake.fakeNode(text = "消息", resId = "com.tencent.wework:id/o6j"))
+        return home
+    }
+
     // ---- 505 ----
 
     @Test
     fun `505成功-去重采集并推送messageList`() {
-        val home = HomeFixture(conversations = listOf("A群", "B群", "A群"))
+        val home = recentHome(listOf("A群", "B群", "A群"))
         val driver = FakeUiDriver(clock).apply { show(home.screen) }
         val registry = ExecutorRegistry.of(GetRecentListExecutor(structured))
         val report = CommandRunner(driver, gate).execute(CommandIntent.GetRecentList(), registry)
@@ -90,14 +101,14 @@ class QueryInfoExecutorsTest {
     }
 
     @Test
-    fun `505边界-不足2行静默不推送仍成功`() {
-        val home = HomeFixture(conversations = listOf("唯一会话"))
+    fun `505边界-单行返回结构化结果`() {
+        val home = recentHome(listOf("唯一会话"))
         val driver = FakeUiDriver(clock).apply { show(home.screen) }
         val registry = ExecutorRegistry.of(GetRecentListExecutor(structured))
         val report = CommandRunner(driver, gate).execute(CommandIntent.GetRecentList(), registry)
 
         assertEquals(ExecutionStatus.SUCCEEDED, report.status)
-        assertEquals("静默不推送（上游特殊分支）", 0, structured.results.size)
+        assertEquals(1, structured.results.size)
     }
 
     // ---- 506 ----
@@ -106,6 +117,14 @@ class QueryInfoExecutorsTest {
     fun `506成功-抽屉企业列表推送corpList`() {
         val home = HomeFixture(conversations = listOf("工作群"))
         val drawer = CorpDrawerFixture(corps = listOf("A公司", "B公司"), currentCorp = "A公司")
+        val scoped = cn.worktool.open.feature.executor.fake.fakeNode(cls = "android.view.ViewGroup") {
+            add(cn.worktool.open.feature.executor.fake.fakeNode(text = "我的企业"))
+            add(cn.worktool.open.feature.executor.fake.fakeNode(cls = "androidx.recyclerview.widget.RecyclerView") {
+                drawer.corpNodes.values.forEach { add(it) }
+            })
+        }
+        drawer.drawerScreen.root.children.clear()
+        drawer.drawerScreen.root.add(scoped)
         home.screen.root.add(drawer.drawerEntry!!)
         val driver = FakeUiDriver(clock).apply {
             show(home.screen)
@@ -174,6 +193,6 @@ class QueryInfoExecutorsTest {
         val dry = CommandRunner(driver, gate).dryRun(CommandIntent.GetMyInfo(), registry)
         assertEquals(0, driver.actionLog.size)
         assertEquals(0, structured.results.size)
-        assertEquals(2, dry.plannedSteps.size)
+        assertEquals(3, dry.plannedSteps.size)
     }
 }

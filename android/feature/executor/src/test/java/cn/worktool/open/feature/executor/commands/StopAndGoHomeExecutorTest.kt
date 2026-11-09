@@ -14,7 +14,7 @@ import cn.worktool.open.feature.executor.fixture.ChatFixture
 import cn.worktool.open.feature.executor.fixture.HomeFixture
 import cn.worktool.open.feature.executor.intent.CommandIntent
 import cn.worktool.open.feature.executor.risk.RiskLevel
-import cn.worktool.open.feature.executor.runtime.CommandRunner
+import cn.worktool.open.feature.executor.runtime.*
 import cn.worktool.open.feature.executor.runtime.ExecutionStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -46,7 +46,12 @@ class StopAndGoHomeExecutorTest {
         return Triple(driver, gate, clock)
     }
 
-    private fun runner(driver: FakeUiDriver, gate: FakePauseGate) = CommandRunner(driver, gate)
+    private fun runner(driver: FakeUiDriver, gate: FakePauseGate) = CommandRunner(
+        object : UiDriver by driver, QueryWindowDriverFactory {
+            override fun openQueryWindowDriver() = QueryWindowGuard(driver,
+                { driver.currentRoot()?.let { QueryWindowObservation(it, 1) } },
+                { error("read-only 201 guard") })
+        }, gate)
 
     @Test
     fun `成功-请求接管暂停并回退到消息首页`() {
@@ -55,7 +60,7 @@ class StopAndGoHomeExecutorTest {
 
         assertEquals(ExecutionStatus.SUCCEEDED, report.status)
         assertEquals(RiskLevel.L0, report.riskLevel)
-        assertEquals(listOf("request-takeover-pause", "go-home", "await-home-ready"), report.executedSteps.map { it.id })
+        assertEquals(listOf("stop-and-go-home"), report.executedSteps.map { it.id })
         assertEquals(listOf("cloud-201"), session.requests)
         assertTrue("应有返回动作", driver.actionLog.any { it == "back" })
     }
@@ -67,7 +72,7 @@ class StopAndGoHomeExecutorTest {
 
         assertEquals(ExecutionStatus.FAILED, report.status)
         assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
-        assertEquals("go-home", report.errorStepId)
+        assertEquals("stop-and-go-home", report.errorStepId)
     }
 
     @Test
@@ -76,9 +81,9 @@ class StopAndGoHomeExecutorTest {
         val (driver, gate, _) = worldInChat()
         val report = runner(driver, gate).execute(CommandIntent.StopAndGoHome(), registry)
 
-        assertEquals(ExecutionStatus.FAILED, report.status)
-        assertEquals(ExecutorErrorCodes.ILLEGAL_OPERATION, report.errorCode)
-        assertEquals("request-takeover-pause", report.errorStepId)
+        assertEquals(ExecutionStatus.PAUSED, report.status)
+        assertEquals(ExecutorErrorCodes.PAUSED_BY_USER_TAKEOVER, report.errorCode)
+        assertEquals("stop-and-go-home", report.errorStepId)
         assertEquals("无返回动作（fail-closed）", 0, driver.actionLog.count { it == "back" })
     }
 
@@ -101,7 +106,7 @@ class StopAndGoHomeExecutorTest {
         val dry = runner(driver, gate).dryRun(CommandIntent.StopAndGoHome(), registry)
 
         assertEquals(CommandIntent.StopAndGoHome().commandType, dry.commandType)
-        assertEquals(3, dry.plannedSteps.size)
+        assertEquals(1, dry.plannedSteps.size)
         assertEquals("零接管请求", 0, session.requests.size)
         assertEquals("零界面动作", 0, driver.actionLog.size)
     }

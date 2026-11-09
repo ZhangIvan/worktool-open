@@ -34,25 +34,30 @@ class SendMultiMessageExecutor(
     override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L1
 
     override fun buildTypedPlan(intent: CommandIntent.SendMultiMessage): ExecutionPlan {
-        val flow = TargetFlow(commandType, sink)
+        val cells = cn.worktool.open.feature.executor.diagnostic.TerminalDetailsCandidate.plan(intent)
+            ?.let { cn.worktool.open.feature.executor.diagnostic.BatchCellCollector(it) }
+        val flow = TargetFlow(commandType, sink, cells)
         return ExecutionPlan(
             commandType = commandType,
             riskLevel = riskLevel(intent),
             target = intent.targetDescription,
             paramsSummary = "mode=逐条, receivers=${intent.receivers.size}, messages=${intent.messages.size}, " +
                 "extraText.length=${intent.extraText?.length ?: 0}",
-            steps = intent.receivers.flatMap { receiver -> stepsPerReceiver(flow, intent, receiver) } +
+            steps = intent.receivers.flatMapIndexed { targetIndex, receiver -> stepsPerReceiver(flow, intent, targetIndex, receiver) } +
                 flow.emitStep(),
+            batchCellCollector = cells,
         )
     }
 
     private fun stepsPerReceiver(
         flow: TargetFlow,
         intent: CommandIntent.SendMultiMessage,
+        targetIndex: Int,
         receiver: String,
     ): List<PlanStep> =
         listOf(
-            flow.guardedStep("open-$receiver", "定位会话「$receiver」并进入聊天页（本接收人仅进房一次）") { driver ->
+            // A new target must reset state even if the preceding target failed.
+            PlanStep("open-$receiver", "定位会话「$receiver」并进入聊天页（本接收人仅进房一次）") { driver ->
                 flow.beginTarget(receiver)
                 flow.record(ChatFlowSteps.openConversationViaHome(driver, rules, receiver))
             },
@@ -67,19 +72,23 @@ class SendMultiMessageExecutor(
             ) { driver ->
                 val cell = "${index + 1}"
                 if (flow.failed) {
+                    flow.skipObservedCell(targetIndex, index, cn.worktool.open.feature.executor.exec.ExecutorErrorCodes.NODE_NOT_FOUND)
                     // 进房级失败：本接收人全格记进房失败码，不触碰界面
                     flow.failCell(cell, ExecutorErrorCodes.NODE_NOT_FOUND, "会话「$receiver」未进入（进房级失败）")
                     return@PlanStep StepOutcome.Success
                 }
                 val text = message.content?.takeIf { it.isNotBlank() }
                 if (text == null) {
+                    flow.skipObservedCell(targetIndex, index, ExecutorErrorCodes.PAYLOAD_INVALID)
                     flow.failCell(
                         cell,
                         ExecutorErrorCodes.PAYLOAD_INVALID,
                         "第 $cell 条消息无文本内容（textType=${message.textType}，文件类载荷构造通道待真机取证接入）",
                     )
                 } else {
-                    val outcome = ChatFlowSteps.inputAndSend(driver, rules, text)
+                    val outcome = flow.observeCell(targetIndex, index) {
+                    ChatFlowSteps.inputAndSend(driver, rules, text)
+                }
                     if (outcome is StepOutcome.Failure) {
                         flow.failCell(cell, outcome.errorCode, outcome.reason)
                     } else {

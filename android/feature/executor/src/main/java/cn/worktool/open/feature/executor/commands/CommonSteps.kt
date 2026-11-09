@@ -78,6 +78,7 @@ internal object CommonSteps {
                     rules, conversationName, timeouts, stepId = "$stepId-search-fallback",
                 ).action(driver)
                 return@PlanStep when (viaSearch) {
+                    is StepOutcome.Paused -> viaSearch
                     is StepOutcome.Success -> viaSearch
                     is StepOutcome.Failure -> StepOutcome.Failure(
                         viaSearch.errorCode,

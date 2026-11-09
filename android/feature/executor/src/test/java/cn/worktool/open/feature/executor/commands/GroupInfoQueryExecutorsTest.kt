@@ -251,7 +251,7 @@ class GroupInfoQueryExecutorsTest {
             calendarScreen.root.children.first { it.textValue == "5日" }.let { cell ->
                 onClick(calendarScreen, cell) { push(meetingPage.screen) }
             }
-            onScroll(meetingPage.screen, meetingPage.listContainer) { meetingPage.appendNextMeetingPage() }
+            onScrollResult(meetingPage.screen, meetingPage.listContainer) { meetingPage.appendNextMeetingPage() }
             (listOf(meetings) + nextPages).flatten().forEach { name ->
                 meetingPage.meetingNodes[name]?.let { node ->
                     val detail = detailFor(name)

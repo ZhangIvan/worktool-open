@@ -47,6 +47,11 @@ data class ExecutionReport(
     val finishedAtMillis: Long,
     /** PAUSED 时的暂停来源（FR-52 三处一致性核对用）。 */
     val pausedBySource: String?,
+    /** Local diagnostic only. Not a wire/query payload or completeness assertion. */
+    val queryStopDiagnostics: QueryStopDiagnostics? = null,
+    val stopHomeProgress: cn.worktool.open.feature.executor.exec.StopHomeProgress? = null,
+    /** Local observation only, including paused diagnostics; never a terminal receipt. */
+    internal val batchCellSnapshot: cn.worktool.open.feature.executor.diagnostic.BatchCellSnapshot? = null,
 )
 
 /**
@@ -96,6 +101,7 @@ class CommandRunner(
         registry: ExecutorRegistry,
     ): ExecutionReport {
         val startedAt = driver.nowMillis()
+        var cellLease: cn.worktool.open.feature.executor.diagnostic.BatchCellCollector.Lease? = null
 
         fun report(
             status: ExecutionStatus,
@@ -120,6 +126,13 @@ class CommandRunner(
             startedAtMillis = startedAt,
             finishedAtMillis = driver.nowMillis(),
             pausedBySource = pausedSource,
+            stopHomeProgress = plan?.stopHomeProgress?.invoke(),
+            // Observation must not replace the execution outcome if a provider is faulty.
+            queryStopDiagnostics = try {
+                // Validate a possible bound only; never derive observations from StepRecord.
+                plan?.queryStopDiagnostics?.invoke()?.takeIf { it.observedPages in 0..plan.steps.size }?.copy()
+            } catch (_: Throwable) { null },
+            batchCellSnapshot = plan?.batchCellCollector?.let { it.safely { it.seal(cellLease) } },
         )
 
         val executor: CommandExecutor = registry.executorFor(intent.commandType)
@@ -133,6 +146,8 @@ class CommandRunner(
             )
 
         val plan = executor.buildPlan(intent)
+        cellLease = plan.batchCellCollector?.let { it.safely { it.claim() } }
+        try {
 
         // FR-52 暂停门（执行前）：接管期间在线指令只入队不执行 → 端侧零副作用返回。
         if (pauseManager.isPaused()) {
@@ -151,11 +166,16 @@ class CommandRunner(
         // 只检测企微是否在前台，**不自动拉起**（所有者安全指令，消除企微风控面）；
         // 前台不可得（服务未连/企微未装/用户未手动切前台）以 201010 如实失败——
         // 不再让计划首步盲跑出 NODE_NOT_FOUND。dryRun 不经过本门（零副作用）。
-        if (!driver.ensureTargetForeground()) {
+        // Bind a new query-only scope to this execution, never a mutable mode on the shared driver.
+        val queryDriver = if (intent.commandType in setOf(502, 503, 505, 506, 507, 508, 511))
+            (driver as? QueryWindowDriverFactory)?.openQueryWindowDriver() else null
+        val executionDriver = queryDriver ?: driver
+        if (!executionDriver.ensureTargetForeground()) {
+            queryDriver?.close()
             return report(
                 ExecutionStatus.FAILED,
                 ExecutorErrorCodes.TARGET_APP_LAUNCH_FAILED,
-                driver.lastTargetForegroundFailure ?: "企微前台不可得（自动拉起已禁用，请手动将企微切到前台；无障碍未连接或企微未安装亦报此门）",
+                executionDriver.lastTargetForegroundFailure ?: "企微前台不可得（自动拉起已禁用，请手动将企微切到前台；无障碍未连接或企微未安装亦报此门）",
                 "ensure-target-foreground",
                 plan,
                 emptyList(),
@@ -164,20 +184,27 @@ class CommandRunner(
 
         val executed = ArrayList<StepRecord>(plan.steps.size)
         val outcomeReport: ExecutionReport = try {
-            runSteps(plan, executed, ::report)
+            runSteps(plan, executed, executionDriver, cellLease, ::report)
         } finally {
             // 计划级清理钩子（W-M6 B3-237 收口）：成功/失败/暂停/步骤异常**全部**
             // 终态路径后执行——对齐上游「异常即释放互斥」语义；幂等性归执行器
             // （AtomicSingleFlightGuard.release 幂等）。
+            queryDriver?.close()
             plan.cleanup?.invoke()
         }
         return outcomeReport
+        } finally {
+            // Also close ownership on foreground/pause/cleanup exceptions without changing them.
+            plan.batchCellCollector?.let { it.safely { it.seal(cellLease) } }
+        }
     }
 
     /** 步骤循环（含 FR-52 步间断点与首错即停；报告经 [report] 闭包装配）。 */
     private fun runSteps(
         plan: ExecutionPlan,
         executed: ArrayList<StepRecord>,
+        executionDriver: UiDriver,
+        cellLease: cn.worktool.open.feature.executor.diagnostic.BatchCellCollector.Lease?,
         report: (
             status: ExecutionStatus, errorCode: Int, reason: String?, errorStepId: String?,
             plan: ExecutionPlan?, executed: List<StepRecord>, pausedSource: String?,
@@ -197,7 +224,12 @@ class CommandRunner(
                 )
             }
             val outcome = try {
-                step.action(driver)
+                (executionDriver as? QueryWindowGuard)?.verifyWindow()
+                (if (plan.batchCellCollector != null)
+                    plan.batchCellCollector.inScope(cellLease) { step.action(executionDriver) }
+                else step.action(executionDriver)).also {
+                    (executionDriver as? QueryWindowGuard)?.verifyWindow()
+                }
             } catch (t: Throwable) {
                 StepOutcome.Failure(
                     ExecutorErrorCodes.STEP_ERROR,
@@ -205,6 +237,10 @@ class CommandRunner(
                 )
             }
             when (outcome) {
+                is StepOutcome.Paused -> return report(
+                    ExecutionStatus.PAUSED, ExecutorErrorCodes.PAUSED_BY_USER_TAKEOVER,
+                    outcome.reason, step.id, plan, executed, outcome.source ?: pauseManager.pauseSource(),
+                )
                 is StepOutcome.Success ->
                     executed += StepRecord(step.id, step.description, index, true, null, null)
 

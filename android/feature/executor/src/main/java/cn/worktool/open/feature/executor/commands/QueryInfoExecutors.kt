@@ -40,7 +40,13 @@ class GetMyInfoExecutor(
             riskLevel = riskLevel(intent),
             target = intent.targetDescription,
             paramsSummary = "fields=name,corporation",
-            steps = listOf(openMeTabStep(), readAndPushStep()),
+            steps = listOf(
+                PlanStep(id = "go-home", description = "Return to the supported home page before opening profile") { driver ->
+                    ChatFlowSteps.goHome(driver, rules)
+                },
+                openMeTabStep(),
+                readAndPushStep(),
+            ),
         )
 
     private fun openMeTabStep(): PlanStep = PlanStep(
@@ -64,6 +70,10 @@ class GetMyInfoExecutor(
             "「我」页资料位未出现（未登录态？）",
         )
         val name = rules.find(root, WeworkSelectorIds.ME_NAME)?.text.orEmpty()
+        if (name.isBlank()) return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.NODE_NOT_FOUND,
+            "Profile name is empty or unreadable; no result emitted",
+        )
         val corp = rules.find(root, WeworkSelectorIds.ME_CORP)?.text.orEmpty()
         structured.onStructuredResult(
             commandType,
@@ -84,11 +94,8 @@ class GetMyInfoExecutor(
     }
 }
 
-/**
- * 指令 505 GET_RECENT_LIST 获取最近会话列表（docs/10 B2，L0）：
- * 消息首页会话条目去重采集 → messageList 推送。
- * **容器不足 2 行 → 静默不推送**（空列表/异常态不报错不推送，任务仍成功——
- * 上游特殊分支语义保持）。
+/** 505: return supported visible recent names using the existing messageList body.
+ * Empty or unsupported observations fail rather than reporting success without a result.
  */
 class GetRecentListExecutor(
     private val structured: StructuredResultSink,
@@ -115,17 +122,13 @@ class GetRecentListExecutor(
 
     private fun readAndPushStep(): PlanStep = PlanStep(
         id = "read-and-push",
-        description = "去重采集最近会话名并推送 messageList（<2 行静默不推送）",
+        description = "Read supported visible recent conversation names",
     ) { driver ->
         val root = driver.currentRoot()
-            ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "界面根节点不可得")
-        val names = rules.findAll(root, WeworkSelectorIds.CONVERSATION_ITEM_NAME)
-            .mapNotNull { it.text?.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-        if (names.size < MIN_VISIBLE_ROWS) {
-            return@PlanStep StepOutcome.Success // 静默不推送（空/异常态分支）
-        }
+            ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "Recent conversation root unavailable")
+        val names = RecentListScope.read(root, rules)
+            ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND,
+                "Recent conversation page missing, ambiguous, loading, empty, or unsupported; no result emitted")
         structured.onStructuredResult(
             commandType,
             buildJsonObject {
@@ -135,9 +138,6 @@ class GetRecentListExecutor(
         StepOutcome.Success
     }
 
-    private companion object {
-        const val MIN_VISIBLE_ROWS = 2
-    }
 }
 
 /**
@@ -180,15 +180,19 @@ class GetCorpListExecutor(
         id = "read-and-push",
         description = "读取抽屉企业列表并推送 corpList",
     ) { driver ->
-        val root = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "企业列表") {
-            if (rules.findAll(it, WeworkSelectorIds.CORP_LIST_ITEM).isNotEmpty()) it else null
-        } ?: return@PlanStep StepOutcome.Failure(
+        var observed: List<String>? = null
+        driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "Scoped corporation list") { root ->
+            observed = CorpListScope.read(root, rules)
+            // Allow loading time for an empty structure. This is bounded observation, not proof
+            // of server completion or a complete account-wide corporation list.
+            if (observed?.isNotEmpty() == true) root else null
+        }
+        val corps = if (observed?.isNotEmpty() == true) observed else
+            driver.currentRoot()?.let { CorpListScope.read(it, rules) }
+        if (corps == null) return@PlanStep StepOutcome.Failure(
             ExecutorErrorCodes.NODE_NOT_FOUND,
-            "企业列表未出现（单企业账号或未登录态？）",
+            "Corporation section missing, ambiguous, loading, or unsupported; no result emitted",
         )
-        val corps = rules.findAll(root, WeworkSelectorIds.CORP_LIST_ITEM)
-            .mapNotNull { it.text?.trim() }
-            .filter { it.isNotEmpty() }
         structured.onStructuredResult(
             commandType,
             buildJsonObject {

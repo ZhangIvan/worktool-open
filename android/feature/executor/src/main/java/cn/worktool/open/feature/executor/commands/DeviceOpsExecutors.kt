@@ -14,6 +14,7 @@ import cn.worktool.open.feature.executor.ports.DeviceResourcePort
 import cn.worktool.open.feature.executor.ports.LogSnippet
 import cn.worktool.open.feature.executor.ports.LogStorePort
 import cn.worktool.open.feature.executor.ports.LogUploadPort
+import cn.worktool.open.feature.executor.ports.LogUploadAttempt
 import cn.worktool.open.feature.executor.ports.SingleFlightGuard
 import cn.worktool.open.feature.executor.ports.StructuredResultSink
 import cn.worktool.open.feature.executor.risk.RiskLevel
@@ -34,20 +35,34 @@ class GetDeviceResourceExecutor(
 
     override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L0
 
-    override fun buildTypedPlan(intent: CommandIntent.GetDeviceResource): ExecutionPlan =
-        ExecutionPlan(
+    companion object {
+        // Shared with the app retry policy. Only failure in this first, local read is retryable.
+        const val SNAPSHOT_STEP_ID = "collect-resource-snapshot"
+        const val PUBLISH_STEP_ID = "publish-resource-snapshot"
+    }
+
+    override fun buildTypedPlan(intent: CommandIntent.GetDeviceResource): ExecutionPlan {
+        // Attempt-local state: a later attempt can never publish an earlier snapshot.
+        var snapshot: cn.worktool.open.feature.executor.ports.DeviceResourceSnapshot? = null
+        return ExecutionPlan(
             commandType = commandType,
             riskLevel = riskLevel(intent),
             target = intent.targetDescription,
-            paramsSummary = "ui=无（纯本地采集）",
-            steps = listOf(collectAndPushStep()),
+            paramsSummary = "local resource snapshot",
+            steps = listOf(
+                PlanStep(SNAPSHOT_STEP_ID, "Read local resources without publishing") { _ ->
+                    snapshot = resources.snapshot()
+                    StepOutcome.Success
+                },
+                PlanStep(PUBLISH_STEP_ID, "Publish resource snapshot; never automatically repeat") { _ ->
+                    publish(checkNotNull(snapshot))
+                    StepOutcome.Success
+                },
+            ),
         )
+    }
 
-    private fun collectAndPushStep(): PlanStep = PlanStep(
-        id = "collect-and-push",
-        description = "采集内存/存储/系统信息快照并推送（单位 MB）",
-    ) { _ ->
-        val s = resources.snapshot()
+    private fun publish(s: cn.worktool.open.feature.executor.ports.DeviceResourceSnapshot) {
         structured.onStructuredResult(
             commandType,
             buildJsonObject {
@@ -71,7 +86,6 @@ class GetDeviceResourceExecutor(
                 )
             },
         )
-        StepOutcome.Success
     }
 }
 
@@ -164,48 +178,58 @@ class UploadLogFileExecutor(
 
     override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L0
 
+    private class Pending {
+        var zip: ByteArray? = null
+        var lease: LogUploadAttempt? = null
+        fun clear() { zip = null; lease = null }
+    }
+
     override fun buildTypedPlan(intent: CommandIntent.UploadLogFile): ExecutionPlan {
+        // Each plan owns its bytes and lease; dryRun only constructs these inert steps.
+        val pending = Pending()
         val date = intent.logDate ?: "今天"
         return ExecutionPlan(
             commandType = commandType,
             riskLevel = riskLevel(intent),
             target = intent.targetDescription,
             paramsSummary = "logDate=$date",
-            steps = listOf(collectStep(intent), uploadStep(intent)),
+            steps = listOf(collectStep(intent, pending), uploadStep(intent, pending)),
+            cleanup = pending::clear,
         )
     }
 
-    private fun collectStep(intent: CommandIntent.UploadLogFile): PlanStep = PlanStep(
+    private fun collectStep(intent: CommandIntent.UploadLogFile, pending: Pending): PlanStep = PlanStep(
         id = "collect-day-zip",
-        description = "收集 ${intent.logDate ?: "今天"} 日志并打包 log_${intent.logDate ?: ""}.zip",
+        description = "收集 ${intent.logDate ?: "今天"} 日志并打包",
     ) { _ ->
+        pending.clear()
+        // Capture authority at actual collection, never at plan construction or upload time.
+        val lease = logUpload.beginAttempt()
+            ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.ACTION_REJECTED, "日志上传会话不可用")
         val zip = logs.collectDayLogZip(intent.logDate ?: java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()))
         if (zip == null) {
-            StepOutcome.Failure(
-                ExecutorErrorCodes.NODE_NOT_FOUND,
-                "未找到指定日期的日志文件: ${intent.logDate ?: "今天"}",
-            )
+            StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "未找到指定日期的日志文件: ${intent.logDate ?: "今天"}")
         } else {
-            pendingZip = zip
+            pending.zip = zip
+            pending.lease = lease
             StepOutcome.Success
         }
     }
 
-    private fun uploadStep(intent: CommandIntent.UploadLogFile): PlanStep = PlanStep(
+    private fun uploadStep(intent: CommandIntent.UploadLogFile, pending: Pending): PlanStep = PlanStep(
         id = "upload-zip",
-        description = "multipart 上传日志包（robotId/clientVersion/deviceInfo form 字段）",
+        description = "multipart 上传日志包（已认证会话）",
     ) { _ ->
-        val zip = pendingZip
-            ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "日志包缺失（收集步未产出）")
-        pendingZip = null // R6：包传递用后即弃——上传步消费即置空，不留跨执行残留（防陈旧 zip 串入下一轮）
+        val zip = pending.zip
+        val lease = pending.lease
+        pending.clear() // Consume before attempting HTTP, including failures or exceptions.
+        if (zip == null || lease == null)
+            return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "日志包或上传授权缺失")
         val name = "log_${intent.logDate ?: java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())}.zip"
-        if (!logUpload.uploadLogZip(name, zip)) {
-            StepOutcome.Failure(ExecutorErrorCodes.ACTION_REJECTED, "处理日志上传时发生异常（上传失败）")
+        if (!lease.uploadLogZip(name, zip)) {
+            StepOutcome.Failure(ExecutorErrorCodes.ACTION_REJECTED, "未确认日志上传成功")
         } else {
             StepOutcome.Success
         }
     }
-
-    /** 收集步→上传步的包传递（单执行器实例；顺序执行下安全）。R6：上传步消费即置空——字段仅存活于单次执行的步间传递。 */
-    private var pendingZip: ByteArray? = null
 }

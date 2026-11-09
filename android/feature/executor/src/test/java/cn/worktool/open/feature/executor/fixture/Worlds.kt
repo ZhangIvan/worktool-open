@@ -278,10 +278,11 @@ class FriendListWorld(
             onClick(home.screen, home.contactsTab!!) { push(contacts.screen) }
         }
         contacts.friendList?.let { list ->
-            onScroll(contacts.screen, list) {
+            onScrollResult(contacts.screen, list) {
                 if (infinite) {
                     synthetic++
                     contacts.appendNamedFriend("滚动测试好友-$synthetic")
+                    true
                 } else {
                     contacts.appendNextFriendPage()
                 }

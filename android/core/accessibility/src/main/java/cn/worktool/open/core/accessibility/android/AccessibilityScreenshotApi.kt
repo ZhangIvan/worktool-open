@@ -4,6 +4,7 @@
 package cn.worktool.open.core.accessibility.android
 
 import android.accessibilityservice.AccessibilityService
+import android.annotation.TargetApi
 import android.graphics.Bitmap
 import android.os.Build
 import android.view.Display
@@ -32,54 +33,65 @@ class AccessibilityScreenshotApi(
 ) : ScreenshotApi {
 
     override val available: Boolean
-        get() = sdkInt >= Build.VERSION_CODES.R && serviceRef() != null
+        get() = supportsScreenshotSdk(Build.VERSION.SDK_INT, sdkInt) && serviceRef() != null
 
     override fun take(callback: (ScreenshotResult) -> Unit) {
-        val service = serviceRef()
-        if (sdkInt < Build.VERSION_CODES.R || service == null) {
+        // The real platform cannot be upgraded by an injected SDK value.
+        // Keep the explicit runtime check here so lint can prove the API boundary.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+            !supportsScreenshotSdk(Build.VERSION.SDK_INT, sdkInt)
+        ) {
             callback(ScreenshotResult.UnsupportedPlatform)
             return
         }
-        takeOnRPlus(service, DirectExecutor(), callback)
+        val service = serviceRef()
+        if (service == null) {
+            callback(ScreenshotResult.UnsupportedPlatform)
+            return
+        }
+        Api30.take(service, DirectExecutor(), callback)
     }
 
-    private fun takeOnRPlus(
-        service: AccessibilityService,
-        executor: Executor,
-        callback: (ScreenshotResult) -> Unit,
-    ) {
-        // API 30 签名：takeScreenshot(int displayId, Executor, TakeScreenshotCallback)
-        service.takeScreenshot(
-            Display.DEFAULT_DISPLAY,
-            executor,
-            object : AccessibilityService.TakeScreenshotCallback {
-                override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
-                    callback(convert(screenshot))
-                }
+    @TargetApi(Build.VERSION_CODES.R)
+    private object Api30 {
+        fun take(
+            service: AccessibilityService,
+            executor: Executor,
+            callback: (ScreenshotResult) -> Unit,
+        ) {
+            // API 30 签名：takeScreenshot(int displayId, Executor, TakeScreenshotCallback)
+            service.takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                executor,
+                object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                        callback(convert(screenshot))
+                    }
 
-                override fun onFailure(errorCode: Int) {
-                    callback(ScreenshotResult.Failed(errorCode, "takeScreenshot onFailure"))
-                }
-            },
-        )
-    }
+                    override fun onFailure(errorCode: Int) {
+                        callback(ScreenshotResult.Failed(errorCode, "takeScreenshot onFailure"))
+                    }
+                },
+            )
+        }
 
-    private fun convert(result: AccessibilityService.ScreenshotResult): ScreenshotResult {
-        val buffer = result.hardwareBuffer
-        return try {
-            val bitmap = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
-                ?.copy(Bitmap.Config.ARGB_8888, false)
-            if (bitmap == null) {
-                ScreenshotResult.Failed(null, "wrapHardwareBuffer returned null")
-            } else {
-                val out = ByteArrayOutputStream()
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-                ScreenshotResult.Ok(bitmap.width, bitmap.height, out.toByteArray())
+        private fun convert(result: AccessibilityService.ScreenshotResult): ScreenshotResult {
+            val buffer = result.hardwareBuffer
+            return try {
+                val bitmap = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+                    ?.copy(Bitmap.Config.ARGB_8888, false)
+                if (bitmap == null) {
+                    ScreenshotResult.Failed(null, "wrapHardwareBuffer returned null")
+                } else {
+                    val out = ByteArrayOutputStream()
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    ScreenshotResult.Ok(bitmap.width, bitmap.height, out.toByteArray())
+                }
+            } catch (e: Exception) {
+                ScreenshotResult.Failed(null, "convert failed: ${e.message}")
+            } finally {
+                buffer.close()
             }
-        } catch (e: Exception) {
-            ScreenshotResult.Failed(null, "convert failed: ${e.message}")
-        } finally {
-            buffer.close()
         }
     }
 
@@ -89,3 +101,7 @@ class AccessibilityScreenshotApi(
         }
     }
 }
+
+/** Pure capability policy; injected SDK values may restrict, never raise, platform support. */
+internal fun supportsScreenshotSdk(platformSdk: Int, requestedSdk: Int): Boolean =
+    platformSdk >= Build.VERSION_CODES.R && requestedSdk >= Build.VERSION_CODES.R

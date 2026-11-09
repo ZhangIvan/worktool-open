@@ -220,6 +220,13 @@ class IntentNormalizer(
         if (!DATE_REGEX.matches(date)) {
             return invalid(bean.type, PayloadFields.OBJECT_NAME, "日期格式非法（须 yyyy-MM-dd）")
         }
+        // ISO parsing is strict (including leap years), unlike a format-only regex.
+        // This validates the input, not the server's date window or calendar UI selection.
+        try {
+            java.time.LocalDate.parse(date)
+        } catch (_: java.time.format.DateTimeParseException) {
+            return invalid(bean.type, PayloadFields.OBJECT_NAME, "日期格式非法（须 yyyy-MM-dd）")
+        }
         return NormalizedIntent.Valid(CommandIntent.GetMeetingInfo(date = date))
     }
 
@@ -494,6 +501,9 @@ class IntentNormalizer(
         if (targets.isEmpty()) return invalid(bean.type, PayloadFields.TITLE_LIST, "必填且非空")
         val objectName = bean.extraString(PayloadFields.OBJECT_NAME)?.takeIf { it.isNotBlank() }
             ?: return invalid(bean.type, PayloadFields.OBJECT_NAME, "必填且非空")
+        if (!cn.worktool.open.feature.executor.ports.DownloadFileName.isValid(objectName)) {
+            return invalid(bean.type, PayloadFields.OBJECT_NAME, "Must be a single safe display filename")
+        }
         val url = bean.fileUrl ?: bean.extraString(PayloadFields.FILE_URL_FIELD)
         val urlSafe = url?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
             ?: return invalid(bean.type, PayloadFields.FILE_URL_FIELD, "必填且须 http(s) URL")
@@ -623,14 +633,22 @@ class IntentNormalizer(
         // 只读别名（protocol 金标夹具 hmac-vector 仍携候选名，重算金标向量不在本
         // 车道；T3.2 apifox 冒烟后撤别名）。多元素 titleList 显式拒绝不静默截断：
         // 203=单目标语义（上游建议单目标防重试重发），批量走 229/238。
-        val targets = bean.stringListExtra(PayloadFields.TITLE_LIST)
-            .filter { it.isNotBlank() }
-            .ifEmpty { bean.extraString(PayloadFields.TARGET_ROOM)?.takeIf { it.isNotBlank() }?.let { listOf(it) } ?: emptyList() }
-        if (targets.isEmpty()) {
-            return invalid(bean.type, PayloadFields.TITLE_LIST, "必填且非空（候选别名 targetRoom 迁移期兼容）")
-        }
-        if (targets.size > 1) {
-            return invalid(bean.type, PayloadFields.TITLE_LIST, "203 为单目标语义（上游建议单目标防重试重发），多目标请用 229/238")
+        // 显式 canonical 必须完整合法，不能过滤成员或借 alias 挽救非法目标。
+        // 仅 titleList 真正缺省时保留 targetRoom 迁移兼容；合法名称不裁剪。
+        val target = if (bean.extras.containsKey(PayloadFields.TITLE_LIST)) {
+            val targets = bean.extras[PayloadFields.TITLE_LIST] as? kotlinx.serialization.json.JsonArray
+                ?: return invalid(bean.type, PayloadFields.TITLE_LIST, "须为仅含一个非空字符串的数组")
+            if (targets.size != 1) {
+                return invalid(bean.type, PayloadFields.TITLE_LIST, "203 须恰有一个目标，多目标请用 229/238")
+            }
+            val value = targets.single() as? kotlinx.serialization.json.JsonPrimitive
+            if (value == null || !value.isString || value.content.isBlank()) {
+                return invalid(bean.type, PayloadFields.TITLE_LIST, "须为仅含一个非空字符串的数组")
+            }
+            value.content
+        } else {
+            bean.extraString(PayloadFields.TARGET_ROOM)?.takeIf { it.isNotBlank() }
+                ?: return invalid(bean.type, PayloadFields.TITLE_LIST, "必填且非空（候选别名 targetRoom 迁移期兼容）")
         }
         val content = bean.extraString(PayloadFields.RECEIVED_CONTENT)
         if (content.isNullOrBlank()) {
@@ -638,7 +656,7 @@ class IntentNormalizer(
         }
         return NormalizedIntent.Valid(
             CommandIntent.SendText(
-                targetRoom = targets.single(),
+                targetRoom = target,
                 content = content,
                 atList = (bean.atList ?: bean.at ?: emptyList()).filter { it.isNotBlank() },
             ),

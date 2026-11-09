@@ -12,6 +12,7 @@ import cn.worktool.open.feature.executor.intent.CommandIntent
 import cn.worktool.open.feature.executor.intent.ExtendedCommandTypes
 import cn.worktool.open.feature.executor.ports.StructuredResultSink
 import cn.worktool.open.feature.executor.risk.RiskLevel
+import cn.worktool.open.feature.executor.runtime.findUniqueListItem
 import cn.worktool.open.feature.executor.runtime.PaginatedListReader
 import cn.worktool.open.feature.executor.runtime.StepTimeouts
 import cn.worktool.open.feature.executor.runtime.WeworkScreenRules
@@ -198,7 +199,7 @@ class GetMeetingInfoExecutor(
                 openWorkbenchStep(),
                 openCalendarStep(),
                 clickDateCellStep(dayCell),
-                awaitMeetingListStep(reader),
+                awaitMeetingListStep(),
             ) + reader.pageSteps(MAX_PAGES, "collect-meetings") + listOf(
                 readMeetingDetailsStep(intent, reader),
             ),
@@ -237,18 +238,19 @@ class GetMeetingInfoExecutor(
     }
 
     /**
-     * 等当日会议列表首屏就绪（保持原契约：超时=指定日期无会议 → 收敛空过链，
-     * 回执仍成功不推送）。只等不读——第 1 页交给 [PaginatedListReader] 首页步读取，
-     * 否则此处读掉全部新增会让首页步「无新增」误判收敛、滚动分页永不发生。
+     * 等声明的会议列表区域；缺区域不能冒充无会议。存在空容器仍由首页步合法收敛。
+     * 这里只等待、不采集；避免提前消费第一页导致分页步误判无新增。
      */
-    private fun awaitMeetingListStep(reader: PaginatedListReader): PlanStep = PlanStep(
+    private fun awaitMeetingListStep(): PlanStep = PlanStep(
         id = "await-meeting-list",
-        description = "等待当日会议列表首屏（超时=无会议，回执成功不推送）",
+        description = "等待当日会议列表容器（缺失如实失败；空容器无会议不推送）",
     ) { driver ->
-        val ready = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "会议列表") { root ->
-            if (rules.findAll(root, WeworkSelectorIds.MEETING_LIST_ITEM).isNotEmpty()) root else null
-        }
-        if (ready == null) reader.readPage(null) // 超时=无会议：置收敛（空过链）
+        driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "会议列表") { root ->
+            if (rules.findAll(root, WeworkSelectorIds.CALENDAR_MEETING_LIST_CONTAINER).isNotEmpty()) root else null
+        } ?: return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.NODE_NOT_FOUND,
+            "会议列表容器未出现，不能确认指定日期无会议",
+        )
         StepOutcome.Success
     }
 
@@ -266,22 +268,24 @@ class GetMeetingInfoExecutor(
         }
         val rows = mutableListOf<JsonObject>()
         for (name in meetings) {
-            val item = driver.currentRoot()?.let { rules.findByText(it, name) }
+            val item = driver.currentRoot()?.let { root ->
+                findUniqueListItem(root, rules, WeworkSelectorIds.CALENDAR_MEETING_LIST_CONTAINER, WeworkSelectorIds.MEETING_LIST_ITEM, name)
+            }
                 ?: return@PlanStep StepOutcome.Failure(
                     ExecutorErrorCodes.NODE_NOT_FOUND,
-                    "会议条目「$name」在列表页不可见（翻页后超出首屏？）",
+                    "会议条目在列表页不可见（翻页后超出首屏？）",
                 )
             if (!driver.click(item)) {
                 return@PlanStep StepOutcome.Failure(
                     ExecutorErrorCodes.ACTION_REJECTED,
-                    "点击会议「$name」被界面拒绝",
+                    "点击会议被界面拒绝",
                 )
             }
             val detailRoot = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "会议详情页") { root ->
                 if (rules.find(root, WeworkSelectorIds.MEETING_DETAIL_SCHEDULED_TIME) != null) root else null
             } ?: return@PlanStep StepOutcome.Failure(
                 ExecutorErrorCodes.NODE_NOT_FOUND,
-                "会议「$name」详情页未出现（详情族选择器 NOT_CALIBRATED 占位或界面不匹配）",
+                "会议详情页未出现（详情族选择器 NOT_CALIBRATED 占位或界面不匹配）",
             )
             rows += buildJsonObject {
                 put("meetingName", name)

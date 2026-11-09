@@ -25,7 +25,20 @@ import cn.worktool.open.feature.executor.ports.TargetOutcome
 internal class TargetFlow(
     private val commandType: Int,
     private val sink: BatchOutcomeSink,
+    private val cells: cn.worktool.open.feature.executor.diagnostic.BatchCellCollector? = null,
 ) {
+
+    fun skipObservedCell(targetIndex: Int, unitIndex: Int, errorCode: Int) {
+        cells?.safely { cells.skipped(targetIndex, unitIndex, errorCode) }
+    }
+
+    fun observeCell(targetIndex: Int, unitIndex: Int, action: () -> StepOutcome): StepOutcome {
+        cells?.safely { cells.enter(targetIndex, unitIndex) }
+        // Do not catch, retry, or reinterpret exceptions from the original operation.
+        val outcome = action()
+        cells?.safely { cells.returned(targetIndex, unitIndex, outcome) }
+        return outcome
+    }
 
     private val outcomes = ArrayList<TargetOutcome>()
 

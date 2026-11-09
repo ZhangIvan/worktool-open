@@ -47,7 +47,7 @@ class CommandRunnerTest {
             registry,
         )
 
-        assertEquals(5, dry.plannedSteps.size)
+        assertEquals(1, dry.plannedSteps.size)
         assertEquals("干跑零界面动作（暂停态同样零副作用）", 0, world.driver.actionLog.size)
     }
 
@@ -61,7 +61,7 @@ class CommandRunnerTest {
         val dry = runner.dryRun(intent, registry)
         val real = runner.execute(intent, registry)
 
-        assertEquals("干跑照常产出计划", 5, dry.plannedSteps.size)
+        assertEquals("干跑照常产出计划", 1, dry.plannedSteps.size)
         assertEquals(ExecutionStatus.PAUSED, real.status)
         assertEquals(0, real.executedSteps.size)
         assertEquals(0, world.driver.actionLog.size)
@@ -97,7 +97,7 @@ class CommandRunnerTest {
         val dry = CommandRunner(tracking, world.gate)
             .dryRun(CommandIntent.SendText(world.targetRoom, world.content), registry)
 
-        assertEquals(5, dry.plannedSteps.size)
+        assertEquals(1, dry.plannedSteps.size)
         assertTrue("dryRun 不得触发拉起（零副作用）", !called)
     }
 
@@ -107,7 +107,7 @@ class CommandRunnerTest {
     fun `报告-成功时含全部步骤与时间戳且errorStep为空`() {
         val world = SendTextWorld()
         val report = CommandRunner(world.driver, world.gate)
-            .execute(CommandIntent.SendText(world.targetRoom, world.content), registry)
+            .execute(CommandIntent.SendText(world.targetRoom, world.content), syntheticRegistry())
 
         assertEquals(ExecutionStatus.SUCCEEDED, report.status)
         assertEquals(MessageTypes.SEND_MESSAGE, report.commandType)
@@ -123,7 +123,7 @@ class CommandRunnerTest {
     fun `报告-失败时errorStep定位与剩余步骤记为跳过`() {
         val world = SendTextWorld(conversationPresent = false)
         val report = CommandRunner(world.driver, world.gate)
-            .execute(CommandIntent.SendText("不存在的会话", "内容"), registry)
+            .execute(CommandIntent.SendText("不存在的会话", "内容"), syntheticRegistry(fail = true))
 
         assertEquals(ExecutionStatus.FAILED, report.status)
         assertEquals("open-conversation", report.errorStepId)
@@ -134,6 +134,23 @@ class CommandRunnerTest {
             report.executedSteps.last().succeeded,
         )
     }
+
+    // Runner mechanics, not a production send implementation or delivery proof.
+    private fun syntheticRegistry(fail: Boolean = false): ExecutorRegistry = ExecutorRegistry.of(
+        object : cn.worktool.open.feature.executor.exec.CommandExecutor {
+            override val commandType = MessageTypes.SEND_MESSAGE
+            override fun riskLevel(intent: CommandIntent) = cn.worktool.open.feature.executor.risk.RiskLevel.L0
+            override fun buildPlan(intent: CommandIntent) = cn.worktool.open.feature.executor.exec.ExecutionPlan(
+                commandType, riskLevel(intent), "synthetic", "runner mechanics only",
+                (0..4).map { index -> cn.worktool.open.feature.executor.exec.PlanStep(
+                    if (index == 0) "open-conversation" else "synthetic-$index", "synthetic runner step") { _ ->
+                    if (fail && index == 0) cn.worktool.open.feature.executor.exec.StepOutcome.Failure(
+                        ExecutorErrorCodes.NODE_NOT_FOUND, "synthetic failure")
+                    else cn.worktool.open.feature.executor.exec.StepOutcome.Success
+                } },
+            )
+        },
+    )
 
     private fun registryOfOnly203(): ExecutorRegistry = ExecutorRegistry.of(
         cn.worktool.open.feature.executor.commands.SendTextExecutor(

@@ -61,10 +61,14 @@ class AccessibilityMessageParser(
     private fun parseConversationListItem(event: AccessibilityEventSnapshot): MessageEvent? {
         val raw = event.texts.firstOrNull()?.trim().orEmpty()
         if (raw.isEmpty()) return null
-        val separator = WeworkEventRules.CONVERSATION_TEXT_SEPARATORS
-            .firstOrNull { raw.contains(it) } ?: return null
-        val name = raw.substringBefore(separator).trim()
-        val content = raw.substringAfter(separator).trim()
+        // Choose the first displayed boundary, not the first delimiter kind in
+        // the configuration. A later ": " in a body must not absorb the title
+        // and body prefix when the actual boundary was an earlier fullwidth colon.
+        val (boundary, separator) = WeworkEventRules.CONVERSATION_TEXT_SEPARATORS
+            .mapNotNull { separator -> raw.indexOf(separator).takeIf { it >= 0 }?.let { it to separator } }
+            .minByOrNull { it.first } ?: return null
+        val name = raw.substring(0, boundary).trim()
+        val content = raw.substring(boundary + separator.length).trim()
         if (name.isEmpty() || content.isEmpty()) return null
         return MessageEvent(
             origin = MessageOrigin.CONVERSATION_LIST,

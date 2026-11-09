@@ -1,0 +1,64 @@
+package cn.worktool.open.feature.executor.commands
+
+import cn.worktool.open.core.accessibility.tree.UiNode
+import cn.worktool.open.feature.executor.runtime.WeworkScreenRules
+import cn.worktool.open.feature.executor.runtime.WeworkSelectorIds
+
+/**
+ * Conservative 506 scope guard, not a calibrated WeCom version contract.
+ * Only a direct title/list section is accepted. Never expand to ancestors or the screen root.
+ * Static legacy observations motivate the title and framework classes, not resource IDs.
+ * Unknown visibility remains usable for older UiNode implementations; explicit hidden subtrees
+ * are excluded. UiNode observations are not an atomic screen snapshot or account identity.
+ */
+internal object CorpListScope {
+    private const val TITLE = "我的企业"
+    private val listClasses = setOf("androidx.recyclerview.widget.RecyclerView",
+        "android.support.v7.widget.RecyclerView", "android.widget.ListView")
+
+    fun read(root: UiNode, rules: WeworkScreenRules): List<String>? {
+        val tree = snapshot(root, null, intArrayOf(0), 0) ?: return null
+        val titles = tree.flatten().filter { it.text == TITLE }
+        if (titles.size != 1) return null
+        val title = titles.single()
+        val section = title.parent as? RegionNode ?: return null
+        if (section === tree) return null
+        val nodes = section.flatten()
+        if (nodes.any { it.className == "android.widget.ProgressBar" }) return null
+        val candidates = nodes.filter { it.className in listClasses }
+        if (candidates.size != 1) return null
+        val container = candidates.single()
+        if (container.parent !== section) return null
+        val inList = container.flatten().toSet()
+        // A header plus an unrelated side panel is not evidence of a corporation section.
+        if (nodes.any { it !== title && it !in inList && (!it.text.isNullOrBlank() || !it.contentDescription.isNullOrBlank()) }) return null
+        // Re-wrap at the selected list to cut selector CHILD/SIBLING chains at its boundary.
+        val bounded = snapshot(container, null, intArrayOf(0), 0) ?: return null
+        val items = rules.findAll(bounded, WeworkSelectorIds.CORP_LIST_ITEM)
+        if (items.any { it.text.isNullOrBlank() }) return null
+        val names = items.mapNotNull { it.text?.trim() }.filter { it.isNotEmpty() }
+        // Unknown content/error rows must not be emitted as empty or silently mixed with names.
+        if (bounded.flatten().any { it !in items && (!it.text.isNullOrBlank() || !it.contentDescription.isNullOrBlank()) }) return null
+        return names
+    }
+
+    // Cache the observed child topology so a sibling chain cannot re-open an outside parent.
+    // Missing children/depth/budget exhaustion are failed observations, never empty success.
+    private fun snapshot(node: UiNode, parent: RegionNode?, budget: IntArray, depth: Int): RegionNode? {
+        if (depth > 64 || ++budget[0] > 4096 || node.isVisibleToUser == false) return null
+        val result = RegionNode(node, parent)
+        for (i in 0 until node.childCount) {
+            val child = node.childAt(i) ?: return null
+            if (child.isVisibleToUser == false) continue
+            result.children += snapshot(child, result, budget, depth + 1) ?: return null
+        }
+        return result
+    }
+
+    private class RegionNode(private val node: UiNode, override val parent: UiNode?) : UiNode by node {
+        val children = mutableListOf<RegionNode>()
+        override val childCount: Int get() = children.size
+        override fun childAt(index: Int): UiNode? = children.getOrNull(index)
+        fun flatten(): List<RegionNode> = listOf(this) + children.flatMap { it.flatten() }
+    }
+}

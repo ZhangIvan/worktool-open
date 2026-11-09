@@ -70,7 +70,7 @@ class DeviceOpsExecutorsTest {
         val dry = CommandRunner(driver, gate).dryRun(CommandIntent.GetDeviceResource(), registry)
         assertEquals(0, resources.queried)
         assertEquals(0, structured.results.size)
-        assertEquals(1, dry.plannedSteps.size)
+        assertEquals(2, dry.plannedSteps.size)
     }
 
     // ---- 514 ----
@@ -206,9 +206,11 @@ class DeviceOpsExecutorsTest {
         )
 
         assertEquals(ExecutionStatus.SUCCEEDED, report.status)
-        val f = UploadLogFileExecutor::class.java.getDeclaredField("pendingZip")
-        f.isAccessible = true
-        assertEquals("上传消费后 pendingZip 须置空（R6：包传递用后即弃）", null, f.get(exec))
+        // A consumed plan cannot issue another upload; verify behavior, not executor-global fields.
+        val plan = exec.buildPlan(CommandIntent.UploadLogFile(logDate = "2026-11-02"))
+        assertTrue(plan.steps[0].action(driver) is cn.worktool.open.feature.executor.exec.StepOutcome.Success)
+        assertTrue(plan.steps[1].action(driver) is cn.worktool.open.feature.executor.exec.StepOutcome.Success)
+        assertTrue(plan.steps[1].action(driver) is cn.worktool.open.feature.executor.exec.StepOutcome.Failure)
         // 第二次执行（该日无日志→收集失败）不得消费上一轮残留：仍为 null 且零增量上传
         val report2 = CommandRunner(driver, gate).execute(
             CommandIntent.UploadLogFile(logDate = "2026-10-01"),
@@ -216,16 +218,23 @@ class DeviceOpsExecutorsTest {
         )
         assertEquals(ExecutionStatus.FAILED, report2.status)
         assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report2.errorCode)
-        assertEquals("无跨执行残留（不重传上一轮 zip）", 1, upload.uploaded.size)
-        assertEquals(null, f.get(exec))
+        assertEquals("无跨执行残留（不重传上一轮 zip）", 2, upload.uploaded.size)
     }
 
     @Test
     fun `510干跑-零上传`() {
         val logs = FakeLogStore(dayZips = mapOf("2026-11-02" to ByteArray(8)))
         val upload = FakeLogUpload()
-        val registry = ExecutorRegistry.of(UploadLogFileExecutor(logs, upload))
+        var attempts = 0
+        val port = object : cn.worktool.open.feature.executor.ports.LogUploadPort by upload {
+            override fun beginAttempt(): cn.worktool.open.feature.executor.ports.LogUploadAttempt? {
+                attempts++
+                return upload.beginAttempt()
+            }
+        }
+        val registry = ExecutorRegistry.of(UploadLogFileExecutor(logs, port))
         val dry = CommandRunner(driver, gate).dryRun(CommandIntent.UploadLogFile("2026-11-02"), registry)
+        assertEquals(0, attempts)
         assertEquals(0, upload.uploaded.size)
         assertEquals(2, dry.plannedSteps.size)
     }

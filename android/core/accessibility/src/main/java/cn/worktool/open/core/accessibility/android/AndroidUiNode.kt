@@ -20,6 +20,11 @@ import cn.worktool.open.core.accessibility.tree.UiNode
  */
 class AndroidUiNode(private val node: AccessibilityNodeInfo) : UiNode {
 
+    override val packageName: String? get() = node.packageName?.toString()
+    override val windowId: Int? get() = node.windowId
+    override val isVisibleToUser: Boolean get() = node.isVisibleToUser
+    override val isEnabled: Boolean get() = node.isEnabled
+
     override val text: String? get() = node.text?.toString()
     override val contentDescription: String? get() = node.contentDescription?.toString()
     override val viewIdResourceName: String? get() = node.viewIdResourceName

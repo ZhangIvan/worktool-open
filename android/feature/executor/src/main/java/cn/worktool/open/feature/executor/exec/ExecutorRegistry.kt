@@ -158,6 +158,8 @@ class ExecutorRegistry private constructor(
             bindings: cn.worktool.open.feature.executor.ports.ExecutorBindings,
             /** 真机校准规则注入（W-M6：查询执行器共用；null = 占位默认）。 */
             rules: cn.worktool.open.feature.executor.runtime.WeworkScreenRules? = null,
+            /** Product-only 503 admission. Other registrations and legacy/lab defaults are unchanged. */
+            myInfoExecutor: TypedCommandExecutor<cn.worktool.open.feature.executor.intent.CommandIntent.GetMyInfo>? = null,
         ): ExecutorRegistry {
             val r = rules ?: cn.worktool.open.feature.executor.runtime.WeworkScreenRules()
             return of(
@@ -192,12 +194,12 @@ class ExecutorRegistry private constructor(
             PushLinkExecutor(bindings.remoteFiles, bindings.batch),
             PushMicroDiskImageExecutor(bindings.batch),
             PushMicroDiskFileExecutor(bindings.batch),
-            GetMyInfoExecutor(bindings.structured),
-            GetRecentListExecutor(bindings.structured),
-            GetCorpListExecutor(bindings.structured),
+            myInfoExecutor ?: GetMyInfoExecutor(bindings.structured, r),
+            GetRecentListExecutor(bindings.structured, r),
+            GetCorpListExecutor(bindings.structured, r),
             GetGroupQrCodeExecutor(bindings.structured),
-            GetAllFriendInfoExecutor(bindings.structured),
-            GetAllGroupInfoExecutor(bindings.structured),
+            GetAllFriendInfoExecutor(bindings.structured, r),
+            GetAllGroupInfoExecutor(bindings.structured, r),
             // B3 批（docs/10 §B B3 行：群运营·效率·运维 30 条）
             DismissGroupExecutor(),
             ShowGroupInfoExecutor(bindings.structured),
@@ -215,7 +217,7 @@ class ExecutorRegistry private constructor(
             UnimplementedCommandExecutor(MessageTypes.VOICE_CALL),
             UnimplementedCommandExecutor(MessageTypes.VIDEO_CALL),
             ClickRecommendItemExecutor(bindings.batch),
-            GetMeetingInfoExecutor(bindings.structured),
+            GetMeetingInfoExecutor(bindings.structured, r),
             GetGroupMemberInfoExecutor(bindings.structured),
             GetGroupNameInfoExecutor(bindings.structured),
             GetDeviceResourceExecutor(bindings.resources, bindings.structured),

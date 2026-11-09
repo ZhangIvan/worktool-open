@@ -4,6 +4,7 @@
 package cn.worktool.open.feature.executor.commands
 
 import cn.worktool.open.core.protocol.MessageTypes
+import cn.worktool.open.feature.executor.exec.ExecutorErrorCodes
 import cn.worktool.open.feature.executor.exec.ExecutionPlan
 import cn.worktool.open.feature.executor.exec.PlanStep
 import cn.worktool.open.feature.executor.exec.StepOutcome
@@ -13,6 +14,7 @@ import cn.worktool.open.feature.executor.query.QueryResult
 import cn.worktool.open.feature.executor.query.QueryResultSink
 import cn.worktool.open.feature.executor.risk.RiskLevel
 import cn.worktool.open.feature.executor.runtime.PaginatedListReader
+import cn.worktool.open.feature.executor.runtime.QueryWindowGuard
 import cn.worktool.open.feature.executor.runtime.WeworkScreenRules
 import cn.worktool.open.feature.executor.runtime.WeworkSelectorIds
 
@@ -45,14 +47,53 @@ class GetFriendListExecutor(
             commandType = commandType,
             riskLevel = riskLevel(intent),
             target = intent.targetDescription,
+            queryStopDiagnostics = reader::stopDiagnostics,
             paramsSummary = "maxPages=${intent.maxPages}",
-            steps = listOf(
+            steps = homeNavigationSteps() + listOf(
                 CommonSteps.openContactsTab(rules),
             ) + reader.pageSteps(intent.maxPages, PAGE_STEP_PREFIX) + listOf(
                 emitResultStep(reader),
             ),
         )
     }
+
+    /**
+     * One Back at most: acceptance is not completion and never permits another submission.
+     * The configured tab is only a marker, not calibrated page identity. The existing guard
+     * owns all observations/actions; it is not an atomic OS lock and exceptions must escape.
+     */
+    private fun homeNavigationSteps(): List<PlanStep> = listOf(
+        PlanStep("return-home-once", "Observe the configured contacts-tab marker or submit one guarded Back") { driver ->
+            // Existing non-Android callers retain their direct-tab behavior and gain no Back.
+            if (driver !is QueryWindowGuard) return@PlanStep StepOutcome.Success
+            val tabs = rules.findAll(driver.currentRoot(), WeworkSelectorIds.CONTACTS_TAB)
+            if (tabs.size > 1) return@PlanStep StepOutcome.Failure(
+                ExecutorErrorCodes.VERIFY_FAILED, "Configured contacts-tab marker is ambiguous; no Back submitted",
+            )
+            if (tabs.size == 1) return@PlanStep StepOutcome.Success
+            if (!driver.goBack()) return@PlanStep StepOutcome.Failure(
+                ExecutorErrorCodes.ACTION_REJECTED, "Back was rejected; no retry",
+            )
+            StepOutcome.Success
+        },
+        PlanStep("await-contacts-tab", "Observe the configured contacts-tab marker with a fixed read-only wait budget") { driver ->
+            if (driver !is QueryWindowGuard) return@PlanStep StepOutcome.Success
+            // Fixed observations bound stalled clocks too. Waiting performs no navigation.
+            // Manual pause is rechecked by the runner before the next contacts click step;
+            // it may be reported only after this finite observation step completes.
+            // If the wait itself fails, that failure retains the runner's existing precedence.
+            repeat(MAX_CONTACTS_OBSERVATIONS) { index ->
+                val tabs = rules.findAll(driver.currentRoot(), WeworkSelectorIds.CONTACTS_TAB)
+                if (tabs.size == 1) return@PlanStep StepOutcome.Success
+                if (tabs.size > 1) return@PlanStep StepOutcome.Failure(
+                    ExecutorErrorCodes.VERIFY_FAILED, "Configured contacts-tab marker is ambiguous; no further action",
+                )
+                if (index + 1 < MAX_CONTACTS_OBSERVATIONS) driver.sleep(CONTACTS_POLL_MS)
+            }
+            StepOutcome.Failure(ExecutorErrorCodes.STEP_TIMEOUT,
+                "Configured contacts-tab marker not observed within the read-only wait budget; no second Back")
+        },
+    )
 
     private fun emitResultStep(reader: PaginatedListReader): PlanStep = PlanStep(
         id = "emit-result",
@@ -63,6 +104,9 @@ class GetFriendListExecutor(
     }
 
     private companion object {
+        // Same 5-second / 200-ms observation budget as the existing default StepTimeouts.
+        const val MAX_CONTACTS_OBSERVATIONS = 26
+        const val CONTACTS_POLL_MS = 200L
         const val PAGE_STEP_PREFIX = "collect-page"
     }
 }

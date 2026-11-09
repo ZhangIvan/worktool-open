@@ -4,6 +4,8 @@
 package cn.worktool.open.core.accessibility.android
 
 import android.content.Context
+import java.io.FileNotFoundException
+import java.io.InputStream
 import cn.worktool.open.core.accessibility.rules.RuleConfig
 import cn.worktool.open.core.accessibility.rules.RuleConfigException
 import cn.worktool.open.core.accessibility.rules.RuleConfigParser
@@ -23,9 +25,30 @@ object RuleConfigLoader {
     /** 内置样例（演示格式 + WorkTool 自身可试掷的规则）。 */
     const val SAMPLE_FILE = "accessibility_rules.sample.json"
 
-    fun fromAssets(context: Context, fileName: String): RuleConfig {
+    fun fromAssets(context: Context, fileName: String): RuleConfig =
+        fromAssetSource(fileName) { context.assets.open(it) }
+
+    /** Explicit asset only, shared by product loaders and JVM tests. Never falls back to a sample. */
+    fun fromAssetSource(fileName: String, openAsset: (String) -> InputStream): RuleConfig =
+        loadAsset(fileName, allowSampleFallback = false, openAsset)
+
+    internal fun loadAsset(
+        fileName: String,
+        allowSampleFallback: Boolean,
+        openAsset: (String) -> InputStream,
+    ): RuleConfig {
+        // Only a missing asset at open time permits fallback. Read/close and parse
+        // failures must remain visible even if they happen to be FileNotFoundException.
+        val stream = try {
+            openAsset(fileName)
+        } catch (e: FileNotFoundException) {
+            if (allowSampleFallback) return loadAsset(SAMPLE_FILE, allowSampleFallback = false, openAsset)
+            throw RuleConfigException("Cannot open assets/$fileName: ${e.message}", e)
+        } catch (e: Exception) {
+            throw RuleConfigException("Cannot open assets/$fileName: ${e.message}", e)
+        }
         val text = try {
-            context.assets.open(fileName).use { it.readBytes().toString(Charsets.UTF_8) }
+            stream.use { it.readBytes().toString(Charsets.UTF_8) }
         } catch (e: Exception) {
             throw RuleConfigException("读取 assets/$fileName 失败: ${e.message}", e)
         }
@@ -34,9 +57,5 @@ object RuleConfigLoader {
 
     /** 读默认配置，缺失则回落样例。 */
     fun fromAssetsOrDefault(context: Context): RuleConfig =
-        try {
-            fromAssets(context, DEFAULT_FILE)
-        } catch (e: RuleConfigException) {
-            fromAssets(context, SAMPLE_FILE)
-        }
+        loadAsset(DEFAULT_FILE, allowSampleFallback = true) { context.assets.open(it) }
 }

@@ -33,26 +33,31 @@ class SendBatchTextExecutor(
     override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L1
 
     override fun buildTypedPlan(intent: CommandIntent.SendBatchText): ExecutionPlan {
-        val flow = TargetFlow(commandType, sink)
+        val cells = cn.worktool.open.feature.executor.diagnostic.TerminalDetailsCandidate.plan(intent)
+            ?.let { cn.worktool.open.feature.executor.diagnostic.BatchCellCollector(it) }
+        val flow = TargetFlow(commandType, sink, cells)
         val atPrefix = if (intent.atList.isEmpty()) "" else intent.atList.joinToString(" ") { "@$it" } + " "
         return ExecutionPlan(
             commandType = commandType,
             riskLevel = riskLevel(intent),
             target = intent.targetDescription,
             paramsSummary = "targets=${intent.targets.size}, texts=${intent.texts.size}, at=${intent.atList.size}",
-            steps = intent.targets.flatMap { target -> stepsPerTarget(flow, intent, target, atPrefix) } +
+            steps = intent.targets.flatMapIndexed { targetIndex, target -> stepsPerTarget(flow, intent, targetIndex, target, atPrefix) } +
                 flow.emitStep(),
+            batchCellCollector = cells,
         )
     }
 
     private fun stepsPerTarget(
         flow: TargetFlow,
         intent: CommandIntent.SendBatchText,
+        targetIndex: Int,
         target: String,
         atPrefix: String,
     ): List<PlanStep> =
         listOf(
-            flow.guardedStep("open-$target", "定位会话「$target」并进入聊天页（本目标仅进房一次）") { driver ->
+            // A new target must reset state even if the preceding target failed.
+            PlanStep("open-$target", "定位会话「$target」并进入聊天页（本目标仅进房一次）") { driver ->
                 flow.beginTarget(target)
                 flow.record(ChatFlowSteps.openConversationViaHome(driver, rules, target))
             },
@@ -67,10 +72,13 @@ class SendBatchTextExecutor(
             ) { driver ->
                 val cell = "${index + 1}"
                 if (flow.failed) {
+                    flow.skipObservedCell(targetIndex, index, cn.worktool.open.feature.executor.exec.ExecutorErrorCodes.NODE_NOT_FOUND)
                     flow.failCell(cell, cn.worktool.open.feature.executor.exec.ExecutorErrorCodes.NODE_NOT_FOUND, "会话「$target」未进入（进房级失败）")
                     return@PlanStep StepOutcome.Success
                 }
-                val outcome = ChatFlowSteps.inputAndSend(driver, rules, "$atPrefix$text")
+                val outcome = flow.observeCell(targetIndex, index) {
+                    ChatFlowSteps.inputAndSend(driver, rules, "$atPrefix$text")
+                }
                 if (outcome is StepOutcome.Failure) {
                     flow.failCell(cell, outcome.errorCode, outcome.reason)
                 } else {

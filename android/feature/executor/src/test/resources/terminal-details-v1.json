@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "commandType": 238,
+  "targetCount": 2,
+  "unitCount": 2,
+  "coverage": "COMPLETE",
+  "cells": [
+    {
+      "targetIndex": 0,
+      "unitIndex": 0,
+      "state": "LOCAL_COMPLETED",
+      "errorCode": 0
+    },
+    {
+      "targetIndex": 0,
+      "unitIndex": 1,
+      "state": "LOCAL_FAILED",
+      "errorCode": 201001
+    },
+    {
+      "targetIndex": 1,
+      "unitIndex": 0,
+      "state": "NOT_ATTEMPTED",
+      "errorCode": 201002
+    },
+    {
+      "targetIndex": 1,
+      "unitIndex": 1,
+      "state": "UNKNOWN",
+      "errorCode": 0
+    }
+  ]
+}

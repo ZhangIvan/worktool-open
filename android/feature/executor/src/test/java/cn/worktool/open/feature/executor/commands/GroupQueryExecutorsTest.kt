@@ -96,7 +96,7 @@ class GroupQueryExecutorsTest {
             onClick(home.screen, home.contactsTab!!) { push(contacts.screen) }
             customers.entryNode?.let { onClick(contacts.screen, it) { push(customers.screen) } }
             customers.listContainer?.let { container ->
-                onScroll(customers.screen, container) { customers.appendNextPage() }
+                onScrollResult(customers.screen, container) { customers.appendNextPage() }
             }
         }
     }
@@ -153,6 +153,7 @@ class GroupQueryExecutorsTest {
             show(home.screen)
             onClick(home.screen, home.contactsTab!!) { push(contacts.screen) }
             onClick(contacts.screen, contacts.groupChatEntry!!) { push(groupList.screen) }
+            onScrollResult(groupList.screen, groupList.listContainer) { groupList.appendNextPage() }
             details.forEach { (name, detail) ->
                 val item = groupList.listContainer.children.first { it.textValue == name }
                 onClick(groupList.screen, item) { push(detail.screen) }
