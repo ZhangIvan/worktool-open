@@ -26,7 +26,7 @@ internal class PaginatedListReader(
     private val itemSelector: String,
     private val what: String,
     preserveRepeatedNames: Boolean = false,
-    private val includeItem: (UiNode) -> Boolean = { true },
+    private val scopedItems: ((UiNode) -> List<UiNode>?)? = null,
     private val afterAcceptedScroll: (UiDriver) -> StepOutcome = { driver ->
         driver.sleep(200L)
         StepOutcome.Success
@@ -48,11 +48,15 @@ internal class PaginatedListReader(
     fun stopDiagnostics(): QueryStopDiagnostics = QueryStopDiagnostics(stopReason, observedPages)
 
     /** Read only within the declared region, including its root if configured to match. */
-    private fun readContainer(container: UiNode) {
+    private fun readContainer(container: UiNode): StepOutcome {
         // Selector chains can follow siblings through parent. Cut the region's parent edge,
         // while keeping child/sibling chains inside the region. Never expose wrappers to actions.
-        val items = rules.findAll(RegionNode(container), itemSelector)
-        val texts = items.filter(includeItem).mapNotNull { it.text?.trim() }.filter { it.isNotEmpty() }
+        val region = RegionNode(container)
+        val items = if (scopedItems != null) scopedItems.invoke(region)
+            ?: return StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,
+                "Contact section or row shape is uncalibrated; no result emitted")
+            else rules.findAll(region, itemSelector)
+        val texts = items.mapNotNull { it.text?.trim() }.filter { it.isNotEmpty() }
         names.addAll(texts)
         // Preserve the existing empty-region behavior, but never stop on display-name dedup.
         observedPages += 1
@@ -60,6 +64,7 @@ internal class PaginatedListReader(
             converged = true
             stopReason = QueryStopReason.EMPTY_REGION
         }
+        return StepOutcome.Success
     }
 
     private class RegionNode(
@@ -95,7 +100,8 @@ internal class PaginatedListReader(
             "$what 列表容器不唯一，拒绝混合采集",
         )
         val container = containers.single()
-        readContainer(container)
+        val read = readContainer(container)
+        if (read is StepOutcome.Failure) return@PlanStep read
         if (converged) return@PlanStep StepOutcome.Success
         if (!driver.scroll(container, ScrollDirection.FORWARD)) {
             // Preserve existing false-stop compatibility; refusal is not terminal UI evidence.

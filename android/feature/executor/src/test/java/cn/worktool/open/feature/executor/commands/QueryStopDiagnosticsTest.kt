@@ -109,7 +109,7 @@ class QueryStopDiagnosticsTest {
             val driver=object:UiDriver by w.driver {
                 override fun scroll(node:UiNode,direction:ScrollDirection):Boolean {
                     scrolls++
-                    if(clearOnSecondScroll && scrolls==2) {w.contacts.friendList!!.children.clear();return true}
+                    if(clearOnSecondScroll && scrolls==2) {w.contacts.friendList!!.children.removeAll { it.text != "企业通讯录" };return true}
                     return w.driver.scroll(node,direction)
                 }
             }

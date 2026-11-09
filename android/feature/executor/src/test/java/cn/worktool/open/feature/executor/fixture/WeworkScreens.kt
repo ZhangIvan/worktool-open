@@ -451,6 +451,7 @@ class ContactsFixture(
             resId = "com.tencent.wework:id/l_8",
             scrollable = true,
         ) {
+            add(fakeNode(text = "企业通讯录", cls = TEXT_VIEW))
             it.first().forEach { name -> add(contactItemNode(name)) }
         }
     }
@@ -471,12 +472,7 @@ class ContactsFixture(
     private fun contactItemNode(name: String): FakeExecutorNode = fakeNode(
         resId = "com.tencent.wework:id/lqg", cls = VIEW_GROUP,
     ) {
-        add(fakeNode(resId = "com.tencent.wework:id/ic0", cls = VIEW_GROUP) {
-            add(fakeNode(resId = "com.tencent.wework:id/ich", cls = "android.widget.LinearLayout") {
-                add(fakeNode(text = name, resId = "com.tencent.wework:id/hlo", cls = TEXT_VIEW))
-            })
-            add(fakeNode(resId = "com.tencent.wework:id/hlp", cls = "android.widget.ImageView"))
-        })
+        add(fakeNode(text = name, resId = "com.tencent.wework:id/hlo", cls = TEXT_VIEW))
     }
 
     val screen: FakeScreen = FakeScreen(

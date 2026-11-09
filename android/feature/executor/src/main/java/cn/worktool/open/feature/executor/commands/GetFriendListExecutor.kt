@@ -47,7 +47,7 @@ class GetFriendListExecutor(
             itemSelector = WeworkSelectorIds.CONTACT_LIST_ITEM,
             what = "联系人列表",
             preserveRepeatedNames = true,
-            includeItem = ContactsMemberScope::includes,
+            scopedItems = ContactsMemberScope::read,
             afterAcceptedScroll = ::waitBetweenActions,
         )
         return ExecutionPlan(

@@ -2,29 +2,29 @@ package cn.worktool.open.feature.executor.commands
 
 import cn.worktool.open.core.accessibility.tree.UiNode
 
-/** 5.78, WeCom 5.0.13, 2026-11-09: l_8 mixes shortcuts and enterprise members.
- * Both use lqg/ic0/ich/hlo; only the observed member rows have the hlp sibling.
- * This is a bounded observed row shape, not a stable identity or all-friends claim.
- * Never exclude by display name: a person may be named like a shortcut.
+/** 5.78 / WeCom 5.0.13 important-only tree: member labels are direct row children.
+ * The enterprise section, not hidden decorative nodes or display names, defines scope.
+ * Missing section context fails closed (including an uncalibrated later page).
  */
 internal object ContactsMemberScope {
-    fun includes(name: UiNode): Boolean {
-        if (!name.matches("hlo", "android.widget.TextView")) return false
-        val label = name.parent ?: return false
-        val body = label.parent ?: return false
-        val row = body.parent ?: return false
-        val region = row.parent ?: return false
-        if (!label.matches("ich", "android.widget.LinearLayout") ||
-            !body.matches("ic0", "android.view.ViewGroup") ||
-            !row.matches("lqg", "android.view.ViewGroup") ||
-            region.viewIdResourceName != ID + "l_8") return false
-        // Reject ambiguous/malformed rows; no first-child or name-based fallback.
-        return label.children().count { it.matches("hlo", "android.widget.TextView") } == 1 &&
-            body.children().count { it.matches("ich", "android.widget.LinearLayout") } == 1 &&
-            body.children().count { it.matches("hlp", "android.widget.ImageView") } == 1 &&
-            row.children().count { it.matches("ic0", "android.view.ViewGroup") } == 1
+    fun read(region: UiNode): List<UiNode>? {
+        if (region.viewIdResourceName != ID + "l_8") return null
+        val children = region.children()
+        val headers = children.indices.filter { children[it].isHeader() }
+        if (headers.size != 1) return null
+        val names = mutableListOf<UiNode>()
+        for (row in children.drop(headers.single() + 1)) {
+            // Observed end of the enterprise member region; not proof of a final page.
+            if (row.children().any { it.matches("mid1Txt", "android.widget.TextView") && it.text == "邀请同事" }) break
+            if (!row.matches("lqg", "android.view.ViewGroup")) return null
+            val labels = row.children().filter { it.matches("hlo", "android.widget.TextView") }
+            if (labels.size != 1 || row.children().size != 1) return null
+            names += labels.single()
+        }
+        return names
     }
-
+    private fun UiNode.isHeader() = className == "android.widget.TextView" &&
+        viewIdResourceName.isNullOrEmpty() && text == "企业通讯录" && !isClickable
     private fun UiNode.children() = (0 until childCount).mapNotNull(::childAt)
     private fun UiNode.matches(id: String, cls: String) = viewIdResourceName == ID + id && className == cls
     private const val ID = "com.tencent.wework:id/"
