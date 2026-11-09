@@ -286,7 +286,7 @@ class RebuildRenegotiateTest {
     }
 
     @Test
-    fun `WS 4404 关闭后-无签名器-保持 fallback 重试（历史行为不变）`() {
+    fun `WS 4404 关闭后-无签名器-停止且不创建无效会话`() {
         val server = MockWebServer()
         server.start()
         server.enqueue(
@@ -296,8 +296,6 @@ class RebuildRenegotiateTest {
                     """"serverX25519PublicKey":"$serverPubHex","deviceToken":"$oldTokenHex","tokenVersion":1}""" ,
             ),
         )
-        // 无签名器 → 4404 后重建 POST 仍 plain 201；响应无 wsPath → fallback-retry 分支
-        server.enqueue(MockResponse().setResponseCode(201).setHeader("Content-Type", "application/json").setBody("{}"))
         val scheduler = ManualScheduler()
         val transport = UrlRecordingTransport()
         val credentials = DeviceCredentials(
@@ -326,8 +324,8 @@ class RebuildRenegotiateTest {
             server.takeRequest()
             transport.close(4404, "tokenVersion 校验失败")
             scheduler.advance(120_000)
-            assertEquals(2, server.requestCount)
-            assertTrue("无签名器 → fallback-retry 分支", transport.urls.last().endsWith("/fallback-retry"))
+            assertEquals(1, server.requestCount)
+            assertEquals(1, transport.urls.size)
         } finally {
             session.stop()
             server.shutdown()

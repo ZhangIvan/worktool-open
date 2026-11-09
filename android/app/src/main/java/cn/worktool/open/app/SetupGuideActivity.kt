@@ -216,8 +216,7 @@ class SetupGuideActivity : Activity() {
         // 放行：三卡全绿，**或**无障碍卡已「不再询问」（U7：skip = 用户明确放弃
         // 引导，启动路由也不再强制回本页——若仍锁死完成按钮会成死路）。
         // 电池/MIUI 卡 skip 不放行（两者本就不强制路由，只是折叠卡面）。
-        val allGreen = SetupGuideCards.allGreen(cards.values)
-        doneButton.isEnabled = allGreen || a11ySkip.isChecked
+        doneButton.isEnabled = SetupGuideCards.canFinish(cards.values, a11ySkip.isChecked)
         val paired = OnboardingForms.launchRoute(
             AndroidKeystoreCredentialStore(this),
             AppSettings(this).serverAddress,
@@ -252,7 +251,7 @@ class SetupGuideActivity : Activity() {
     // ---- 放行 ----
 
     private fun finishGuide() {
-        if (!SetupGuideCards.allGreen(cards.values)) return // 按钮态兜底
+        if (!SetupGuideCards.canFinish(cards.values, a11ySkip.isChecked)) return
         val paired = OnboardingForms.launchRoute(
             AndroidKeystoreCredentialStore(this),
             AppSettings(this).serverAddress,

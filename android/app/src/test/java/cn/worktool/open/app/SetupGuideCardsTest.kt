@@ -20,6 +20,14 @@ class SetupGuideCardsTest {
     // ---- 单卡绿判定 ----
 
     @Test
+    fun explicitSkipAllowsNavigationWithoutChangingPermissionState() {
+        val pending = SetupGuideCards.initial().values
+        org.junit.Assert.assertFalse(SetupGuideCards.canFinish(pending, false))
+        org.junit.Assert.assertTrue(SetupGuideCards.canFinish(pending, true))
+        org.junit.Assert.assertFalse(SetupGuideCards.allGreen(pending))
+    }
+
+    @Test
     fun `系统检测GREEN-绿`() {
         assertTrue(
             SetupGuideCards.isGreen(

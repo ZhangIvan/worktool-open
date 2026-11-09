@@ -244,7 +244,8 @@ class SessionRuntime(
             loadSeed = { SigningSeedStore(appContext).loadSeedHex() },
             currentCredentials = {
                 cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore(appContext).load()
-            })
+            },
+            onDiagnostic = ::appendEvent)
         // W-M6：全量批（62 执行器，docs/10 §B B1~B4）+ 16 端口真实装配。
         // 回路自有端口经 RuntimePortHub（batch/structured/sessionControl/receiveLoop/
         // console/queue），设备侧端口见 DevicePortImpls（边界如实：510/514 打包=
@@ -438,7 +439,7 @@ class SessionRuntime(
     }
 
     /** 当前重连序号（采纳项「重连中(第N次)」文案；无会话 = 0）。 */
-    fun reconnectAttempts(): Int = synchronized(lock) { loop?.reconnectAttempts() ?: 0 }
+    fun reconnectAttempts(): Int = synchronized(lock) { loop }?.reconnectAttempts() ?: 0
 
     /** 事件环形缓冲快照（最新在末尾）。 */
     fun events(): List<String> = synchronized(lock) { eventBuffer.toList() }

@@ -439,11 +439,16 @@ object ProtocolClient {
                 }
                 // 会话 21b：4404 关闭码 → 本轮 POST 直接预携重协商材料（复用 401
                 // 同机制；服务端凭据仍在但版本不匹配，401 路径不会触发）。
-                val preProof = if (lastWsCloseCode == 4404 && renegotiationSigner != null) {
+                val renewalRequired = lastWsCloseCode == 4404
+                val preProof = if (renewalRequired && renegotiationSigner != null) {
                     onTransportEvent?.invoke("上轮 WS 4404（tokenVersion 校验失败）→ 预携重协商材料（spec §5.5.1）")
                     buildRenegotiateProof()
                 } else null
                 lastWsCloseCode = null
+                if (renewalRequired && preProof == null) {
+                    ws.stop()
+                    throw IllegalStateException("Signing identity unavailable; renewal stopped")
+                }
                 val response = postCreateSession(base, activeCredentials.deviceId, ephemeralPubHex, renegotiateProof = preProof)
                 val respBody = response.body?.string() ?: "{}"
                 val status = response.code

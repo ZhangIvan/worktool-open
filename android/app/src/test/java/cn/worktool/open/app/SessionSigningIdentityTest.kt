@@ -127,4 +127,13 @@ class SessionSigningIdentityTest {
         val commit = identity.rotationCommitter(store)
         rejected { commit(old, old.copy(tokenVersion = 4, deviceTokenHex = "02".repeat(32))) }
     }
+
+    @Test fun diagnosticsExposeOnlyStageAndExceptionClass() {
+        val messages = mutableListOf<String>()
+        val c = credentials()
+        val signer = SessionSigningIdentity().capture(c, { error("private-seed-body") }, { c }, messages::add)
+        assertEquals(listOf("Signing identity unavailable stage=seed-storage error=IllegalStateException"), messages)
+        rejected { signer(c.deviceId, 1, "n") }
+        assertTrue(messages.none { it.contains("private-seed-body") || it.contains(seed) })
+    }
 }

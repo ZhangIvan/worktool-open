@@ -15,20 +15,32 @@ internal class SessionSigningIdentity {
         credentials: DeviceCredentials,
         loadSeed: () -> String?,
         currentCredentials: () -> DeviceCredentials?,
+        onDiagnostic: (String) -> Unit = {},
     ): (String, Long, String) -> String {
         val ownGeneration = ++generation
         boundCredentials = credentials
         // Failure disables renewal only. The existing token can still communicate.
+        var stage = "binding"
         val key = try {
             val expected = credentials.pairedSigningPublicKeyHex ?: error("Missing binding")
+            stage = "seed-storage"
             val seed = loadSeed() ?: error("Missing seed")
+            stage = "key-resolution"
             Ed25519Keys.resolve(persistedFallbackSeedHex = seed).also {
+                stage = "public-binding"
+                val digest = java.security.MessageDigest.getInstance("SHA-256").digest(it.publicRaw)
+                    .joinToString("") { byte -> "%02x".format(byte) }
+                onDiagnostic("Signing identity public fingerprint=$digest matched=" + (it.publicHex == expected))
                 check(it.publicHex == expected && it.signCapable)
             }
-        } catch (_: Exception) { null }
+        } catch (error: Exception) {
+            onDiagnostic("Signing identity unavailable stage=$stage error=" + error.javaClass.simpleName)
+            null
+        }
         return { deviceId, ts, nonce ->
             synchronized(this) {
-                check(generation == ownGeneration && deviceId == credentials.deviceId && key != null) {
+                check(generation == ownGeneration) { "Signing identity lease expired" }
+                check(deviceId == credentials.deviceId && key != null) {
                     "Signing identity unavailable; explicit pairing required"
                 }
                 val current = try { currentCredentials() } catch (_: Exception) { null }

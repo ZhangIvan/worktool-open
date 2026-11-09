@@ -28,6 +28,26 @@ class ReconnectCounterTest {
     )
 
     @Test
+    fun `status read never waits for transport authority`() {
+        val authority = Any()
+        val client = ReconnectingWsClient(
+            transportFactory = FakeTransport.Factory(FakeTransport()),
+            urlProvider = { "ws://localhost:8080/x" },
+            onServerMessage = {}, heartbeatIntervalMillis = 15_000,
+            backoff = BackoffPolicy(initialMillis = 1_000, maxMillis = 8_000),
+            scheduler = ManualScheduler(), clock = { 0L }, strictSendLock = authority,
+        )
+        val result = java.util.concurrent.FutureTask { client.reconnectAttempts() }
+        val reader = Thread(result).apply { isDaemon = true }
+        synchronized(authority) {
+            reader.start()
+            // Reproduces UI polling while renewal holds the socket authority.
+            assertEquals(0, result.get(1, java.util.concurrent.TimeUnit.SECONDS))
+        }
+        reader.join(1_000)
+    }
+
+    @Test
     fun `初始与已连接-计数为 0`() {
         val client = newClient(FakeTransport(), ManualScheduler())
         client.start()

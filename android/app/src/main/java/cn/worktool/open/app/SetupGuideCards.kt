@@ -46,6 +46,10 @@ object SetupGuideCards {
     /** 放行判定：三卡全绿。 */
     fun allGreen(cards: Collection<Card>): Boolean = cards.all { isGreen(it) }
 
+    /** Explicit guide skip changes navigation only; it never grants execution permission. */
+    fun canFinish(cards: Collection<Card>, skipAccessibility: Boolean): Boolean =
+        allGreen(cards) || skipAccessibility
+
     /** 未绿卡 key 列表（UI 提示「还差哪几步」；顺序按 CardKey 定义序）。 */
     fun notGreenKeys(cards: Collection<Card>): List<CardKey> =
         cards.filter { !isGreen(it) }.map { it.key }
