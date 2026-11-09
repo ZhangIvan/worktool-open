@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -37,6 +38,9 @@ const (
 
 // Config 为服务端启动配置。
 type Config struct {
+	// ControlledQueryRetentionSynthetic is ephemeral acceptance only, never production.
+	ControlledQueryRetentionSynthetic bool
+
 	// Listen 为 host:port 形式的监听地址。
 	Listen string
 	// TLSCertFile / TLSKeyFile 同时非空时视为启用 TLS。
@@ -81,8 +85,8 @@ type Config struct {
 // 会话 30 天 / 清扫周期 1h）。
 func Default() Config {
 	return Config{
-		Listen:                  DefaultListen,
-		DBPath:                  "worktool.db",
+		Listen:                   DefaultListen,
+		DBPath:                   "worktool.db",
 		RetentionOutboxDelivered: 7 * 24 * time.Hour,
 		RetentionOutboxDead:      30 * 24 * time.Hour,
 		RetentionSessionClosed:   30 * 24 * time.Hour,
@@ -95,10 +99,37 @@ func (c Config) TLSEnabled() bool {
 	return c.TLSCertFile != "" && c.TLSKeyFile != ""
 }
 
+// ControlledQueryRetentionRequested can be checked before os.Environ is called.
+// Any explicit true request selects isolation, even when later arguments conflict;
+// Load rejects those ambiguities rather than falling back to a real environment.
+func ControlledQueryRetentionRequested(argv []string) bool {
+	for _, arg := range argv {
+		if !strings.HasPrefix(arg, "-") {
+			continue
+		}
+		name, value, assigned := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+		if name == "controlled-query-retention-synthetic" {
+			if !assigned {
+				return true
+			}
+			enabled, err := strconv.ParseBool(value)
+			if err == nil && enabled {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Load 依次应用默认值、环境变量 environ（"KEY=VALUE" 形式）与命令行参数 argv，
 // 最后执行 Validate（含 SR-09 断言），不合法即返回错误，由调用方启动即退出。
 func Load(argv []string, environ []string) (Config, error) {
 	cfg := Default()
+	isolated := ControlledQueryRetentionRequested(argv)
+	if isolated {
+		environ = nil
+	}
+
 	for _, kv := range environ {
 		k, v, ok := strings.Cut(kv, "=")
 		if !ok || v == "" {
@@ -125,6 +156,7 @@ func Load(argv []string, environ []string) (Config, error) {
 	}
 	fs := flag.NewFlagSet("server", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	fs.BoolVar(&cfg.ControlledQueryRetentionSynthetic, "controlled-query-retention-synthetic", false, "isolated ephemeral D2 acceptance only; requires -db=:memory: and numeric loopback")
 	fs.StringVar(&cfg.Listen, "listen", cfg.Listen, "host:port 监听地址（默认 "+DefaultListen+"）")
 	fs.StringVar(&cfg.TLSCertFile, "tls-cert", cfg.TLSCertFile, "TLS 证书 PEM 路径；与 -tls-key 同时设置即启用 TLS")
 	fs.StringVar(&cfg.TLSKeyFile, "tls-key", cfg.TLSKeyFile, "TLS 私钥 PEM 路径；与 -tls-cert 同时设置即启用 TLS")
@@ -149,6 +181,9 @@ func Load(argv []string, environ []string) (Config, error) {
 	fs.Int64Var(&sweeperIntervalSec, "sweeper-interval", sweeperIntervalSec, "保留清理循环周期秒数（启动即先扫一轮；默认 3600=1 小时）")
 	if err := fs.Parse(argv); err != nil {
 		return Config{}, fmt.Errorf("config: 解析命令行参数失败: %w", err)
+	}
+	if isolated && (!cfg.ControlledQueryRetentionSynthetic || fs.NArg() != 0) {
+		return Config{}, fmt.Errorf("config: ambiguous isolated synthetic arguments")
 	}
 	cfg.RetentionOutboxDelivered = time.Duration(retentionOutboxDeliveredSec) * time.Second
 	cfg.RetentionOutboxDead = time.Duration(retentionOutboxDeadSec) * time.Second
@@ -179,6 +214,16 @@ func Load(argv []string, environ []string) (Config, error) {
 // DBPath 为空在 Load 阶段兜底为默认值（Default 非空，env/flag 空值回落），
 // 故此处不重复判空。
 func (c Config) Validate() error {
+	if c.ControlledQueryRetentionSynthetic {
+		host, _, err := net.SplitHostPort(c.Listen)
+		ip := net.ParseIP(host)
+		if err != nil || ip == nil || !ip.IsLoopback() || c.DBPath != ":memory:" || c.CallbackURL != "" || c.AllowNonLoopbackCallback || c.EnableV1Compat || c.IssueAdminToken || c.IssueApproverToken || c.CallbackSecret != "" || c.TLSCertFile != "" || c.TLSKeyFile != "" {
+			return fmt.Errorf("controlled D2 requires numeric loopback, :memory: DB, no external callback, v1 or token-issuance operation")
+		}
+		if c.AdminUIDir == "" {
+			return fmt.Errorf("controlled D2 requires explicit admin-ui directory")
+		}
+	}
 	certEmpty, keyEmpty := c.TLSCertFile == "", c.TLSKeyFile == ""
 	if certEmpty != keyEmpty {
 		return fmt.Errorf("config: -tls-cert 与 -tls-key 必须同时设置")

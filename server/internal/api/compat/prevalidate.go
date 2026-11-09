@@ -119,6 +119,14 @@ func validateRequiredAll(commandType int, item map[string]json.RawMessage) []Fie
 			if err := json.Unmarshal(raw, &arr); err != nil || len(arr) == 0 {
 				errs = append(errs, FieldError{Field: sp.Path, Code: codeUpstreamData,
 					Message: fmt.Sprintf("list 项字段 %s 须为非空数组（type=%d，%s）", sp.Path, commandType, sp.Desc)})
+			} else if commandType == 203 && sp.Path == "titleList" {
+				// 203 为单目标语义；不得过滤非法成员后接受另一目标。
+				// 提交面仍要求 canonical titleList，不新增端侧 targetRoom 别名。
+				var target string
+				if len(arr) != 1 || json.Unmarshal(arr[0], &target) != nil || strings.TrimSpace(target) == "" {
+					errs = append(errs, FieldError{Field: sp.Path, Code: codeUpstreamData,
+						Message: fmt.Sprintf("list 项字段 %s 须为仅含一个非空字符串的数组（type=%d，%s）", sp.Path, commandType, sp.Desc)})
+				}
 			}
 		case kindObject:
 			var obj map[string]json.RawMessage

@@ -32,6 +32,7 @@
 package api
 
 import (
+	"cn.worktool.open/server/internal/store/sqlite"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -146,7 +147,8 @@ func (s *Server) HandleDeviceEvent(ctx context.Context, target string, item json
 		return false, nil
 	}
 	cfg := s.eventCallbackSettings(ctx)
-	if !cfg.PushEventCallback {
+	batch, candidate := ctx.Value(eventCallbackBatchKey{}).(*eventCallbackBatch)
+	if !cfg.PushEventCallback && !candidate {
 		return false, nil // 总门关（上游缺省开；管理面可关）——不分发不审计
 	}
 
@@ -191,6 +193,15 @@ func (s *Server) HandleDeviceEvent(ctx context.Context, target string, item json
 			}
 		}
 	}
+	// Candidate admission must distinguish a validated passive event with callbacks
+	// disabled from malformed/ignored input. Validation above is shared with the
+	// real callback body contract; the legacy early-return behavior is unchanged.
+	if candidate {
+		batch.validated = true
+		if !cfg.PushEventCallback {
+			return false, nil
+		}
+	}
 	return s.enqueueEventCallback(ctx, outboxKindEventCallback, target, target, body)
 }
 
@@ -200,11 +211,27 @@ func (s *Server) HandleDeviceEvent(ctx context.Context, target string, item json
 // 与 ExecCallbackBean 回执双轨独立，E7）。commandID 为提交侧指令号（对账键；
 // 可空——空时投递目标回落全局 URL）。返回 enqueued 语义同 HandleDeviceEvent。
 func (s *Server) HandleQueryResult(ctx context.Context, target, commandID string, item json.RawMessage) (bool, error) {
+	if s.DB.ImmutableRobotOwnershipEnabled() {
+		return false, sqlite.ErrEventProvenanceCandidate
+	} // No D2 retention policy change.
 	var probe struct {
 		Type *int `json:"type"`
 	}
 	if err := json.Unmarshal(item, &probe); err != nil || probe.Type == nil {
 		return false, nil
+	}
+	if *probe.Type == 503 || *probe.Type == 505 || *probe.Type == 506 || *probe.Type == 507 {
+		return s.handleRetainedQuery(ctx, target, commandID, item)
+	}
+	// Validate source before producing any callback, using only caller identity.
+	if commandID != "" {
+		cmd, found, err := s.DB.GetCommand(ctx, commandID)
+		if err != nil {
+			return false, err
+		}
+		if err = sqlite.ValidateQuerySource(target, commandID, item, cmd, found); err != nil {
+			return false, s.auditInvalidEvent(ctx, target, *probe.Type, err.Error())
+		}
 	}
 	var kind string
 	var body map[string]any
@@ -502,7 +529,7 @@ func (s *Server) HandleEventFrameItems(ctx context.Context, target, commandID st
 			if ok {
 				enqueued++
 			}
-		case QueryPushMeeting, QueryPushGroupMembers, QueryPushDeviceResource, QueryPushGroupRemark:
+		case 503, 505, 506, 507, QueryPushMeeting, QueryPushGroupMembers, QueryPushDeviceResource, QueryPushGroupRemark:
 			ok, err := s.HandleQueryResult(ctx, target, commandID, item)
 			if err != nil {
 				s.Log.Printf("api/events: 查询推送分发失败 target=%s command=%s: %v", target, commandID, err)
@@ -522,6 +549,18 @@ func (s *Server) HandleEventFrameItems(ctx context.Context, target, commandID st
 // 全部由 OutboxWorker 承担）+ 审计留痕。CommandID 语义：query_result 行=提交侧
 // 指令号（commands.target 反查路由）；事件/图片行=管线目标键（路由直读）。
 func (s *Server) enqueueEventCallback(ctx context.Context, kind, target, commandID string, body map[string]any) (bool, error) {
+	if s.DB.ImmutableRobotOwnershipEnabled() {
+		batch, ok := ctx.Value(eventCallbackBatchKey{}).(*eventCallbackBatch)
+		if !ok || kind != outboxKindEventCallback || target != batch.deviceID {
+			return false, sqlite.ErrEventProvenanceCandidate
+		}
+		payload, err := json.Marshal(body)
+		if err != nil {
+			return false, err
+		}
+		batch.callbacks = append(batch.callbacks, sqlite.EventCallbackCandidate{Kind: kind, Payload: payload})
+		return true, nil
+	}
 	now := s.Now().UTC()
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -547,6 +586,9 @@ func (s *Server) enqueueEventCallback(ctx context.Context, kind, target, command
 // auditInvalidEvent 事件不合法跳过分发（留审计不撕裂管线；开关关闭为正常配置
 // 形态，不审计）。
 func (s *Server) auditInvalidEvent(ctx context.Context, target string, evType int, reason string) error {
+	if s.DB.ImmutableRobotOwnershipEnabled() {
+		return fmt.Errorf("invalid candidate event: %s", reason)
+	}
 	tx, err := s.DB.Tx(ctx)
 	if err != nil {
 		return err

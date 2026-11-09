@@ -46,7 +46,7 @@ func TestScopedIdentityFormatting(t *testing.T) {
 	if got := scopedIdentity("admin-token:", long, ""); got != "admin-token:abababababababab" {
 		t.Fatalf("无后缀身份串不符，got %q", got)
 	}
-	if got := scopedIdentity("approver-token:", "0123456789abcdef", ""); got != "approver-token:0123456789abcdef" {
+	if got := scopedIdentity("approver-token:", "cafe1234babe5678", ""); got != "approver-token:cafe1234babe5678" {
 		t.Fatalf("短 hash 应取全长，got %q", got)
 	}
 }

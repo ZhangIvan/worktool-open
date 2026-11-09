@@ -24,10 +24,18 @@ import (
 
 // v2Session 为一条已建立的 v2 设备会话（内存态；持久镜像在 device_sessions 表）。
 type v2Session struct {
-	ID           string
-	DeviceID     string
-	TokenHex     string
-	TokenVersion int64
+	admissionMu         sync.Mutex
+	sendMu              sync.Mutex
+	ReliableReady       bool
+	Reliable            bool
+	ReliableAttempts    map[string]bool
+	ReliableIncarnation string
+	ID                  string
+	DeviceID            string
+	TokenHex            string
+	TokenVersion        int64
+	// Captured only from the persisted session registration, never wire metadata.
+	PairingOwner sqlite.PairingOwner
 
 	ServerX25519Private string
 	DeviceX25519Public  string
@@ -108,11 +116,12 @@ type renegotiateProof struct {
 }
 
 type createSessionResponse struct {
-	SessionID             string `json:"sessionId"`
-	WsPath                string `json:"wsPath"`
-	ServerX25519PublicKey string `json:"serverX25519PublicKey"`
-	HeartbeatIntervalSecs int    `json:"heartbeatIntervalSeconds"`
-	SessionTimeoutSecs    int    `json:"sessionTimeoutSeconds"`
+	RecoveryBinding       *sqlite.RecoveryIdentity `json:"recoveryBinding,omitempty"`
+	SessionID             string                   `json:"sessionId"`
+	WsPath                string                   `json:"wsPath"`
+	ServerX25519PublicKey string                   `json:"serverX25519PublicKey"`
+	HeartbeatIntervalSecs int                      `json:"heartbeatIntervalSeconds"`
+	SessionTimeoutSecs    int                      `json:"sessionTimeoutSeconds"`
 	// 凭据换发时携带（§5.5.1；deviceToken 仅此一次返回）
 	CredentialRotated bool   `json:"credentialRotated,omitempty"`
 	DeviceToken       string `json:"deviceToken,omitempty"`
@@ -153,7 +162,7 @@ func (h *Hub) HandleCreateSession(w http.ResponseWriter, r *http.Request) {
 				"服务端无活动凭据（重启/撤销后），须携带 renegotiate{ts,nonce,signature}=Ed25519(deviceId|ts|nonce)（spec §5.5.1）")
 			return
 		}
-		newCred, err := h.renegotiate(r.Context(), dev, req)
+		newCred, err := h.prepareRenegotiation(dev, req)
 		if err != nil {
 			writeJSONError(w, http.StatusUnauthorized, "RENEGOTIATE_FAILED", err.Error())
 			return
@@ -178,13 +187,33 @@ func (h *Hub) HandleCreateSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionID := wire.NewUUID()
-	if err := h.DB.CreateSession(r.Context(), sqlite.Session{
+	session := sqlite.Session{
 		SessionID: sessionID, DeviceID: req.DeviceID,
 		ServerX25519Private: srvPriv, ServerX25519Public: srvPub,
 		DeviceX25519Public: devicePub, CreatedAt: h.Now().UTC(),
-	}); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "STORE", err.Error())
+	}
+	if resp.CredentialRotated {
+		err = h.commitRenegotiatedSession(r.Context(), dev, cred, session)
+	} else {
+		err = h.DB.CreateSessionForRegistration(r.Context(), dev, session)
+	}
+	if err != nil {
+		if errors.Is(err, sqlite.ErrCredentialChanged) {
+			writeJSONError(w, http.StatusUnauthorized, "RENEGOTIATE_FAILED", err.Error())
+		} else {
+			writeJSONError(w, http.StatusInternalServerError, "STORE", err.Error())
+		}
 		return
+	}
+	// Only the authenticated credential-renewal branch may assert continuity.
+	// The unproved create-session path deliberately cannot issue this assertion.
+	if resp.CredentialRotated && r.Header.Get("X-WorkTool-Recovery-Binding") == "1" {
+		binding, bindingErr := h.DB.RecoveryIdentityFor(r.Context(), dev.DeviceID, sha256Hex(cred.TokenHex), cred.TokenVersion)
+		if bindingErr != nil {
+			writeJSONError(w, http.StatusInternalServerError, "STORE", bindingErr.Error())
+			return
+		}
+		resp.RecoveryBinding = binding
 	}
 	resp.SessionID = sessionID
 	resp.WsPath = "/api/v2/device-sessions/" + sessionID
@@ -192,8 +221,8 @@ func (h *Hub) HandleCreateSession(w http.ResponseWriter, r *http.Request) {
 	writeJSONStatus(w, http.StatusCreated, resp)
 }
 
-// renegotiate 验证 Ed25519(deviceId|ts|nonce) 并签发新凭据（复用配对注册的签名公钥）。
-func (h *Hub) renegotiate(ctx context.Context, dev sqlite.Device, req createSessionRequest) (*LiveCred, error) {
+// prepareRenegotiation 验证 Ed25519(deviceId|ts|nonce) 并签发新凭据（复用配对注册的签名公钥）。
+func (h *Hub) prepareRenegotiation(dev sqlite.Device, req createSessionRequest) (*LiveCred, error) {
 	p := req.Renegotiate
 	if p == nil || p.Nonce == "" || p.Signature == "" {
 		return nil, errors.New("renegotiate 缺 ts/nonce/signature")
@@ -224,22 +253,24 @@ func (h *Hub) renegotiate(ctx context.Context, dev sqlite.Device, req createSess
 	if err != nil {
 		return nil, err
 	}
-	newVersion := dev.TokenVersion + 1
-	if err := h.DB.UpsertDevice(ctx, sqlite.Device{
-		DeviceID: dev.DeviceID, RobotID: dev.RobotID, DeviceName: dev.DeviceName,
-		Ed25519PublicKey:   dev.Ed25519PublicKey,
-		DeviceX25519Public: dev.DeviceX25519Public,
-		TokenHash:          sha256Hex(tokenHex), TokenVersion: newVersion,
-		Status: "active", Epoch: dev.Epoch,
-		PairedAt: dev.PairedAt, UpdatedAt: h.Now().UTC(),
-	}); err != nil {
-		return nil, err
+	return &LiveCred{DeviceID: dev.DeviceID, TokenHex: tokenHex, TokenVersion: dev.TokenVersion + 1}, nil
+}
+
+// Serialize this Hub's renewal commit/publication so a later renewal cannot be
+// published before an earlier commit. Pair and existing live-session revocation
+// semantics are separate; this is not a general credential revocation barrier.
+func (h *Hub) commitRenegotiatedSession(ctx context.Context, dev sqlite.Device, cred *LiveCred, session sqlite.Session) error {
+	h.renewCommitMu.Lock()
+	err := h.DB.RenewSession(ctx, dev, sha256Hex(cred.TokenHex), session)
+	if err == nil {
+		h.putCred(cred)
 	}
-	cred := &LiveCred{DeviceID: dev.DeviceID, TokenHex: tokenHex, TokenVersion: newVersion}
-	h.putCred(cred)
-	// 会话级打点（审计复核收口）：新凭据已签发并登记（版本 +1）。
-	h.logSessionEvent("token_version_rotated", dev.DeviceID, "", newVersion)
-	return cred, nil
+	h.renewCommitMu.Unlock()
+	if err != nil {
+		return err
+	}
+	h.logSessionEvent("token_version_rotated", dev.DeviceID, "", cred.TokenVersion)
+	return nil
 }
 
 // ---- 会话级结构化日志（审计复核收口，2026-11-05）----
@@ -285,6 +316,11 @@ func (h *Hub) HandleDeviceSessionWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"SESSION_NOT_FOUND"}`, http.StatusNotFound)
 		return
 	}
+	owner, _, err := h.DB.SessionPairingOwner(r.Context(), sessionID, row.DeviceID)
+	if err != nil {
+		http.Error(w, `{"error":"PAIRING_CHANGED"}`, http.StatusUnauthorized)
+		return
+	}
 	cred := h.getCred(row.DeviceID)
 	if cred == nil {
 		// 会话创建时的凭据已失忆（重启）：须重建会话并重协商换发
@@ -299,6 +335,7 @@ func (h *Hub) HandleDeviceSessionWS(w http.ResponseWriter, r *http.Request) {
 	s := &v2Session{
 		ID: sessionID, DeviceID: row.DeviceID,
 		TokenHex: cred.TokenHex, TokenVersion: cred.TokenVersion,
+		PairingOwner:        owner,
 		ServerX25519Private: row.ServerX25519Private,
 		DeviceX25519Public:  row.DeviceX25519Public,
 		nonces:              map[string]time.Time{},
@@ -350,6 +387,13 @@ func (h *Hub) serveV2(ctx context.Context, s *v2Session, conn *websocket.Conn) {
 		h.rejectV2(s, conn, &wire.FrameError{Code: wire.CloseAuthFailure, Msg: "hello HMAC 验签失败"})
 		return
 	}
+	// Authentication proves this session before its server-owned pairing can
+	// become trusted dispatch context. Re-pairing fences old session rows.
+	ctx, err = h.authenticatedSessionContext(ctx, s)
+	if err != nil {
+		h.rejectV2(s, conn, &wire.FrameError{Code: wire.CloseAuthFailure, Msg: "session pairing changed"})
+		return
+	}
 	if hello.Meta.Seq != 1 {
 		h.rejectV2(s, conn, &wire.FrameError{Code: wire.CloseSeqOrEventID, Msg: "hello seq 须为 1"})
 		return
@@ -361,13 +405,7 @@ func (h *Hub) serveV2(ctx context.Context, s *v2Session, conn *websocket.Conn) {
 
 	// 注册会话（一设备一活动会话：旧会话被顶替即关闭——501013 多端互踢语义在 v2
 	// 由会话唯一性承载，spec §3）
-	h.mu.Lock()
-	if old := h.v2ByDev[s.DeviceID]; old != nil && old != s {
-		old.closeLocal()
-	}
-	h.v2[s.ID] = s
-	h.v2ByDev[s.DeviceID] = s
-	h.mu.Unlock()
+
 	defer func() {
 		h.mu.Lock()
 		if h.v2[s.ID] == s {
@@ -385,6 +423,10 @@ func (h *Hub) serveV2(ctx context.Context, s *v2Session, conn *websocket.Conn) {
 	s.EncryptMax = 0
 	if hello.Capabilities != nil {
 		s.EncryptMax = hello.Capabilities.EncryptMax
+	}
+	if h.reliable != nil && hello.Capabilities != nil && hello.Capabilities.ReliableIngest == wire.ReliableProtocol {
+		s.ReliableIncarnation = h.reliable.incarnations[s.DeviceID]
+		s.Reliable = s.ReliableIncarnation != "" && s.EncryptMax == 2
 	}
 	s.InSeq = 1
 	s.OutSeq = hello.LastReceivedSeq // 下一帧 = +1（自持久确认点补发，spec §5.4.2）
@@ -408,12 +450,28 @@ func (h *Hub) serveV2(ctx context.Context, s *v2Session, conn *websocket.Conn) {
 	}
 	// 会话级打点（审计复核收口）：hello_ack 已成功写出（会话就绪）。
 	h.logSessionEvent("hello_ack", s.DeviceID, s.ID, s.TokenVersion)
+	if s.Reliable {
+		if err := h.sendReliableReady(s, hello.Meta.EventID); err != nil {
+			return
+		}
+		s.mu.Lock()
+		s.ReliableReady = true
+		s.mu.Unlock()
+	}
+
+	h.mu.Lock()
+	if old := h.v2ByDev[s.DeviceID]; old != nil && old != s {
+		old.closeLocal()
+	}
+	h.v2[s.ID] = s
+	h.v2ByDev[s.DeviceID] = s
+	h.mu.Unlock()
 
 	// 会话就绪：冲刷积压指令 + 恢复触发对账（UNKNOWN 任务入口之二：重连触发）
 	if _, err := s.flushQueued(ctx, h); err != nil {
 		h.Log.Printf("gateway: flushQueued: %v", err)
 	}
-	if pending, err := h.DB.PendingUnknownRisk(ctx); err == nil && len(pending) > 0 {
+	if pending, err := h.DB.PendingUnknownRisk(ctx); err == nil && len(pending) > 0 && !s.Reliable {
 		// 重连触发对账：请求端侧 904 journal 补报（服务端不凭超时定性，三原则①）
 		if err := s.sendJournalRequest(h); err != nil {
 			h.Log.Printf("gateway: journal request: %v", err)
@@ -487,6 +545,11 @@ func (h *Hub) handleV2Frame(ctx context.Context, s *v2Session, conn *websocket.C
 		h.rejectV2(s, conn, &wire.FrameError{Code: wire.CloseAuthFailure, Msg: "HMAC 验签失败"})
 		return true
 	}
+	ctx, err = h.authenticatedSessionContext(ctx, s)
+	if err != nil {
+		h.rejectV2(s, conn, &wire.FrameError{Code: wire.CloseAuthFailure, Msg: "session pairing changed"})
+		return true
+	}
 	if meta.Seq != s.InSeq+1 {
 		// 真实签名的乱序/回退：4405 + 903 重同步（spec §5.4.2/§5.4.4）
 		s.sendResync(h)
@@ -496,6 +559,9 @@ func (h *Hub) handleV2Frame(ctx context.Context, s *v2Session, conn *websocket.C
 	}
 	// seq 校验通过即推进计数（幂等重发帧同样按帧序消费 seq，防止双端计数失步）
 	s.InSeq = meta.Seq
+	if s.Reliable {
+		return h.handleReliableFrame(ctx, s, conn, env, meta)
+	}
 	dup, conflict, err := h.DB.RememberInboundEvent(ctx, s.DeviceID, meta.EventID, digest, "", now)
 	if err != nil {
 		h.Log.Printf("gateway: eventId 记录失败: %v", err)
@@ -543,6 +609,56 @@ func (h *Hub) handleV2Frame(ctx context.Context, s *v2Session, conn *websocket.C
 	return false
 }
 
+// samePairing compares durable registration identity, not mutable robot routing
+// or renewable transport credentials.
+func samePairing(a, b sqlite.PairingOwner) bool {
+	return a.Realm == b.Realm && a.DeviceID == b.DeviceID && a.Incarnation == b.Incarnation
+}
+
+// currentSessionPairingOwner never upgrades a legacy session by looking up only
+// the current device. The session's durable registration must still match both
+// the current pairing and the snapshot captured before WebSocket authentication.
+func (h *Hub) currentSessionPairingOwner(ctx context.Context, s *v2Session) (sqlite.PairingOwner, bool, error) {
+	owner, trusted, err := h.DB.SessionPairingOwner(ctx, s.ID, s.DeviceID)
+	if err != nil {
+		return sqlite.PairingOwner{}, false, err
+	}
+	if trusted != (s.PairingOwner.Incarnation != "") || (trusted && !samePairing(owner, s.PairingOwner)) {
+		return sqlite.PairingOwner{}, false, errors.New("session pairing changed")
+	}
+	return owner, trusted, nil
+}
+
+// Called only after the hello or frame HMAC succeeds. No client-supplied field
+// can supply the owner attached here, including reliable pairingIncarnation.
+func (h *Hub) authenticatedSessionContext(ctx context.Context, s *v2Session) (context.Context, error) {
+	owner, trusted, err := h.currentSessionPairingOwner(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	if trusted {
+		return sqlite.WithPairingOwner(ctx, owner), nil
+	}
+	if _, hasOwner := sqlite.PairingOwnerFromContext(ctx); hasOwner {
+		return nil, errors.New("legacy session cannot claim pairing context")
+	}
+	return ctx, nil
+}
+
+// Recheck at the trusted dispatch boundary. D2 admission repeats the comparison
+// inside its write transaction, closing the gap after this read.
+func (h *Hub) validateSessionPairingContext(ctx context.Context, s *v2Session) error {
+	owner, trusted, err := h.currentSessionPairingOwner(ctx, s)
+	if err != nil {
+		return err
+	}
+	source, hasOwner := sqlite.PairingOwnerFromContext(ctx)
+	if trusted != hasOwner || (trusted && !samePairing(owner, source)) {
+		return errors.New("authenticated session pairing context required")
+	}
+	return nil
+}
+
 // sessionKey 懒派生并缓存会话密钥。
 func (s *v2Session) sessionKey() ([]byte, error) {
 	s.mu.Lock()
@@ -560,6 +676,10 @@ func (s *v2Session) sessionKey() ([]byte, error) {
 
 // dispatchV2Payload 按帧语义分发到统一命令管线。
 func (h *Hub) dispatchV2Payload(ctx context.Context, s *v2Session, env *wire.Envelope, meta *wire.FrameMeta, listJSON []byte) {
+	if err := h.validateSessionPairingContext(ctx, s); err != nil {
+		h.Log.Printf("gateway: rejected stale session dispatch: %v", err)
+		return
+	}
 	switch env.SocketType {
 	case wire.SocketHeartbeat:
 		return // 心跳：读活动即存活证据（45s 失联由读 deadline 关闭）
@@ -575,6 +695,10 @@ func (h *Hub) dispatchV2Payload(ctx context.Context, s *v2Session, env *wire.Env
 	// W-M6 事件旁路：socketType=2 上报帧先过 HandleEventFrameItems（102~105 事件
 	// + 511/512/513/515 查询推送 → 回调 outbox）；其分发器自过滤——101 消息上报/
 	// 结果/日志类不消费，落回下方既有管线（不双发）。
+	if err := h.validateRecentQueryFrame(ctx, s.DeviceID, meta.CommandID, items); err != nil {
+		h.Log.Printf("gateway: recent query frame rejected: %v", err)
+		return
+	}
 	if env.SocketType == wire.SocketMessageList && h.EventBypass != nil {
 		if n, err := h.EventBypass(ctx, s.DeviceID, meta.CommandID, json.RawMessage(listJSON)); err != nil {
 			h.Log.Printf("gateway: 事件旁路失败 deviceId=%s: %v", s.DeviceID, err)
@@ -689,11 +813,8 @@ func (h *Hub) writeReceipt(s *v2Session, content []byte) error {
 	if socketType == 0 {
 		socketType = wire.SocketRawConfirm
 	}
-	frame, _, err := s.buildSignedFrame(h, socketType, rc.List, rc.CommandID)
-	if err != nil {
-		return err
-	}
-	return writeRaw(&s.writeMu, s.conn, mustJSON(frame))
+	_, err := s.sendSignedFrame(h, socketType, rc.List, rc.CommandID)
+	return err
 }
 
 // v2FlushBatchSize 为单批冲刷上限（性能审计 H3；var 供测试注入小批大小验证
@@ -728,8 +849,16 @@ func (s *v2Session) flushQueued(ctx context.Context, h *Hub) (int, error) {
 
 // flushBatch 冲刷一批（≤v2FlushBatchSize 条）；返回本批已发送条数。
 func (s *v2Session) flushBatch(ctx context.Context, h *Hub) (int, error) {
+	owner, trusted, err := h.currentSessionPairingOwner(ctx, s)
+	if err != nil {
+		return 0, err
+	}
+	// Only authenticated sessions enter the active registry used by dispatch.
+	if trusted {
+		ctx = sqlite.WithPairingOwner(ctx, owner)
+	}
 	s.mu.Lock()
-	closed := s.closed
+	closed := s.closed || (s.Reliable && !s.ReliableReady)
 	s.mu.Unlock()
 	if closed {
 		return 0, nil
@@ -771,7 +900,12 @@ func (s *v2Session) flushBatch(ctx context.Context, h *Hub) (int, error) {
 		return 0, nil
 	}
 	// 一事务批量分配本批 epoch（逐指令消费 base..base+len-1；H3）
-	base, err := h.DB.AllocateEpochs(ctx, s.DeviceID, len(cmds))
+	var base int64
+	var errReserve error
+	if !s.Reliable {
+		base, errReserve = h.DB.AllocateEpochs(ctx, s.DeviceID, len(cmds))
+	}
+	err = errReserve
 	if err != nil {
 		h.flushMu.Unlock()
 		return 0, err
@@ -780,20 +914,53 @@ func (s *v2Session) flushBatch(ctx context.Context, h *Hub) (int, error) {
 	n := 0
 	buildErr := error(nil)
 	for i, cmd := range cmds {
+		if h.queryRetention != nil {
+			if err := h.queryRetention.ValidateDispatchOwner(ctx, cmd.CommandID, s.DeviceID); err != nil {
+				buildErr = err
+				break
+			}
+		}
 		// 下发载荷注入 epoch（spec §5.7.2 v1.2.0 冻结：端侧 InboundCommandGate
 		// 拒旧水位的线缆输入；载荷 additionalProperties:true 容纳该字段）
-		list := json.RawMessage(`[` + string(withEpoch(cmd.Payload, base+int64(i))) + `]`)
-		frame, meta, err := s.buildSignedFrame(h, wire.SocketMessageList, list, cmd.CommandID)
+		epoch := base + int64(i)
+		var list json.RawMessage
+		if s.Reliable {
+			reserved, err := h.reliable.inbox.PrepareCommand(ctx, cmd.CommandID, s.DeviceID, fmt.Sprintf("%q|%q|%d", h.reliable.scope, s.ReliableIncarnation, s.TokenVersion), s.TokenVersion)
+			if err != nil {
+				buildErr = err
+				break
+			}
+			cmd = reserved
+			epoch = cmd.Epoch
+			var obj map[string]json.RawMessage
+			if err := json.Unmarshal(withEpoch(cmd.Payload, epoch), &obj); err != nil || obj == nil {
+				buildErr = errors.New("reliable command payload must be object")
+				break
+			}
+			obj["ts"] = json.RawMessage(strconv.FormatInt(cmd.CreatedAt.UnixMilli(), 10))
+			obj["originalCreatedAt"] = obj["ts"]
+			raw, err := json.Marshal(obj)
+			if err != nil {
+				buildErr = err
+				break
+			}
+			list = json.RawMessage(`[` + string(raw) + `]`)
+			canonical, err := wire.ReliableCanonical(list)
+			if err != nil {
+				buildErr = err
+				break
+			}
+			list = canonical
+		} else {
+			list = json.RawMessage(`[` + string(withEpoch(cmd.Payload, epoch)) + `]`)
+		}
+		meta, err := s.sendSignedFrame(h, wire.SocketMessageList, list, cmd.CommandID)
 		if err != nil {
 			buildErr = err
 			break
 		}
-		if err := writeRaw(&s.writeMu, s.conn, mustJSON(frame)); err != nil {
-			buildErr = err
-			break
-		}
 		sent = append(sent, scheduler.DispatchMark{
-			CommandID: cmd.CommandID, Epoch: base + int64(i), Seq: meta.Seq, EventID: meta.EventID,
+			CommandID: cmd.CommandID, Epoch: epoch, Seq: meta.Seq, EventID: meta.EventID,
 		})
 		n++
 	}
@@ -822,6 +989,10 @@ func withEpoch(payload string, epoch int64) []byte {
 }
 
 func (s *v2Session) closeLocal() {
+	s.admissionMu.Lock()
+	defer s.admissionMu.Unlock()
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -834,20 +1005,13 @@ func (s *v2Session) closeLocal() {
 
 // sendResync 下发 903 RESYNC_REQUEST（4405 关闭前）。
 func (s *v2Session) sendResync(h *Hub) {
-	frame, _, err := s.buildSignedFrame(h, wire.SocketMessageList, json.RawMessage(`[{"type":903}]`), "")
-	if err != nil {
-		return
-	}
-	_ = writeRaw(&s.writeMu, s.conn, mustJSON(frame))
+	_, _ = s.sendSignedFrame(h, wire.SocketMessageList, json.RawMessage(`[{"type":903}]`), "")
 }
 
 // sendJournalRequest 下发 904 journal 补报请求（重连触发对账）。
 func (s *v2Session) sendJournalRequest(h *Hub) error {
-	frame, _, err := s.buildSignedFrame(h, wire.SocketMessageList, json.RawMessage(`[{"type":904,"request":"journal_replay"}]`), "")
-	if err != nil {
-		return err
-	}
-	return writeRaw(&s.writeMu, s.conn, mustJSON(frame))
+	_, err := s.sendSignedFrame(h, wire.SocketMessageList, json.RawMessage(`[{"type":904,"request":"journal_replay"}]`), "")
+	return err
 }
 
 func (h *Hub) rejectV2(s *v2Session, conn *websocket.Conn, fe *wire.FrameError) {

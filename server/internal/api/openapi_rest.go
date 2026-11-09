@@ -316,19 +316,20 @@ func (s *Server) HandleOpenAPIGroups(w http.ResponseWriter, r *http.Request) {
 // serveSnapshot 快照查询面通用实现（corps=506 / groups=508）。
 func (s *Server) serveSnapshot(w http.ResponseWriter, r *http.Request, commandType int, field string) {
 	robotID := r.PathValue("robotId")
-	if _, ok := s.openapiGuard(w, r, robotID, false); !ok {
+	token, authorized := s.openapiGuard(w, r, robotID, false)
+	if !authorized {
 		return
 	}
 	ctx := r.Context()
-	target, ae := s.resolveTarget(ctx, robotID)
+	target, ae := s.commandHistoryTarget(ctx, robotID)
 	if ae != nil {
 		writeOpenAPIErr(w, ae.Status, openapiHTTPCode(ae), ae.Message)
 		return
 	}
+	where, ownerArgs := s.commandHistoryPredicate(robotID, token.Tenant, target)
 	rows, err := s.DB.QueryDump(ctx, `
-SELECT command_id FROM commands
-WHERE target = ? AND command_type = ? AND dry_run = 0 AND state IN ('succeeded','failed')
-ORDER BY created_at DESC LIMIT 1`, target, commandType)
+SELECT c.command_id FROM commands c`+where+` AND c.command_type = ? AND c.dry_run = 0 AND c.state IN ('succeeded','failed')
+ORDER BY c.created_at DESC LIMIT 1`, append(ownerArgs, commandType)...)
 	if err != nil {
 		writeOpenAPIErr(w, http.StatusInternalServerError, 101001, err.Error())
 		return
@@ -648,11 +649,12 @@ func (s *Server) HandleOpenAPIHistoryCommands(w http.ResponseWriter, r *http.Req
 		return
 	}
 	robotID := r.PathValue("robotId")
-	if _, ok := s.openapiGuard(w, r, robotID, false); !ok {
+	token, authorized := s.openapiGuard(w, r, robotID, false)
+	if !authorized {
 		return
 	}
 	ctx := r.Context()
-	target, ae := s.resolveTarget(ctx, robotID)
+	target, ae := s.commandHistoryTarget(ctx, robotID)
 	if ae != nil {
 		writeOpenAPIErr(w, ae.Status, openapiHTTPCode(ae), ae.Message)
 		return
@@ -668,7 +670,7 @@ func (s *Server) HandleOpenAPIHistoryCommands(w http.ResponseWriter, r *http.Req
 		args = append(args, status)
 	}
 	page, size := pageParams(r)
-	where := " WHERE c.target = ?"
+	where, ownerArgs := s.commandHistoryPredicate(robotID, token.Tenant, target)
 	for _, f := range filters {
 		where += " AND " + f
 	}
@@ -680,7 +682,7 @@ func (s *Server) HandleOpenAPIHistoryCommands(w http.ResponseWriter, r *http.Req
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
-	all := append([]any{target}, args...)
+	all := append(ownerArgs, args...)
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM commands c`+where, all...).Scan(&total); err != nil {
 		writeOpenAPIErr(w, http.StatusInternalServerError, 101001, err.Error())
 		return
@@ -729,11 +731,12 @@ func (s *Server) HandleOpenAPIHistoryResults(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	robotID := r.PathValue("robotId")
-	if _, ok := s.openapiGuard(w, r, robotID, false); !ok {
+	token, authorized := s.openapiGuard(w, r, robotID, false)
+	if !authorized {
 		return
 	}
 	ctx := r.Context()
-	target, ae := s.resolveTarget(ctx, robotID)
+	target, ae := s.commandHistoryTarget(ctx, robotID)
 	if ae != nil {
 		writeOpenAPIErr(w, ae.Status, openapiHTTPCode(ae), ae.Message)
 		return
@@ -744,12 +747,12 @@ func (s *Server) HandleOpenAPIHistoryResults(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	page, size := pageParams(r)
-	where := " WHERE c.target = ?"
+	where, ownerArgs := s.commandHistoryPredicate(robotID, token.Tenant, target)
 	for _, f := range filters {
 		where += " AND " + f
 	}
 	where += " AND EXISTS (SELECT 1 FROM outbox o WHERE o.command_id = c.command_id AND o.kind = 'exec_result')"
-	all := append([]any{target}, args...)
+	all := append(ownerArgs, args...)
 	list := []map[string]any{}
 	total := 0
 	tx, txErr := s.DB.Tx(ctx)
@@ -763,7 +766,7 @@ func (s *Server) HandleOpenAPIHistoryResults(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	rows, err := tx.QueryContext(ctx, `
-SELECT c.command_id, c.command_type, c.payload, c.created_at, c.terminal_at, c.terminal_state, o.payload
+SELECT c.command_id, c.command_type, c.payload, c.created_at, c.terminal_at, c.terminal_state, o.payload, c.state, c.dry_run
 FROM commands c JOIN outbox o ON o.command_id = c.command_id AND o.kind = 'exec_result'`+where+`
 ORDER BY c.created_at DESC LIMIT ? OFFSET ?`, append(all, size, (page-1)*size)...)
 	if err != nil {
@@ -776,8 +779,9 @@ ORDER BY c.created_at DESC LIMIT ? OFFSET ?`, append(all, size, (page-1)*size)..
 		var created int64
 		var terminalAt sql.NullInt64
 		var terminalState sql.NullString
-		var outboxPayload string
-		if err := rows.Scan(&id, &typ, &payload, &created, &terminalAt, &terminalState, &outboxPayload); err != nil {
+		var outboxPayload, state string
+		var dryRun int64
+		if err := rows.Scan(&id, &typ, &payload, &created, &terminalAt, &terminalState, &outboxPayload, &state, &dryRun); err != nil {
 			rows.Close()
 			writeOpenAPIErr(w, http.StatusInternalServerError, 101001, err.Error())
 			return
@@ -804,6 +808,10 @@ ORDER BY c.created_at DESC LIMIT ? OFFSET ?`, append(all, size, (page-1)*size)..
 			item["timeCost"] = cb["timeCost"]
 			item["successList"] = cb["successList"]
 			item["failList"] = cb["failList"]
+			cmd := sqlite.Command{CommandID: id, CommandType: typ, State: state, DryRun: dryRun != 0}
+			for name, value := range project203ResultClaims(cmd, cb) {
+				item[name] = value
+			}
 		}
 		list = append(list, item)
 	}
@@ -823,15 +831,17 @@ func (s *Server) HandleOpenAPIHistoryCallbacks(w http.ResponseWriter, r *http.Re
 		return
 	}
 	robotID := r.PathValue("robotId")
-	if _, ok := s.openapiGuard(w, r, robotID, false); !ok {
+	token, authorized := s.openapiGuard(w, r, robotID, false)
+	if !authorized {
 		return
 	}
 	ctx := r.Context()
-	target, ae := s.resolveTarget(ctx, robotID)
+	target, ae := s.commandHistoryTarget(ctx, robotID)
 	if ae != nil {
 		writeOpenAPIErr(w, ae.Status, openapiHTTPCode(ae), ae.Message)
 		return
 	}
+	where, ownerArgs := s.commandHistoryPredicate(robotID, token.Tenant, target)
 	page, size := pageParams(r)
 	list := []map[string]any{}
 	total := 0
@@ -842,16 +852,16 @@ func (s *Server) HandleOpenAPIHistoryCallbacks(w http.ResponseWriter, r *http.Re
 	}
 	defer func() { _ = tx.Rollback() }()
 	if err := tx.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM outbox o JOIN commands c ON c.command_id = o.command_id WHERE c.target = ?`,
-		target).Scan(&total); err != nil {
+		`SELECT COUNT(*) FROM outbox o JOIN commands c ON c.command_id = o.command_id `+where,
+		ownerArgs...).Scan(&total); err != nil {
 		writeOpenAPIErr(w, http.StatusInternalServerError, 101001, err.Error())
 		return
 	}
 	rows, err := tx.QueryContext(ctx, `
 SELECT o.id, o.command_id, o.kind, o.status, o.attempts, o.last_error, o.created_at, o.updated_at
 FROM outbox o JOIN commands c ON c.command_id = o.command_id
-WHERE c.target = ? ORDER BY o.created_at DESC LIMIT ? OFFSET ?`,
-		target, size, (page-1)*size)
+`+where+` ORDER BY o.created_at DESC LIMIT ? OFFSET ?`,
+		append(ownerArgs, size, (page-1)*size)...)
 	if err != nil {
 		writeOpenAPIErr(w, http.StatusInternalServerError, 101001, err.Error())
 		return
@@ -889,6 +899,10 @@ func (s *Server) HandleOpenAPIHistoryMessages(w http.ResponseWriter, r *http.Req
 	}
 	robotID := r.PathValue("robotId")
 	if _, ok := s.openapiGuard(w, r, robotID, false); !ok {
+		return
+	}
+	if s.DB.ImmutableRobotOwnershipEnabled() {
+		s.handleImmutableEventHistory(w, r, robotID)
 		return
 	}
 	ctx := r.Context()

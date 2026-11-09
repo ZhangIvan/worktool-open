@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"cn.worktool.open/server/internal/scheduler"
+	"cn.worktool.open/server/internal/store/sqlite"
 )
 
 // openapiMaxBody 兼容面请求体上限（指令报文含 fileBase64 场景，512KiB）。
@@ -115,6 +116,12 @@ func (s *Server) HandleOpenAPICommand(w http.ResponseWriter, r *http.Request) {
 		writeOpenAPIErr(w, http.StatusInternalServerError, 101001, derr.Error())
 		return
 	} else if dup != "" {
+		if s.DB.ImmutableRobotOwnershipEnabled() {
+			if err := s.DB.ValidateCommandReplayOwner(ctx, nil, dup, sqlite.AuthenticatedCommandAdmissionScope(token)); err != nil {
+				s.writeSubmitError(w, scheduler.SubmitResult{}, err)
+				return
+			}
+		}
 		writeOpenAPIErrData(w, http.StatusBadRequest, openapiUpstreamRepeatInstruct,
 			"指令重复（101014）：同目标同 type 同载荷指令仍在队列中（上游入队去重语义）",
 			map[string]any{"queuedCommandId": dup})
@@ -124,7 +131,12 @@ func (s *Server) HandleOpenAPICommand(w http.ResponseWriter, r *http.Request) {
 	// L2 指令携审批提交（第一次提交返回的 approvalId；FR-53 审批门）
 	approvalID := strings.TrimSpace(r.Header.Get("X-WT-Approval-Id"))
 
+	var ownerScope *sqlite.CommandAdmissionScope
+	if s.DB.ImmutableRobotOwnershipEnabled() {
+		ownerScope = sqlite.AuthenticatedCommandAdmissionScope(token)
+	}
 	res, err := s.Pipeline.Submit(ctx, scheduler.SubmitRequest{
+		OwnerScope:  ownerScope,
 		Tenant:      token.Tenant,
 		Actor:       "openapi:" + robotID,
 		Operation:   intent, // 命名空间隔离 intent（非裸数字）
@@ -164,6 +176,10 @@ func (s *Server) HandleOpenAPICommand(w http.ResponseWriter, r *http.Request) {
 
 // writeSubmitError 把管线/门错误映射到旧面错误码信封。
 func (s *Server) writeSubmitError(w http.ResponseWriter, res scheduler.SubmitResult, err error) {
+	if errors.Is(err, sqlite.ErrCommandRobotOwnerCandidate) {
+		writeOpenAPIErr(w, http.StatusForbidden, openapiCodeNotFound, "immutable command ownership unavailable or conflicting")
+		return
+	}
 	var ge *scheduler.GuardError
 	switch {
 	case errors.As(err, &ge):
@@ -208,7 +224,8 @@ func (s *Server) HandleOpenAPIResult(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	now := s.Now().UTC()
 
-	if _, ae := s.authenticate(ctx, r, robotID); ae != nil {
+	token, ae := s.authenticate(ctx, r, robotID)
+	if ae != nil {
 		writeOpenAPIErr(w, ae.Status, openapiHTTPCode(ae), ae.Message)
 		return
 	}
@@ -216,7 +233,7 @@ func (s *Server) HandleOpenAPIResult(w http.ResponseWriter, r *http.Request) {
 		writeOpenAPIErr(w, http.StatusTooManyRequests, openapiCodeRateLimited, "请求超出限流（60QPM）")
 		return
 	}
-	target, ae := s.resolveTarget(ctx, robotID)
+	target, ae := s.commandHistoryTarget(ctx, robotID)
 	if ae != nil {
 		writeOpenAPIErr(w, ae.Status, openapiHTTPCode(ae), ae.Message)
 		return
@@ -226,7 +243,16 @@ func (s *Server) HandleOpenAPIResult(w http.ResponseWriter, r *http.Request) {
 		writeOpenAPIErr(w, http.StatusInternalServerError, 101001, err.Error())
 		return
 	}
-	if !ok || cmd.Target != target {
+	allowed := ok && cmd.Target == target
+	if ok && s.DB.ImmutableRobotOwnershipEnabled() {
+		err := s.DB.ValidateCommandReplayOwner(ctx, nil, commandID, sqlite.AuthenticatedCommandAdmissionScope(token))
+		if err != nil && !errors.Is(err, sqlite.ErrCommandRobotOwnerCandidate) {
+			writeOpenAPIErr(w, http.StatusInternalServerError, 101001, err.Error())
+			return
+		}
+		allowed = err == nil
+	}
+	if !allowed {
 		writeOpenAPIErr(w, http.StatusNotFound, openapiCodeNotFound, "指令不存在或不属于该 robot")
 		return
 	}
@@ -260,6 +286,11 @@ func (s *Server) HandleOpenAPIResult(w http.ResponseWriter, r *http.Request) {
 				data["timeCost"] = cb["timeCost"]
 				data["successList"] = cb["successList"]
 				data["failList"] = cb["failList"]
+				// Keep the allowlisted qualification visible to API consumers. Legacy
+				// absence and malformed fields never become delivery evidence.
+				for name, value := range project203ResultClaims(cmd, cb) {
+					data[name] = value
+				}
 				if ec, ok := cb["errorCode"].(float64); ok {
 					if name := OpenAPICodeName(int(ec)); name != "" {
 						data["errorCodeName"] = name // 上游业务码注解（含扩展码 101016/101017/101018/201017~201021）

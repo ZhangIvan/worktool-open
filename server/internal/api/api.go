@@ -56,7 +56,8 @@ type Server struct {
 	Now      func() time.Time
 	Log      Logger
 
-	Outbox *OutboxWorker
+	QueryRetention *sqlite.QueryRetention // Explicit synthetic candidate only.
+	Outbox         *OutboxWorker
 
 	// pairGuard 为 POST /api/v2/pair 的 per-IP 防爆破闸（H-1，安全审计 TOP5：
 	// 5 次/分钟/IP + 连续 20 次失败封 15 分钟；NewServer 装配，勿手工置 nil）。

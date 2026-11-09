@@ -25,11 +25,13 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"cn.worktool.open/server/internal/wire"
@@ -412,7 +414,6 @@ ON CONFLICT(robot_id) DO UPDATE SET open_callback=excluded.open_callback,
 	writeOpenAPIData(w, http.StatusOK, openapiCodeSuccess, nil)
 }
 
-
 // clientlogTodayBytesUsed 统计该 robot 当日（服务端 UTC）clientlog 的现存磁盘
 // 大小和（W-ops ③ 配额口径）：当日元数据行逐条 os.Stat 对应文件，已缺失（运维
 // 清理）不计——即「clientlogs 目录现有文件大小和」；元数据表提供 robot 归属。
@@ -458,18 +459,52 @@ func (s *Server) openapiFileTodayBytesUsed(ctx context.Context, robotID string, 
 // HandleClientLogUpload POST /robot/clientLog/upload（510 契约端点，W-M6 W2）：
 // multipart form 字段 robotId/clientVersion/deviceInfo + 文件 part（名 file，
 // 字段名上游未显式——按等价取 file）。zip 落盘 fileDir/clientlogs/（UUID 磁盘名
-// 防穿越），元数据+审计入库。响应 {code:0,...}（端侧 LogUploadPort 只看 2xx）。
+// 防穿越），元数据+审计入库。要求当前 v2 设备凭据和服务端 robot 绑定。
+// 旧免鉴权客户端及 OpenAPI 业务令牌不可代替设备身份。
+var clientlogWriteMu sync.Mutex
+
 func (s *Server) HandleClientLogUpload(w http.ResponseWriter, r *http.Request) {
 	if !methodGuard(w, r, "POST", http.MethodPost) {
 		return
 	}
-	// 放宽前置（2026-11-04 会话 11 真机实证）：设备端 LogUploadPort 无 openapi
-	// robot token（设备凭据=deviceToken，面不同），也无 Idempotency-Key——改用
-	// IP 限流（60QPM 同池）+ form robotId（query 优先）。内网 TLS 部署下
-	// 遥测面可接受；公网暴露属部署侧违规（SR-01/09）。
-	robotID := strings.TrimSpace(r.URL.Query().Get("robotId"))
-	if !s.openapiLimiter.allow(r.RemoteAddr, s.Now().UTC()) {
-		writeOpenAPIErr(w, http.StatusTooManyRequests, openapiCodeRateLimited, "请求超出限流（60QPM/IP）")
+	// Ignore proxy-supplied headers: only the socket peer is a trusted IP here.
+	peer, err := netip.ParseAddrPort(r.RemoteAddr)
+	ipKey := "invalid-peer"
+	if err == nil {
+		ipKey = peer.Addr().Unmap().String()
+	} else if ip, e := netip.ParseAddr(r.RemoteAddr); e == nil {
+		ipKey = ip.Unmap().String()
+	}
+	if !s.openapiLimiter.allow("clientlog-ip:"+ipKey, s.Now().UTC()) {
+		writeOpenAPIErr(w, http.StatusTooManyRequests, openapiCodeRateLimited, "clientlog rate limit")
+		return
+	}
+	auth := strings.Fields(r.Header.Get("Authorization"))
+	if len(auth) != 2 || !strings.EqualFold(auth[0], "Bearer") {
+		writeOpenAPIErr(w, http.StatusUnauthorized, 101001, "device authentication required")
+		return
+	}
+	deviceID := r.Header.Get("X-Device-ID")
+	dev, valid, err := s.Hub.AuthenticateDeviceToken(r.Context(), deviceID, auth[1])
+	if err != nil {
+		writeOpenAPIErr(w, http.StatusInternalServerError, 101001, "device authentication unavailable")
+		return
+	}
+	if !valid {
+		writeOpenAPIErr(w, http.StatusUnauthorized, 101001, "invalid device credential")
+		return
+	}
+	robotID := dev.RobotID
+	if robotID == "" {
+		writeOpenAPIErr(w, http.StatusForbidden, 101001, "device has no robot binding")
+		return
+	}
+	if claimed := strings.TrimSpace(r.URL.Query().Get("robotId")); claimed != "" && claimed != robotID {
+		writeOpenAPIErr(w, http.StatusForbidden, 101001, "robot binding mismatch")
+		return
+	}
+	if !s.openapiLimiter.allow("clientlog-device:"+dev.DeviceID, s.Now().UTC()) {
+		writeOpenAPIErr(w, http.StatusTooManyRequests, openapiCodeRateLimited, "clientlog rate limit")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, openapiUploadMaxBytes+(1<<20))
@@ -510,13 +545,27 @@ func (s *Server) HandleClientLogUpload(w http.ResponseWriter, r *http.Request) {
 		writeOpenAPIErr(w, http.StatusBadRequest, openapiUpstreamIllegalData, "缺文件 part（名 file）或内容为空")
 		return
 	}
-	if strings.TrimSpace(form["robotId"]) != "" && robotID == "" {
-		robotID = strings.TrimSpace(form["robotId"])
+	if claimed := strings.TrimSpace(form["robotId"]); claimed != "" && claimed != robotID {
+		writeOpenAPIErr(w, http.StatusForbidden, 101001, "robot binding mismatch")
+		return
 	}
-	// 磁盘配额（W-ops ③）：单 robot 当日（UTC）累计 ≤ 200MiB，超限 429。预检在
-	// 落盘前（不写超限字节）。已知边界登记：预检与元数据落库非同事务，同 robot
-	// 极小概率并发双写越过配额（本面已有 60QPM/IP 限流；精确强一致需落盘记账
-	// 事务化，此处按读-判-写口径实现）。
+	if fileBuf.Len() > openapiUploadMaxBytes {
+		writeOpenAPIErr(w, http.StatusBadRequest, openapiUpstreamIllegalData, "file exceeds 50MiB")
+		return
+	}
+	// Serialize quota check, file write and metadata insertion across Server
+	// instances in this process. Deployment must use a single writer process.
+	clientlogWriteMu.Lock()
+	defer clientlogWriteMu.Unlock()
+	current, valid, err := s.Hub.AuthenticateDeviceToken(r.Context(), deviceID, auth[1])
+	if err != nil {
+		writeOpenAPIErr(w, http.StatusInternalServerError, 101001, "device authentication unavailable")
+		return
+	}
+	if !valid || current.RobotID != robotID || current.TokenVersion != dev.TokenVersion {
+		writeOpenAPIErr(w, http.StatusUnauthorized, 101001, "device credential or binding changed")
+		return
+	}
 	used, qerr := s.clientlogTodayBytesUsed(ctxOf(r), robotID, s.Now().UTC())
 	if qerr != nil {
 		writeOpenAPIErr(w, http.StatusInternalServerError, 101001, "配额统计失败: "+qerr.Error())
@@ -530,29 +579,33 @@ func (s *Server) HandleClientLogUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	fileID := wire.NewUUID()
 	dir := filepath.Join(s.fileDir(), "clientlogs")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		writeOpenAPIErr(w, http.StatusInternalServerError, 101001, "存储目录不可用: "+err.Error())
 		return
 	}
 	dst := filepath.Join(dir, fileID+".zip")
 	size := int64(fileBuf.Len())
-	if err := os.WriteFile(dst, fileBuf.Bytes(), 0o644); err != nil {
+	if err := os.WriteFile(dst, fileBuf.Bytes(), 0o600); err != nil {
 		writeOpenAPIErr(w, http.StatusInternalServerError, 101001, err.Error())
-		return
-	}
-	if size > openapiUploadMaxBytes {
-		_ = os.Remove(dst)
-		writeOpenAPIErr(w, http.StatusBadRequest, openapiUpstreamIllegalData, "超过 50MiB 上限")
 		return
 	}
 	now := s.Now().UTC()
 	// 元数据落库（W-ops ③）：配额归属与 robot 维度对账依据；失败即清理落盘文件
 	// （不留无元数据的孤儿字节——孤儿不计配额但占磁盘）。
-	if _, err := s.DB.Exec(ctxOf(r), `
-INSERT INTO clientlog_uploads(file_id, robot_id, size, created_ms) VALUES (?,?,?,?)`,
-		fileID, robotID, size, now.UnixMilli()); err != nil {
+	result, err := s.DB.Exec(ctxOf(r), `
+INSERT INTO clientlog_uploads(file_id, robot_id, size, created_ms)
+SELECT ?, robot_id, ?, ? FROM devices
+WHERE device_id = ? AND robot_id = ? AND token_hash = ? AND token_version = ? AND status IN ('active','paused')`,
+		fileID, size, now.UnixMilli(), dev.DeviceID, robotID, dev.TokenHash, dev.TokenVersion)
+	if err != nil {
 		_ = os.Remove(dst)
-		writeOpenAPIErr(w, http.StatusInternalServerError, 101001, "clientlog 元数据落库失败: "+err.Error())
+		writeOpenAPIErr(w, http.StatusInternalServerError, 101001, "clientlog metadata write failed")
+		return
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil || inserted != 1 {
+		_ = os.Remove(dst)
+		writeOpenAPIErr(w, http.StatusUnauthorized, 101001, "device credential or binding changed")
 		return
 	}
 	_ = s.DB.InsertAudit(ctxOf(r), nil, "clientlog_upload", robotID,

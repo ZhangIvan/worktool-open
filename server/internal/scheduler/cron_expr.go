@@ -143,12 +143,17 @@ func (c *CronExpr) dayMatches(t time.Time) bool {
 	return c.hits(c.dow, int(t.Weekday()))
 }
 
-// Next 返回 after 之后（严格大于）的下一次触发时刻；4 年内无可触发时刻返回 ok=false。
+// Next 返回 after 之后（严格大于）的下一次触发时刻；8 个日历年内无可触发时刻返回 ok=false。
 func (c *CronExpr) Next(after time.Time) (time.Time, bool) {
 	// 从下一分钟整分开始逐分搜索的上界优化版：先逐日，再在日内找 hour/minute。
 	t := after.Truncate(time.Minute).Add(time.Minute)
-	limit := after.Add(4 * 365 * 24 * time.Hour)
-	for d := t; d.Before(limit); d = d.AddDate(0, 0, 1) {
+	// 当前语法中 dom/dow 受限时取并集，最稀疏的合法日期是 2 月 29 日。
+	// Gregorian 非闰世纪（如 2100）会使相邻闰日间隔 8 年；不能以 365 天
+	// 代替日历年。按日期包含上界日，避免该日的扫描时分晚于边界而漏掉它。
+	// 至多检查约 2923 个日期，不扩大为逐分钟扫描。
+	firstDay := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
+	lastDay := firstDay.AddDate(8, 0, 0)
+	for d := firstDay; !d.After(lastDay); d = d.AddDate(0, 0, 1) {
 		if !c.hits(c.month, int(d.Month())) || !c.dayMatches(d) {
 			continue
 		}

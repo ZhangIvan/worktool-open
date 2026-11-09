@@ -265,6 +265,23 @@ func (s *Server) handleDeviceAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	if s.db.ImmutableRobotOwnershipEnabled() && (action == "unbind" || action == "delete") {
+		if action == "delete" {
+			s.registryError(w, sqlite.ErrRobotBindingBlocked)
+			return
+		}
+		auth := s.requireAdmin(w, r)
+		if auth == nil {
+			return
+		}
+		changed, e := s.db.ChangeRobotBindingCandidate(ctx, auth.TokenHash, "", deviceID, true, s.now().UTC())
+		if e != nil {
+			s.registryError(w, e)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"deviceId": deviceID, "robotId": "", "changed": changed})
+		return
+	}
 	dev, found, err := s.db.GetDevice(ctx, deviceID)
 	if err != nil {
 		s.storeError(w, err)
@@ -610,7 +627,10 @@ FROM commands WHERE command_id = ?`, commandID)
 	}
 	events := []map[string]any{}
 	if erows, err := s.db.QueryDump(ctx, `
-SELECT edge_id, from_state, to_state, event, detail, at FROM command_events WHERE command_id = ? ORDER BY id`, commandID); err == nil {
+SELECT edge_id, from_state, to_state, event, detail, at FROM command_events WHERE command_id = ? ORDER BY id`, commandID); err != nil {
+		s.storeError(w, err)
+		return
+	} else {
 		for _, e := range erows {
 			events = append(events, map[string]any{
 				"edge": e[0], "fromState": e[1], "toState": e[2], "event": e[3],
@@ -620,7 +640,10 @@ SELECT edge_id, from_state, to_state, event, detail, at FROM command_events WHER
 	}
 	results := []map[string]any{}
 	if orows, err := s.db.QueryDump(ctx, `
-SELECT id, kind, status, attempts, COALESCE(last_error,''), payload, created_at FROM outbox WHERE command_id = ? ORDER BY id`, commandID); err == nil {
+SELECT id, kind, status, attempts, COALESCE(last_error,''), payload, created_at FROM outbox WHERE command_id = ? ORDER BY id`, commandID); err != nil {
+		s.storeError(w, err)
+		return
+	} else {
 		for _, o := range orows {
 			var parsed any
 			if json.Unmarshal([]byte(o[5]), &parsed) == nil {
@@ -1454,6 +1477,10 @@ func (s *Server) handleEventCallbackSettings(w http.ResponseWriter, r *http.Requ
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		(&adminError{http.StatusBadRequest, "INVALID_BODY", "请求体须为 {pushEventCallback?: bool, pushImage?: bool}"}).write(w)
+		return
+	}
+	if s.queryRetention != nil {
+		s.saveQueryRetentionEventSwitches(w, r, req.PushEventCallback, req.PushImage)
 		return
 	}
 	ctx := r.Context()

@@ -157,16 +157,17 @@ type pairRequest struct {
 }
 
 type pairResponse struct {
-	DeviceID                 string `json:"deviceId"`
-	SessionID                string `json:"sessionId"`
-	DeviceToken              string `json:"deviceToken"`
-	TokenVersion             int64  `json:"tokenVersion"`
-	ServerX25519PublicKey    string `json:"serverX25519PublicKey"`
-	HeartbeatIntervalSeconds int    `json:"heartbeatIntervalSeconds"`
-	SessionTimeoutSeconds    int    `json:"sessionTimeoutSeconds"`
-	RotationIntervalDays     int    `json:"rotationIntervalDays"`
-	IssuedAt                 int64  `json:"issuedAt"`
-	WsPath                   string `json:"wsPath"`
+	RecoveryBinding          *sqlite.RecoveryIdentity `json:"recoveryBinding,omitempty"`
+	DeviceID                 string                   `json:"deviceId"`
+	SessionID                string                   `json:"sessionId"`
+	DeviceToken              string                   `json:"deviceToken"`
+	TokenVersion             int64                    `json:"tokenVersion"`
+	ServerX25519PublicKey    string                   `json:"serverX25519PublicKey"`
+	HeartbeatIntervalSeconds int                      `json:"heartbeatIntervalSeconds"`
+	SessionTimeoutSeconds    int                      `json:"sessionTimeoutSeconds"`
+	RotationIntervalDays     int                      `json:"rotationIntervalDays"`
+	IssuedAt                 int64                    `json:"issuedAt"`
+	WsPath                   string                   `json:"wsPath"`
 }
 
 // validatePairRequest 镜像 pair-request.schema.json 约束
@@ -266,29 +267,39 @@ func (s *Server) HandlePair(w http.ResponseWriter, r *http.Request) {
 	}
 	// 重复 deviceId 携新配对码 = 重新绑定（覆盖注册公钥，旧 deviceToken 失效——
 	// 新凭据 putCred 覆盖内存注册表即达成）
-	if err := s.DB.UpsertDevice(ctx, sqlite.Device{
+	d := sqlite.Device{
 		DeviceID: req.DeviceID, DeviceName: req.DeviceName,
 		Ed25519PublicKey:   req.Ed25519PublicKey,
 		DeviceX25519Public: req.X25519EphemeralPublicKey,
 		TokenHash:          sha256Hex(tokenHex), TokenVersion: 1,
 		Status: "active", PairedAt: now, UpdatedAt: now,
-	}); err != nil {
-		writeErr(w, http.StatusInternalServerError, "STORE", err.Error())
-		return
 	}
 	sessionID := wire.NewUUID()
-	if err := s.DB.CreateSession(ctx, sqlite.Session{
+	session := sqlite.Session{
 		SessionID: sessionID, DeviceID: req.DeviceID,
 		ServerX25519Private: srvPriv, ServerX25519Public: srvPub,
 		DeviceX25519Public: req.X25519EphemeralPublicKey, CreatedAt: now,
-	}); err != nil {
+	}
+	var recoveryBinding *sqlite.RecoveryIdentity
+	if r.Header.Get("X-WorkTool-Recovery-Binding") == "1" {
+		binding, pairErr := s.DB.RegisterRecoveryPair(ctx, d, session)
+		err = pairErr
+		if err == nil {
+			recoveryBinding = &binding
+		}
+	} else {
+		err = s.DB.RegisterDevicePair(ctx, d, session)
+	}
+	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "STORE", err.Error())
 		return
 	}
+
 	s.Hub.PutCred(&gateway.LiveCred{DeviceID: req.DeviceID, TokenHex: tokenHex, TokenVersion: 1})
 	_ = s.DB.InsertAudit(ctx, nil, "pair", req.DeviceID, "配对成功（token 仅存 hash）", now)
 
 	writeJSON(w, http.StatusCreated, pairResponse{
+		RecoveryBinding:          recoveryBinding,
 		DeviceID:                 req.DeviceID,
 		SessionID:                sessionID,
 		DeviceToken:              tokenHex,

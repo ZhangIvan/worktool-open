@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"cn.worktool.open/server/internal/scheduler"
 	"cn.worktool.open/server/internal/wire"
 )
 
@@ -31,6 +32,10 @@ func TestEventBypassQueryPush(t *testing.T) {
 		return n
 	}
 
+	res, err := a.pipeline.Submit(context.Background(), scheduler.SubmitRequest{Target: m.deviceID, CommandType: 512, Payload: `{"type":512}`})
+	if err != nil {
+		t.Fatal(err)
+	}
 	// ① socketType=2 帧：512 群成员推送（合法最小形状）
 	push512, _ := json.Marshal(map[string]any{
 		"type":       512,
@@ -38,7 +43,7 @@ func TestEventBypassQueryPush(t *testing.T) {
 		"memberList": []string{"张三", "李四"},
 	})
 	list := json.RawMessage(`[` + string(push512) + `]`)
-	c.send(c.buildFrame(wire.SocketMessageList, list, "7e1a1111-2222-3333-4444-555555555551", nil))
+	c.send(c.buildFrame(wire.SocketMessageList, list, res.CommandID, nil))
 	waitFor(t, 3*time.Second, func() (bool, string) {
 		if outboxQueryRows() >= 1 {
 			return true, ""

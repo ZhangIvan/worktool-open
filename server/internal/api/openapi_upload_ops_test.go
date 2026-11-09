@@ -20,6 +20,8 @@ import (
 // clientlogUpload 发起一次 clientlog 上传，返回状态码 + 信封。
 func clientlogUpload(t *testing.T, f *openapiFixture, robotID string, payload []byte) (int, map[string]any) {
 	t.Helper()
+	device := "synthetic-" + robotID
+	token := clientlogTestDevice(t, f, device, robotID)
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)
 	_ = w.WriteField("robotId", robotID)
@@ -28,6 +30,8 @@ func clientlogUpload(t *testing.T, f *openapiFixture, robotID string, payload []
 	part.Write(payload)
 	w.Close()
 	req, _ := http.NewRequest(http.MethodPost, f.srv.URL+"/robot/clientLog/upload?robotId="+robotID, &body)
+	req.Header.Set("X-Device-ID", device)
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", w.FormDataContentType())
 	req.Header.Set("Idempotency-Key", "clog-quota-"+strconv.FormatInt(time.Now().UnixNano(), 10))
 	resp, err := http.DefaultClient.Do(req)
@@ -41,7 +45,7 @@ func clientlogUpload(t *testing.T, f *openapiFixture, robotID string, payload []
 }
 
 // TestClientLogUploadDailyQuota（W-ops ③）：当日累计读 clientlogs 现存文件大小和
-//（robot 维度经元数据表归属），超 200MiB 配额（测试注入 48B 小配额）→ 429；
+// （robot 维度经元数据表归属），超 200MiB 配额（测试注入 48B 小配额）→ 429；
 // robot 间隔离；文件被清理即释放配额。
 func TestClientLogUploadDailyQuota(t *testing.T) {
 	f := newOpenAPIFixture(t)

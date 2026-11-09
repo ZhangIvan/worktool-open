@@ -297,6 +297,16 @@ func TestQueryResultDispatchPerType(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			var request struct {
+				Type int `json:"type"`
+			}
+			if err := json.Unmarshal([]byte(tc.item), &request); err != nil {
+				t.Fatal(err)
+			}
+			seedCommand(t, db, "cmd-q-1", "v1:robot-a")
+			if _, err := db.Exec(context.Background(), `UPDATE commands SET command_type=?, payload=? WHERE command_id='cmd-q-1'`, request.Type, tc.item); err != nil {
+				t.Fatal(err)
+			}
 			ok, err := s.HandleQueryResult(context.Background(), "v1:robot-a", "cmd-q-1", json.RawMessage(tc.item))
 			if err != nil || !ok {
 				t.Fatalf("查询推送应 enqueue: ok=%v err=%v", ok, err)
@@ -478,6 +488,9 @@ func TestEventCallbackRouting(t *testing.T) {
 
 	// (c) query_result 经 commandId 反查 robot → 同一 type=11 路由。
 	seedCommand(t, db, "cmd-route-1", "v1:robot-r1")
+	if _, err := db.Exec(ctx, `UPDATE commands SET command_type=515 WHERE command_id='cmd-route-1'`); err != nil {
+		t.Fatal(err)
+	}
 	if ok, err := s.HandleQueryResult(ctx, "v1:robot-r1", "cmd-route-1",
 		json.RawMessage(`{"type":515,"groupName":"G","groupRemark":""}`)); err != nil || !ok {
 		t.Fatal("查询推送应 enqueue")
@@ -498,6 +511,10 @@ func TestHandleEventFrameItems(t *testing.T) {
 		`{"type":511,"messageId":"m-2","date":"d","meetingInfoList":[{"meetingName":"周会","meetingTime":"t","actualMeetingTime":"t","orgName":"o"}]},` +
 		`{"type":301,"level":"info"},` +
 		`{"type":105,"friendName":"f"}]`)
+	seedCommand(t, db, "cmd-mix", "v1:robot-mix")
+	if _, err := db.Exec(context.Background(), `UPDATE commands SET command_type=511, payload='{"messageId":"m-2"}' WHERE command_id='cmd-mix'`); err != nil {
+		t.Fatal(err)
+	}
 	n, err := s.HandleEventFrameItems(context.Background(), "v1:robot-mix", "cmd-mix", list)
 	if err != nil {
 		t.Fatal(err)

@@ -35,11 +35,13 @@ type Logger interface {
 
 // Hub 为网关中枢：会话注册表 + 活动凭据 + 调度泵。
 type Hub struct {
-	DB       *sqlite.DB
-	Pipeline *scheduler.Service
-	Machine  *statemachine.Machine
-	Now      func() time.Time
-	Log      Logger
+	reliable       *reliableRuntime
+	queryRetention *sqlite.QueryRetention
+	DB             *sqlite.DB
+	Pipeline       *scheduler.Service
+	Machine        *statemachine.Machine
+	Now            func() time.Time
+	Log            Logger
 
 	mu      sync.Mutex
 	creds   map[string]*LiveCred  // deviceID → 活动凭据（原始 token 仅内存）
@@ -50,6 +52,10 @@ type Hub struct {
 	// renegMu/renegNonce 为凭据重协商 nonce 单次化表（M-2，安全审计 TOP5：
 	// Hub 级 5 分钟内存去重窗——重协商发生在会话建立前，无 v2Session 可挂，
 	// v2Session.nonceSeen 同型形态在 Hub 维度复刻，见 v2.go renegotiateNonceSeen）。
+	// renewCommitMu orders renewal commit/publication without holding the Hub
+	// registry mutex while waiting for SQLite. Pair/revocation do not use it.
+	renewCommitMu sync.Mutex
+
 	renegMu    sync.Mutex
 	renegNonce map[string]time.Time
 

@@ -50,10 +50,11 @@ var (
 
 // Service 为统一命令管线（单连接 SQLite：所有写路径经 withTx 串行）。
 type Service struct {
-	db      *sqlite.DB
-	m       *statemachine.Machine
-	guard   *guard
-	breaker *Breaker
+	QueryRetention *sqlite.QueryRetention // Set only by the synthetic candidate assembly.
+	db             *sqlite.DB
+	m              *statemachine.Machine
+	guard          *guard
+	breaker        *Breaker
 	// Now 为可注入时钟（TTL 扫描/幂等窗/墓碑保留期测试用）。
 	Now func() time.Time
 
@@ -85,6 +86,7 @@ func (s *Service) Breaker() *Breaker { return s.breaker }
 
 // SubmitRequest 为指令提交（E01 enqueue / E02 reject 入口；REST 兼容层 T3.2 接线）。
 type SubmitRequest struct {
+	OwnerScope  *sqlite.CommandAdmissionScope `json:"-"` // Server authentication evidence, not payload.
 	Tenant      string
 	Actor       string
 	Operation   string
@@ -112,6 +114,33 @@ type SubmitResult struct {
 // Submit 落一条指令：E01 enqueue（幂等键占用 + 事件/审计同事务）或 E02 reject（仅审计）。
 // FR-53 门链（T3.2）：熔断 → L2 审批 → L1 白名单/限速 → 风险冻结。
 func (s *Service) Submit(ctx context.Context, req SubmitRequest) (SubmitResult, error) {
+	return s.submit(ctx, req, nil)
+}
+func (s *Service) submit(ctx context.Context, req SubmitRequest, admission *cronAdmission) (SubmitResult, error) {
+	if s.db.ImmutableRobotOwnershipEnabled() {
+		if !req.OwnerScope.MatchesTenant(req.Tenant) {
+			return SubmitResult{}, sqlite.ErrCommandRobotOwnerCandidate
+		}
+		if err := s.db.ValidateCommandAdmissionScope(ctx, nil, req.OwnerScope); err != nil {
+			return SubmitResult{}, err
+		}
+	}
+	reject := func(now time.Time, reason string) (SubmitResult, error) {
+		if admission == nil {
+			return s.reject(ctx, now, reason)
+		}
+		detail, _ := json.Marshal(map[string]string{"reason": reason})
+		admission.audits = append(admission.audits, cronAudit{"command_reject", "", string(detail)})
+		return SubmitResult{}, &submitRejection{Err: fmt.Errorf("scheduler: 指令被拒绝（E02）: %s", reason)}
+	}
+	rejectGuard := func(now time.Time, ge *GuardError) (SubmitResult, error) {
+		if admission == nil {
+			return s.rejectGuard(ctx, now, ge)
+		}
+		detail, _ := json.Marshal(map[string]string{"gate": ge.Code, "reason": ge.Msg})
+		admission.audits = append(admission.audits, cronAudit{"command_reject", "", string(detail)})
+		return SubmitResult{}, ge
+	}
 	now := s.Now().UTC()
 	risk := req.RiskClass
 	unregistered := false // 未登记类型按 L2 fail-closed（docs/01 FR-53 裁决②，CR-R1-0 收尾）
@@ -121,10 +150,10 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (SubmitResult, 
 	}
 	// 静态校验（E02 guard：schema/约束失败即拒绝，不下发不入队）
 	if req.Target == "" {
-		return s.reject(ctx, now, "target 为空")
+		return reject(now, "target 为空")
 	}
 	if err := validatePayload(req.CommandType, req.Payload); err != nil {
-		return s.reject(ctx, now, err.Error())
+		return reject(now, err.Error())
 	}
 
 	idemKey := idempotencyKey(req)
@@ -138,7 +167,7 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (SubmitResult, 
 	// 幂等重放判定先于 FR-53 门链（CR-t32-T3.2-R2，spec §5.6.1「同键同参→返回原
 	// 响应」重试安全）：合法重试不得被熔断/审批消费/白名单收紧/限速计数拦截——
 	// 只有**新提交**才走门链。并发窗口内的漏网者仍由下方事务内重查兜底。
-	if idemKey != "" {
+	if idemKey != "" && admission == nil {
 		have, prevCmd, _, createdAt, ok, err := s.db.IdempotencyGet(ctx, nil, idemKey)
 		if err != nil {
 			return SubmitResult{}, err
@@ -147,13 +176,18 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (SubmitResult, 
 			if have != paramsHash {
 				return SubmitResult{}, fmt.Errorf("%w：key=%s", ErrIdempotencyConflict, idemKey)
 			}
+			if s.db.ImmutableRobotOwnershipEnabled() {
+				if err := s.db.ValidateCommandReplayOwner(ctx, nil, prevCmd, req.OwnerScope); err != nil {
+					return SubmitResult{}, err
+				}
+			}
 			return SubmitResult{CommandID: prevCmd, State: "queued", Replay: true}, nil
 		}
 	}
 
 	// FR-53 全局熔断：open 期间自动暂停——新提交一律 E02（仅审计），冷却后 half-open 放行试探
 	if ok, retryAfter := s.breaker.Allow(); !ok {
-		return s.rejectGuard(ctx, now, &GuardError{Code: ErrCodeCircuitOpen,
+		return rejectGuard(now, &GuardError{Code: ErrCodeCircuitOpen,
 			Msg: fmt.Sprintf("全局熔断开启（错误率阈值触发自动暂停，FR-53），冷却剩余 %s", retryAfter.Truncate(time.Second))})
 	}
 
@@ -163,15 +197,26 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (SubmitResult, 
 		if unregistered {
 			// 未登记类型按 L2 fail-closed（裁决②）：以「未登记」为理由标记（审计 + 审批行）
 			reason = fmt.Sprintf("类型 %d 未登记（docs/01 FR-53 分级裁决②：未登记默认按 L2 fail-closed，分级表登记后方可降级）", req.CommandType)
-			if err := s.db.InsertAudit(ctx, nil, "risk_unregistered", req.Target, reason, now); err != nil {
+			if admission != nil {
+				admission.audits = append(admission.audits, cronAudit{"risk_unregistered", req.Target, reason})
+			} else if err := s.db.InsertAudit(ctx, nil, "risk_unregistered", req.Target, reason, now); err != nil {
 				return SubmitResult{}, err
 			}
 		}
-		a, err := s.RequestApproval(ctx, ApprovalRequestInput{
+		approvalInput := ApprovalRequestInput{
 			Tenant: req.Tenant, Actor: req.Actor, Target: req.Target,
 			CommandType: req.CommandType, Payload: req.Payload,
 			Reason: reason,
-		})
+		}
+		var a sqlite.Approval
+		var err error
+		if admission == nil {
+			a, err = s.RequestApproval(ctx, approvalInput)
+		} else {
+			a = s.newApproval(approvalInput, now)
+			admission.approval = &a
+			admission.audits = append(admission.audits, cronAudit{"approval_requested", a.ApprovalID, fmt.Sprintf("actor=%s target=%s type=%d recurring=%v reason=%s", a.Actor, a.Target, a.CommandType, a.Recurring, a.Reason)})
+		}
 		if err != nil {
 			return SubmitResult{}, err
 		}
@@ -190,7 +235,7 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (SubmitResult, 
 		if err != nil {
 			var ge *GuardError
 			if errors.As(err, &ge) {
-				return s.rejectGuard(ctx, now, ge)
+				return rejectGuard(now, ge)
 			}
 			return SubmitResult{}, err
 		}
@@ -201,16 +246,16 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (SubmitResult, 
 	// 2026-11-04 外部审计实锤：规范字段 203（L0）旁路）。checkWhitelist 内部对
 	// 无收件人载荷直接放行（审计留痕），对形态不可识别 fail-closed；每目标限速
 	// （默认 10/min）仍仅 L1。
-	if err := s.checkWhitelist(ctx, req.Target, req.Payload); err != nil {
+	if err := s.checkWhitelist(ctx, req.Target, req.Payload, admission); err != nil {
 		var ge *GuardError
 		if errors.As(err, &ge) {
-			return s.rejectGuard(ctx, now, ge)
+			return rejectGuard(now, ge)
 		}
 		return SubmitResult{}, err
 	}
 	if risk == RiskL1 {
 		if !s.guard.allowL1Rate(req.Target, now) {
-			return s.rejectGuard(ctx, now, &GuardError{Code: ErrCodeRateLimited,
+			return rejectGuard(now, &GuardError{Code: ErrCodeRateLimited,
 				Msg: fmt.Sprintf("L1 指令限速：目标 %s 超出 %d 条/%s（FR-53 默认限速）",
 					req.Target, s.guard.cfg.L1MaxPerTx, s.guard.cfg.L1Window)})
 		}
@@ -221,7 +266,7 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (SubmitResult, 
 	if err := s.checkFileURLDomains(ctx, req.Payload); err != nil {
 		var ge *GuardError
 		if errors.As(err, &ge) {
-			return s.rejectGuard(ctx, now, ge)
+			return rejectGuard(now, ge)
 		}
 		return SubmitResult{}, err
 	}
@@ -240,6 +285,28 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (SubmitResult, 
 	commandID := wire.NewUUID()
 	var replay bool
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		if admission != nil {
+			valid, err := s.fenceCronTx(ctx, tx, admission, s.Now().UTC())
+			if err != nil || !valid {
+				return err
+			}
+			// Recheck the approval at the final admission boundary, without a nil-tx read.
+			if risk == RiskL2 && req.ApprovalID != "" {
+				current, ok, err := s.db.GetApprovalTx(ctx, tx, req.ApprovalID)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return &GuardError{Code: ErrCodeApprovalMismatch, Msg: "cron approval no longer exists"}
+				}
+				if err := validateApproval(current, req); err != nil {
+					return err
+				}
+				if !current.Recurring {
+					return &GuardError{Code: ErrCodeApprovalMismatch, Msg: "cron requires standing approval"}
+				}
+			}
+		}
 		// 并发兜底：早前重放判定与门链之间可能有同键新提交抢先入队
 		//（命中即返回原响应，不再消费审批/不重复入队）。
 		if idemKey != "" {
@@ -251,8 +318,19 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (SubmitResult, 
 				if have != paramsHash {
 					return ErrIdempotencyConflict
 				}
+				if s.db.ImmutableRobotOwnershipEnabled() {
+					if err := s.db.ValidateCommandReplayOwner(ctx, tx, prevCmd, req.OwnerScope); err != nil {
+						return err
+					}
+				}
 				replay = true // 同键同参 → 返回原响应（重试安全）
 				commandID = prevCmd
+				if admission != nil {
+					if err := s.flushCronAuditsTx(ctx, tx, admission, now); err != nil {
+						return err
+					}
+					return s.finishCronTx(ctx, tx, admission, "committed", commandID, "idempotent_replay", s.Now().UTC())
+				}
 				return nil
 			}
 		}
@@ -266,7 +344,11 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (SubmitResult, 
 			DryRun:      req.DryRun,
 			CreatedAt:   now,
 		}
-		if err := s.db.InsertCommand(ctx, tx, cmd); err != nil {
+		if s.db.ImmutableRobotOwnershipEnabled() {
+			if err := s.db.InsertCommandWithRobotOwnerCandidate(ctx, tx, cmd, req.OwnerScope); err != nil {
+				return err
+			}
+		} else if err := s.db.InsertCommand(ctx, tx, cmd); err != nil {
 			return err
 		}
 		edge, ok := s.m.EdgeFor("created", "enqueue")
@@ -295,16 +377,37 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (SubmitResult, 
 			}
 		}
 		commandID = cmd.CommandID
+		if admission != nil {
+			if err := s.flushCronAuditsTx(ctx, tx, admission, now); err != nil {
+				return err
+			}
+			return s.finishCronTx(ctx, tx, admission, "committed", commandID, "enqueued", s.Now().UTC())
+		}
 		return nil
 	})
 	if err != nil {
+		if admission != nil {
+			var ge *GuardError
+			if errors.As(err, &ge) {
+				_, err = rejectGuard(now, ge)
+			}
+		}
 		if errors.Is(err, ErrIdempotencyConflict) {
 			return SubmitResult{}, fmt.Errorf("%w：key=%s", ErrIdempotencyConflict, idemKey)
 		}
 		return SubmitResult{}, err
 	}
+	if admission != nil && !admission.finished {
+		return SubmitResult{}, errCronSuperseded
+	}
 	return SubmitResult{CommandID: commandID, State: "queued", Replay: replay}, nil
 }
+
+// submitRejection marks a completed static business rejection, not a storage error.
+type submitRejection struct{ Err error }
+
+func (e *submitRejection) Error() string { return e.Err.Error() }
+func (e *submitRejection) Unwrap() error { return e.Err }
 
 // reject 走 E02（created→failed，仅审计，不下发不入队）。
 func (s *Service) reject(ctx context.Context, now time.Time, reason string) (SubmitResult, error) {
@@ -312,7 +415,7 @@ func (s *Service) reject(ctx context.Context, now time.Time, reason string) (Sub
 	if err := s.db.InsertAudit(ctx, nil, "command_reject", "", string(detail), now); err != nil {
 		return SubmitResult{}, err
 	}
-	return SubmitResult{}, fmt.Errorf("scheduler: 指令被拒绝（E02）: %s", reason)
+	return SubmitResult{}, &submitRejection{Err: fmt.Errorf("scheduler: 指令被拒绝（E02）: %s", reason)}
 }
 
 // rejectGuard 为 FR-53 门拒绝的 E02 留痕（仅审计，不入队；类型化错误供 REST 层映射）。
@@ -496,6 +599,14 @@ func (s *Service) HandleExecStart(ctx context.Context, commandID, evidence strin
 //
 // 返回迁移后状态。
 func (s *Service) HandleResult(ctx context.Context, commandID string, r *wire.ExecResult) (string, error) {
+	// A terminal replay or rejected result must not defer or roll back expiry of
+	// retained query copies. Execution-state errors retain their existing meaning.
+	if s.QueryRetention != nil {
+		if err := s.QueryRetention.Sweep(ctx, s.Now().UTC()); err != nil {
+			return "", err
+		}
+	}
+
 	var state string
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		var err error
@@ -507,6 +618,10 @@ func (s *Service) HandleResult(ctx context.Context, commandID string, r *wire.Ex
 
 // handleResultTx 为 HandleResult 的事务内实现（ReconcileJournal 复用，禁止嵌套开事务）。
 func (s *Service) handleResultTx(ctx context.Context, tx *sql.Tx, commandID string, r *wire.ExecResult) (string, error) {
+	return s.handleResultTxMode(ctx, tx, commandID, r, true)
+}
+
+func (s *Service) handleResultTxMode(ctx context.Context, tx *sql.Tx, commandID string, r *wire.ExecResult, recordBreaker bool) (string, error) {
 	now := s.Now().UTC()
 	cmd, ok, err := s.db.GetCommandForUpdate(ctx, tx, commandID)
 	if err != nil {
@@ -515,8 +630,37 @@ func (s *Service) handleResultTx(ctx context.Context, tx *sql.Tx, commandID stri
 	if !ok {
 		return "", fmt.Errorf("scheduler: 结果对应指令 %s 不存在", commandID)
 	}
+	// Bind explicit receipt types before terminal replay or state transitions.
+	// Type zero retains the historical internal-call convention; transport
+	// receipts still require a valid nonzero type through wire.IsExecResult.
+	if r.Type != 0 && r.Type != cmd.CommandType {
+		return "", errors.New("scheduler: result command type mismatch")
+	}
+	if cmd.CommandType == 505 {
+		item, err := json.Marshal(r)
+		if err != nil {
+			return "", err
+		}
+		if err := sqlite.ValidateRecentQueryReceipt(item, commandID); err != nil {
+			return "", err
+		}
+	}
+	if s.QueryRetention != nil {
+		enrolled, e := s.QueryRetention.IsEnrolledTx(ctx, tx, commandID)
+		if e != nil {
+			return "", e
+		}
+		if enrolled {
+			if e = s.QueryRetention.ValidateEventOwnerTx(ctx, tx, cmd.Target, commandID); e != nil {
+				return "", e
+			}
+		}
+	}
 	switch cmd.State {
 	case "succeeded", "failed", "cancelled":
+		if _, err := s.markQueryReceiptConflictTx(ctx, tx, cmd, r); err != nil {
+			return "", err
+		}
 		return cmd.State, nil // 幂等：重复回执不重复副作用
 	case "queued":
 		if err := s.db.InsertAudit(ctx, tx, "orphan_result", commandID,
@@ -558,6 +702,11 @@ func (s *Service) handleResultTx(ctx context.Context, tx *sql.Tx, commandID stri
 	if cmd.DryRun {
 		detail = "dry-run " + detail
 	}
+	// For enrolled query commands, reconciliation's successful/failed server
+	// terminal time is the receipt transaction time, not the earlier UNKNOWN time.
+	if s.QueryRetention != nil && cmd.State == "execution_unknown" && (cmd.CommandType == 503 || cmd.CommandType == 505 || cmd.CommandType == 506 || cmd.CommandType == 507) {
+		cmd.TerminalAt = sql.NullTime{Time: now, Valid: true}
+	}
 	cmd.TerminalState = sql.NullString{String: edge.To, Valid: true}
 	_, err = s.applyEdgeWithEffect(ctx, tx, &cmd, edge, detail, now, outboxEffect(s.db, &cmd, r, edge, now))
 	if err != nil {
@@ -565,7 +714,7 @@ func (s *Service) handleResultTx(ctx context.Context, tx *sql.Tx, commandID stri
 	}
 	// FR-53 全局熔断：真实执行终态计入样本（干跑不计，防污染风控统计）；
 	// 翻开/闭合迁移落审计事件（SR-12）。
-	if !cmd.DryRun {
+	if !cmd.DryRun && recordBreaker {
 		if prev, next, tripped := s.breaker.Record(now, targetState == "succeeded"); tripped {
 			if err := s.db.InsertAudit(ctx, tx, "circuit_breaker_open", cmd.CommandID,
 				fmt.Sprintf("%s→%s（错误率阈值触发自动暂停，FR-53；结果 errorCode=%d）", prev, next, r.ErrorCode), now); err != nil {
@@ -576,6 +725,11 @@ func (s *Service) handleResultTx(ctx context.Context, tx *sql.Tx, commandID stri
 				"half_open→closed（试探期连续成功，自动恢复）", now); err != nil {
 				return "", err
 			}
+		}
+	}
+	if s.QueryRetention != nil {
+		if err := s.QueryRetention.ReleaseTx(ctx, tx, commandID, now); err != nil {
+			return "", err
 		}
 	}
 	return edge.To, nil
@@ -597,6 +751,18 @@ func outboxEffect(db *sqlite.DB, cmd *sqlite.Command, r *wire.ExecResult, edge s
 			"finalState":  edge.To,
 			"dryRun":      cmd.DryRun,
 			"at":          now.UnixMilli(),
+		}
+		// Preserve the device's preview declaration independently of server dryRun.
+		// This does not establish absence of effects or change command state.
+		if cmd.CommandType == 203 && r.HasDeviceDryRunClaim() {
+			payload["deviceDryRun"] = true
+		}
+		// Project only the bounded, paired 203 execution qualification. This is
+		// device-claimed local evidence, never a recipient delivery acknowledgement.
+		// Raw metadata (dispatch IDs, diagnostics or private fields) is not copied.
+		if cmd.CommandType == 203 && !cmd.DryRun && r.HasLocalSendEvidence() {
+			payload["executionEvidence"] = "LOCAL_SENT"
+			payload["recipientDelivery"] = "UNKNOWN"
 		}
 		// apifox api-44952776 rawMsg=回执数据本体（查询类名单 JSON）——端侧携即透传
 		// （2026-11-04 契约修正；此前该字段在 wire 解码层被丢弃）。
@@ -982,8 +1148,17 @@ func (s *Service) withTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 		return err
 	}
 	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
+		if rollback := tx.Rollback(); rollback != nil && !errors.Is(rollback, sql.ErrTxDone) {
+			if s.QueryRetention != nil {
+				s.QueryRetention.MarkCommitUncertain()
+			}
+			return errors.Join(err, rollback)
+		}
 		return err
 	}
-	return tx.Commit()
+	err = tx.Commit()
+	if err != nil && s.QueryRetention != nil {
+		s.QueryRetention.MarkCommitUncertain()
+	}
+	return err
 }

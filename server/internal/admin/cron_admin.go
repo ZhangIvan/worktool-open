@@ -33,16 +33,17 @@ const (
 
 // adminCronJobRow 为 cron 任务列表投影（lastResult = 最近触发指令的终态投影）。
 type adminCronJobRow struct {
-	JobID       string `json:"jobId"`
-	Name        string `json:"name"`
-	Target      string `json:"target"`
-	Type        int    `json:"type"`
-	CronExpr    string `json:"cronExpr"`
-	RiskClass   string `json:"riskClass"`
-	ApprovalID  string `json:"approvalId"`
-	Enabled     bool   `json:"enabled"`
-	LastFireMs  int64  `json:"lastFireMs"` // 0 = 从未触发
-	LastCommand string `json:"lastCommandId"`
+	Admission   *sqlite.CronOccurrenceView `json:"admission,omitempty"`
+	JobID       string                     `json:"jobId"`
+	Name        string                     `json:"name"`
+	Target      string                     `json:"target"`
+	Type        int                        `json:"type"`
+	CronExpr    string                     `json:"cronExpr"`
+	RiskClass   string                     `json:"riskClass"`
+	ApprovalID  string                     `json:"approvalId"`
+	Enabled     bool                       `json:"enabled"`
+	LastFireMs  int64                      `json:"lastFireMs"` // 0 = 从未触发
+	LastCommand string                     `json:"lastCommandId"`
 	// LastResult 为最近触发指令状态（终态名优先，未终态=state 原值；空=从未触发）。
 	LastResult  string `json:"lastResult"`
 	NextFireMs  int64  `json:"nextFireMs"`
@@ -83,11 +84,22 @@ func (s *Server) handleCronJobList(w http.ResponseWriter, r *http.Request) {
 		s.storeError(w, err)
 		return
 	}
+	occurrences, err := s.db.OpenCronOccurrences(r.Context())
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	byJob := map[string]*sqlite.CronOccurrenceView{}
+	for i := range occurrences {
+		byJob[occurrences[i].JobID] = &occurrences[i]
+	}
 	items := make([]adminCronJobRow, 0, len(jobs))
 	for _, j := range jobs {
-		items = append(items, s.cronJobRow(r.Context(), j))
+		row := s.cronJobRow(r.Context(), j)
+		row.Admission = byJob[j.JobID]
+		items = append(items, row)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"jobs": items, "count": len(items)})
+	writeJSON(w, http.StatusOK, map[string]any{"jobs": items, "count": len(items), "occurrences": occurrences})
 }
 
 // adminCronJobCreateRequest 创建请求（payload 优先；否则 {type, ...params} 合成，
@@ -101,13 +113,17 @@ type adminCronJobCreateRequest struct {
 	CronExpr   string          `json:"cronExpr"`
 	ApprovalID string          `json:"approvalId"`
 	Actor      string          `json:"actor"`
+	// RawMessage distinguishes ABSENT (legacy) from null/empty/invalid (reject).
+	IdempotencyKey json.RawMessage `json:"idempotencyKey"`
 }
 
 // handleCronJobCreate POST /api/v1/admin/cron-jobs：创建任务。cron 表达式先本地
 // 解析（400 快败 + next 触发预览），再走 scheduler.CreateCronJob（L2 审批门/
 // payload 校验/审计全链复用）。
 func (s *Server) handleCronJobCreate(w http.ResponseWriter, r *http.Request) {
-	if s.requireAdmin(w, r) == nil {
+	w.Header().Set("Cache-Control", "no-store")
+	admin := s.requireAdmin(w, r)
+	if admin == nil {
 		return
 	}
 	var req adminCronJobCreateRequest
@@ -115,8 +131,20 @@ func (s *Server) handleCronJobCreate(w http.ResponseWriter, r *http.Request) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		(&adminError{http.StatusBadRequest, "INVALID_BODY",
-			"请求体解析失败/含未定义字段（须为 {name,target,type,params|payload,cronExpr,approvalId,actor}；不支持 riskClass——恒按类型分级）"}).write(w)
+			"请求体解析失败/含未定义字段（须为 {name,target,type,params|payload,cronExpr,approvalId,actor,idempotencyKey?}；不支持 riskClass——恒按类型分级）"}).write(w)
 		return
+	}
+	keyed := len(req.IdempotencyKey) != 0
+	var creationKey string
+	if keyed {
+		if err := json.Unmarshal(req.IdempotencyKey, &creationKey); err != nil {
+			s.writeCronCreationError(w, sqlite.ErrCronCreationKeyInvalid)
+			return
+		}
+		if _, err := sqlite.ParseCronCreationKey(creationKey); err != nil {
+			s.writeCronCreationError(w, err)
+			return
+		}
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	req.Target = strings.TrimSpace(req.Target)
@@ -160,12 +188,26 @@ func (s *Server) handleCronJobCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		payload = string(raw)
 	}
-	job, err := s.pipeline.CreateCronJob(r.Context(), scheduler.CronJobInput{
+	in := scheduler.CronJobInput{
 		Name: req.Name, Tenant: "default", Actor: req.Actor, Target: req.Target,
 		CommandType: req.Type, Payload: payload, CronExpr: req.CronExpr,
 		ApprovalID: req.ApprovalID,
-	})
+	}
+	var job sqlite.CronJob
+	var creation sqlite.CronCreationResult
+	if keyed {
+		creation, err = s.pipeline.CreateIdempotentAuthorizedAdminCronJob(r.Context(), in, admin.TokenHash, creationKey)
+	} else {
+		job, err = s.pipeline.CreateAuthorizedAdminCronJob(r.Context(), in, admin.TokenHash)
+	}
 	if err != nil {
+		if keyed && s.writeCronCreationError(w, err) {
+			return
+		}
+		if errors.Is(err, sqlite.ErrAdminMutationUnauthorized) {
+			s.writeAdminMutationError(w, err)
+			return
+		}
 		var ge *scheduler.GuardError
 		if errors.As(err, &ge) {
 			// 创建面语义：缺常设审批/参数指纹不一致=创建被拒（非「待审批」流转——
@@ -177,12 +219,20 @@ func (s *Server) handleCronJobCreate(w http.ResponseWriter, r *http.Request) {
 			(&adminError{status, ge.Code, ge.Msg}).write(w)
 			return
 		}
-		// 表达式已预检；此处余下为 payload/类型校验拒绝（E02 同源）。
-		(&adminError{http.StatusBadRequest, "INVALID_CRON_INPUT", err.Error()}).write(w)
+		// Only validation errors are caller input failures; transaction errors use the fixed STORE response.
+		var inputErr *scheduler.CronInputError
+		if errors.As(err, &inputErr) {
+			(&adminError{http.StatusBadRequest, "INVALID_CRON_INPUT", inputErr.Error()}).write(w)
+		} else {
+			s.writeAdminMutationError(w, err)
+		}
 		return
 	}
-	_ = s.db.InsertAudit(r.Context(), nil, "admin_cron_job_created", job.JobID,
-		"管理面创建定时任务 name="+req.Name+" expr="+req.CronExpr, now)
+
+	if keyed {
+		s.writeCronCreation(w, r, http.StatusCreated, creation)
+		return
+	}
 	previewMs := make([]int64, 0, len(preview))
 	previewUTC := make([]string, 0, len(preview))
 	for _, t := range preview {
@@ -228,10 +278,11 @@ func (s *Server) handleCronJobPreview(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleCronJobEnabled POST /api/v1/admin/cron-jobs/{jobId}/enabled：启停
-//（body {enabled: bool}；审计由 scheduler.SetCronJobEnabled 落 cron_job_enabled/
+// （body {enabled: bool}；审计由 scheduler.SetCronJobEnabled 落 cron_job_enabled/
 // disabled）。
 func (s *Server) handleCronJobEnabled(w http.ResponseWriter, r *http.Request) {
-	if s.requireAdmin(w, r) == nil {
+	admin := s.requireAdmin(w, r)
+	if admin == nil {
 		return
 	}
 	jobID := r.PathValue("jobId")
@@ -245,15 +296,12 @@ func (s *Server) handleCronJobEnabled(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if _, ok, err := s.pipeline.GetCronJob(ctx, jobID); err != nil {
-		s.storeError(w, err)
-		return
-	} else if !ok {
-		(&adminError{http.StatusNotFound, "CRON_JOB_NOT_FOUND", "定时任务 " + jobID + " 不存在"}).write(w)
-		return
-	}
-	if err := s.pipeline.SetCronJobEnabled(ctx, jobID, *req.Enabled, "admin"); err != nil {
-		s.storeError(w, err)
+	if err := s.pipeline.SetAuthorizedAdminCronJobEnabled(ctx, jobID, *req.Enabled, "admin", admin.TokenHash); err != nil {
+		if errors.Is(err, sqlite.ErrNotFound) {
+			(&adminError{http.StatusNotFound, "CRON_JOB_NOT_FOUND", "定时任务 " + jobID + " 不存在"}).write(w)
+			return
+		}
+		s.writeAdminMutationError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"jobId": jobID, "enabled": *req.Enabled})
@@ -262,16 +310,17 @@ func (s *Server) handleCronJobEnabled(w http.ResponseWriter, r *http.Request) {
 // handleCronJobDelete DELETE /api/v1/admin/cron-jobs/{jobId}：删除任务（审计
 // cron_job_deleted；历史触发指令行保留）。
 func (s *Server) handleCronJobDelete(w http.ResponseWriter, r *http.Request) {
-	if s.requireAdmin(w, r) == nil {
+	admin := s.requireAdmin(w, r)
+	if admin == nil {
 		return
 	}
 	jobID := r.PathValue("jobId")
-	if err := s.pipeline.DeleteCronJob(r.Context(), jobID, "admin"); err != nil {
+	if err := s.pipeline.DeleteAuthorizedAdminCronJob(r.Context(), jobID, "admin", admin.TokenHash); err != nil {
 		if errors.Is(err, sqlite.ErrNotFound) {
 			(&adminError{http.StatusNotFound, "CRON_JOB_NOT_FOUND", "定时任务 " + jobID + " 不存在"}).write(w)
 			return
 		}
-		s.storeError(w, err)
+		s.writeAdminMutationError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"jobId": jobID, "deleted": true})

@@ -48,7 +48,11 @@ import (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Args[1:], os.Environ(), os.Stdout, os.Stderr, nil); err != nil {
+	var environ []string
+	if !config.ControlledQueryRetentionRequested(os.Args[1:]) {
+		environ = os.Environ()
+	}
+	if err := run(ctx, os.Args[1:], environ, os.Stdout, os.Stderr, nil); err != nil {
 		fmt.Fprintln(os.Stderr, "worktool-open-server:", err)
 		os.Exit(1)
 	}
@@ -57,6 +61,22 @@ func main() {
 // run 装载配置（含 SR-09 校验，失败即在监听前返回错误）、构建路由并服务。
 // ready 在监听成功后、开始 Serve 前回调（传入实际监听地址，供测试与就绪通知使用）。
 func run(ctx context.Context, argv []string, environ []string, stdout, stderr io.Writer, ready func(net.Addr)) error {
+	if handled, err := dispatchControlledLifecycle(ctx, argv, environ, func(ctx context.Context, cfg config.ControlledAdminLifecycleConfig) error {
+		return runControlledAdminLifecycle(ctx, cfg, stdout, ready)
+	}); handled {
+		return err
+	}
+	// Dispatch before legacy configuration, database migration, recovery or workers.
+	if config.ControlledAdminRequested(argv) {
+		cfg, err := config.LoadControlledAdmin(argv, environ)
+		if err != nil {
+			return err
+		}
+		return runControlledAdminRegistry(ctx, cfg, stdout, ready)
+	}
+
+	ctx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
 	cfg, err := config.Load(argv, environ)
 	if err != nil {
 		return err // SR-09 违规等配置错误：启动即拒绝
@@ -93,10 +113,13 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 	srv := api.NewServer(db, hub, pipeline, machine, logger)
 
 	// 管理面（admin/README：装配处接线；UI 经 -admin-ui 指向仓库 admin/ 目录）。
+
+	var queryRetention *sqlite.QueryRetention
+
 	adminSrv := admin.New(admin.Deps{
-		DB: db, Pipeline: pipeline, Log: logger,
+		DB: db, Pipeline: pipeline, Log: logger, QueryRetention: queryRetention,
 		Online: hub.HasActiveSession, // 设备列表在线态（网关只读快照）
-		UIDir: cfg.AdminUIDir,
+		UIDir:  cfg.AdminUIDir,
 	})
 	if cfg.IssueAdminToken {
 		raw, err := adminSrv.IssueAdminToken(ctx)
@@ -124,6 +147,7 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 		CallbackURL:      cfg.CallbackURL,
 		CallbackSecret:   cfg.CallbackSecret,
 		AllowNonLoopback: cfg.AllowNonLoopbackCallback,
+		Client:           controlledCallbackClient(cfg.ControlledQueryRetentionSynthetic),
 	}, logger)
 	if err != nil {
 		return err
@@ -131,6 +155,37 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 	srv.Outbox = worker
 
 	// 后台任务：ACK TTL 扫描（E17/E18）+ 调度泵 + 回调投递 + cron 定时调度（FR-38）
+	queryRetention, err = assembleControlledRetention(ctx, cfg, db, srv, hub)
+	if err != nil {
+		return err
+	}
+	if queryRetention != nil {
+		adminSrv = admin.New(admin.Deps{DB: db, Pipeline: pipeline, Log: logger, QueryRetention: queryRetention, Online: hub.HasActiveSession, UIDir: cfg.AdminUIDir})
+	}
+
+	if err := adminSrv.ApplyPersistedSettings(ctx); err != nil {
+		return fmt.Errorf("boot settings: %w", err)
+	}
+	if queryRetention != nil {
+		token, err := adminSrv.IssueAdminToken(ctx)
+		if err != nil {
+			return fmt.Errorf("synthetic admin readiness: %w", err)
+		}
+		fmt.Fprintf(stdout, "SYNTHETIC_ADMIN_TOKEN=%s\n", token)
+		approver, err := adminSrv.IssueApproverToken(ctx)
+		if err != nil {
+			return fmt.Errorf("synthetic approver readiness: %w", err)
+		}
+		fmt.Fprintf(stdout, "SYNTHETIC_APPROVER_TOKEN=%s\n", approver)
+		if err := seedControlledRetention(ctx, db, queryRetention); err != nil {
+			return err
+		}
+		if err := hub.SweepSyntheticQueryRetention(ctx); err != nil {
+			return fmt.Errorf("initial D2 sweep: %w", err)
+		}
+	}
+
+	lifecycleErrors := make(chan error, 1)
 	bgCtx, bgStop := context.WithCancel(ctx)
 	defer bgStop()
 	go func() {
@@ -164,32 +219,50 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 		sessionClosed:   cfg.RetentionSessionClosed,
 	}
 	go func() { _ = runRetentionSweeper(bgCtx, db, logger, retOpts) }()
+	if queryRetention != nil {
+		done := make(chan struct{})
+		defer func() { bgStop(); <-done }()
+		go func() {
+			defer close(done)
+			if err := runControlledRetention(bgCtx, hub, time.Second); err != nil && bgCtx.Err() == nil {
+				lifecycleErrors <- err
+				logger.Printf("controlled D2 lifecycle failed; stopping listener: %v", err)
+				cancelRun()
+			}
+		}()
+	}
 
 	// H-2（安全审计 TOP5）：v1 兼容 WS 面默认不挂载，cfg.EnableV1Compat
 	// （flag -enable-v1-compat）显式开启才暴露 /webserver/wework/{robotId}。
 	mux := api.NewServeMux(api.Options{Server: srv, EnableV1Compat: cfg.EnableV1Compat})
+	if queryRetention != nil {
+		// Acceptance listener exposes no device/pairing/public command/websocket routes.
+		mux = http.NewServeMux()
+	}
 	adminSrv.Register(mux)
 	// P0-2（2026-11-04 外部审计实锤：ApplyPersistedSettings 无启动调用点——重启后
 	// 持久化 guard 策略实际失效，查询接口却显示已保存=假成功）。先恢复并验证策略，
 	// 再开始接流量；恢复失败拒绝启动（fail-fast，不保留假成功）。
-	if err := adminSrv.ApplyPersistedSettings(context.Background()); err != nil {
-		return fmt.Errorf("boot: 恢复持久化管理设置失败（拒绝启动，防止策略失效假成功）: %w", err)
+
+	handler := http.Handler(mux)
+	if queryRetention != nil {
+		handler = controlledAdminHandler(mux)
 	}
-	logger.Printf("boot: 持久化管理设置已恢复并应用（guard 策略实际生效）")
 	httpSrv := &http.Server{
-		Handler:           mux,
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", cfg.Listen, err)
 	}
-	if ready != nil {
-		ready(ln.Addr())
-	}
+
 	fmt.Fprintf(stdout, "worktool-open-server listening on %s (tls=%v, db=%s, callback=%s, v1compat=%v)\n",
 		ln.Addr(), cfg.TLSEnabled(), cfg.DBPath, callbackState(cfg.CallbackURL), cfg.EnableV1Compat)
 
+	if ready != nil {
+		ready(ln.Addr())
+	}
 	go func() {
 		<-ctx.Done()
 		bgStop()
@@ -208,6 +281,11 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 	}
 	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 		return serveErr
+	}
+	select {
+	case err := <-lifecycleErrors:
+		return fmt.Errorf("controlled D2 lifecycle: %w", err)
+	default:
 	}
 	return nil
 }

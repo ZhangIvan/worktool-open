@@ -1,0 +1,72 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"strconv"
+	"time"
+)
+
+// The D2 managed outbox uses the existing receiver lookup, signing and HTTP
+// client. Tests inject a RoundTripper; no production startup enables this path.
+func (w *OutboxWorker) deliverRetainedQueries(ctx context.Context, now time.Time) error {
+	ids, err := w.QueryRetention.PendingCommands(ctx, now, 32)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		permit, ok, err := w.QueryRetention.AcquireRecipientPermit(ctx, id, w.now().UTC(), func(tx *sql.Tx, robot string) (string, error) {
+			var target string
+			err := tx.QueryRowContext(ctx, `SELECT callback_url FROM openapi_callbacks WHERE robot_id=? AND type=11 LIMIT 1`, robot).Scan(&target)
+			if errors.Is(err, sql.ErrNoRows) {
+				err = nil
+			}
+			if err == nil && target == "" {
+				// Only newly authorized 505 uses the configured global fallback.
+				// The permit transaction has already checked frozen robot/pair ownership.
+				var typ int
+				if e := tx.QueryRowContext(ctx, `SELECT type FROM query_retention_enrollment_v1 WHERE command_id=?`, id).Scan(&typ); e != nil {
+					return "", e
+				}
+				if typ == 505 {
+					return w.cfg.CallbackURL, nil
+				}
+			}
+			return target, err
+		})
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, permit.RecipientURL, bytes.NewReader(permit.Body))
+		status := 0
+		if err == nil {
+			ts := w.now().UnixMilli()
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-WT-Timestamp", strconv.FormatInt(ts, 10))
+			req.Header.Set("X-WT-Signature", Sign(w.cfg.CallbackSecret, ts, permit.Body))
+			req.Header.Set("X-WT-Delivery-Attempt", strconv.FormatInt(permit.Sequence, 10))
+			var resp *http.Response
+			resp, err = w.client.Do(req)
+			if resp != nil {
+				status = resp.StatusCode
+				resp.Body.Close()
+			}
+		}
+		done := w.now().UTC()
+		retry := (err != nil || status < 200 || status >= 300) && permit.Sequence <= int64(len(w.cfg.RetryDelays))
+		next := done
+		if retry {
+			next = done.Add(w.cfg.RetryDelays[permit.Sequence-1])
+		}
+		if e := w.QueryRetention.CompletePermitScheduled(ctx, permit, status, retry, done, next); e != nil {
+			return e
+		}
+	}
+	return nil
+}

@@ -46,7 +46,9 @@ type Logger interface {
 
 // Deps 为装配依赖（DB 必填；Pipeline 审批决议必填；其余可选）。
 type Deps struct {
-	DB *sqlite.DB
+	// QueryRetention is explicitly injected for synthetic candidate verification only.
+	QueryRetention *sqlite.QueryRetention
+	DB             *sqlite.DB
 	// Pipeline 审批决议服务（scheduler.DecideApproval 承载 FR-53 独立 approver
 	// 语义：自批拒绝、仅 pending 可决议、决议入审计 SR-12）。
 	Pipeline *scheduler.Service
@@ -65,6 +67,7 @@ type Deps struct {
 
 // Server 为管理端服务（v0.1 最小面 + W-P0 完整管理后台数据面 console.go）。
 type Server struct {
+	queryRetention            *sqlite.QueryRetention
 	db                        *sqlite.DB
 	pipeline                  *scheduler.Service
 	now                       func() time.Time
@@ -90,7 +93,7 @@ func New(d Deps) *Server {
 		online = func(string) bool { return false }
 	}
 	s := &Server{
-		db: d.DB, pipeline: d.Pipeline, now: now, log: lg, online: online,
+		queryRetention: d.QueryRetention, db: d.DB, pipeline: d.Pipeline, now: now, log: lg, online: online,
 		uiDir: d.UIDir, allowNonLoopbackCallbacks: d.AllowNonLoopbackCallbacks,
 	}
 	if err := s.ensureSchema(); err != nil {
@@ -120,6 +123,10 @@ func (s *Server) Register(mux *http.ServeMux) {
 	// L-1：路由先挂包内 amux（pattern 与行为不变），再整体经 withCSP 包出——
 	// 管理面所有响应（含 404/405）统一带 CSP，后续新增路由自动继承。
 	amux := http.NewServeMux()
+	amux.HandleFunc("GET /api/v1/admin/robots", s.handleRobotRegistry)
+	amux.HandleFunc("POST /api/v1/admin/robots", s.handleRobotRegistry)
+	amux.HandleFunc("POST /api/v1/admin/robots/{robotId}/binding", s.handleRobotBinding)
+	amux.HandleFunc("DELETE /api/v1/admin/robots/{robotId}/binding", s.handleRobotBinding)
 	// —— v0.1 最小面（原四端点 + 审批/令牌生命周期，行为不变）——
 	amux.HandleFunc("POST /api/v1/admin/pairing-codes", s.handlePairingCodes)
 	amux.HandleFunc("GET /api/v1/admin/devices", s.handleDevices)
@@ -145,6 +152,10 @@ func (s *Server) Register(mux *http.ServeMux) {
 	// 审计导出（审计导出车道，2026-11-05）：jsonl/csv 分页流式全量导出。
 	amux.HandleFunc("GET /api/v1/admin/audit/export", s.handleAuditExport)
 	amux.HandleFunc("GET /api/v1/admin/settings", s.handleSettings)
+	amux.HandleFunc("GET /api/v1/admin/settings/query-retention", s.handleQueryRetentionSettings)
+	amux.HandleFunc("PUT /api/v1/admin/settings/query-retention", s.handleQueryRetentionSettings)
+	amux.HandleFunc("GET /api/v1/admin/commands/{commandId}/query-result", s.handleQueryRetentionRecord)
+	amux.HandleFunc("GET /api/v1/admin/commands/{commandId}/query-result/body", s.handleQueryRetentionRecord)
 	amux.HandleFunc("PUT /api/v1/admin/settings/guard", s.handleGuardSettings)
 	amux.HandleFunc("PUT /api/v1/admin/settings/encryption", s.handleEncryptionSettings)
 	amux.HandleFunc("PUT /api/v1/admin/settings/event-callbacks", s.handleEventCallbackSettings)
@@ -155,6 +166,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	// —— W-ops cron 定时任务管理面（cron_admin.go：列表/创建/预览/启停/删除）——
 	amux.HandleFunc("GET /api/v1/admin/cron-jobs", s.handleCronJobList)
 	amux.HandleFunc("POST /api/v1/admin/cron-jobs", s.handleCronJobCreate)
+	amux.HandleFunc("GET /api/v1/admin/cron-jobs/creation", s.handleCronCreation)
 	amux.HandleFunc("GET /api/v1/admin/cron-jobs/preview", s.handleCronJobPreview)
 	amux.HandleFunc("POST /api/v1/admin/cron-jobs/{jobId}/enabled", s.handleCronJobEnabled)
 	amux.HandleFunc("DELETE /api/v1/admin/cron-jobs/{jobId}", s.handleCronJobDelete)
@@ -217,6 +229,19 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 func (s *Server) storeError(w http.ResponseWriter, err error) {
 	s.log.Printf("admin: STORE 错误（原文仅入日志）: %v", err)
 	(&adminError{http.StatusInternalServerError, "STORE", "存储错误（详情见服务端日志）"}).write(w)
+}
+
+// Recheck failures are authentication failures, not successful HTTP authorization.
+// Store details remain governed by the existing fixed external STORE response.
+func (s *Server) writeAdminMutationError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, sqlite.ErrAdminMutationUnauthorized):
+		(&adminError{http.StatusUnauthorized, "INVALID_TOKEN", "管理令牌无效或已吊销"}).write(w)
+	case errors.Is(err, sqlite.ErrNotFound):
+		(&adminError{http.StatusNotFound, "NOT_FOUND", "目标绑定不存在；PUT 不创建新绑定"}).write(w)
+	default:
+		s.storeError(w, err)
+	}
 }
 
 func sha256Hex(s string) string {
@@ -416,7 +441,8 @@ type deviceItem struct {
 }
 
 // handleDevices 设备列表 + 在线状态（online 经 Deps.Online 探测；nil = 未接线
-// 恒 false）。robotId 为空 = 配对面绑定被重配对清空（W-M3R 运维注意 1），
+// 恒 false）。robotId 为空表示当前无兼容面绑定（新配对未绑定、显式解绑或身份变更均可能）；
+// 同身份重配对保留已有绑定，不会新增绑定。
 // 如实展示不代填。lastSessionMs = 最近一次会话痕迹（device_sessions 的
 // opened_at/created_at 最大值，≈最近 hello）——devices 表无逐帧心跳列，
 // 此为最近活跃证据的诚实口径（型号/系统版本字段配对面未上报，UI 如实标未上报）。
@@ -514,15 +540,21 @@ func (s *Server) handleCommands(w http.ResponseWriter, r *http.Request) {
 	if len(conds) > 0 {
 		where = ` WHERE ` + strings.Join(conds, " AND ")
 	}
-	total := 0
-	if trows, err := s.db.QueryDump(r.Context(), `SELECT COUNT(*) FROM commands`+where, args...); err == nil && len(trows) == 1 {
-		total, _ = strconv.Atoi(trows[0][0])
+	s.writeCommandPage(w, r, s.db.QueryDump, where, args, limit, offset)
+}
+
+// writeCommandPage keeps COUNT and list errors on the same sanitized response path.
+func (s *Server) writeCommandPage(w http.ResponseWriter, r *http.Request, queryDump func(context.Context, string, ...any) ([][]string, error), where string, args []any, limit, offset int) {
+	total, err := commandTotal(r.Context(), queryDump, where, args...)
+	if err != nil {
+		s.storeError(w, err)
+		return
 	}
 	query := `
 SELECT command_id, target, command_type, state, risk_class, dry_run, created_at, terminal_at, terminal_state
 FROM commands` + where + ` ORDER BY created_at DESC, command_id LIMIT ? OFFSET ?`
 	args = append(args, limit, offset)
-	rows, err := s.db.QueryDump(r.Context(), query, args...)
+	rows, err := queryDump(r.Context(), query, args...)
 	if err != nil {
 		s.storeError(w, err)
 		return
@@ -537,6 +569,22 @@ FROM commands` + where + ` ORDER BY created_at DESC, command_id LIMIT ? OFFSET ?
 		items = append(items, c)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"commands": items, "count": len(items), "total": total, "limit": limit, "offset": offset})
+}
+
+// commandTotal refuses missing or malformed COUNT evidence rather than inventing zero.
+func commandTotal(ctx context.Context, query func(context.Context, string, ...any) ([][]string, error), where string, args ...any) (int, error) {
+	rows, err := query(ctx, `SELECT COUNT(*) FROM commands`+where, args...)
+	if err != nil {
+		return 0, err
+	}
+	if len(rows) != 1 || len(rows[0]) != 1 {
+		return 0, fmt.Errorf("invalid command count shape")
+	}
+	total, err := strconv.Atoi(rows[0][0])
+	if err != nil || total < 0 {
+		return 0, fmt.Errorf("invalid command count value")
+	}
+	return total, nil
 }
 
 // ---- GET /api/v1/admin/approvals ----
@@ -736,6 +784,18 @@ func (s *Server) handleOpenAPITokenIssue(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	now := s.now().UTC()
+	if s.db.ImmutableRobotOwnershipEnabled() {
+		auth := s.requireAdmin(w, r)
+		if auth == nil {
+			return
+		}
+		if e := s.db.IssueAuthorizedAdminRobotToken(r.Context(), auth.TokenHash, sha256Hex(raw), robotID, tenant, now); e != nil {
+			s.registryError(w, e)
+			return
+		}
+		writeJSON(w, http.StatusCreated, openapiTokenResponse{Token: raw, RobotID: robotID, Tenant: tenant, CreatedMs: now.UnixMilli()})
+		return
+	}
 	if err := s.db.InsertAPIToken(r.Context(), sha256Hex(raw), robotID, tenant, now); err != nil {
 		s.storeError(w, err)
 		return

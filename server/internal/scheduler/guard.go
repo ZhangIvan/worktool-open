@@ -178,6 +178,18 @@ func ApprovalDigest(target string, commandType int, payload string) string {
 // RequestApproval 登记一条 pending 审批（不产生指令；Submit L2 无审批时自动走此路径）。
 func (s *Service) RequestApproval(ctx context.Context, in ApprovalRequestInput) (sqlite.Approval, error) {
 	now := s.Now().UTC()
+	a := s.newApproval(in, now)
+	if err := s.db.InsertApproval(ctx, a); err != nil {
+		return sqlite.Approval{}, err
+	}
+	if err := s.db.InsertAudit(ctx, nil, "approval_requested", a.ApprovalID,
+		fmt.Sprintf("actor=%s target=%s type=%d recurring=%v reason=%s", in.Actor, in.Target, in.CommandType, in.Recurring, in.Reason), now); err != nil {
+		return sqlite.Approval{}, err
+	}
+	return a, nil
+}
+
+func (s *Service) newApproval(in ApprovalRequestInput, now time.Time) sqlite.Approval {
 	a := sqlite.Approval{
 		ApprovalID:   s.newID(),
 		Tenant:       in.Tenant,
@@ -191,14 +203,7 @@ func (s *Service) RequestApproval(ctx context.Context, in ApprovalRequestInput) 
 		Recurring:    in.Recurring,
 		CreatedAt:    now,
 	}
-	if err := s.db.InsertApproval(ctx, a); err != nil {
-		return sqlite.Approval{}, err
-	}
-	if err := s.db.InsertAudit(ctx, nil, "approval_requested", a.ApprovalID,
-		fmt.Sprintf("actor=%s target=%s type=%d recurring=%v reason=%s", in.Actor, in.Target, in.CommandType, in.Recurring, in.Reason), now); err != nil {
-		return sqlite.Approval{}, err
-	}
-	return a, nil
+	return a
 }
 
 // DecideApproval 决议审批（FR-53：approver 必须活跃且 ≠ 申请主体——独立 approver，
@@ -247,16 +252,23 @@ func (s *Service) verifyApproval(ctx context.Context, approvalID string, req Sub
 	if !ok {
 		return sqlite.Approval{}, &GuardError{Code: ErrCodeApprovalMismatch, Msg: fmt.Sprintf("审批 %s 不存在", approvalID)}
 	}
-	if a.Status != "approved" {
-		return sqlite.Approval{}, &GuardError{Code: ErrCodeApprovalMismatch, Msg: fmt.Sprintf("审批 %s 状态=%s（须 approved）", approvalID, a.Status)}
-	}
-	if a.Approver == "" || a.Approver == a.Actor {
-		return sqlite.Approval{}, &GuardError{Code: ErrCodeApproverConflict, Msg: "审批记录缺独立 approver"}
-	}
-	if digest := ApprovalDigest(req.Target, req.CommandType, req.Payload); digest != a.ParamsDigest {
-		return sqlite.Approval{}, &GuardError{Code: ErrCodeApprovalMismatch, Msg: "审批参数指纹与提交参数不一致（审批与参数绑定，防审批 A 提交 B）"}
+	if err := validateApproval(a, req); err != nil {
+		return sqlite.Approval{}, err
 	}
 	return a, nil
+}
+
+func validateApproval(a sqlite.Approval, req SubmitRequest) error {
+	if a.Status != "approved" {
+		return &GuardError{Code: ErrCodeApprovalMismatch, Msg: fmt.Sprintf("审批 %s 状态=%s（须 approved）", a.ApprovalID, a.Status)}
+	}
+	if a.Approver == "" || a.Approver == a.Actor {
+		return &GuardError{Code: ErrCodeApproverConflict, Msg: "审批记录缺独立 approver"}
+	}
+	if digest := ApprovalDigest(req.Target, req.CommandType, req.Payload); digest != a.ParamsDigest {
+		return &GuardError{Code: ErrCodeApprovalMismatch, Msg: "审批参数指纹与提交参数不一致（审批与参数绑定，防审批 A 提交 B）"}
+	}
+	return nil
 }
 
 // ApprovalsByStatus 透出审批面（审计/管理查询）。
@@ -286,19 +298,24 @@ func (s *Service) WhitelistFor(ctx context.Context, target string) ([]string, er
 //   - 载荷无接收人字段时不拦截（无法判定目标），审计留痕；
 //   - 字段存在但形态不可识别（非字符串/字符串数组）默认拒收（fail-closed，
 //     不给批量收件人留逃逸通道）。
-func (s *Service) checkWhitelist(ctx context.Context, target, payload string) error {
+func (s *Service) checkWhitelist(ctx context.Context, target, payload string, admissions ...*cronAdmission) error {
+	audit := func(detail string) error {
+		if len(admissions) > 0 && admissions[0] != nil {
+			admissions[0].audits = append(admissions[0].audits, cronAudit{"whitelist_skip_no_recipient", target, detail})
+			return nil
+		}
+		return s.db.InsertAudit(ctx, nil, "whitelist_skip_no_recipient", target, detail, s.Now().UTC())
+	}
 	recipients, present, recognized := payloadRecipients(payload)
 	if !present {
-		return s.db.InsertAudit(ctx, nil, "whitelist_skip_no_recipient", target,
-			"L1 载荷无收件人字段（targetRoom/titleList/selectList/friend.* 等），白名单不判定", s.Now().UTC())
+		return audit("L1 载荷无收件人字段（targetRoom/titleList/selectList/friend.* 等），白名单不判定")
 	}
 	if present && !recognized {
 		return &GuardError{Code: ErrCodeNotWhitelisted,
 			Msg: fmt.Sprintf("L1 载荷接收人字段形态不可识别（须字符串或字符串数组，target=%s），默认拒收", target)}
 	}
 	if len(recipients) == 0 {
-		return s.db.InsertAudit(ctx, nil, "whitelist_skip_no_recipient", target,
-			"L1 载荷收件人字段为空值，白名单不判定", s.Now().UTC())
+		return audit("L1 载荷收件人字段为空值，白名单不判定")
 	}
 	listed, err := s.db.WhitelistForTarget(ctx, target)
 	if err != nil {

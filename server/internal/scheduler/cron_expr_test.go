@@ -124,7 +124,7 @@ func TestCronDomDowUnionSemantics(t *testing.T) {
 }
 
 func TestCronNextNoFireWithinHorizon(t *testing.T) {
-	// 2 月 30 日永不存在 → 4 年内无可触发时刻
+	// 2 月 30 日永不存在 → 8 个日历年内无可触发时刻
 	expr, err := ParseCron("0 0 30 2 *")
 	if err != nil {
 		t.Fatalf("解析失败: %v", err)

@@ -11,7 +11,6 @@ package api
 
 import (
 	"bytes"
-	"log"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -21,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -54,11 +54,12 @@ type OutboxConfig struct {
 
 // OutboxWorker 为回调分发工作器。
 type OutboxWorker struct {
-	db     *sqlite.DB
-	cfg    OutboxConfig
-	client *http.Client
-	now    func() time.Time
-	log    interface{ Printf(string, ...any) }
+	QueryRetention *sqlite.QueryRetention // Explicit candidate assembly only.
+	db             *sqlite.DB
+	cfg            OutboxConfig
+	client         *http.Client
+	now            func() time.Time
+	log            interface{ Printf(string, ...any) }
 	// reply 为 K5 type:5000 代回复的指令管线引用（nil = 能力关闭；由
 	// Server.wireOutboxCompat 装配注入——worker 与 Server 独立构造，装配序 =
 	// main 先挂 srv.Outbox 再 NewServeMux）。
@@ -182,6 +183,11 @@ func (w *OutboxWorker) Run(ctx context.Context) error {
 // apifox 兼容面 CRUD 登记处）> 部署级全局 CallbackURL；两者皆空 → 行保持
 // pending（禁外网缺省形态不变）。
 func (w *OutboxWorker) DeliverDue(ctx context.Context) error {
+	if w.QueryRetention != nil {
+		if err := w.QueryRetention.Sweep(ctx, w.now().UTC()); err != nil {
+			return err
+		}
+	}
 	w.markDeliverTick() // 活性探针（/readyz）：每轮入口刷新（Run 周期与测试直调同路径）
 	if w.cfg.CallbackURL == "" {
 		has, err := w.hasRobotCallbacks(ctx)
@@ -203,6 +209,11 @@ func (w *OutboxWorker) DeliverDue(ctx context.Context) error {
 		return errCallbackSecretMissing
 	}
 	now := w.now().UTC()
+	if w.QueryRetention != nil {
+		if err := w.deliverRetainedQueries(ctx, now); err != nil {
+			return err
+		}
+	}
 	items, err := w.db.DueOutbox(ctx, now, 32)
 	if err != nil {
 		return err
@@ -268,6 +279,38 @@ func (w *OutboxWorker) hasRobotCallbacks(ctx context.Context) (bool, error) {
 //   - 各域绑定未命中或无 robot → 部署级全局 URL（可能为空 = 本行不投递，
 //     行保持 pending；E7 未配置=仅回执不推送的双轨语义）。
 func (w *OutboxWorker) callbackURLFor(ctx context.Context, it sqlite.OutboxItem) (string, error) {
+	if w.db.ImmutableRobotOwnershipEnabled() {
+		var robot string
+		var err error
+		callbackType := 11
+		switch it.Kind {
+		case outboxKindEventCallback, outboxKindImageCallback, outboxKindMessagePush:
+			robot, err = w.db.OutboxEventRobotOwnerCandidate(ctx, it.ID)
+		case "exec_result", outboxKindQueryResult:
+			var known bool
+			robot, known, err = w.db.CommandRobotOwnerCandidate(ctx, it.CommandID)
+			if err == nil && (!known || robot == "") {
+				err = sqlite.ErrEventProvenanceCandidate
+			}
+			if it.Kind == "exec_result" {
+				callbackType = 1
+			}
+		default:
+			return "", sqlite.ErrEventProvenanceCandidate
+		}
+		if err != nil {
+			return "", err
+		}
+		url, err := w.robotCallbackURL(ctx, robot, callbackType)
+		if err != nil {
+			return "", err
+		}
+		if url != "" {
+			return url, nil
+		}
+		return w.cfg.CallbackURL, nil
+	}
+
 	// 错误=解析链查询失败（调用方保持 pending 重试）；空串=查询成功且确定无绑定
 	// （skipped 终态语义只对后者成立——补充审计分流）。
 	switch it.Kind {
@@ -472,6 +515,27 @@ func (w *OutboxWorker) compatExecResultBody(ctx context.Context, it sqlite.Outbo
 	var payload map[string]any
 	if err := json.Unmarshal([]byte(it.Payload), &payload); err != nil || payload == nil {
 		return []byte(it.Payload)
+	}
+	// Revalidate these optional 203 claims. Legacy fields and delivery
+	// behavior are unchanged; a missing command/read failure cannot grant proof.
+	_, hasExecution := payload["executionEvidence"]
+	_, hasDelivery := payload["recipientDelivery"]
+	_, hasDevicePreview := payload["deviceDryRun"]
+	if hasExecution || hasDelivery || hasDevicePreview {
+		claims := map[string]any{}
+		if w.db != nil {
+			cmd, found, err := w.db.GetCommand(ctx, it.CommandID)
+			if err == nil && found {
+				claims = project203ResultClaims(cmd, payload)
+			}
+		}
+		// Decide from the original payload before removing invalid markers.
+		delete(payload, "executionEvidence")
+		delete(payload, "recipientDelivery")
+		delete(payload, "deviceDryRun")
+		for name, value := range claims {
+			payload[name] = value
+		}
 	}
 	if t, ok := payload["type"]; ok {
 		payload["kind"] = t // 存量字符串 type 字段迁移注记（WTO：双名过渡）

@@ -12,6 +12,8 @@ package scheduler
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -33,41 +35,93 @@ type CronJobInput struct {
 	ApprovalID  string // L2 任务必填（常设审批）
 }
 
+// CronInputError distinguishes caller input rejection from storage failure.
+type CronInputError struct{ Err error }
+
+func (e *CronInputError) Error() string { return e.Err.Error() }
+func (e *CronInputError) Unwrap() error { return e.Err }
+
 // CreateCronJob 创建任务（表达式解析 + 首次 next_fire 计算 + L2 审批复验）。
 func (s *Service) CreateCronJob(ctx context.Context, in CronJobInput) (sqlite.CronJob, error) {
-	expr, err := ParseCron(in.CronExpr)
+	return s.createCronJob(ctx, in, nil)
+}
+
+// CreateAuthorizedAdminCronJob preserves the scheduler validation pipeline and
+// commits both required audit records with the currently authorized mutation.
+func (s *Service) CreateAuthorizedAdminCronJob(ctx context.Context, in CronJobInput, adminHash string) (sqlite.CronJob, error) {
+	return s.createCronJob(ctx, in, &adminHash)
+}
+
+func (s *Service) withCronMutation(ctx context.Context, adminHash *string, fn func(*sql.Tx) error) error {
+	if adminHash != nil {
+		return s.db.WithAuthorizedAdminMutation(ctx, *adminHash, fn)
+	}
+	tx, err := s.db.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Service) createCronJob(ctx context.Context, in CronJobInput, adminHash *string) (sqlite.CronJob, error) {
+	job, err := s.prepareCronJob(in, s.Now)
 	if err != nil {
 		return sqlite.CronJob{}, err
 	}
-	if err := validatePayload(in.CommandType, in.Payload); err != nil {
+	err = s.withCronMutation(ctx, adminHash, func(tx *sql.Tx) error {
+		return s.insertCronJob(ctx, tx, in, job, adminHash != nil)
+	})
+	if err != nil {
 		return sqlite.CronJob{}, err
+	}
+	return job, nil
+}
+
+// CreateIdempotentAuthorizedAdminCronJob is wired only for an explicitly present
+// Admin creation key. The same real validation/insertion path is used, but job
+// allocation occurs only after the authenticated store finds no prior receipt.
+// This digest is ordinary business JSON, not the transport/JCS canonicalizer.
+// Payload bytes are intentionally exact; callers must retain their original
+// request for a same-intent retry. No request body is copied into the receipt.
+func (s *Service) CreateIdempotentAuthorizedAdminCronJob(ctx context.Context, in CronJobInput, adminHash, key string) (sqlite.CronCreationResult, error) {
+	raw, err := json.Marshal([]any{in.Name, in.Tenant, in.Actor, in.Target, in.CommandType, in.Payload, in.CronExpr, in.RiskClass, in.ApprovalID})
+	if err != nil {
+		return sqlite.CronCreationResult{}, err
+	}
+	return s.db.CreateAuthorizedCronCreation(ctx, adminHash, key, hashHex(string(raw)), s.Now, func(tx *sql.Tx, now time.Time) (sqlite.CronJob, error) {
+		job, err := s.prepareCronJob(in, func() time.Time { return now })
+		if err != nil {
+			return sqlite.CronJob{}, err
+		}
+		if err := s.insertCronJob(ctx, tx, in, job, true); err != nil {
+			return sqlite.CronJob{}, err
+		}
+		return job, nil
+	})
+}
+
+func (s *Service) prepareCronJob(in CronJobInput, clock func() time.Time) (sqlite.CronJob, error) {
+	expr, err := ParseCron(in.CronExpr)
+	if err != nil {
+		return sqlite.CronJob{}, &CronInputError{Err: err}
+	}
+	if err := validatePayload(in.CommandType, in.Payload); err != nil {
+		return sqlite.CronJob{}, &CronInputError{Err: err}
 	}
 	risk := in.RiskClass
 	if risk == "" {
 		risk = ClassifyRisk(in.CommandType) // 恒 L0/L1/L2（未登记→L2 fail-closed，docs/01 FR-53 裁决②）
 	}
-	now := s.Now().UTC()
-	if risk == RiskL2 {
-		if in.ApprovalID == "" {
-			return sqlite.CronJob{}, &GuardError{Code: ErrCodeApprovalNeeded,
-				Msg: "L2 定时任务须绑定常设审批（Recurring=true）后创建（FR-53）"}
-		}
-		a, ok, err := s.db.GetApproval(ctx, in.ApprovalID)
-		if err != nil {
-			return sqlite.CronJob{}, err
-		}
-		if !ok || a.Status != "approved" || !a.Recurring {
-			return sqlite.CronJob{}, &GuardError{Code: ErrCodeApprovalMismatch,
-				Msg: fmt.Sprintf("绑定审批 %s 须为 approved 且常设（Recurring）", in.ApprovalID)}
-		}
-		if a.ParamsDigest != ApprovalDigest(in.Target, in.CommandType, in.Payload) {
-			return sqlite.CronJob{}, &GuardError{Code: ErrCodeApprovalMismatch,
-				Msg: "绑定审批参数指纹与任务参数不一致"}
-		}
-	}
+	// Preserve the legacy clock sampling point after validation/classification.
+	// The keyed path supplies the timestamp already observed under its writer lock.
+	now := clock().UTC()
 	next, ok := expr.Next(now)
 	if !ok {
-		return sqlite.CronJob{}, fmt.Errorf("scheduler/cron: 表达式 %q 在 4 年内无可触发时刻", in.CronExpr)
+		return sqlite.CronJob{}, &CronInputError{Err: fmt.Errorf("scheduler/cron: 表达式 %q 在 8 个日历年内无可触发时刻", in.CronExpr)}
 	}
 	job := sqlite.CronJob{
 		JobID:       s.newID(),
@@ -84,14 +138,39 @@ func (s *Service) CreateCronJob(ctx context.Context, in CronJobInput) (sqlite.Cr
 		NextFireAt:  next,
 		CreatedAt:   now,
 	}
-	if err := s.db.InsertCronJob(ctx, job); err != nil {
-		return sqlite.CronJob{}, err
-	}
-	if err := s.db.InsertAudit(ctx, nil, "cron_job_created", job.JobID,
-		fmt.Sprintf("name=%s target=%s type=%d expr=%s risk=%s next=%s", in.Name, in.Target, in.CommandType, in.CronExpr, risk, next.UTC().Format(time.RFC3339)), now); err != nil {
-		return sqlite.CronJob{}, err
-	}
 	return job, nil
+}
+
+func (s *Service) insertCronJob(ctx context.Context, tx *sql.Tx, in CronJobInput, job sqlite.CronJob, admin bool) error {
+	if job.RiskClass == RiskL2 {
+		if in.ApprovalID == "" {
+			return &GuardError{Code: ErrCodeApprovalNeeded,
+				Msg: "L2 定时任务须绑定常设审批（Recurring=true）后创建（FR-53）"}
+		}
+		a, ok, err := s.db.GetApprovalTx(ctx, tx, in.ApprovalID)
+		if err != nil {
+			return err
+		}
+		if !ok || a.Status != "approved" || !a.Recurring {
+			return &GuardError{Code: ErrCodeApprovalMismatch,
+				Msg: fmt.Sprintf("绑定审批 %s 须为 approved 且常设（Recurring）", in.ApprovalID)}
+		}
+		if a.ParamsDigest != ApprovalDigest(in.Target, in.CommandType, in.Payload) {
+			return &GuardError{Code: ErrCodeApprovalMismatch,
+				Msg: "绑定审批参数指纹与任务参数不一致"}
+		}
+	}
+	if err := s.db.InsertCronJobTx(ctx, tx, job); err != nil {
+		return err
+	}
+	if err := s.db.InsertAudit(ctx, tx, "cron_job_created", job.JobID,
+		fmt.Sprintf("name=%s target=%s type=%d expr=%s risk=%s next=%s", in.Name, in.Target, in.CommandType, in.CronExpr, job.RiskClass, job.NextFireAt.UTC().Format(time.RFC3339)), job.CreatedAt); err != nil {
+		return err
+	}
+	if admin {
+		return s.db.InsertAudit(ctx, tx, "admin_cron_job_created", job.JobID, "管理面创建定时任务 name="+in.Name+" expr="+in.CronExpr, job.CreatedAt)
+	}
+	return nil
 }
 
 // CronJobs 列出全部任务（运维/测试）。
@@ -104,14 +183,22 @@ func (s *Service) GetCronJob(ctx context.Context, jobID string) (sqlite.CronJob,
 
 // DeleteCronJob 删除任务（审计留痕；历史触发的指令行保留——审计不可毁）。
 func (s *Service) DeleteCronJob(ctx context.Context, jobID, by string) error {
-	deleted, err := s.db.DeleteCronJob(ctx, jobID)
-	if err != nil {
-		return err
-	}
-	if !deleted {
-		return sqlite.ErrNotFound
-	}
-	return s.db.InsertAudit(ctx, nil, "cron_job_deleted", jobID, "by="+by, s.Now().UTC())
+	return s.deleteCronJob(ctx, jobID, by, nil)
+}
+func (s *Service) DeleteAuthorizedAdminCronJob(ctx context.Context, jobID, by, adminHash string) error {
+	return s.deleteCronJob(ctx, jobID, by, &adminHash)
+}
+func (s *Service) deleteCronJob(ctx context.Context, jobID, by string, adminHash *string) error {
+	return s.withCronMutation(ctx, adminHash, func(tx *sql.Tx) error {
+		deleted, err := s.db.DeleteCronJobTx(ctx, tx, jobID)
+		if err != nil {
+			return err
+		}
+		if !deleted {
+			return sqlite.ErrNotFound
+		}
+		return s.db.InsertAudit(ctx, tx, "cron_job_deleted", jobID, "by="+by, s.Now().UTC())
+	})
 }
 
 // PreviewCronNexts 解析表达式并预览 after 之后至多 n 次触发时刻（管理面创建前
@@ -142,14 +229,22 @@ func PreviewCronNexts(expr string, after time.Time, n int) ([]time.Time, error) 
 
 // SetCronJobEnabled 启停任务（审计留痕）。
 func (s *Service) SetCronJobEnabled(ctx context.Context, jobID string, enabled bool, by string) error {
-	if err := s.db.SetCronJobEnabled(ctx, jobID, enabled); err != nil {
-		return err
-	}
-	state := "disabled"
-	if enabled {
-		state = "enabled"
-	}
-	return s.db.InsertAudit(ctx, nil, "cron_job_"+state, jobID, "by="+by, s.Now().UTC())
+	return s.setCronJobEnabled(ctx, jobID, enabled, by, nil)
+}
+func (s *Service) SetAuthorizedAdminCronJobEnabled(ctx context.Context, jobID string, enabled bool, by, adminHash string) error {
+	return s.setCronJobEnabled(ctx, jobID, enabled, by, &adminHash)
+}
+func (s *Service) setCronJobEnabled(ctx context.Context, jobID string, enabled bool, by string, adminHash *string) error {
+	return s.withCronMutation(ctx, adminHash, func(tx *sql.Tx) error {
+		if err := s.db.SetCronJobEnabledTx(ctx, tx, jobID, enabled); err != nil {
+			return err
+		}
+		state := "disabled"
+		if enabled {
+			state = "enabled"
+		}
+		return s.db.InsertAudit(ctx, tx, "cron_job_"+state, jobID, "by="+by, s.Now().UTC())
+	})
 }
 
 // TickCron 执行一次到期扫描：到期任务逐条触发（Submit 入队）并推进 next_fire。
@@ -185,59 +280,7 @@ func (s *Service) TickCron(ctx context.Context) ([]string, error) {
 
 // fireCronJob 触发单个任务（堆积保护 → L2 审批复验 → Submit → 推进 next_fire）。
 func (s *Service) fireCronJob(ctx context.Context, job sqlite.CronJob, expr *CronExpr, now time.Time) (string, error) {
-	// 堆积保护：上次触发指令尚未终态（设备离线积压）→ 跳过本次，next_fire 照常推进
-	if job.LastCommandID != "" {
-		prev, ok, err := s.db.GetCommand(ctx, job.LastCommandID)
-		if err != nil {
-			return "", err
-		}
-		if ok && !s.m.IsTerminal(prev.State) {
-			next, has := expr.Next(now)
-			if !has {
-				return "", nil
-			}
-			if err := s.db.UpdateCronJobFire(ctx, job.JobID, job.LastCommandID, prev.CreatedAt, next); err != nil {
-				return "", err
-			}
-			return "", s.db.InsertAudit(ctx, nil, "cron_skip_inflight", job.JobID,
-				fmt.Sprintf("上次触发 %s 仍处 %s（未终态），跳过本次触发（堆积保护）", prev.CommandID, prev.State), now)
-		}
-	}
-	risk := job.RiskClass
-	if risk == "" {
-		risk = ClassifyRisk(job.CommandType) // 恒 L0/L1/L2（未登记→L2 fail-closed）
-	}
-	// 幂等键绑定计划触发时刻：崩溃重启后重复 Tick 命中同键同参重放
-	idemKey := fmt.Sprintf("cron-%s-%d", job.JobID, job.NextFireAt.UnixMilli())
-	res, err := s.Submit(ctx, SubmitRequest{
-		Tenant:            job.Tenant,
-		Actor:             job.Actor,
-		Operation:         "cron.fire",
-		Key:               idemKey,
-		Target:            job.Target,
-		CommandType:       job.CommandType,
-		Payload:           job.Payload,
-		RiskClass:         risk,
-		ApprovalID:        job.ApprovalID,
-		ParamsFingerprint: idemKey, // 同键重试安全：指纹取幂等键本身（参数=模板+计划时刻）
-	})
-	next, has := expr.Next(now)
-	if !has {
-		return "", fmt.Errorf("scheduler/cron: 任务 %s 表达式 %q 无后续触发时刻", job.JobID, job.CronExpr)
-	}
-	commandID := res.CommandID
-	if err != nil {
-		// 触发失败（熔断/风控/审批失效等）：审计留痕，next_fire 照常推进（不反复撞同一刻）
-		if auditErr := s.db.InsertAudit(ctx, nil, "cron_fire_rejected", job.JobID,
-			fmt.Sprintf("submit 失败: %v（next 推进至 %s）", err, next.UTC().Format(time.RFC3339)), now); auditErr != nil {
-			return "", auditErr
-		}
-		commandID = ""
-	}
-	if err := s.db.UpdateCronJobFire(ctx, job.JobID, commandID, now, next); err != nil {
-		return "", err
-	}
-	return commandID, nil
+	return s.runCronAdmission(ctx, job, expr, now)
 }
 
 // RunCronScheduler 周期扫描入口（main 挂 goroutine；间隔默认 15s，最小粒度=1 分钟）。
