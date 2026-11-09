@@ -1931,7 +1931,7 @@ function renderDevicesPair() {
  * → ③ 类型化参数表单（数组一行一个、friend.* 嵌套平铺、载荷实时预览）
  * → ④ 干跑预检（服务端模拟，结果内嵌）→ ⑤ L2 自动进审批流 → ⑥ 提交后直达任务轨迹 */
 var WIZ = { deviceId: "", type: 0, manual: false, dryReport: undefined, approval: null, lastBody: null,
-            submitting: false, devices: [], devicesLoaded: false, devicesStale: false, prefillTarget: "",
+            submitting: false, submitOutcome: "", devices: [], devicesLoaded: false, devicesStale: false, prefillTarget: "",
             catGroup: "", offlineGo: false, offlineFor: "", typedRows: {} };
 function renderTasksSend() {
   $("view").innerHTML =
@@ -1977,7 +1977,7 @@ function renderTasksSend() {
     "<div class='impact' id='send-impact'><div><div class='v' id='imp-dev'>—</div><div class='k'>Android 手机</div></div>" +
     "<div><div class='v' id='imp-obj'>—</div><div class='k'>目标对象（粗计）</div></div></div>" +
     "<label class='chk' style='cursor:pointer'><input type='checkbox' id='send-confirm'> <span>我已核对目标与内容，并确认提交本条任务</span></label>" +
-    "<div class='warnbox' id='send-notewarn' style='margin-top:10px'>" + ico("warn") + " 尚未提交，当前操作不会发送消息。</div>" +
+    "<div class='warnbox' id='send-notewarn' style='margin-top:10px'>" + submissionSummaryNote() + "</div>" +
     "<details class='adv'><summary>查看请求预览（高级）</summary><pre class='json' id='send-preview'>—</pre></details>" +
     "</section></aside></div>";
   markSteps();
@@ -2552,6 +2552,13 @@ function objCount(v) {
   });
   return String(n);
 }
+function submissionSummaryNote() {
+  if (WIZ.submitting) return ico("clock") + " 正在提交…（响应前防重复）";
+  if (WIZ.submitOutcome === "unknown") return ico("warn") + " 提交结果待确认，服务端可能已受理。请先到「任务中心」核对记录，不要盲目重发。";
+  if (WIZ.submitOutcome === "accepted") return ico("info") + " 提交已受理，执行状态以「任务轨迹」为准。";
+  if (WIZ.submitOutcome === "approval") return ico("info") + " 审批申请已登记，尚未受理执行；请核对审批状态。";
+  return ico("warn") + " 尚未提交，当前操作不会发送消息。";
+}
 function updateGate() {
   if (!$("send-go")) return;
   var entry = currentEntry();
@@ -2606,7 +2613,7 @@ function updateGate() {
     $("send-summary").innerHTML = rows;
   }
   var nw = $("send-notewarn");
-  if (nw) nw.innerHTML = WIZ.submitting ? ico("clock") + " 正在提交…（响应前防重复）" : ico("warn") + " 尚未提交，当前操作不会发送消息。";
+  if (nw) nw.innerHTML = submissionSummaryNote();
   markSteps();
 }
 function buildBody(dry) {
@@ -2653,11 +2660,13 @@ function doSubmit() {
   var body = buildBody(false);
   if (!body) return;
   var proceed = function () {
+    WIZ.submitOutcome = "unknown"; // A sent request can be accepted even when its response is lost.
     WIZ.submitting = true; updateGate();
     $("send-result").innerHTML = "<div class='empty'>正在提交…（响应前防重复；超时后结果待确认，重试复用同一幂等键）</div>";
     api("POST", "/api/v1/admin/commands", body).then(function (j) {
       var dec = submitRouteDecision(j);
       if (dec.kind === "approval") {
+        WIZ.submitOutcome = "approval";
         // 202 awaiting_approval：审批登记不占执行幂等位 → 轮换正式键（携号提交用新键）
         idemDone("real");
         WIZ.approval = { approvalId: dec.approvalId, target: body.target, type: body.type, payload: body.payload, actor: body.actor };
@@ -2666,6 +2675,7 @@ function doSubmit() {
         renderApprovalCard();
         okmsg("⑤ L2 审批申请已登记（不直达设备）——等待持决议令牌的决议人批准");
       } else if (dec.kind === "task") {
+        WIZ.submitOutcome = "accepted";
         idemDone("real");
         WIZ.approval = null;
         $("send-result").innerHTML = "";
@@ -2744,6 +2754,7 @@ function showApprovalStatus(hit) {
 function submitWithApproval() {
   var a = WIZ.approval, b = WIZ.lastBody;
   if (!a || !b) return;
+  WIZ.submitOutcome = "unknown";
   WIZ.submitting = true; updateGate();
   api("POST", "/api/v1/admin/commands", {
     target: b.target, type: b.type, payload: b.payload, dryRun: false, actor: b.actor,
@@ -2751,6 +2762,7 @@ function submitWithApproval() {
   }).then(function (j) {
     var dec = submitRouteDecision(j);
     if (dec.kind === "task") {
+      WIZ.submitOutcome = "accepted";
       idemDone("real");
       WIZ.approval = null; WIZ.lastBody = null;
       CURRENT_CMD_ID = String(dec.commandId);
