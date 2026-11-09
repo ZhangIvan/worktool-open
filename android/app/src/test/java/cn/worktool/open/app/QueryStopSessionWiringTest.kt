@@ -191,6 +191,7 @@ class QueryStopSessionWiringTest {
             retryCountProvider = retryCount,
             dryRunGate = dryRun,
             onExecResult = onResult,
+            executionQueueFactory = { DirectCommandExecutionQueue() },
         )
     }
 

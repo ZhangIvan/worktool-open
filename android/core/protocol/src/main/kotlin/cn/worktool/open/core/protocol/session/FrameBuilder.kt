@@ -39,6 +39,12 @@ class FrameBuilder(
         val frame: V2Frame,
         val text: String,
         val eventId: String,
+        /**
+         * 实际构造/签名帧的协议 payloadDigest（encryptType=2 = 密文 digest，
+         * 0 = list 规范化 digest）。503 持久确认记录/probe 必须取本值——不得用
+         * 单 bean 哈希或解密重编码后的假定值替代实际 wire digest。
+         */
+        val payloadDigest: String,
     )
 
     /**
@@ -96,7 +102,7 @@ class FrameBuilder(
             encryptedList = encryptedList,
             encryptType = if (encryptedList == null) 0 else 2,
         )
-        return BuiltFrame(frame, codec.encodeV2(frame), eventId)
+        return BuiltFrame(frame, codec.encodeV2(frame), eventId, payloadDigest)
     }
 
     /**

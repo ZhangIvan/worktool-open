@@ -297,6 +297,10 @@ class SessionRuntime(
             credentials = credentials,
             baseUrl = baseUrl,
             sessionCrypto = null, // 重启无临时私钥 → encryptType 0（TLS + 逐帧 HMAC，见类注边界）
+            // 2026-11-09 503 闭环修复装配核验：journal（SqliteJournalStore）即 503
+            // 持久确认存储（query503_receipt 表，随库升级建表）——生产装配真实接入，
+            // 非仅测试实例化；executionQueueFactory 不注入 = SerialCommandExecutionQueue
+            //（单线程有界串行执行队列，耗时 UI 与连接回调分离）。
             journal = SqliteJournalStore(appContext),
             scheduler = Scheduler.shared(),
             clock = clock,

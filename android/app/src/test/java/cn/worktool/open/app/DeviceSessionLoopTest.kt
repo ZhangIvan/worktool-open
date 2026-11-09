@@ -199,6 +199,7 @@ class DeviceSessionLoopTest {
             transportFactory = FakeTransport.Factory(transport),
             onEvent = { events.add(it) },
             dryRunGate = dryRunGate,
+            executionQueueFactory = { DirectCommandExecutionQueue() },
         )
         return loop
     }

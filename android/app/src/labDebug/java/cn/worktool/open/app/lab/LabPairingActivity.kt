@@ -255,6 +255,9 @@ class LabPairingActivity : Activity() {
             sessionCrypto = crypto,
             // W-M6：不再注入外部重派器——协议层自持 ephemeral（重建 POST 上送
             // 新公钥+新私钥派生），与产品变体同路径（会话 10 真机实证其前置版）。
+            // 2026-11-09 503 闭环修复装配核验：journal（SqliteJournalStore）即 503
+            // 持久确认存储（query503_receipt 表）；executionQueueFactory 不注入 =
+            // SerialCommandExecutionQueue（单线程有界串行执行队列）——Lab 与产品同装配。
             journal = SqliteJournalStore(this),
             scheduler = Scheduler.shared(),
             clock = System::currentTimeMillis,

@@ -5,12 +5,15 @@ package cn.worktool.open.core.protocol
 
 import cn.worktool.open.core.protocol.delivery.InMemoryJournalStore
 import cn.worktool.open.core.protocol.delivery.JournalState
+import cn.worktool.open.core.protocol.crypto.FrameAuth
 import cn.worktool.open.core.protocol.crypto.Hex
 import cn.worktool.open.core.protocol.session.FrameVerifier
 import cn.worktool.open.core.protocol.transport.FakeTransport
 import cn.worktool.open.core.protocol.transport.ManualScheduler
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -29,6 +32,28 @@ class ProtocolClientTest {
         tokenVersion = 1,
         wsPath = "/api/v2/device-sessions/5f0f6e58-7a9b-4c1d-8e2f-3a4b5c6d7e80",
     )
+
+    /** hello_ack 独立控制帧（与设备同 token 签名；seq=1，空载荷 digest）。 */
+    private fun helloAckText(now: Long): String {
+        val digest = FrameAuth.payloadDigestOfList(null)
+        val eventId = java.util.UUID.randomUUID().toString()
+        val nonce = "4c8e2a6f1b9d7305e8a4c2f6d0b3a917"
+        val hmac = FrameAuth.hmacHex(Hex.decode(tokenHex), "", eventId, 1, now, nonce, digest)
+        return Json.encodeToString(
+            kotlinx.serialization.json.JsonElement.serializer(),
+            buildJsonObject {
+                put("type", "hello_ack")
+                put("serverTime", now)
+                put("resumeFromSeq", 1)
+                put("heartbeatIntervalSeconds", 15)
+                put("sessionTimeoutSeconds", 45)
+                put("meta", buildJsonObject {
+                    put("ver", 2); put("ts", now); put("nonce", nonce); put("hmac", hmac)
+                    put("seq", 1); put("eventId", eventId); put("commandId", ""); put("tokenVersion", 1)
+                })
+            },
+        )
+    }
 
     @Test
     fun `V2Session-hello 首帧与上报帧可被对端整链验签`() {
@@ -183,10 +208,15 @@ class ProtocolClientTest {
         val origMeta = original["meta"]!!.jsonObject
 
         // 断线 60s（越过 ts±30s 与 nonce 5min 窗口）→ 重连：hello seq 恒 1（计数器
-        // 在构造 hello 前复位），flushPending 重放 = 同 eventId 重建信封（新 nonce/ts/seq
-        // + 重算 HMAC）——原样重发固化帧文本会被 4403/4402/4405+903 拒收（CR T34-01）
+        // 在构造 hello 前复位）。2026-11-09 503 闭环修复：业务帧 flush 已移至
+        // hello_ack 之后——连接打开（onConnected）不再直接 flush 业务队列，握手未
+        // 完成前零业务帧。
         now += 60_000
-        scheduler.advance(10_000) // 退避重连触发（greeting → onConnected → flushPending）
+        scheduler.advance(10_000) // 退避重连触发（greeting → onConnected；不 flush）
+        assertEquals("hello_ack 前零业务帧（hello + 重连 hello = 2）", 2, transport.sent.size)
+
+        // hello_ack（会话建立）→ 此后才恢复业务发送（flushPending 重放）
+        transport.serverMessage(helloAckText(now))
 
         assertEquals("hello + 重连 hello + 重放帧 = 3 帧", 3, transport.sent.size)
         val hello2 = Json.parseToJsonElement(transport.sent[1]).jsonObject
