@@ -12,5 +12,5 @@ assert.equal(ctx.fmtMs('1762650123000'),ctx.fmtMs(1762650123000));
 assert.ok(!html.includes('全部为合成数据'));
 assert.ok(!html.includes('未连接真实服务'));
 assert.ok(html.includes('业务机器人绑定'));
-assert.ok(html.includes('配对时间未上报'));
+assert.ok(html.includes('登记时间未上报'));
 console.log('PASS local timestamps: UTC, UTC+8, negative offset, DST, fractional offset, missing/invalid; status copy');

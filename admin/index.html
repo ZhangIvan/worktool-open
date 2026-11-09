@@ -1744,7 +1744,7 @@ function renderDeviceDetail(continuedOperations) {
       "<div class='dp-foot'>" + ico("info", 13) + " 蓝色: 在线 · 暂停为独立管理状态</div></div>" +
       "<div><section class='card'><h3>设备信息</h3>" +
       "<div class='kvrow'><span class='k'>设备 ID</span><span class='v mono'>" + esc(d.deviceId) + "</span></div>" +
-      "<div class='kvrow'><span class='k'>安全配对</span><span class='v'>" + (d.pairedAtMs ? "已配对" : "配对时间未上报") + "</span></div>" +
+      "<div class='kvrow'><span class='k'>设备登记</span><span class='v'>" + (d.pairedAtMs ? "已有登记记录" : "登记时间未上报") + "</span></div>" +
       "<div class='kvrow'><span class='k'>业务机器人绑定</span><span class='v mono'>" + (d.robotId ? esc(d.robotId) : "未绑定") + "</span></div>" +
       "<div class='kvrow'><span class='k'>设备型号</span><span class='v'>" + esc(d.deviceName || "—") + "（型号含于设备名）</span></div>" +
       "<div class='kvrow'><span class='k'>Android 版本</span><span class='v dim'>未上报</span></div>" +

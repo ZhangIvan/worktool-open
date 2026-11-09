@@ -262,5 +262,14 @@ for (const clientVersion of ['', '<img src=x onerror=alert(1)>']) await test('re
   assert.ok(!html.includes('<img src=x'));
   assert.ok(h.el('view').textContent.includes('版本上报时间'));
 });
+await test('legacy v1 registration timestamp does not claim secure pairing', async () => {
+  const h = harness();
+  h.requests[0].resolve(response({devices:[{...row('A'), deviceName:'v1:legacy-robot', robotId:'legacy-robot', pairedAtMs:1762650123000}]})); await settle();
+  const text=h.el('view').textContent;
+  assert.ok(text.includes('设备登记'));
+  assert.ok(text.includes('已有登记记录'));
+  assert.ok(!text.includes('安全配对'));
+  assert.ok(!text.includes('已配对'));
+});
 console.log(`RESULT ${passed} passed; ${failed} failed; ${rejections.length} unhandled rejections`);
 process.exitCode = failed || rejections.length ? 1 : 0;
