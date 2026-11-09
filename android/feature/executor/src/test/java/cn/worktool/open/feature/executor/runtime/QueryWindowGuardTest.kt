@@ -40,10 +40,14 @@ class QueryWindowGuardTest {
         var observes = 0
         var backs = 0
         val timing = FakeUiDriver()
-        val driver = QueryWindowGuard(timing, {
+        var onSleep: (Long) -> Unit = {}
+        var backEffect: () -> Boolean = { true }
+        val driver = QueryWindowGuard(object : UiDriver by timing {
+            override fun sleep(ms: Long) { timing.sleep(ms); onSleep(ms) }
+        }, {
             observes++
             if (trusted) QueryWindowObservation(root, window) else null
-        }, { backs++; true })
+        }, { backs++; backEffect() })
     }
     private fun rejected(block: () -> Unit) {
         try { block(); fail("Expected rejection") } catch (e: QueryWindowRejected) {
@@ -225,5 +229,112 @@ class QueryWindowGuardTest {
         assertEquals(ExecutionStatus.FAILED, report.status)
         assertEquals("ensure-target-foreground", report.errorStepId)
         assertEquals(0, w.root.actions)
+    }
+
+    @Test fun profileRunnerWaitsBeforeTheFirstPostClickObservation() {
+        val w = World(); val original = w.root; val waits = mutableListOf<Long>()
+        original.effect = { w.trusted = false; true }
+        w.onSleep = { ms -> waits += ms; w.window = 2; w.root = Node("settled"); w.trusted = true }
+        val report = run(503, FactoryDriver(w)) { d ->
+            assertTrue(d.click(d.currentRoot()!!))
+            assertEquals("settled", d.currentRoot()!!.text)
+            StepOutcome.Success
+        }
+        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(listOf(800L), waits); assertEquals(1, original.actions)
+    }
+
+    @Test fun profileBackWaitsOnceAndOtherQueriesKeepImmediateChecks() {
+        val w = World(); val waits = mutableListOf<Long>()
+        w.backEffect = { w.trusted = false; true }
+        w.onSleep = { waits += it; w.window = 2; w.root = Node("home"); w.trusted = true }
+        assertEquals(ExecutionStatus.SUCCEEDED, run(503, FactoryDriver(w)) {
+            assertTrue(it.goBack()); StepOutcome.Success
+        }.status)
+        assertEquals(1, w.backs); assertEquals(listOf(800L), waits)
+        val unchanged = World(); unchanged.root.effect = { unchanged.trusted = false; true }
+        unchanged.onSleep = { fail("502 must not opt into profile settling") }
+        assertEquals(ExecutionStatus.FAILED, run(502, FactoryDriver(unchanged)) {
+            it.click(it.currentRoot()!!); StepOutcome.Success
+        }.status)
+    }
+
+    @Test fun profileStillRejectsMissingOrForeignWindowAfterWaitWithoutRetry() {
+        val w = World(); val original = w.root; var waits = 0
+        original.effect = { w.trusted = false; true }
+        w.onSleep = { waits++; assertEquals(800L, it) }
+        assertEquals(ExecutionStatus.FAILED, run(503, FactoryDriver(w)) {
+            it.click(it.currentRoot()!!); fail("must not continue"); StepOutcome.Success
+        }.status)
+        assertEquals(1, original.actions); assertEquals(1, waits)
+        w.trusted = true; rejected { w.driver.currentRoot() }
+    }
+
+    @Test fun profileRejectedClickDoesNotWaitAndStaleNodeStillRejects() {
+        val denied = World(); denied.root.effect = { false }
+        denied.onSleep = { fail("rejected action must not wait/retry") }
+        assertEquals(ExecutionStatus.SUCCEEDED, run(503, FactoryDriver(denied)) {
+            assertFalse(it.click(it.currentRoot()!!)); StepOutcome.Success
+        }.status)
+        val w = World(); val original = w.root
+        original.effect = { true }
+        w.onSleep = { w.window = 2; w.root = Node("root") }
+        assertEquals(ExecutionStatus.FAILED, run(503, FactoryDriver(w)) {
+            val stale = it.currentRoot()!!; assertTrue(it.click(stale)); it.click(stale); StepOutcome.Success
+        }.status)
+        assertEquals(1, original.actions); assertEquals(0, w.root.actions)
+    }
+
+    @Test fun interruptedProfileWaitFailsClosedAndPauseStopsBeforeNextStep() {
+        val w = World(); w.onSleep = { Thread.currentThread().interrupt() }
+        try {
+            assertEquals(ExecutionStatus.FAILED, run(503, FactoryDriver(w)) {
+                it.click(it.currentRoot()!!); StepOutcome.Success
+            }.status)
+            assertEquals(1, w.root.actions)
+        } finally { Thread.interrupted() }
+        val p = World(); val pause = FakePauseGate(); p.onSleep = { pause.paused = true }
+        val executor = object : CommandExecutor {
+            override val commandType = 503
+            override fun riskLevel(intent: CommandIntent) = RiskLevel.L0
+            override fun buildPlan(intent: CommandIntent) = ExecutionPlan(503, RiskLevel.L0, "", "", listOf(
+                PlanStep("navigate", "navigation") { it.click(it.currentRoot()!!); StepOutcome.Success },
+                PlanStep("read", "must not run") { fail("paused at boundary"); StepOutcome.Success }))
+        }
+        val report = CommandRunner(FactoryDriver(p), pause).execute(CommandIntent.UnimplementedCall(503), ExecutorRegistry.of(executor))
+        assertEquals(ExecutionStatus.PAUSED, report.status); assertEquals(1, p.root.actions)
+    }
+
+    @Test fun profileWaitExceptionOrClosureRejectsAndRedactsClickAndBack() {
+        for (back in listOf(true, false)) for (close in listOf(true, false)) {
+            val w = World()
+            w.onSleep = { if (close) w.driver.close() else throw IllegalStateException("PRIVATE-SENTINEL") }
+            val report = run(503, FactoryDriver(w)) {
+                if (back) it.goBack() else it.click(it.currentRoot()!!)
+                StepOutcome.Success
+            }
+            assertEquals(ExecutionStatus.FAILED, report.status)
+            assertFalse(report.errorReason!!.contains("PRIVATE-SENTINEL"))
+            assertEquals(if (back) 1 else 0, w.backs)
+            assertEquals(if (back) 0 else 1, w.root.actions)
+            rejected { w.driver.currentRoot() }
+        }
+    }
+
+    @Test fun profilePreActionTrustStillRejectsWithoutWaitingAndOtherActionsNeverWait() {
+        val invalid = World(); var waits = 0; invalid.onSleep = { waits++ }
+        assertEquals(ExecutionStatus.FAILED, run(503, FactoryDriver(invalid)) {
+            val stale = it.currentRoot()!!; invalid.root.label = "changed"
+            it.click(stale); StepOutcome.Success
+        }.status)
+        assertEquals(0, invalid.root.actions); assertEquals(0, waits)
+        val w = World(); w.onSleep = { fail("no delay for scroll, input, or rejected Back") }
+        w.backEffect = { false }
+        assertEquals(ExecutionStatus.SUCCEEDED, run(503, FactoryDriver(w)) {
+            assertTrue(it.scroll(it.currentRoot()!!, ScrollDirection.FORWARD))
+            assertTrue(it.inputText(it.currentRoot()!!, "synthetic"))
+            assertFalse(it.goBack()); StepOutcome.Success
+        }.status)
+        assertEquals(1, w.backs); assertEquals(2, w.root.actions)
     }
 }

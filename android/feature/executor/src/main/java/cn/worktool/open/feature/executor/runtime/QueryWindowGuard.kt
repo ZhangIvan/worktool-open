@@ -33,6 +33,23 @@ class QueryWindowGuard(
     private var rejected = false
     private var stageWindow: Int? = null
     private var lastRoot: GuardedNode? = null
+    private var profileNavigation = false
+
+    /** Only the 503 runner opts in, before its first observation. This moves the
+     * existing post-navigation check after a fixed settling interval; it does not
+     * retry observations or accept a missing/foreign/ambiguous window. */
+    internal fun prepareProfileNavigation(): QueryWindowGuard {
+        check(!closed && !rejected && stageWindow == null && lastRoot == null)
+        profileNavigation = true
+        return this
+    }
+
+    private fun settleNavigation() {
+        if (!profileNavigation) return
+        if (Thread.currentThread().isInterrupted) reject()
+        safely { timing.sleep(800) }
+        if (Thread.currentThread().isInterrupted) reject()
+    }
 
     fun close() { closed = true }
     fun verifyWindow() { observation() }
@@ -129,10 +146,12 @@ class QueryWindowGuard(
         if (action !in listOf(NodeAction.CLICK, NodeAction.SCROLL_FORWARD,
                 NodeAction.SCROLL_BACKWARD, NodeAction.SET_TEXT)) reject()
         // Node action only: no screen coordinates, clipboard writes, or paste fallback.
+        if (profileNavigation && Thread.currentThread().isInterrupted) reject()
         val accepted = safely { current.performAction(action, text) }
         if (accepted && navigation) {
             stageWindow = null
             lastRoot = null
+            settleNavigation()
         }
         observation() // Refusal/foreign/null after an action is not a normal list-end false.
         accepted
@@ -148,8 +167,9 @@ class QueryWindowGuard(
     override fun goBack(): Boolean {
         // If a plan inspected a page, do not apply back to a different page observed in its place.
         lastRoot?.fresh() ?: observation()
+        if (profileNavigation && Thread.currentThread().isInterrupted) reject()
         val accepted = safely { back() }
-        if (accepted) { stageWindow = null; lastRoot = null }
+        if (accepted) { stageWindow = null; lastRoot = null; settleNavigation() }
         observation()
         return accepted
     }

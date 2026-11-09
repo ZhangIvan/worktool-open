@@ -169,6 +169,9 @@ class CommandRunner(
         // Bind a new query-only scope to this execution, never a mutable mode on the shared driver.
         val queryDriver = if (intent.commandType in setOf(502, 503, 505, 506, 507, 508, 511))
             (driver as? QueryWindowDriverFactory)?.openQueryWindowDriver() else null
+        if (plan.commandType == cn.worktool.open.core.protocol.MessageTypes.GET_MY_INFO) {
+            queryDriver?.prepareProfileNavigation()
+        }
         val executionDriver = queryDriver ?: driver
         if (!executionDriver.ensureTargetForeground()) {
             queryDriver?.close()
