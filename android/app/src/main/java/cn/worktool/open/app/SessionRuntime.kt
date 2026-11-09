@@ -309,6 +309,10 @@ class SessionRuntime(
                 tracker = statusTracker,
                 clock = clock,
             ),
+            onHandshakeAccepted = statusTracker::onHelloAccepted,
+            persistRenewedCredentials = signingIdentity.rotationCommitter(
+                cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore(appContext),
+            ),
             onCredentialRotated = { _, _, _ -> RecoveryReadOnlyRuntimeHolder.invalidate() },
             onCredentialRevoked = {
                 RecoveryReadOnlyRuntimeHolder.invalidate()
@@ -353,13 +357,13 @@ class SessionRuntime(
             renegotiationSigner = signer,
         )
         portHub.attach(l) // 端口解环：回路构造完成即挂（structured/report 经此转发）
+        statusTracker.onSessionStarted()
         l.start()
         synchronized(lock) { loop = l }
-        statusTracker.onSessionStarted()
         foreground?.startRequested() // SP-2：会话起来 → 前台服务常驻（熄屏/后台不被杀）
         heartbeatIntervalMillis = credentials.heartbeatIntervalSeconds * 1000L
         windowScheduler.startWith(clock()) // U1：运行时段分钟 tick（出窗休眠/入窗恢复）
-        appendEvent("会话启动 deviceId=${credentials.deviceId} → $baseUrl")
+        appendEvent("会话启动 tokenVersion=${credentials.tokenVersion} deviceId=${credentials.deviceId} → $baseUrl")
         sendEnvSnapshot301(portHub) // FR-49 ③：WS onOpen 环境快照（经 journal 队列，连接建立即投递）
         return true
     }

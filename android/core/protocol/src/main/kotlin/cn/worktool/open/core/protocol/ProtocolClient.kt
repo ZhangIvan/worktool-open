@@ -116,6 +116,7 @@ object ProtocolClient {
         /** 传输层事件观察口（断连原因/会话重建留痕；诊断面，不参与控制流）。 */
         private val onTransportEvent: ((String) -> Unit)? = null,
         val reliableMode: ReliableMode? = null,
+        private val persistRenewedCredentials: ((DeviceCredentials, DeviceCredentials) -> Unit)? = null,
     ) {
         private val httpClient = httpClient
         private val codec = EnvelopeCodec(allowReliableWrappers = reliableMode != null)
@@ -240,7 +241,7 @@ object ProtocolClient {
             backoff = BackoffPolicy.v2(),
             scheduler = scheduler,
             clock = clock,
-            strictSendLock = if(reliableMode != null) reliableLock else null,
+            strictSendLock = reliableLock,
             onConnected = {
                 // 出向计数复位已移至 greeting 构造处（hello=1 后帧连续 +1，见上）。
                 // spec §5.4.2 v1.2.0：端侧接收计数器以持久确认点预置（期望服务端
@@ -465,8 +466,8 @@ object ProtocolClient {
                         json = kotlinx.serialization.json.Json.parseToJsonElement(retryBody).jsonObject
                         if (retryStatus == 201) {
                             // 凭据换发：原位换新 token/tokenVersion（verifier/builder 经
-                            // 属性引用读取即见新值；deviceId 不变）。换发 token 未持久化
-                            // ——下进程重启再次重协商自愈（TokenVersion 服务端单调递增）。
+                            // 属性引用读取即见新值；deviceId 不变）。生产装配在运行时生效前
+                            // 经 persistRenewedCredentials 提交并回读持久化，失败停止会话。
                             applyCredentialRotation(json)
                         } else {
                             onTransportEvent?.invoke("重协商被拒（HTTP $retryStatus）→ fallback 重试")
@@ -560,7 +561,22 @@ object ProtocolClient {
             val rotatedVersion = json["tokenVersion"]?.jsonPrimitive?.longOrNull?.toInt()
             if (rotatedToken != null && rotatedVersion != null) {
                 synchronized(reliableLock) {
-                    activeCredentials = activeCredentials.copy(deviceTokenHex = rotatedToken, tokenVersion = rotatedVersion)
+                    val previous = activeCredentials
+                    val renewed = previous.copy(
+                        deviceTokenHex = rotatedToken,
+                        tokenVersion = rotatedVersion,
+                        sessionId = json["sessionId"]?.jsonPrimitive?.content ?: previous.sessionId,
+                        wsPath = json["wsPath"]?.jsonPrimitive?.content ?: previous.wsPath,
+                        serverX25519PublicKeyHex = json["serverX25519PublicKey"]?.jsonPrimitive?.content
+                            ?: previous.serverX25519PublicKeyHex,
+                    )
+                    try {
+                        persistRenewedCredentials?.invoke(previous, renewed)
+                    } catch (_: Exception) {
+                        ws.stop()
+                        throw IllegalStateException("Credential persistence unconfirmed; session stopped")
+                    }
+                    activeCredentials = renewed
                     logUploadCredentialInvalidated = false
                 }
                 onTransportEvent?.invoke("重协商成功 → tokenVersion=$rotatedVersion（凭据已换发，内存生效）")

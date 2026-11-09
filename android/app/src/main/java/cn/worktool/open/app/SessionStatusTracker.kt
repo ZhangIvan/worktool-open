@@ -4,17 +4,8 @@
 package cn.worktool.open.app
 
 /**
- * 机器人状态计算（主界面状态卡数据源，产品冲刺 A 车道；纯 JVM 可测）。
- *
- * 在线判定（ask ⑥口径）：会话已启动 && 连接在开 && 最近心跳 ≤ 心跳间隔
- * （[DeviceCredentials.heartbeatIntervalSeconds]，默认 15s）。
- *
- * 「最后心跳」的观测点（[SessionStatusTracker]）：V2Session 心跳帧 15s 周期经
- * WsTransport.send 写出——端侧无法从 core:protocol 内部读到该时间戳（V2Session
- * 未暴露），故由 app 车道的 [StatusTrackingTransportFactory] 包装传输层记录
- * 「最近一次成功写出的协议帧」。心跳是唯一周期性出向帧（指令/回执为零星帧），
- * 故该时间戳在稳态即心跳时间；如实登记：偶发指令发送会刷新它（偏保守——
- * 只会把状态判得更「在线」，不会误报在线，因为连接开 + ≤15s 有写出即链路活）。
+ * Online requires an authenticated hello_ack for the current connection and recent outgoing activity.
+ * The heartbeat timestamp records successful transport writes, not peer acknowledgements.
  */
 object RobotStatusComputer {
 
@@ -37,10 +28,11 @@ object RobotStatusComputer {
         lastHeartbeatAtMillis: Long?,
         nowMillis: Long,
         heartbeatIntervalMillis: Long,
+        handshakeAccepted: Boolean = false,
     ): RobotStatus {
         if (!sessionStarted) return RobotStatus(false, null, STATE_NOT_STARTED)
         val age = lastHeartbeatAtMillis?.let { nowMillis - it }
-        val online = connectionOpen && age != null && age >= 0 && age <= heartbeatIntervalMillis
+        val online = handshakeAccepted && connectionOpen && age != null && age >= 0 && age <= heartbeatIntervalMillis
         val state = when {
             online -> STATE_ONLINE
             sessionStarted -> STATE_OFFLINE
@@ -101,11 +93,13 @@ class SessionStatusTracker {
          * （服务端心跳响应/事件推送才推进），只用于彩条分档不承诺精确 RTT。
          */
         val lastRttMillis: Long? = null,
+        val handshakeAccepted: Boolean = false,
     )
 
     private val lock = Any()
     private var started = false
     private var open = false
+    private var handshakeAccepted = false
     private var lastHeartbeat: Long? = null
     private var lastInbound: Long? = null
     private var connectedAt: Long? = null
@@ -118,17 +112,25 @@ class SessionStatusTracker {
     fun onSessionStopped() = synchronized(lock) {
         started = false
         open = false
+        handshakeAccepted = false
     }
 
     fun onConnected(atMillis: Long) = synchronized(lock) {
         open = true
+        handshakeAccepted = false
+        lastHeartbeat = null
         connectedAt = atMillis
         lastSentAt = null // 新连接：旧出向时间戳不作 RTT 配对
     }
 
     fun onDisconnected(atMillis: Long) = synchronized(lock) {
         open = false
+        handshakeAccepted = false
         disconnectedAt = atMillis
+    }
+
+    fun onHelloAccepted() = synchronized(lock) {
+        if (started && open) handshakeAccepted = true
     }
 
     fun onFrameSent(atMillis: Long) = synchronized(lock) {
@@ -146,6 +148,6 @@ class SessionStatusTracker {
     }
 
     fun snapshot(): Snapshot = synchronized(lock) {
-        Snapshot(started, open, lastHeartbeat, lastInbound, connectedAt, disconnectedAt, lastRtt)
+        Snapshot(started, open, lastHeartbeat, lastInbound, connectedAt, disconnectedAt, lastRtt, handshakeAccepted)
     }
 }

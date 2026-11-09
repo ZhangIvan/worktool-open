@@ -89,6 +89,8 @@ class DeviceSessionLoop(
     private val onCredentialRotated: ((rotatedTokenHex: String, tokenVersion: Int, serverX25519PublicKeyHex: String) -> Unit)? = null,
     /** 902 撤销回调（外部走强制重配对，spec §5.5.2）。 */
     private val onCredentialRevoked: (() -> Unit)? = null,
+    private val onHandshakeAccepted: (() -> Unit)? = null,
+    private val persistRenewedCredentials: ((DeviceCredentials, DeviceCredentials) -> Unit)? = null,
     /** 回路事件观察口（审计/日志面；不参与控制流）。 */
     private val onEvent: ((String) -> Unit)? = null,
     /**
@@ -206,7 +208,11 @@ class DeviceSessionLoop(
         ),
         lastEpoch = { if(reliableMode == null) journal.appliedEpoch() else 0L },
         lastReceivedSeq = { lastReceivedSeq.get() },
-        onHelloAck = { ack -> handleHelloAck(ack) },
+        onHelloAck = { ack ->
+            handleHelloAck(ack)
+            onHandshakeAccepted?.invoke()
+        },
+        persistRenewedCredentials = persistRenewedCredentials,
         onCommand = { frame, payload, duplicateReAck ->
             handleCommandFrame(frame, payload, duplicateReAck)
         },

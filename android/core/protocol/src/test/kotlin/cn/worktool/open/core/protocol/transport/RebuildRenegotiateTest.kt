@@ -71,6 +71,7 @@ class RebuildRenegotiateTest {
         transport: UrlRecordingTransport,
         signer: ((String, Long, String) -> String)?,
         transportEvents: MutableList<String> = mutableListOf(),
+        persist: ((DeviceCredentials, DeviceCredentials) -> Unit)? = null,
     ): ProtocolClient.V2Session {
         val credentials = DeviceCredentials(
             deviceId = "device-9f2c7b41",
@@ -96,6 +97,7 @@ class RebuildRenegotiateTest {
             transportFactory = UrlRecordingTransport.Factory(transport),
             renegotiationSigner = signer,
             onTransportEvent = { transportEvents.add(it) },
+            persistRenewedCredentials = persist,
         )
     }
 
@@ -400,5 +402,45 @@ class RebuildRenegotiateTest {
             session.stop()
             server.shutdown()
         }
+    }
+
+    @Test fun renewedVersionIsCommittedBeforeAnyNewHello() {
+        val server = MockWebServer()
+        server.start()
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"RENEGOTIATION_REQUIRED"}"""))
+        server.enqueue(MockResponse().setResponseCode(201).setBody(
+            """{"sessionId":"new-session","wsPath":"/new-session","deviceToken":"$newTokenHex","tokenVersion":4}"""))
+        val transport = UrlRecordingTransport()
+        var saved: DeviceCredentials? = null
+        val session = newSession(server.url("/").toString(), transport, { _, _, _ -> "cd".repeat(32) },
+            persist = { previous, renewed ->
+                assertEquals(1, previous.tokenVersion)
+                assertTrue(transport.sent.isEmpty())
+                saved = renewed
+            })
+        try {
+            session.start()
+            assertEquals(4, saved!!.tokenVersion)
+            assertEquals("/new-session", saved!!.wsPath)
+            assertEquals(4, Json.parseToJsonElement(transport.sent.first()).jsonObject["tokenVersion"]!!.jsonPrimitive.intOrNull)
+        } finally { session.stop(); server.shutdown() }
+    }
+
+    @Test fun failedCredentialCommitStopsBeforeDialAndDoesNotRetryRotation() {
+        val server = MockWebServer()
+        server.start()
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"RENEGOTIATION_REQUIRED"}"""))
+        server.enqueue(MockResponse().setResponseCode(201).setBody(
+            """{"sessionId":"new-session","wsPath":"/new-session","deviceToken":"$newTokenHex","tokenVersion":4}"""))
+        val transport = UrlRecordingTransport()
+        val events = mutableListOf<String>()
+        val session = newSession(server.url("/").toString(), transport, { _, _, _ -> "cd".repeat(32) },
+            events, persist = { _, _ -> error("synthetic-secret-storage-error") })
+        try {
+            session.start()
+            assertTrue(transport.urls.isEmpty())
+            assertTrue(events.none { it.contains("synthetic-secret-storage-error") })
+            assertEquals(2, server.requestCount)
+        } finally { session.stop(); server.shutdown() }
     }
 }

@@ -40,15 +40,31 @@ class OkHttpWsTransport(
         webSocket = client.newWebSocket(
             request,
             object : WebSocketListener() {
+                private val terminated = java.util.concurrent.atomic.AtomicBoolean()
+
+                private fun closed(code: Int, reason: String) {
+                    if (terminated.compareAndSet(false, true)) listener.onClosed(code, reason)
+                }
+
                 override fun onOpen(webSocket: WebSocket, response: Response) = listener.onOpen()
 
                 override fun onMessage(webSocket: WebSocket, text: String) = listener.onMessage(text)
 
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
-                    listener.onFailure(t)
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    if (terminated.compareAndSet(false, true)) listener.onFailure(t)
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    // Preserve the peer close code before a later socket failure.
+                    try {
+                        closed(code, reason)
+                    } finally {
+                        webSocket.close(code, reason)
+                    }
+                }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) =
-                    listener.onClosed(code, reason)
+                    closed(code, reason)
             },
         )
     }

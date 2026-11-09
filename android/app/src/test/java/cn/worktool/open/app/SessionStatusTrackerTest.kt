@@ -18,7 +18,7 @@ class SessionStatusTrackerTest {
     fun `未启动会话 - not_started且无心跳`() {
         val s = RobotStatusComputer.compute(
             sessionStarted = false, connectionOpen = false,
-            lastHeartbeatAtMillis = null, nowMillis = 0, heartbeatIntervalMillis = interval,
+            lastHeartbeatAtMillis = null, nowMillis = 0, heartbeatIntervalMillis = interval, handshakeAccepted = true,
         )
         assertFalse(s.online)
         assertEquals(RobotStatusComputer.STATE_NOT_STARTED, s.stateCode)
@@ -29,7 +29,7 @@ class SessionStatusTrackerTest {
     fun `心跳14秒 - 在线`() {
         val s = RobotStatusComputer.compute(
             sessionStarted = true, connectionOpen = true,
-            lastHeartbeatAtMillis = 100_000, nowMillis = 114_000, heartbeatIntervalMillis = interval,
+            lastHeartbeatAtMillis = 100_000, nowMillis = 114_000, heartbeatIntervalMillis = interval, handshakeAccepted = true,
         )
         assertTrue(s.online)
         assertEquals(RobotStatusComputer.STATE_ONLINE, s.stateCode)
@@ -40,7 +40,7 @@ class SessionStatusTrackerTest {
     fun `心跳16秒 - 判离线（超15秒口径）`() {
         val s = RobotStatusComputer.compute(
             sessionStarted = true, connectionOpen = true,
-            lastHeartbeatAtMillis = 100_000, nowMillis = 116_000, heartbeatIntervalMillis = interval,
+            lastHeartbeatAtMillis = 100_000, nowMillis = 116_000, heartbeatIntervalMillis = interval, handshakeAccepted = true,
         )
         assertFalse(s.online)
         assertEquals(RobotStatusComputer.STATE_OFFLINE, s.stateCode)
@@ -50,7 +50,7 @@ class SessionStatusTrackerTest {
     fun `连接已断 - 即使心跳新鲜也判离线`() {
         val s = RobotStatusComputer.compute(
             sessionStarted = true, connectionOpen = false,
-            lastHeartbeatAtMillis = 100_000, nowMillis = 101_000, heartbeatIntervalMillis = interval,
+            lastHeartbeatAtMillis = 100_000, nowMillis = 101_000, heartbeatIntervalMillis = interval, handshakeAccepted = true,
         )
         assertFalse(s.online)
     }
@@ -89,7 +89,7 @@ class SessionStatusTrackerTest {
             sessionStarted = t.snapshot().sessionStarted,
             connectionOpen = t.snapshot().connectionOpen,
             lastHeartbeatAtMillis = t.snapshot().lastHeartbeatAtMillis,
-            nowMillis = 65_000, heartbeatIntervalMillis = interval,
+            nowMillis = 65_000, heartbeatIntervalMillis = interval, handshakeAccepted = true,
         )
         assertTrue(s.online)
     }
@@ -100,5 +100,25 @@ class SessionStatusTrackerTest {
         assertEquals("3s 前", RobotStatusComputer.heartbeatAgeText(3_400))
         assertEquals("2m 前", RobotStatusComputer.heartbeatAgeText(120_000))
         assertEquals("1h 前", RobotStatusComputer.heartbeatAgeText(3_600_000))
+    }
+
+    @Test fun writesCannotMarkAnUnacknowledgedConnectionOnline() {
+        val tracker = SessionStatusTracker()
+        tracker.onSessionStarted()
+        tracker.onConnected(100)
+        tracker.onFrameSent(110)
+        fun online(): Boolean {
+            val snap = tracker.snapshot()
+            return RobotStatusComputer.compute(snap.sessionStarted, snap.connectionOpen,
+                snap.lastHeartbeatAtMillis, 120, interval, snap.handshakeAccepted).online
+        }
+        assertFalse(online())
+        tracker.onHelloAccepted()
+        assertTrue(online())
+        tracker.onDisconnected(121)
+        assertFalse(online())
+        tracker.onConnected(122)
+        tracker.onFrameSent(123)
+        assertFalse(tracker.snapshot().handshakeAccepted)
     }
 }

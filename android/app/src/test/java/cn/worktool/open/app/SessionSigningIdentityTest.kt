@@ -95,4 +95,36 @@ class SessionSigningIdentityTest {
         persistPairedCredentials(memory, c)
         assertEquals(c, memory.load())
     }
+
+    @Test fun renewedCredentialsSurviveRestartAndKeepTheSameSigningIdentity() {
+        val store = cn.worktool.open.core.protocol.InMemoryDeviceCredentialStore()
+        val old = credentials()
+        store.save(old)
+        val identity = SessionSigningIdentity()
+        val signer = identity.capture(old, { seed }, store::load)
+        val commit = identity.rotationCommitter(store)
+        val renewed = old.copy(tokenVersion = 4, deviceTokenHex = "02".repeat(32),
+            sessionId = "renewed-session", wsPath = "/renewed-session")
+        commit(old, renewed)
+        assertEquals(renewed, store.load())
+        assertTrue(signer(old.deviceId, 20, "after-renewal").isNotEmpty())
+        val restarted = SessionSigningIdentity().capture(store.load()!!, { seed }, store::load)
+        assertTrue(restarted(old.deviceId, 30, "after-restart").isNotEmpty())
+        identity.invalidate()
+        rejected { commit(renewed, renewed.copy(tokenVersion = 5)) }
+        assertEquals(renewed, store.load())
+    }
+
+    @Test fun lostCredentialWriteCannotAdvanceTheSigningBinding() {
+        val old = credentials()
+        val store = object : cn.worktool.open.core.protocol.DeviceCredentialStore {
+            override fun load() = old
+            override fun save(credentials: DeviceCredentials) {}
+            override fun clear() {}
+        }
+        val identity = SessionSigningIdentity()
+        identity.capture(old, { seed }, store::load)
+        val commit = identity.rotationCommitter(store)
+        rejected { commit(old, old.copy(tokenVersion = 4, deviceTokenHex = "02".repeat(32))) }
+    }
 }

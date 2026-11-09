@@ -261,6 +261,7 @@ class MainActivity : Activity() {
             sessionStarted = snap.sessionStarted,
             connectionOpen = snap.connectionOpen,
             lastHeartbeatAtMillis = snap.lastHeartbeatAtMillis,
+            handshakeAccepted = snap.handshakeAccepted,
             nowMillis = System.currentTimeMillis(),
             heartbeatIntervalMillis = runtime.heartbeatIntervalMillis,
         )

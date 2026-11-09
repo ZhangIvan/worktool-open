@@ -54,9 +54,10 @@ class QueryOutputAdmissionTest {
         w.listener.onOpen();w.listener.onMessage(hello(fresh = true))
         assertTrue(s.queryOutputGeneration()!=g)
         assertFalse(s.sendQueryReport(g,"11111111-aaaa-4bbb-8ccc-000000000001",bean))
-        val reconnected = s.logUploadAuthorization()!!
-        assertTrue(reconnected.isCurrent());assertFalse(upload.isCurrent())
-        s.stop();assertNull(s.logUploadAuthorization());assertFalse(reconnected.isCurrent())
+        // A closed transport cannot reopen itself through late callbacks.
+        assertNull(s.logUploadAuthorization())
+        assertFalse(upload.isCurrent())
+        s.stop();assertNull(s.logUploadAuthorization());assertFalse(upload.isCurrent())
         assertFalse(s.canPublishQueryOutput(s.queryOutputGeneration()))
         assertFalse(s.sendQueryExecResult(g,"11111111-aaaa-4bbb-8ccc-000000000001",WeworkMessageBean(type=502,rawMsg="[]")))
         assertTrue(j.entries().isEmpty())

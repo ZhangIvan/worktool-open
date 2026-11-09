@@ -7,6 +7,7 @@ import cn.worktool.open.core.protocol.crypto.Hex
 /** A runtime lease, not a migration or recovery-history capability. */
 internal class SessionSigningIdentity {
     private var generation = 0L
+    private var boundCredentials: DeviceCredentials? = null
 
     @Synchronized fun invalidate() { generation++ }
 
@@ -16,6 +17,7 @@ internal class SessionSigningIdentity {
         currentCredentials: () -> DeviceCredentials?,
     ): (String, Long, String) -> String {
         val ownGeneration = ++generation
+        boundCredentials = credentials
         // Failure disables renewal only. The existing token can still communicate.
         val key = try {
             val expected = credentials.pairedSigningPublicKeyHex ?: error("Missing binding")
@@ -30,18 +32,38 @@ internal class SessionSigningIdentity {
                     "Signing identity unavailable; explicit pairing required"
                 }
                 val current = try { currentCredentials() } catch (_: Exception) { null }
-                check(current != null && current.deviceId == credentials.deviceId &&
-                    current.deviceTokenHex == credentials.deviceTokenHex &&
-                    current.tokenVersion == credentials.tokenVersion &&
-                    current.sessionId == credentials.sessionId && current.wsPath == credentials.wsPath &&
-                    current.serverX25519PublicKeyHex == credentials.serverX25519PublicKeyHex &&
-                    current.pairedSigningPublicKeyHex == credentials.pairedSigningPublicKeyHex) {
+                check(current != null && sameStoredIdentity(current, boundCredentials)) {
                     "Signing credential binding changed"
                 }
                 Hex.encode(Ed25519Keys.sign(key, "$deviceId|$ts|$nonce".toByteArray(Charsets.UTF_8)))
             }
         }
     }
+    @Synchronized fun rotationCommitter(
+        store: cn.worktool.open.core.protocol.DeviceCredentialStore,
+    ): (DeviceCredentials, DeviceCredentials) -> Unit {
+        val ownGeneration = generation
+        return { previous, renewed ->
+            synchronized(this) {
+                check(generation == ownGeneration && sameStoredIdentity(previous, boundCredentials))
+                check(sameStoredIdentity(store.load(), previous))
+                check(renewed.deviceId == previous.deviceId &&
+                    renewed.pairedSigningPublicKeyHex == previous.pairedSigningPublicKeyHex &&
+                    renewed.tokenVersion > previous.tokenVersion)
+                store.save(renewed)
+                check(sameStoredIdentity(store.load(), renewed))
+                boundCredentials = renewed
+            }
+        }
+    }
+
+    private fun sameStoredIdentity(left: DeviceCredentials?, right: DeviceCredentials?): Boolean =
+        left != null && right != null &&
+            left.deviceId == right.deviceId && left.deviceTokenHex == right.deviceTokenHex &&
+            left.tokenVersion == right.tokenVersion && left.sessionId == right.sessionId &&
+            left.wsPath == right.wsPath && left.serverX25519PublicKeyHex == right.serverX25519PublicKeyHex &&
+            left.pairedSigningPublicKeyHex == right.pairedSigningPublicKeyHex
+
 }
 
 /** Called before sending a fresh explicit pairing request. Persistence failure stops pairing. */
