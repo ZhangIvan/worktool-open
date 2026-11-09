@@ -579,6 +579,35 @@ class Query503DurableReceiptSessionTest {
         loop2.stop()
     }
 
+    // ---- ⑨b ACK 次序颠倒（result 先于 body）：确认与台账推进次序无关 ----
+
+    @Test
+    fun `ACK次序颠倒-result先body后-确认次序无关`() {
+        val transport = FakeTransport()
+        val journal = InMemoryJournalStore()
+        val executions = AtomicInteger()
+        val loop = newLoop(transport, journal, executions)
+        loop.start()
+        val commandId = "11111111-aaaa-4bbb-8ccc-00000000000b"
+        driveSuccessfulExecution(transport, journal, commandId, executions)
+        val bodyEventId = recordOf(journal, commandId, Query503Phase.BODY).eventId
+        val bodyDigest = recordOf(journal, commandId, Query503Phase.BODY).payloadDigest
+        val resultEventId = resultFrames(transport, commandId).single().let { it["meta"]!!.jsonObject["eventId"]!!.jsonPrimitive.content }
+        val resultDigest = recordOf(journal, commandId, Query503Phase.RESULT).payloadDigest
+
+        // result ACK 先到（线上对 success 不可达——服务端强制正文先行；此处验证端侧
+        // 消费次序无关性：RESULT 确认即台账 success，BODY 随后确认，互不阻塞）
+        transport.serverMessage(ackFrame(commandId, "result", resultEventId, resultDigest))
+        assertTrue(recordOf(journal, commandId, Query503Phase.RESULT).confirmed())
+        assertFalse("body 未确认不受 result 确认影响", recordOf(journal, commandId, Query503Phase.BODY).confirmed())
+        assertEquals("result 已确认 → 台账 success（次序颠倒不改变语义）", "success", ledgerOutcome(transport, commandId))
+
+        transport.serverMessage(ackFrame(commandId, "body", bodyEventId, bodyDigest))
+        assertTrue(recordOf(journal, commandId, Query503Phase.BODY).confirmed())
+        assertEquals(1, executions.get())
+        loop.stop()
+    }
+
     // ---- ⑩ 失败 result（无正文）也可获持久确认；台账保持 failure ----
 
     @Test

@@ -216,10 +216,10 @@ class DeviceSessionLoop(
      * 移出连接回调线程（心跳/确认帧/控制帧不再排在 49s 页面读取后面）。队满明确
      * 拒绝（显式失败回执）；stop/重启清空积压不自动重跑。
      */
-    private val executionQueue: CommandExecutionQueue = executionQueueFactory?.invoke()
+    internal val executionQueue: CommandExecutionQueue = executionQueueFactory?.invoke()
         ?: SerialCommandExecutionQueue(onFault = { t ->
             onEvent?.invoke("执行线程任务异常（已跳过，线程继续）: ${t.javaClass.simpleName}: ${t.message}")
-        })
+        }) // internal：接线回归断言默认装配 = 真实串行队列（生产/Lab 不注入工厂）
 
     /** 入向命令门禁（journal 持久化先于副作用，E09 guard；U4 TTL 门注入）。 */
     private val gate = InboundCommandGate(
