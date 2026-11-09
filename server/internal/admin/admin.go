@@ -428,16 +428,18 @@ func (s *Server) handlePairingCodes(w http.ResponseWriter, r *http.Request) {
 // ---- GET /api/v1/admin/devices ----
 
 type deviceItem struct {
-	DeviceID      string `json:"deviceId"`
-	RobotID       string `json:"robotId"`
-	DeviceName    string `json:"deviceName"`
-	Status        string `json:"status"`
-	TokenVersion  int64  `json:"tokenVersion"`
-	Epoch         int64  `json:"epoch"`
-	PairedAtMs    int64  `json:"pairedAtMs"`
-	UpdatedAtMs   int64  `json:"updatedAtMs"`
-	Online        bool   `json:"online"`
-	LastSessionMs int64  `json:"lastSessionMs"`
+	ClientVersion             string `json:"clientVersion"`
+	ClientVersionReportedAtMs int64  `json:"clientVersionReportedAtMs"`
+	DeviceID                  string `json:"deviceId"`
+	RobotID                   string `json:"robotId"`
+	DeviceName                string `json:"deviceName"`
+	Status                    string `json:"status"`
+	TokenVersion              int64  `json:"tokenVersion"`
+	Epoch                     int64  `json:"epoch"`
+	PairedAtMs                int64  `json:"pairedAtMs"`
+	UpdatedAtMs               int64  `json:"updatedAtMs"`
+	Online                    bool   `json:"online"`
+	LastSessionMs             int64  `json:"lastSessionMs"`
 }
 
 // handleDevices 设备列表 + 在线状态（online 经 Deps.Online 探测；nil = 未接线
@@ -451,8 +453,8 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := s.db.QueryDump(r.Context(), `
-SELECT device_id, COALESCE(robot_id,''), device_name, status, token_version, epoch, paired_at, updated_at
-FROM devices ORDER BY paired_at`)
+SELECT d.device_id, COALESCE(d.robot_id,''), d.device_name, d.status, d.token_version, d.epoch, d.paired_at, d.updated_at, COALESCE(v.client_version,''), COALESCE(v.reported_at,0)
+FROM devices d LEFT JOIN device_client_reports v ON v.device_id=d.device_id AND v.token_version=d.token_version AND v.paired_at=d.paired_at AND v.identity_key=d.ed25519_public_key ORDER BY d.paired_at`)
 	if err != nil {
 		s.storeError(w, err)
 		return
@@ -471,6 +473,10 @@ FROM devices ORDER BY paired_at`)
 		d.Epoch, _ = strconv.ParseInt(row[5], 10, 64)
 		d.PairedAtMs, _ = strconv.ParseInt(row[6], 10, 64)
 		d.UpdatedAtMs, _ = strconv.ParseInt(row[7], 10, 64)
+		d.ClientVersion = row[8]
+		if d.ClientVersion != "" {
+			d.ClientVersionReportedAtMs, _ = strconv.ParseInt(row[9], 10, 64)
+		}
 		items = append(items, d)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"devices": items, "count": len(items)})

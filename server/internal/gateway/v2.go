@@ -420,6 +420,16 @@ func (h *Hub) serveV2(ctx context.Context, s *v2Session, conn *websocket.Conn) {
 		_ = h.DB.CloseSession(ctx, s.ID, h.Now().UTC())
 	}()
 
+	clientVersion := ""
+	if hello.Capabilities != nil {
+		clientVersion = hello.Capabilities.ClientVersion
+	}
+	if err := h.DB.RecordClientVersion(ctx, s.DeviceID, s.TokenVersion, sha256Hex(s.TokenHex), clientVersion, h.Now().UTC()); err != nil {
+		h.Log.Printf("gateway: client version persistence failed: %v", err)
+		closeWith(&s.writeMu, conn, websocket.CloseInternalServerErr, "client metadata persistence failed")
+		return
+	}
+
 	// epoch 拒旧基线（docs/02 §5.1：服务端不得下发更小 epoch）
 	s.LastEpoch = hello.LastEpoch
 	s.EncryptMax = 0

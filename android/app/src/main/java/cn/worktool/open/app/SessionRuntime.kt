@@ -58,6 +58,10 @@ class SessionRuntime(
         SharedPreferencesAppSettingsPersistence(context),
 ) {
 
+    private fun installedAppVersion(): String =
+        appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName
+            ?: AppInfo.VERSION
+
     /** FR-52 暂停状态机（task-engine 所有者；主界面暂停/恢复按钮直接绑定）。 */
     private val homeNavigationGeneration = java.util.concurrent.atomic.AtomicLong()
     val pauseManager = PauseManager(clock)
@@ -304,7 +308,7 @@ class SessionRuntime(
             queryRegistryFactory = ::queryRegistry,
             driverProvider = { AccessibilityUiDriver() },
             pauseManager = TaskEnginePauseGate(pauseManager),
-            clientVersion = AppInfo.VERSION,
+            clientVersion = installedAppVersion(),
             transportFactory = StatusTrackingTransportFactory(
                 delegate = OkHttpWsTransport.Factory(OkHttpWsTransport.defaultClient()),
                 tracker = statusTracker,
@@ -387,7 +391,7 @@ class SessionRuntime(
             val bean = cn.worktool.open.core.protocol.WeworkMessageBean(
                 type = 301,
                 extras = buildJsonObject {
-                    put("appVersion", AppInfo.VERSION)
+                    put("appVersion", installedAppVersion())
                     put("workVersion", pm)
                     put("resolution", "${dm.widthPixels}x${dm.heightPixels}")
                     put("processSessionId", processSessionId)

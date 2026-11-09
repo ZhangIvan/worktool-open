@@ -217,6 +217,15 @@ CREATE TABLE IF NOT EXISTS pairing_codes (
   created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS device_client_reports (
+  device_id TEXT PRIMARY KEY REFERENCES devices(device_id) ON DELETE CASCADE,
+  token_version INTEGER NOT NULL,
+  paired_at INTEGER NOT NULL,
+  identity_key TEXT NOT NULL,
+  client_version TEXT NOT NULL,
+  reported_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS device_sessions (
   session_id             TEXT PRIMARY KEY,
   device_id              TEXT NOT NULL,
