@@ -74,7 +74,7 @@ func (db *DB) OpenRuntimeQueryRetention(ctx context.Context, enabled bool, globa
 	if err != nil {
 		return nil, err
 	}
-	q, err := db.openQueryRetention(ctx, QueryRetentionOptions{CohortStart: time.UnixMilli(cohort), global503Device: globalDevice, global503URL: globalURL, Digest: func(body []byte) (string, error) {
+	q, err := db.openQueryRetention(ctx, QueryRetentionOptions{CohortStart: time.UnixMilli(cohort), durable503Receipts: true, global503Device: globalDevice, global503URL: globalURL, Digest: func(body []byte) (string, error) {
 		mac := hmac.New(sha256.New, key)
 		_, _ = mac.Write(body)
 		return hex.EncodeToString(mac.Sum(nil)), nil
@@ -83,6 +83,9 @@ func (db *DB) OpenRuntimeQueryRetention(ctx context.Context, enabled bool, globa
 		return nil, err
 	}
 	err = db.withTx(ctx, func(tx *sql.Tx) error {
+		if err := initQuery503ReceiptsTx(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, strings.Replace(d2GrantSchema, "CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1)); err != nil {
 			return err
 		}

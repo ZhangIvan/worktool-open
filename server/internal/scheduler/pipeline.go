@@ -651,6 +651,13 @@ func (s *Service) handleResultTxMode(ctx context.Context, tx *sql.Tx, commandID 
 			return "", e
 		}
 		if enrolled {
+			durable, e := s.QueryRetention.UsesQuery503ReceiptsTx(ctx, tx, commandID)
+			if e != nil {
+				return "", e
+			}
+			if durable && ctx.Value(query503DurableContextKey{}) != true {
+				return "", errors.New("503 requires durable actual result confirmation")
+			}
 			if e = s.QueryRetention.ValidateEventOwnerTx(ctx, tx, cmd.Target, commandID); e != nil {
 				return "", e
 			}
@@ -806,6 +813,11 @@ func (s *Service) reconcileOne(ctx context.Context, ent JournalEntry) error {
 		if ent.Epoch > 0 && cmd.Epoch > 0 && ent.Epoch < cmd.Epoch {
 			return s.db.InsertAudit(ctx, tx, "journal_stale_epoch", ent.CommandID,
 				fmt.Sprintf("epoch=%d < 已分配=%d，拒旧", ent.Epoch, cmd.Epoch), now)
+		}
+		// Journal summaries lack both actual result fields/timeCost and the query
+		// body. They cannot fabricate a 503 terminal result or its confirmation.
+		if cmd.CommandType == 503 && ent.Outcome != "" {
+			return s.db.InsertAudit(ctx, tx, "query503_journal_requires_actual_receipt", ent.CommandID, "terminal summary ignored; no replay", now)
 		}
 		switch {
 		case ent.Outcome == "never_started":
