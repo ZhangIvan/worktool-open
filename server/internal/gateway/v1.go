@@ -206,7 +206,7 @@ func (c *v1Conn) handleResult(ctx context.Context, env *wire.Envelope, now time.
 			c.hub.Log.Printf("gateway: v1 结果无法回配指令 robot=%s type=%d", c.robotID, r.Type)
 			continue
 		}
-		if _, err := c.hub.Pipeline.HandleResult(ctx, commandID, r); err != nil {
+		if _, err := c.hub.Pipeline.HandleResultFromTarget(ctx, c.target, commandID, r); err != nil {
 			c.hub.Log.Printf("gateway: v1 结果处理 %s: %v", commandID, err)
 		}
 		c.forgetPending(commandID)

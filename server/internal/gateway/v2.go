@@ -708,6 +708,7 @@ func (h *Hub) dispatchV2Payload(ctx context.Context, s *v2Session, env *wire.Env
 	}
 	now := h.Now().UTC()
 	hasResult := false
+	resultOwnerRejected := false
 	for _, item := range items {
 		switch t := wire.ListItemType(item); {
 		case t == wire.TypeJournalReplay:
@@ -740,8 +741,11 @@ func (h *Hub) dispatchV2Payload(ctx context.Context, s *v2Session, env *wire.Env
 				h.Log.Printf("gateway: 结果帧缺 commandId（meta.commandId / metaJson.dispatchId）")
 				continue
 			}
-			if _, err := h.Pipeline.HandleResult(ctx, commandID, r); err != nil {
+			if _, err := h.Pipeline.HandleResultFromTarget(ctx, s.DeviceID, commandID, r); err != nil {
 				h.Log.Printf("gateway: 结果处理 commandId=%s: %v", commandID, err)
+				if errors.Is(err, scheduler.ErrResultSourceTarget) || errors.Is(err, sqlite.ErrQueryOwnerChanged) || errors.Is(err, sqlite.ErrQueryEventOwnerMissing) {
+					resultOwnerRejected = true
+				}
 			}
 		case t == wire.TypeReceiveMessageList || t == wire.TypeRobotLog || t == wire.TypeRobotErrorLog:
 			// 上报：审计 + 回调 outbox（仅元数据不 echo 内容，docs/02 §6.1）
@@ -766,7 +770,9 @@ func (h *Hub) dispatchV2Payload(ctx context.Context, s *v2Session, env *wire.Env
 	// H1 服务端半边（性能审计）：结果帧处理后即回写 receipt 并记忆——重复帧
 	// （设备重发/重连重放）凭 inbound_events.receipt 原确认，设备 journal 得以
 	// 确认（重连全量重放根因之一：结果帧当初以空 receipt 记忆，重复帧从不回包）。
-	if hasResult {
+	// The legacy ACK echoes the entire list. Do not confirm a rejected source
+	// even when another result in the same frame was accepted.
+	if hasResult && !resultOwnerRejected {
 		h.rememberReceipt(ctx, s, meta, listJSON)
 	}
 }

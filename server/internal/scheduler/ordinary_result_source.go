@@ -12,11 +12,12 @@ import (
 var ErrResultSourceTarget = errors.New("scheduler: result source target mismatch")
 var ErrNilSourceResult = errors.New("scheduler: nil source result")
 
-// HandleResultFromTarget is an UNWIRED candidate routing constraint, NOT
-// authentication. The caller must supply its independently established canonical
-// connection target, never an identity claimed by receipt metadata or rawMsg.
+// HandleResultFromTarget binds an ordinary result to the caller's canonical
+// connection target. The caller supplies the target resolved for the connection,
+// never an identity claimed by receipt metadata or rawMsg.
 // Exact nonempty equality does not bind a robot, tenant, pairing generation, or
-// individual dispatch within the same target. No gateway currently calls this API.
+// individual dispatch within the same target. Existing command-specific checks
+// still run in the shared result handler.
 // Legacy HandleResult and reconciliation remain unchanged and source-unrestricted.
 // As with HandleResult, retention expiry maintenance occurs independently before
 // the result transaction, even when the result is rejected.
