@@ -34,6 +34,12 @@ UI：单文件 SPA（`index.html`），Hash 路由多视图 + 左侧导航（图
 | GET | `/admin/` | 本目录 `index.html`（经 `Deps.UIDir` 挂载） |
 
 ### 新增（W-P0 完整管理后台，`console.go`）
+
+定时创建补充：`POST /api/v1/admin/cron-jobs` 可选 JSON `idempotencyKey`；
+`GET /api/v1/admin/cron-jobs/creation` 提供认证能力/时间和无正文回执查询。
+同意图防重、凭据归属、24h 失败关闭、删除后不复活及旧无 key 客户端边界见
+[创建意图契约](../docs/CRON-CREATION-INTENTS.md)。
+
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/v1/admin/overview` | 概览聚合（今日=服务端 UTC 当天；错误率分母仅真实执行终态，干跑不计） |

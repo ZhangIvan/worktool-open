@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>受控机器人登记</title><link rel="stylesheet" href="/admin/app.css"><script defer src="/admin/app.js"></script></head>
+<body><main><h1>受控机器人登记</h1><p>独立 registry 后台 · 仅登记、绑定与解绑</p>
+<p>此进程没有设备网关。online=false 不代表设备物理离线。此处不提供配对、发送、凭据创建或执行结果推断。</p>
+<form id="login"><label>Admin Bearer token <input id="token" type="password" autocomplete="off" maxlength="4096" required></label><button>连接 / 更换身份</button></form><button id="logout" type="button">退出并清除</button>
+<p>凭据仅在本页内存中使用。若服务尚未配置，请由管理员通过获批的本地流程配置；本页面不能生成凭据。</p>
+<p id="notice" role="status" aria-live="polite"></p><section id="workspace" hidden><button id="refresh" type="button">刷新核实</button><form id="register"><label>明确登记 robotId <input id="robot" autocomplete="off" required></label><button id="register-button">登记</button></form><h2>机器人</h2><div id="robots"></div><h2>已登记设备</h2><div id="devices"></div></section>
+</main></body></html>

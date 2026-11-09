@@ -169,7 +169,17 @@ for (const mm of src.matchAll(/\$\("([A-Za-z0-9_-]+)"\)/g)) refIds.add(mm[1]);
 // btnPrimary/btnGhost 助手以第一参生成 id 属性（运行时拼接，源码无字面 id='X'）
 const helperIds = new Set();
 for (const mm of src.matchAll(/btn(?:Primary|Ghost)\("([A-Za-z0-9_-]+)"/g)) helperIds.add(mm[1]);
-const missing = [...refIds].filter(id => !html.includes('id="' + id + '"') && !html.includes("id='" + id + "'") && !helperIds.has(id));
+// Dynamic elements may declare a literal ID via node.id assignment. This is
+// source evidence, not an allowlist; expressions and misspelled properties do not count.
+function literalAssignedIds(script) {
+  return new Set([...script.matchAll(/\b[A-Za-z_$][\w$]*\.id\s*=\s*(["'])([A-Za-z0-9_-]+)\1\s*;/g)].map(match => match[2]));
+}
+const assignedIds = literalAssignedIds(src);
+ok(literalAssignedIds('node.id = "synthetic-id";').has('synthetic-id'), 'literal .id assignment counts as declaration');
+ok(!literalAssignedIds('node.idd = "synthetic-id";').has('synthetic-id'), 'negative: typo .idd is not a declaration');
+ok(!literalAssignedIds('node.id = runtimeId;').has('synthetic-id'), 'negative: unresolved dynamic ID is not a declaration');
+ok(!literalAssignedIds('$("missing-id");').has('missing-id'), 'negative: ID reference alone is not a declaration');
+const missing = [...refIds].filter(id => !html.includes('id="' + id + '"') && !html.includes("id='" + id + "'") && !helperIds.has(id) && !assignedIds.has(id));
 ok(missing.length === 0, `所有 $("…") 引用的 id 均存在（共 ${refIds.size} 个引用 + ${helperIds.size} 个助手按钮 id，含动态模板）`, missing);
 const helperDead = [...helperIds].filter(id => !refIds.has(id));
 ok(helperDead.length === 0, `助手按钮（btnPrimary/btnGhost）声明的 id 均有 $("…") 引用（无死按钮）`, helperDead);
@@ -181,7 +191,7 @@ ok(!!WORKSPACES && Object.keys(WORKSPACES).length === 5 &&
    Object.values(WORKSPACES).join(",") === "工作台,设备,任务,观测,设置", "WORKSPACES 恰为五个工作区（工作台/设备/任务/观测/设置）", WORKSPACES);
 const navWs = [...html.matchAll(/data-ws="([a-z]+)"/g)].map(m => m[1]);
 ok(navWs.length === 5 && Object.keys(WORKSPACES).every(w => navWs.includes(w)), "nav 恰有 5 个工作区链接且与 WORKSPACES 对齐", navWs);
-ok(!!ROUTES && Object.keys(ROUTES).length === 16, "路由表 16 条（工作台1 + 设备3 + 任务6 + 观测3 + 设置3）", Object.keys(ROUTES || {}));
+ok(!!ROUTES && Object.keys(ROUTES).length === 17, "路由表 17 条（工作台1 + 设备4 + 任务6 + 观测3 + 设置3）", Object.keys(ROUTES || {}));
 ok(Object.keys(ROUTES).every(k => ROUTES[k].ws in WORKSPACES), "每条路由都归属一个工作区");
 const needLegacy = ["dashboard", "send", "commands", "queue", "approvals", "cron-jobs", "callbacks", "callback-logs", "logs-exec", "logs-audit"];
 ok(!!LEGACY && needLegacy.every(k => k in LEGACY && LEGACY[k] in ROUTES), "旧 URL 全部重定向到有效路由（history/executions/callbacks/logs 等）", LEGACY);
@@ -191,8 +201,8 @@ const obsKids = ["obs-execlogs", "int-deliveries", "audit"];
 ok(obsKids.every(k => ROUTES[k].ws === "obs"), "观测工作区含执行日志/回调记录/审计日志三子页");
 const configKids = ["int-callbacks", "int-api", "settings"];
 ok(configKids.every(k => ROUTES[k].ws === "config"), "设置工作区含回调配置/OpenAPI/安全设置三子页");
-const deviceKids = ["devices", "devices-detail", "devices-pair"];
-ok(deviceKids.every(k => ROUTES[k].ws === "devices"), "设备工作区含设备中心/设备详情/添加设备三子页");
+const deviceKids = ["devices", "devices-detail", "devices-pair", "robots"];
+ok(deviceKids.every(k => ROUTES[k].ws === "devices"), "设备工作区含设备中心/设备详情/添加设备/机器人登记与绑定四子页");
 // 旧路由重定向实际生效：#commands → 渲染任务中心（面包屑验证）
 sandbox.location.hash = "#/commands";
 sandbox.route();
@@ -309,7 +319,7 @@ await settle();
 {
   const picked = renderedAll();
   ok(picked.includes("真机验证：未验证") && picked.includes("设备支持：未上报"), "② 动作卡含证据与支持状态标签（目录/设备支持/真机验证，交互图02）");
-  ok(picked.includes("targetRoom"), "② 选 203 显示端侧 targetRoom 字段漂移警示（规格 C203）");
+  ok(picked.includes("targetRoom"), "② 选 203 显示 targetRoom 迁移期别名与真实发送门禁说明");
 }
 ok(sandbox.WIZ.type === 203 && els["send-fields"].innerHTML.includes("titleList"), "选动作 203 → 类型化表单生成（数组字段在位）");
 ok(els["send-fields"].innerHTML.includes("数组——每行一个值"), "数组参数渲染为多行输入");
@@ -340,7 +350,7 @@ ok(typeof sandbox.autoTimers["tc-auto"] !== "undefined",
 const curHtml = renderedAll();
 ok(view.innerHTML.includes("刷新核对"), "任务轨迹页含「刷新核对」按钮");
 ok(curHtml.includes("状态时间线") && curHtml.includes("E01"), "任务轨迹含 E01→E19 时间线");
-ok(curHtml.includes("结果回执") && curHtml.includes("通知投递"), "任务轨迹含结果区与投递区（两结论分离）");
+ok(curHtml.includes("结果与查询记录") && curHtml.includes("通知投递"), "任务轨迹含结果区与投递区（两结论分离）");
 ok(curHtml.includes("未投递") && curHtml.includes("接收器"), "本任务 skipped 投递行显示明确原因（任务成功/通知失败不混色）");
 ok(curHtml.includes("复制为新任务"), "失败/需重做路径提供「复制为新任务」（重走预检/审批）");
 ok(curHtml.includes("全局事件流") && curHtml.includes("互为印证"), "任务轨迹含服务端事件流核对（logs/executions?commandId= 交叉印证）");
@@ -472,7 +482,7 @@ ok(sandbox.missingRequired(e202, { loop: { on: false } }).length === 0, "missing
   // 字段形态漂移按规格逐条如实警示（203 targetRoom 等）。
   ok(sandbox.DRIFT_TYPES === undefined, "DRIFT_TYPES：过期分级漂移表已移除（catalog=管线单源，catalog.go:160-175）", sandbox.DRIFT_TYPES);
   const fd = sandbox.FIELD_DRIFT_TYPES || {};
-  ok(fd[203] && fd[203].includes("targetRoom"), "FIELD_DRIFT_TYPES[203]：titleList→targetRoom 端侧读取警示", fd[203]);
+  ok(fd[203] && fd[203].includes("targetRoom"), "FIELD_DRIFT_TYPES[203]：titleList 主读与 targetRoom 别名说明", fd[203]);
   ok(fd[202] && fd[202].includes("loopEnabled"), "FIELD_DRIFT_TYPES[202]：loop.on→loopEnabled 保留", fd[202]);
   ok(["206", "207", "208", "209", "218", "225", "226", "229", "238", "511", "514"].every(k => fd[k] && fd[k].length > 8),
     "FIELD_DRIFT_TYPES：规格 §12.3 已知字段漂移逐条登记（206/207/208/209/218/225/226/229/238/511/514）", Object.keys(fd));
@@ -516,7 +526,7 @@ ok(sandbox.cbNextOp(404) === "POST" && sandbox.cbNextOp(200) === null && sandbox
   const c1 = sandbox.stateConclusion({ state: "queued" }, []);
   ok(c1.tone === "run" && c1.title.includes("排队"), "结论条：queued=进行中蓝");
   const c2 = sandbox.stateConclusion({ state: "failed" }, [{ lastError: "boom" }]);
-  ok(c2.tone === "err" && c2.detail.includes("boom"), "结论条：failed=红并带最近错误", c2.detail);
+  ok(c2.tone === "err" && !c2.detail.includes("boom"), "结论条：failed=红且不将回调错误当作执行原因", c2.detail);
   const c3 = sandbox.stateConclusion({ state: "execution_unknown" }, []);
   ok(c3.tone === "unk" && c3.next.some(n => n.includes("刷新核对")) && !c3.next.some(n => n.includes("重试") && !n.includes("禁止")), "结论条：结果未知=灰，主动作刷新核对、禁盲重试", c3);
   const c4 = sandbox.stateConclusion({ state: "succeeded", terminalState: "succeeded" }, []);

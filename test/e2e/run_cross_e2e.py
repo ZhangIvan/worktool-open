@@ -551,6 +551,85 @@ class SpecClient:
             return frame
         return None
 
+    def recv_legacy_result_receipt(self, session_key, command_id, result_event_id,
+                                   seen_server_meta, label, timeout=10):
+        """Consume exactly one legacy socketType=3 result receipt, without filtering.
+
+        The expected body comes from our sent-result cache, never from the receipt.
+        Device binding is checked with this client's token; session binding is
+        checked by GCM with the negotiated session key. The legacy receipt has a
+        fresh outer eventId, not an echo of result_event_id, and is not a durable
+        commit acknowledgement. Only a fully valid receipt advances receive state.
+        """
+        sent_item = self._exec_items.get(result_event_id)
+        expected_body = canonical_json([sent_item]) if sent_item is not None else None
+        previous_seq = self.last_server_seq
+        frame, receive_error = None, ""
+        try:
+            _, frame = self.recv_raw_json(timeout=timeout)
+        except Exception as exc:
+            receive_error = f"receipt receive failed: {type(exc).__name__}: {exc}"
+        received = isinstance(frame, dict)
+        schema_error = validate_schema(
+            frame, self.repo / "protocol" / "schema" / "command-envelope.schema.json")
+        envelope = frame if received else {}
+        meta = envelope.get("meta")
+        meta = meta if isinstance(meta, dict) else {}
+        encrypted = envelope.get("encryptType") == 2
+        seq, ts, nonce = meta.get("seq"), meta.get("ts"), meta.get("nonce")
+        hmac_ok, decrypted, body_matches = False, False, False
+        crypto_error = "receipt schema or encryption mode is invalid"
+        if schema_error is None and encrypted:
+            digest = payload_digest(2, None, envelope["encryptedList"])
+            expected_hmac = frame_hmac(
+                self.token_hex, meta["commandId"], meta["eventId"],
+                seq, ts, nonce, digest)
+            hmac_ok = hmac_lib.compare_digest(expected_hmac, meta["hmac"])
+            if hmac_ok:
+                try:
+                    plain_list = self.decrypt_frame_list(envelope, session_key)
+                    decrypted = True
+                    # JCS comparison also rejects bool/int and int/float substitutions.
+                    body_matches = (expected_body is not None
+                                    and canonical_json(plain_list) == expected_body)
+                    crypto_error = ""
+                except Exception as exc:
+                    crypto_error = f"receipt payload rejected: {type(exc).__name__}: {exc}"
+            else:
+                crypto_error = "receipt HMAC does not match this device token"
+        results = [
+            ("received", received, receive_error or "expected one JSON object"),
+            ("schema_conform", schema_error is None, schema_error or ""),
+            ("socket_type3", envelope.get("socketType") == 3, "expected result/ack socketType=3"),
+            ("encrypt_type2", encrypted, "expected negotiated AES-256-GCM"),
+            ("token_version", meta.get("tokenVersion") == self.token_version,
+             "receipt tokenVersion differs from this client's credential"),
+            ("command_bound", meta.get("commandId") == command_id,
+             "receipt commandId differs from the sent result"),
+            ("seq_increment", type(seq) is int and seq == previous_seq + 1,
+             f"expected seq={previous_seq + 1}, got {seq!r}"),
+            ("nonce_fresh", isinstance(nonce, str)
+             and all(nonce != previous["nonce"] for previous in seen_server_meta),
+             "receipt nonce was already received in this session"),
+            ("event_id_fresh", isinstance(meta.get("eventId"), str)
+             and meta.get("eventId") != result_event_id
+             and all(meta["eventId"] != previous["eventId"] for previous in seen_server_meta),
+             "receipt outer eventId was already received in this session"),
+            ("timestamp_current", type(ts) is int and abs(now_ms() - ts) <= 30_000,
+             "receipt timestamp outside the protocol's +/-30 second window"),
+            ("device_hmac", hmac_ok, crypto_error),
+            ("session_decrypt", decrypted, crypto_error),
+            ("payload_matches_sent", body_matches,
+             "receipt must echo every value of the cached sent result item"),
+        ]
+        for suffix, ok, detail in results:
+            self.checks.check(f"{label}.{suffix}", ok, detail)
+        if not all(ok for _, ok, _ in results):
+            return None
+        self.last_server_seq = seq
+        seen_server_meta.append(dict(meta))
+        return frame
+
     def expect_silence(self, seconds):
         """断言 seconds 内无任何服务端帧（FR-54：干跑绝不下发设备）。"""
         deadline = time.time() + seconds
@@ -920,7 +999,10 @@ def run_e2e(repo: Path, keep: bool, verbose: bool) -> int:
 
         # 2.9 设备结果回执（socketType=3）→ E05→E09→E10 succeeded + 墓碑
         result_event = new_uuid()
+        receipt_server_meta = [ack["meta"], frame["meta"]]
         dev.send_exec_result(cmd_real, result_event, 203, 0, target_room, seq=2)
+        dev.recv_legacy_result_receipt(
+            session_key, cmd_real, result_event, receipt_server_meta, "real203.receipt")
         terminal = {}
         for _ in range(20):
             st, q = openapi_get("127.0.0.1", port, robot_main, token_main, cmd_real)
@@ -952,6 +1034,8 @@ def run_e2e(repo: Path, keep: bool, verbose: bool) -> int:
             (cmd_real,))[0]
         dev.send_exec_result(cmd_real, result_event, 203, 0, target_room, seq=3,
                              label="execresult_replay")
+        dev.recv_legacy_result_receipt(
+            session_key, cmd_real, result_event, receipt_server_meta, "replay.receipt")
         time.sleep(1.5)
         outbox_after = db_query_one(
             str(db_path),
@@ -965,7 +1049,7 @@ def run_e2e(repo: Path, keep: bool, verbose: bool) -> int:
                  outbox_after == outbox_before == 1 and e10_count == 1,
                  f"outbox {outbox_before}->{outbox_after}, E10×{e10_count}")
         ck.check("replay.session_alive", dev.expect_silence(1.5),
-                 "重放帧触发连接关闭（应为幂等静默）")
+                 "Unexpected frame or connection error after both legacy result receipts")
 
         # 2.11 篡改 seq 必拒（C-9：seq 纳入 HMAC → 4401）
         heartbeat = {"socketType": 0, "meta": None, "encryptType": 0, "list": []}

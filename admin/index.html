@@ -453,6 +453,9 @@ var TOKEN_KEY = "wt_admin_token", APPROVER_KEY = "wt_admin_approver";
 // P0-3：决议专用 approver 令牌（与登录用管理令牌分持分存；决议请求单独携带）。
 var APPROVER_TOKEN_KEY = "wt_approver_token";
 var token = localStorage.getItem(TOKEN_KEY) || "";
+var AUTH_REVISION = 0; // Fence shared request feedback across each credential edit, including A -> B -> A.
+var ADMIN_AUTH_REQUEST = 0;
+var ADMIN_AUTH = { revision: -1, request: 0, status: "unverified" };
 var approverToken = localStorage.getItem(APPROVER_TOKEN_KEY) || "";
 // #token= 深链吸收（吸收后立即抹除，防随链接二次泄露）；其余 hash 一律视为路由。
 (function absorbToken() {
@@ -481,8 +484,15 @@ function okmsg(msg) { var b = $("okmsg"); b.textContent = msg || ""; b.style.dis
 // + 20s 超时（AbortController）——超时抛 err.timeout=true，由页面渲染
 // 「请求超时」状态，不再永远转圈。成功响应刷新全局数据更新时间（顶栏展示）。
 var API_TIMEOUT_MS = 20000;
-function api(method, path, body, tok) {
+function api(method, path, body, tok, presentationCurrent) {
   var bearer = tok !== undefined ? tok : token;
+  var authRevision = AUTH_REVISION;
+  var adminProbe = tok === undefined && path.indexOf("/api/v1/admin/") === 0;
+  var authRequest = adminProbe ? ++ADMIN_AUTH_REQUEST : 0;
+  function canPresent() {
+    if (authRevision !== AUTH_REVISION) return false;
+    try { return !presentationCurrent || presentationCurrent(); } catch (_) { return false; }
+  }
   var ctrl = (typeof AbortController === "function") ? new AbortController() : null;
   var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, API_TIMEOUT_MS) : null;
   var opt = { method: method, headers: { "Authorization": "Bearer " + bearer } };
@@ -494,17 +504,25 @@ function api(method, path, body, tok) {
   return fetch(path, opt).then(function (r) {
     if (timer) clearTimeout(timer);
     return r.json().catch(function () { return {}; }).then(function (j) {
-      window.__lastSync = Date.now();
+      if (canPresent()) window.__lastSync = Date.now();
+      if (adminProbe && canPresent()) {
+        if (r.status === 401 || r.status === 403) recordAdminAuth("unauthorized", authRevision, authRequest);
+        else if (r.ok) recordAdminAuth("verified", authRevision, authRequest);
+      }
       if (r.status === 401) {
-        banner("鉴权失败（401）：" + (tok !== undefined ? "请到「任务 → 审批」检查决议令牌（服务器 -issue-approver-token 签发）。" : "请点顶栏「会话」检查管理面 Token 后保存。"));
+        if (canPresent()) banner("鉴权失败（401）：" + (tok !== undefined ? "请到「任务 → 审批」检查决议令牌（服务器 -issue-approver-token 签发）。" : "请点顶栏「会话」检查管理面 Token 后保存。"));
         var e = new Error("401"); e.status = 401; throw e;
       }
       if (!r.ok) {
         var head = r.status === 403 ? "无权限（403）" : "请求失败（" + r.status + "）";
-        banner(head + " " + (j.error || "") + "：" + (j.message || r.statusText));
-        var e2 = new Error(String(r.status)); e2.status = r.status; throw e2;
+        if (canPresent()) banner(head + " " + (j.error || "") + "：" + (j.message || r.statusText));
+        var e2 = new Error(String(r.status)); e2.status = r.status;
+      // Only an allowlisted registry code crosses into binding presentation.
+      if (/^(ROBOT_REGISTRY_DISABLED|ROBOT_BINDING_BLOCKED|ROBOT_BINDING_CONFLICT|ROBOT_ALREADY_REGISTERED|ROBOT_NOT_REGISTERED|DEVICE_NOT_FOUND|INVALID_ROBOT_REGISTRY_INPUT|ROBOT_REGISTRY_UNAVAILABLE)$/.test(j.error || "")) e2.code = j.error;
+      throw e2;
       }
-      banner(""); return j;
+      if (canPresent()) banner("");
+      return j;
     });
   }, function (err) {
     if (timer) clearTimeout(timer);
@@ -817,15 +835,34 @@ function auditNarrative(e) {
 // 主按钮是「刷新核对」而非重试；ACK/回调送达不冒充业务成功。
 var STATE_TONE = { succeeded: "ok", failed: "err", cancelled: "dim", execution_unknown: "unk" };
 var TERMINAL_STATES = { succeeded: 1, failed: 1, cancelled: 1, execution_unknown: 1 };
+function hasDeviceDryRunClaim(c, p) {
+  return !!(c && typeof c.commandId === "string" && c.commandId !== "" &&
+    c.type === 203 && (c.state === "succeeded" || c.state === "failed") &&
+    typeof c.dryRun === "boolean" && p && p.type === "exec_result" &&
+    p.commandId === c.commandId && p.commandType === 203 &&
+    p.finalState === c.state && p.dryRun === c.dryRun && p.deviceDryRun === true);
+}
+function hasLocalSendEvidence(c, p) {
+  return !!(c && c.type === 203 && c.state === "succeeded" && c.dryRun === false && p &&
+    !Object.prototype.hasOwnProperty.call(p, "deviceDryRun") && p.type === "exec_result" && p.commandId === c.commandId && p.commandType === 203 &&
+    p.errorCode === 0 && p.finalState === "succeeded" && p.dryRun === false &&
+    (p.failList === null || (Array.isArray(p.failList) && p.failList.length === 0)) &&
+    p.executionEvidence === "LOCAL_SENT" && p.recipientDelivery === "UNKNOWN");
+}
 function stateConclusion(c, results) {
   var st = (c && c.state) || "";
   var ts = (c && c.terminalState) || "";
-  var lastErr = "";
-  (results || []).forEach(function (r) { if (r.lastError) lastErr = r.lastError; });
-  if (st === "succeeded") return { tone: "ok", title: "任务成功", detail: ts && ts !== st ? "终态：" + stName(ts) : "设备执行回执成功", next: ["结果回执见下方「结果回执」区", "通知投递结果与业务成败相互独立——投递失败不改变本结论"] };
-  if (st === "failed") return { tone: "err", title: "任务失败", detail: lastErr ? "最近错误：" + lastErr : "设备执行回执失败（详见结果区错误码）", next: ["核对失败原因与错误码", "如需重做：用「复制为新任务」重走预检/审批（原任务保留可追溯）"] };
+  if (st === "succeeded" && c.type === 203) {
+    if (c.dryRun) return { tone: "ok", title: "干跑完成", detail: "仅模拟执行，未发送消息", next: ["干跑结果不代表实际发送或送达"] };
+    var preview = (results || []).some(function (r) { return r && r.kind === "exec_result" && hasDeviceDryRunClaim(c, r.payload); });
+    if (preview) return { tone: "unk", title: "设备报告干跑", detail: "设备声明本次为干跑；这不是无副作用或收件方送达的证明", next: ["服务端提交的干跑标记与设备声明是不同来源", "不能据此判断历史尝试，也不要自动重发"] };
+    var local = (results || []).some(function (r) { return r && r.kind === "exec_result" && hasLocalSendEvidence(c, r.payload); });
+    return { tone: "ok", title: local ? "本机发送已确认" : "执行回执成功", detail: local ? "设备报告本机发送已确认；收件方送达未知" : "未提供可信本机发送证据；收件方送达未知", next: ["执行结果、消息送达和回调投递是不同状态", "勿因送达未知自动重发，可能造成重复消息"] };
+  }
+  if (st === "succeeded") return { tone: "ok", title: "任务成功", detail: ts && ts !== st ? "终态：" + stName(ts) : "设备执行回执成功", next: ["执行回执见下方「结果与查询记录」区", "通知投递结果与业务成败相互独立——投递失败不改变本结论"] };
+  if (st === "failed") return { tone: "err", title: "任务失败", detail: "设备执行回执失败（详见结果区错误码）", next: ["核对失败原因与错误码", "如需重做：用「复制为新任务」重走预检/审批（原任务保留可追溯）"] };
   if (st === "execution_unknown") return { tone: "unk", title: "结果未知，需核对", detail: "已确定事件之后缺少最终回执——见时间线最后一条；未获持久证据前不判成败", next: ["主动作：点「刷新核对」拉取最新证据", "禁止无证据重试：已有副作用可能重复执行", "可在「设备」页核对该设备最近会话时间"] };
-  if (st === "cancelled") return { tone: "dim", title: "任务已取消", detail: lastErr ? "取消回执：" + lastErr : "指令未再执行（如队列移除的 101018 取消回执）", next: ["如仍需执行：复制为新任务重新提交"] };
+  if (st === "cancelled") return { tone: "dim", title: "任务已取消", detail: "指令未再执行（如队列移除的 101018 取消回执）", next: ["如仍需执行：复制为新任务重新提交"] };
   if (st === "queued") return { tone: "run", title: "排队中", detail: "指令已入队等待投递；设备离线时保留队列，上线后按序投递", next: ["设备离线超过 24h 未投递将自动取消（E19，以服务端策略为准）", "可在「任务 → 指令队列」调整顺序或取消待执行"] };
   if (st === "dispatched") return { tone: "run", title: "已下发，等待设备接收", detail: "指令已投递至设备通道，尚未收到 ACK", next: ["等待设备确认；超时未 ACK 将按协议进入对账（E17/E18 → 结果未知）"] };
   if (st === "acked") return { tone: "run", title: "设备已接收（ACK）", detail: "注意：ACK ≠ 业务成功——等待执行开始与结果回执", next: ["等待执行结果"] };
@@ -841,7 +878,7 @@ function stateConclusion(c, results) {
 // 更换协议语义（契约冻结由后端统一修复；提交前先干跑验证）。
 var FIELD_DRIFT_TYPES = {
   202: "目录登记 loop.on（布尔）；端侧当前读取 loopEnabled（字符串 true/false/1/0，IntentNormalizer fail-closed）——正式提交前先干跑，端侧拒收则以端侧为准并等待契约统一",
-  203: "目录登记 titleList；端侧当前读取 targetRoom（单会话名称，receivedContent 同读）——单会话发送按名称匹配待设备确认；契约统一前先干跑验证",
+  203: "titleList 为主读字段（单元素），targetRoom 仅为迁移期兼容别名；receivedContent 为正文。当前普通产品真实发送暂不可用：可信发送证据适配器未启用；干跑仅供预览，不代表实际发送或收件方送达",
   204: "专用表单已按冻结契约渲染四必填（titleList/receivedName/originalContent/receivedContent，引用对象与回复内容分区块）——引用定位不唯一时端侧明确失败，不退化为普通发送",
   205: "专用表单：titleList=来源会话，receivedName+originalContent 定位原消息，nameList=接收方（extraText 附言：端侧当前版本不执行该输入，仅随参数记录）——originTitle 为两侧均不消费的幻影字段，不提供",
   206: "目录登记 groupName+selectList；端侧读取 groupName（或 targetRoom），成员走 groupMembers 数组、公告走 announcement/extraText——selectList 未被端侧读取",
@@ -871,9 +908,9 @@ var FIELD_DRIFT_TYPES = {
  * 切页自动重试（S1/S2 纪律保留）。 */
 var CAT = { commands: [], byType: {}, statusLegend: {}, riskLegend: {}, ok: false };
 var CAT_PROMISE = null;
-function loadCatalog() {
+function loadCatalog(presentationCurrent) {
   if (CAT_PROMISE) return CAT_PROMISE;
-  CAT_PROMISE = api("GET", "/api/v1/admin/catalog?withSchema=1").then(function (j) {
+  CAT_PROMISE = api("GET", "/api/v1/admin/catalog?withSchema=1", undefined, undefined, presentationCurrent).then(function (j) {
     CAT.commands = j.commands || [];
     CAT.byType = {};
     CAT.commands.forEach(function (c) { CAT.byType[c.type] = c; });
@@ -966,6 +1003,7 @@ var ROUTES = {
   "home":            { ws: "home",    title: "工作台",       render: renderHome },
   "devices":         { ws: "devices", title: "设备中心",     render: renderDevices },
   "devices-detail":  { ws: "devices", title: "设备详情",     render: renderDeviceDetail },
+  "robots":          { ws: "devices", title: "机器人登记与绑定", render: renderRobotRegistry },
   "devices-pair":    { ws: "devices", title: "添加设备",     render: renderDevicesPair },
   "tasks-send":      { ws: "tasks",   title: "新建任务",     render: renderTasksSend },
   "tasks-current":   { ws: "tasks",   title: "任务轨迹",     render: renderTaskCurrent },
@@ -1017,6 +1055,7 @@ function parseQuery(qs) {
   return out;
 }
 function route() {
+  ++HOME_RENDER; // Invalidate pending home callbacks before leaving or re-entering.
   var name = (location.hash || "#/home").replace(/^#\//, "") || "home";
   var qi = name.indexOf("?");
   ROUTE_Q = qi >= 0 ? parseQuery(name.slice(qi + 1)) : {};
@@ -1049,7 +1088,7 @@ function wsTabs(ws, active) {
 /* ============ 工作台（S01：先告诉用户现在要处理什么） ============ */
 var CURRENT_CMD_ID = ""; // 任务轨迹视图打开的任务（提交成功后自动设置）
 var TOPO_SLOTS = [[15, 24], [50, 10], [85, 24], [15, 72], [50, 86], [85, 72]];
-var HM = { devs: null, todoAps: null, todoUnks: null, todoUnknownN: null, todoApErr: false, todoUnkErr: false };
+var HOME_RENDER = 0;
 function topoSvg(items) {
   var lines = items.map(function (d, i) {
     var s = TOPO_SLOTS[i % TOPO_SLOTS.length];
@@ -1058,6 +1097,9 @@ function topoSvg(items) {
   return "<svg class='topo-lines' viewBox='0 0 100 100' preserveAspectRatio='none' aria-hidden='true'>" + lines + "</svg>";
 }
 function renderHome() {
+  var homeRender = ++HOME_RENDER;
+  var HM = { devs: null, todoAps: null, todoUnks: null, todoUnknownN: null, todoUnkTotal: null, todoStates: { devices: "loading", approvals: "loading", unknowns: "loading", count: "loading" } };
+  function activeHome() { return homeRender === HOME_RENDER && !!$("hm-recent"); }
   $("view").innerHTML =
     pageHead({ eyebrow: "OPERATIONS OVERVIEW", title: "工作台", sub: "先处理需要关注的设备与任务 · 统计口径：服务端 UTC 当天；错误率仅计真实执行终态（干跑/取消/未知不计入）",
       actions: btnPrimary("home-new", "创建任务", "plus") + "<a class='btnlink' href='#/devices-pair'>" + ico("phone") + " 添加设备</a>" }) +
@@ -1082,45 +1124,57 @@ function renderHome() {
   $("home-new").onclick = function () { location.hash = "#/tasks-send"; };
   // 各面板独立加载：部分失败不影响其余（规格 S01 异常）；失败不归零（保持 —）
   api("GET", "/api/v1/admin/overview").then(function (j) {
+    if (!activeHome()) return;
     $("hm-dev").innerHTML = esc(String(j.devicesOnline));
     $("hm-devtotal").innerHTML = esc(String(j.devicesTotal));
   }).catch(function () {
+    if (!activeHome()) return;
     $("hm-dev").textContent = "—"; $("hm-devtotal").textContent = "—";
   });
   api("GET", "/api/v1/admin/commands?state=execution_unknown&limit=1").then(function (j) {
-    HM.todoUnknownN = j.total;
-    hmTodoBadge();
-  }).catch(function () { HM.todoUnknownN = null; });
+    if (!activeHome()) return;
+    HM.todoUnknownN = homeTotal(j); HM.todoStates.count = "success";
+    hmPaintTodo();
+  }).catch(function () {
+    if (!activeHome()) return;
+    HM.todoUnknownN = null; HM.todoStates.count = "error"; hmPaintTodo();
+  });
   api("GET", "/api/v1/admin/devices").then(function (j) {
-    var ds = j.devices || [];
+    if (!activeHome()) return;
+    var ds = homeRows(j, "devices", function (d) { return typeof d.deviceId === "string" && d.deviceId && typeof d.online === "boolean" && typeof d.status === "string"; });
     var online = ds.filter(function (d) { return d.online; }).length;
     var paused = ds.filter(function (d) { return d.status === "paused"; }).length;
     $("hm-off").textContent = String(Math.max(0, ds.length - online));
     $("hm-paused").textContent = String(paused);
-    HM.devs = ds;
-    hmTodoBadge();
-    renderTopo(ds);
+    HM.devs = ds; HM.todoStates.devices = "success";
+    hmPaintTodo(); renderTopo(ds);
   }).catch(function () {
+    if (!activeHome()) return;
     $("hm-off").textContent = "—"; $("hm-paused").textContent = "—";
     var t = $("hm-topo");
     if (t) t.innerHTML = "<div class='topo-empty'>设备拓扑加载失败（不影响其他面板）——可刷新重试</div>";
+    HM.devs = null; HM.todoStates.devices = "error"; hmPaintTodo();
   });
   // 待处理清单：待决议审批 + 结果未知任务 + 离线设备提示，仅显示前 5 条
   api("GET", "/api/v1/admin/approvals?status=pending").then(function (a) {
-    HM.todoAps = a.approvals || [];
-    hmPaintTodo();
+    if (!activeHome()) return;
+    HM.todoAps = homeRows(a, "approvals", function (x) { return typeof x.approvalId === "string" && x.approvalId && x.status === "pending" && homeType(x.type) && typeof x.target === "string"; });
+    HM.todoStates.approvals = "success"; hmPaintTodo();
   }).catch(function () {
-    HM.todoApErr = true;
-    hmPaintTodo();
+    if (!activeHome()) return;
+    HM.todoAps = null; HM.todoStates.approvals = "error"; hmPaintTodo();
   });
   api("GET", "/api/v1/admin/commands?state=execution_unknown&limit=5").then(function (u) {
-    HM.todoUnks = u.commands || [];
-    hmPaintTodo();
+    if (!activeHome()) return;
+    var total = homeTotal(u);
+    HM.todoUnks = homeRows(u, "commands", function (c) { return typeof c.commandId === "string" && c.commandId && c.state === "execution_unknown" && homeType(c.type) && typeof c.target === "string"; });
+    HM.todoUnkTotal = total; HM.todoStates.unknowns = "success"; hmPaintTodo();
   }).catch(function () {
-    HM.todoUnkErr = true;
-    hmPaintTodo();
+    if (!activeHome()) return;
+    HM.todoUnks = null; HM.todoUnkTotal = null; HM.todoStates.unknowns = "error"; hmPaintTodo();
   });
   api("GET", "/api/v1/admin/commands?limit=6").then(function (j) {
+    if (!activeHome()) return;
     var rows = (j.commands || []).map(function (c) {
       var next;
       if (c.state === "execution_unknown") next = "<a href='#/tasks-current?id=" + encodeURIComponent(c.commandId) + "'>核对回执</a>";
@@ -1132,17 +1186,37 @@ function renderHome() {
     });
     $("hm-recent").innerHTML = rows.join("") || "<tr><td colspan='4' class='empty'>还没有任务——点右上「创建任务」开始</td></tr>";
   }).catch(function (e) {
+    if (!activeHome()) return;
     setState($("hm-recent"), e && e.timeout ? "timeout" : "error", 4, "", errName(e));
   });
+  // Validate only fields used by this panel. Missing sources are not empty lists.
+  function homeRows(raw, key, valid) {
+    if (!raw || !Array.isArray(raw[key]) || !raw[key].every(function (row) { return row && typeof row === "object" && !Array.isArray(row) && valid(row); })) throw new Error("工作台数据不完整");
+    return raw[key];
+  }
+  function homeTotal(raw) {
+    if (!raw || !Number.isSafeInteger(raw.total) || raw.total < 0) throw new Error("工作台总数不可用");
+    return raw.total;
+  }
+  function homeType(value) { return Number.isSafeInteger(value) && value > 0; }
+  function homeUnknownChanged() {
+    if (HM.todoStates.unknowns !== "success") return false;
+    var count = HM.todoUnks.length, total = HM.todoUnkTotal;
+    return count > total || (!count && total > 0) ||
+      (HM.todoStates.count === "success" && (total !== HM.todoUnknownN || count > HM.todoUnknownN || (!count && HM.todoUnknownN > 0)));
+  }
   function hmTodoBadge() {
+    if (!activeHome()) return;
     var el = $("hm-todo-n");
     if (!el) return;
-    var n = (typeof HM.todoUnknownN === "number" ? HM.todoUnknownN : 0) +
-      (HM.todoAps ? HM.todoAps.filter(function (x) { return x.status === "pending"; }).length : 0);
-    if (HM.todoUnknownN === null && !HM.todoAps) return;
-    el.textContent = String(n);
+    var changed = homeUnknownChanged();
+    var n = HM.todoStates.approvals === "success" && HM.todoStates.count === "success" ? HM.todoAps.length + HM.todoUnknownN : null;
+    var known = n !== null && Number.isSafeInteger(n) && !changed;
+    el.textContent = known ? String(n) : "—";
+    el.title = "待决议审批 + 结果未知任务总数，不含离线设备；分次读取，非原子快照" + (changed ? "；统计与清单不一致，请刷新核对" : known ? "" : "；部分数量尚未确认");
   }
   function hmPaintTodo() {
+    if (!activeHome()) return;
     var box = $("hm-todo");
     if (!box) return;
     var rows = [];
@@ -1166,22 +1240,23 @@ function renderHome() {
         "<div class='d'>目标 " + esc(shortIdPlain(c.target)) + " · 等待回执超时，不能判定执行失败</div></div>" +
         "<a class='todo-act' href='#/tasks-current?id=" + encodeURIComponent(c.commandId) + "'>核对结果 →</a></div>");
     });
-    if (!rows.length) {
-      if (HM.todoApErr && HM.todoUnkErr && !HM.devs) {
-        box.innerHTML = "<div class='empty'>待处理清单加载失败——其余面板不受影响；<button class='mini' id='hm-retry'>重试</button></div>";
-        var r = $("hm-retry");
-        if (r) r.onclick = function () { renderHome(); };
-        return;
-      }
-      if (HM.todoAps && HM.todoUnks) {
-        box.innerHTML = "<div class='empty'>当前没有需要你处理的事项</div>";
-        hmTodoBadge();
-        return;
-      }
-      box.innerHTML = "<div class='empty'>加载中…</div>";
-      return;
-    }
-    box.innerHTML = rows.slice(0, 6).join("");
+    var labels = { devices: "设备状态", approvals: "待决议审批", unknowns: "结果未知任务", count: "未知任务数量" };
+    var pending = [], errors = [];
+    Object.keys(labels).forEach(function (key) {
+      if (HM.todoStates[key] === "loading") pending.push(labels[key] + "加载中");
+      if (HM.todoStates[key] === "error") errors.push(labels[key] + "读取失败");
+    });
+    // COUNT and the list are independent reads. A positive total is not an empty result.
+    var changed = homeUnknownChanged();
+    var notes = "";
+    if (pending.length) notes += "<div class='note' role='status'>" + esc(pending.join("；")) + "。已读取的事项仍显示。</div>";
+    if (errors.length) notes += "<div class='warnbox' role='status'>" + esc(errors.join("；")) + "。该类事项未确认，已读取的事项仍显示。</div>";
+    if (changed) notes += "<div class='note' role='status'>未知任务总数与清单分次读取，当前结果不一致，请刷新核对。</div>";
+    box.innerHTML = rows.slice(0, 6).join("") + notes +
+      (!rows.length && !pending.length && !errors.length && !changed ? "<div class='empty'>当前没有需要你处理的事项</div>" : "") +
+      (errors.length || changed ? "<button class='mini' id='hm-retry'>刷新核对</button>" : "");
+    var retry = $("hm-retry");
+    if (retry) retry.onclick = function () { if (activeHome()) renderHome(); };
     hmTodoBadge();
   }
   function renderTopo(ds) {
@@ -1209,9 +1284,13 @@ function openTaskCurrent(id) { CURRENT_CMD_ID = String(id); location.hash = "#/t
 var DEVICE_ST = { active: "正常", paused: "已暂停" };
 var DEV_SEL = ""; // 当前选中的设备（右侧卡片）
 function renderDevices() {
+  var deviceAuthRevision = AUTH_REVISION;
+  var deviceRequest = 0;
+  var devicePending = false;
+  var deviceReady = false;
   $("view").innerHTML =
     pageHead({ eyebrow: "ANDROID OPERATIONS", title: "设备中心", sub: "把连接状态与管理状态，清晰分开 · 型号含于设备名（App 上报「厂商 型号」）；版本/待处理任务服务端未上报，如实标注",
-      actions: btnPrimary("dv-add", "添加设备", "plus") + btnGhost("dv-refresh", "刷新", "refresh") }) +
+      actions: btnPrimary("dv-add", "添加设备", "plus") + btnGhost("dv-refresh", "刷新", "refresh") + "<a class='btnlink' href='#/robots'>机器人登记与绑定</a>" }) +
     "<div class='statband'>" +
     "<div class='sb-item'><span class='k'>已登记</span><span class='v' id='dv-total'>—</span></div>" +
     "<div class='sb-item'><span class='sb-tag'>连接</span><span class='k'>在线</span><span class='v' id='dv-online'>—</span>" +
@@ -1228,23 +1307,41 @@ function renderDevices() {
     "<table><thead><tr><th>设备</th><th>连接</th><th>机器人绑定</th><th>管理</th><th>最近联系</th><th>操作</th></tr></thead>" +
     "<tbody id='dv-body'><tr><td colspan='6' class='empty'>加载中…</td></tr></tbody></table>" +
     "<div class='row'><span class='dim' id='dv-count'></span></div>" +
-    "<div class='infoband'>" + ico("info") + "<span>暂停不会断开连接；在线不代表任务可执行。暂停语义：管理面提交门拒收该设备新指令（409 DEVICE_PAUSED）；网关连接层强制待接线（见 admin/README「边界与后续」）。解绑 = 清空 v1 兼容面绑定（重配对同语义）。删除 = 移除设备行与 robot 绑定，历史指令/会话保留（审计不可毁）。</span></div>" +
+    "<div class='infoband'>" + ico("info") + "<span>暂停不会断开连接；在线不代表任务可执行。暂停语义：管理面提交门拒收该设备新指令（409 DEVICE_PAUSED）；网关连接层强制待接线（见 admin/README「边界与后续」）。解绑 = 清空 v1 兼容面 robot 绑定。同身份重配对保留已有绑定，不会新增绑定，也不能代替解绑。删除 = 移除设备行与 robot 绑定，历史指令/会话保留（审计不可毁）。</span></div>" +
     "<section class='card' style='box-shadow:none;border-style:dashed'><h3>需要关注</h3><div id='dv-attention'><div class='empty'>加载中…</div></div></section>" +
     "</section>" +
     "<div><section class='card' style='padding:0;overflow:hidden'><div id='dv-detail'><div class='empty' style='padding:18px'>加载中…</div></div></section></div>" +
     "</div>";
+  var deviceBody = $("dv-body");
+  function activeDevices() {
+    return deviceAuthRevision === AUTH_REVISION && $("dv-body") === deviceBody;
+  }
   $("dv-add").onclick = function () { location.hash = "#/devices-pair"; };
   $("dv-refresh").onclick = loadDevices;
   $("dv-search").oninput = function () { paintRows(); };
   $("dv-conn").onchange = function () { paintRows(); };
-  bindAuto("dv-auto", loadDevices);
+  bindAuto("dv-auto", function () { if (!devicePending) loadDevices(); });
   loadDevices();
   var DEV_CACHE = [];
   function loadDevices() {
+    if (!activeDevices()) return;
+    var request = ++deviceRequest;
+    devicePending = true;
+    deviceReady = false;
+    function currentRequest() { return activeDevices() && request === deviceRequest; }
     setState($("dv-body"), "loading", 6);
     api("GET", "/api/v1/admin/devices").then(function (j) {
+      if (!currentRequest()) return;
+      devicePending = false;
+      // Validate before mutating cache/selection; the backend always emits an array.
+      if (!j || !Array.isArray(j.devices) || j.devices.some(function (d) {
+        return !d || typeof d !== "object" || Array.isArray(d) ||
+          typeof d.deviceId !== "string" || typeof d.deviceName !== "string" ||
+          typeof d.robotId !== "string" || typeof d.status !== "string" || typeof d.online !== "boolean";
+      })) throw new Error("Invalid devices response");
       clearStale("dv-stale");
-      DEV_CACHE = j.devices || [];
+      DEV_CACHE = j.devices;
+      deviceReady = true;
       var online = DEV_CACHE.filter(function (d) { return d.online; }).length;
       var paused = DEV_CACHE.filter(function (d) { return d.status === "paused"; }).length;
       $("dv-total").textContent = String(DEV_CACHE.length);
@@ -1257,6 +1354,9 @@ function renderDevices() {
       renderSelCard();
       renderAttention();
     }).catch(function (e) {
+      if (!currentRequest()) return;
+      devicePending = false;
+      deviceReady = false;
       // 刷新失败：保留旧数据 + 陈旧提示（不清空表格、不把设备误显示离线）
       if ($("dv-body").querySelector("button[data-newtask], a[data-dvopen]")) {
         setStale("dv-stale", (e && e.timeout) ? "刷新超时" : "刷新失败——「创建任务」等依赖新鲜状态的操作请刷新后再用");
@@ -1277,6 +1377,7 @@ function renderDevices() {
     });
   }
   function paintRows() {
+    if (!activeDevices() || !deviceReady) return;
     var rows = visible().map(function (d) {
       var gate = deviceGate(d);
       return "<tr class='click' data-dvsel='" + esc(d.deviceId) + "'>" +
@@ -1364,22 +1465,30 @@ function renderDevices() {
       "<p class='note'>等待设备回执的任务请到「观测 → 执行日志」或「任务中心 → 结果未知」筛选核对。</p>";
   }
 }
-function deviceActionConfirm(id, action, label, after) {
+// Device operation completion owns presentation only; it never cancels a sent request.
+function devicePresentationOwner() {
+  var view = $("view"), anchor = view.children[0], hash = location.hash, authRevision = AUTH_REVISION;
+  return function () { return AUTH_REVISION === authRevision && location.hash === hash && $("view") === view && view.children[0] === anchor; };
+}
+function deviceActionConfirm(id, action, label, after, presentationCurrent) {
+  var current = presentationCurrent || devicePresentationOwner();
   var why = {
     pause: "暂停后：该设备新指令将被管理面提交门拒收（409 DEVICE_PAUSED）；已排队指令保留，执行中任务不受影响（暂停不是停止开关）。",
     resume: "恢复后：仅重新允许新指令提交；不会自动重跑结果未知任务，也不会自动清队。",
-    unbind: "解绑后：清空 v1 兼容面 robot 绑定（重配对同语义）；历史指令/回调配置保留；正在执行任务不受影响但回调寻址将失去绑定。"
+    unbind: "解绑后：清空 v1 兼容面 robot 绑定，回调寻址不再使用该设备绑定；历史指令/回调配置保留。同身份重配对保留已有绑定，不会新增绑定，也不能代替解绑。解绑调用现有设备接口；候选登记门启用后，存在未结束或执行结果未知（execution_unknown）的指令或待处理/投递中回调时会拒绝变更。登记门关闭时沿用原解绑行为，不承诺新安全检查，请先核查任务和回调。"
   }[action] || "";
   confirmBox(label + "设备",
     "<p>确认对设备 <span class='mono'>" + esc(id) + "</span> 执行「" + esc(label) + "」？</p><p class='dim'>" + esc(why) + "</p>",
     "确认" + label, function () {
-      api("POST", "/api/v1/admin/devices/" + encodeURIComponent(id) + "/" + action, {}).then(function (j) {
+      api("POST", "/api/v1/admin/devices/" + encodeURIComponent(id) + "/" + action, {}, undefined, current).then(function (j) {
+        if (!current()) return;
         okmsg("设备 " + id + " " + label + " 已执行（changed=" + j.changed + "）");
         if (after) after(); else route();
       }).catch(function () {});
     });
 }
-function deleteDevice(id, name, after) {
+function deleteDevice(id, name, after, presentationCurrent) {
+  var current = presentationCurrent || devicePresentationOwner();
   confirmBox("删除设备（清理陈旧记录）",
     "<p>确认删除设备 <span class='mono'>" + esc(id) + "</span>" + (name ? "（" + esc(name) + "）" : "") + "？</p>" +
     "<ul class='expl'>" +
@@ -1387,27 +1496,180 @@ function deleteDevice(id, name, after) {
     "<li>影响：删除该设备行及其 robot 绑定；历史指令/会话记录保留（审计不可毁）。</li>" +
     "<li>此操作不可撤销；如只是临时停用请用「暂停」。</li></ul>",
     "确认删除", function () {
-      api("POST", "/api/v1/admin/devices/" + encodeURIComponent(id) + "/delete", {}).then(function (j) {
+      api("POST", "/api/v1/admin/devices/" + encodeURIComponent(id) + "/delete", {}, undefined, current).then(function (j) {
+        if (!current()) return;
         okmsg("设备 " + id + " 已删除（deleted=" + j.deleted + "，历史记录保留）");
         if (after) after(); else route();
       }).catch(function () {});
     });
 }
 
+/* Stable entities are registered explicitly. Credentials and device IDs are never identities. */
+var ROBOT_MUTATION_PENDING = false;
+function robotRegistryError(e) {
+  if (e && e.status === 401) return "未登录或管理凭据无效，请检查会话后重新加载。";
+  if (e && e.status === 403) return "无全局管理员权限，不能登记或变更绑定。";
+  var messages = {
+    ROBOT_REGISTRY_DISABLED: "机器人登记与绑定未启用（服务端门关闭）；所有变更已禁用。",
+    ROBOT_BINDING_BLOCKED: "变更被阻止：存在未结束或执行结果未知（execution_unknown）的指令、待处理/投递中回调，或无法确认安全的状态。历史归属不变；请核查任务与回调，不要通过取消、重试或自动解绑绕过。",
+    ROBOT_BINDING_CONFLICT: "绑定冲突：设备或机器人已有占用，或身份不唯一。请刷新核实；不会自动解绑其他实体。",
+    ROBOT_ALREADY_REGISTERED: "该机器人已登记。请刷新目录，不会覆盖或重命名原实体。",
+    ROBOT_NOT_REGISTERED: "该机器人未登记，请刷新真实目录。",
+    DEVICE_NOT_FOUND: "设备不存在，请刷新已配对设备列表。",
+    INVALID_ROBOT_REGISTRY_INPUT: "登记或绑定参数无效；ID 仅允许 1–128 位 ASCII 字母、数字、下划线或连字符。",
+    ROBOT_REGISTRY_UNAVAILABLE: "服务端无法确认登记与绑定状态，所有变更已禁用。"
+  };
+  if (e && messages[e.code]) return messages[e.code];
+  if (e && (e.status === 404 || e.status === 405 || e.status === 501)) return "当前服务端不支持此登记与绑定接口；所有变更已禁用。";
+  return "无法确认服务端状态（" + errName(e) + "）。请求可能已提交，请先刷新核实；不会自动重试。";
+}
+function validRegistryID(value) { return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value) && value !== "admin" && value !== "approver"; }
+function renderRobotRegistry() {
+  $("view").innerHTML = "<div class='crumb'><a href='#/devices'>设备中心</a> / 机器人登记与绑定</div>" +
+    "<section class='card' id='rr-root'><h1>机器人登记与安全绑定</h1>" +
+    "<p>仅全局管理员明确登记稳定机器人实体。robotId 为全局且不可更改，不承诺 tenant 隔离；token 仅是凭据，不会创建实体。登记或绑定不会签发 token。</p>" +
+    "<p>配对身份、连接会话、目标 App 账号与机器人绑定是不同状态。此页不证明网关接入、账号登录或任务执行就绪。</p>" +
+    "<p id='rr-status' role='status' aria-live='polite'>正在检查服务端门…</p><button id='rr-refresh'>刷新目录与状态</button> " +
+    "<a class='btnlink' href='#/devices'>返回设备中心</a>" +
+    "<h2>明确登记机器人</h2><label>稳定 robotId <input id='rr-id' maxlength='128' autocomplete='off' disabled></label> " +
+    "<button id='rr-register' disabled>登记机器人</button>" +
+    "<p class='note'>ID 仅允许 1–128 位 ASCII 字母、数字、下划线或连字符；admin / approver 为保留 ID。登记后不能在此改名或删除。</p>" +
+    "<h2>已登记目录</h2><div id='rr-list'></div>" +
+    "<h2>绑定已配对设备</h2><label>已登记机器人 <select id='rr-robot' disabled></select></label> " +
+    "<label>已配对设备 <select id='rr-device' disabled></select></label>" +
+    "<p id='rr-binding'></p><p id='rr-eligibility'></p>" +
+    "<button id='rr-bind' disabled>绑定所选设备</button> <button id='rr-unbind' disabled>解绑所选机器人</button>" +
+    "<p>已有绑定先明确解绑，再绑定新设备；未结束或执行结果未知（execution_unknown）的指令、待处理/投递中回调会阻止变更。已完成指令仅收件方送达未知（LOCAL_SENT / recipientDelivery UNKNOWN）不因此阻断绑定变更；本页不承诺收件方已送达。历史记录始终归原机器人。服务端在提交时重新检查，不会清队、取消、重试任务或自动解绑。</p></section>";
+  var root = $("rr-root"), auth = AUTH_REVISION, hash = location.hash, revision = 0;
+  var ready = false, loading = false, busy = false, robots = [], devices = [];
+  var requestedDevice = ROUTE_Q.device || "";
+  function current() { return auth === AUTH_REVISION && location.hash === hash && $("rr-root") === root; }
+  function status(message) { $("rr-status").textContent = message; }
+  function selectedRobot() { return robots.filter(function (r) { return r.robotId === $("rr-robot").value; })[0]; }
+  function selectedDevice() { return devices.filter(function (d) { return d.deviceId === $("rr-device").value; })[0]; }
+  function paintControls() {
+    if (!current()) return;
+    var locked = !ready || loading || busy || ROBOT_MUTATION_PENDING;
+    ["rr-id", "rr-register", "rr-robot", "rr-device"].forEach(function (id) { $(id).disabled = locked; });
+    $("rr-refresh").disabled = loading || busy;
+    var r = selectedRobot(), d = selectedDevice();
+    var occupied = d && ((d.robotId && (!r || d.robotId !== r.robotId)) || robots.some(function (x) { return x.deviceId === d.deviceId && (!r || x.robotId !== r.robotId); }));
+    $("rr-bind").disabled = locked || !r || !d || !!r.deviceId || !!occupied;
+    $("rr-unbind").disabled = locked || !r || !r.deviceId;
+    $("rr-binding").textContent = !ready ? "绑定状态尚未核实。" : !r ? "请选择已登记机器人。" : r.deviceId ? "当前实际绑定：" + r.robotId + " → " + r.deviceId : "当前实际绑定：" + r.robotId + " 未绑定设备。";
+    $("rr-eligibility").textContent = locked ? "变更不可用：等待已确认的服务端状态或当前请求结束。" : r && r.deviceId ? "已有绑定。若要更换，请先明确解绑；服务端将检查阻塞条件。" : occupied ? "所选设备已被占用，不会自动解绑。" : d ? "所选设备来自真实配对目录。提交时仍须通过服务端安全检查；在线不代表执行就绪。" : "没有可选择的已配对设备。";
+  }
+  function option(select, value, label) { var o = document.createElement("option"); o.value = value; o.textContent = label; select.appendChild(o); }
+  function paintLists(previousRobot, previousDevice) {
+    $("rr-list").textContent = ""; $("rr-robot").textContent = ""; $("rr-device").textContent = "";
+    if (!robots.length) $("rr-list").textContent = "暂无已登记机器人。请明确登记，不从 token、会话或设备 ID 推导。";
+    robots.forEach(function (r) {
+      var line = document.createElement("p");
+      line.textContent = r.robotId + " · " + (r.deviceId ? "实际绑定设备：" + r.deviceId : "未绑定");
+      $("rr-list").appendChild(line); option($("rr-robot"), r.robotId, r.robotId + (r.deviceId ? "（已绑定）" : "（未绑定）"));
+    });
+    devices.forEach(function (d) { option($("rr-device"), d.deviceId, (d.deviceName || d.deviceId) + " · " + d.deviceId + " · 配对记录 · " + (d.online ? "在线" : "离线") + (d.robotId ? " · 已占用" : "")); });
+    if (robots.some(function (r) { return r.robotId === previousRobot; })) $("rr-robot").value = previousRobot;
+    else {
+      var bound = robots.filter(function (r) { return r.deviceId && r.deviceId === requestedDevice; })[0];
+      $("rr-robot").value = bound ? bound.robotId : robots.length ? robots[0].robotId : "";
+    }
+    var preferred = previousDevice || requestedDevice;
+    $("rr-device").value = devices.some(function (d) { return d.deviceId === preferred; }) ? preferred : devices.length ? devices[0].deviceId : "";
+  }
+  function load(message) {
+    if (!current() || loading || busy) return;
+    if (ROBOT_MUTATION_PENDING) { status("先前提交仍在等待结果；离开页面不会撤回请求。结束后请刷新核实，不要重复提交。"); paintControls(); return; }
+    var request = ++revision, previousRobot = $("rr-robot").value, previousDevice = $("rr-device").value;
+    function owns() { return current() && request === revision; }
+    loading = true; ready = false; paintControls(); status(message || "正在检查服务端门与真实目录…");
+    api("GET", "/api/v1/admin/robots", undefined, undefined, owns).then(function (j) {
+      if (!owns()) return;
+      if (j && j.enabled === false) { var disabled = new Error("disabled"); disabled.code = "ROBOT_REGISTRY_DISABLED"; throw disabled; }
+      if (!j || j.enabled !== true || !Array.isArray(j.robots) || j.count !== j.robots.length || !j.robots.every(function (r) { return r && validRegistryID(r.robotId) && typeof r.deviceId === "string" && typeof r.createdMs === "number" && isFinite(r.createdMs); }) || new Set(j.robots.map(function (r) { return r.robotId; })).size !== j.robots.length) throw new Error("Invalid robot registry response");
+      var registry = j.robots;
+      return api("GET", "/api/v1/admin/devices", undefined, undefined, owns).then(function (j2) {
+        if (!owns()) return;
+        if (!j2 || !Array.isArray(j2.devices) || !j2.devices.every(function (d) { return d && typeof d.deviceId === "string" && d.deviceId && typeof d.deviceName === "string" && typeof d.online === "boolean" && typeof d.status === "string" && typeof d.robotId === "string" && typeof d.pairedAtMs === "number" && isFinite(d.pairedAtMs); }) || new Set(j2.devices.map(function (d) { return d.deviceId; })).size !== j2.devices.length) throw new Error("Invalid paired devices response");
+        robots = registry; devices = j2.devices.filter(function (d) { return d.pairedAtMs > 0 && (d.status === "active" || d.status === "paused"); }); ready = true; loading = false;
+        paintLists(previousRobot, previousDevice); paintControls();
+        status(message ? message + " 目录已重新核实；不代表任务执行就绪。" : "目录已核实，登记与绑定接口已启用。此状态不代表设备可执行任务。若有阻塞，服务端将在提交时拒绝变更。");
+      });
+    }).catch(function (e) {
+      if (!owns()) return;
+      loading = false; ready = false; robots = []; devices = []; paintLists("", ""); $("rr-list").textContent = "目录未核实，不显示未验证的机器人。"; paintControls(); status(robotRegistryError(e));
+    });
+  }
+  function mutate(method, path, body, validate, success) {
+    if (!current() || !ready || loading || busy || ROBOT_MUTATION_PENDING) return;
+    busy = true; ROBOT_MUTATION_PENDING = true; paintControls(); status("正在提交，请勿重复操作。离开此页不会撤回已发送请求。");
+    api(method, path, body, undefined, current).then(function (j) {
+      ROBOT_MUTATION_PENDING = false;
+      if (!current()) return;
+      busy = false; ready = false;
+      if (!validate(j)) throw new Error("Invalid registry mutation response");
+      // Only a new successful read can expose an actual binding.
+      load(success);
+    }).catch(function (e) {
+      ROBOT_MUTATION_PENDING = false;
+      if (!current()) return;
+      busy = false; ready = false; paintControls(); status(robotRegistryError(e));
+    });
+  }
+  $("rr-refresh").onclick = function () { load(); };
+  $("rr-robot").onchange = paintControls; $("rr-device").onchange = paintControls;
+  $("rr-register").onclick = function () {
+    if (!current() || $("rr-register").disabled) return;
+    var id = $("rr-id").value;
+    if (!validRegistryID(id)) { status("请输入有效的稳定 ID；不会自动修剪或替换身份字符。"); return; }
+    mutate("POST", "/api/v1/admin/robots", { robotId: id }, function (j) { return j && j.robotId === id && j.deviceId === "" && typeof j.createdMs === "number" && isFinite(j.createdMs); }, "登记已由服务端确认，ID 不可更改；未签发 token。");
+  };
+  $("rr-bind").onclick = function () {
+    if (!current() || $("rr-bind").disabled) return;
+    var r = selectedRobot(), d = selectedDevice();
+    if (!r || !d || r.deviceId) return;
+    mutate("POST", "/api/v1/admin/robots/" + encodeURIComponent(r.robotId) + "/binding", { deviceId: d.deviceId }, function (j) { return j && j.robotId === r.robotId && j.deviceId === d.deviceId && typeof j.changed === "boolean"; }, "绑定变更已由服务端确认。");
+  };
+  $("rr-unbind").onclick = function () {
+    if (!current() || $("rr-unbind").disabled) return;
+    var r = selectedRobot(); if (!r || !r.deviceId) return;
+    mutate("DELETE", "/api/v1/admin/robots/" + encodeURIComponent(r.robotId) + "/binding", undefined, function (j) { return j && j.robotId === r.robotId && j.deviceId === "" && typeof j.changed === "boolean"; }, "解绑已由服务端确认；历史归属保留。");
+  };
+  load();
+}
+
 /* ============ 设备详情（S03：安全操作与诊断在一个地方） ============ */
-function renderDeviceDetail() {
+function renderDeviceDetail(continuedOperations) {
   var id = ROUTE_Q.id || "";
+  if (continuedOperations !== undefined) {
+    try {
+      if (!continuedOperations || continuedOperations.deviceId !== id || continuedOperations.hash !== location.hash ||
+          continuedOperations.authRevision !== AUTH_REVISION || typeof continuedOperations.current !== "function" || !continuedOperations.current()) return;
+    } catch (_) { return; }
+  }
   $("view").innerHTML = "<div class='crumb'><a href='#/devices'>设备</a> / " + esc(id ? shortIdPlain(id) : "设备详情") + "</div>" +
     "<div id='dd-body'><div class='empty'>加载中…</div></div>";
+  var detailNode = $("dd-body"), detailNodeId = "dd-body", authRevision = AUTH_REVISION, detailHash = location.hash;
+  function currentDetail() { return AUTH_REVISION === authRevision && location.hash === detailHash && $(detailNodeId) === detailNode; }
+  // Only successful device operations continue this owner through their own refresh.
+  // Navigation/manual renders create a new owner; every read still owns one render.
+  var operations = continuedOperations || { deviceId: id, hash: location.hash, authRevision: AUTH_REVISION };
+  operations.current = currentDetail;
+  function currentOperation() { return operations.current(); }
+  function detailRows(raw, key, valid) {
+    if (!raw || !Array.isArray(raw[key]) || !raw[key].every(function (row) { return row && typeof row === "object" && !Array.isArray(row) && valid(row); })) throw new Error("Invalid device detail response");
+    return raw[key];
+  }
   if (!id) {
     $("dd-body").innerHTML = "<section class='card'><div class='bigempty'>" +
       "<p><b>未指定设备。</b></p><p class='dim'>请从「设备中心」列表选择一台设备进入。</p>" +
       "<div class='row' style='justify-content:center'><a class='btnlink' href='#/devices'>返回设备中心</a></div></div></section>";
     return;
   }
-  loadCatalog();
-  api("GET", "/api/v1/admin/devices").then(function (j) {
-    var d = (j.devices || []).filter(function (x) { return x.deviceId === id; })[0];
+  loadCatalog(currentDetail);
+  api("GET", "/api/v1/admin/devices", undefined, undefined, currentDetail).then(function (j) {
+    if (!currentDetail()) return;
+    var d = detailRows(j, "devices", function (x) { return typeof x.deviceId === "string" && x.deviceId && typeof x.online === "boolean" && typeof x.status === "string"; }).filter(function (x) { return x.deviceId === id; })[0];
     if (!d) {
       $("dd-body").innerHTML = "<section class='card'><div class='bigempty'>" +
         "<p><b>设备不存在或已删除。</b></p><p class='dim'>可能已被清理或尚未配对完成；历史指令仍可在任务中心检索。</p>" +
@@ -1416,11 +1678,13 @@ function renderDeviceDetail() {
     }
     paint(d);
   }).catch(function (e) {
+    if (!currentDetail()) return;
     $("dd-body").innerHTML = "<section class='card'><div class='warnbox'>设备信息加载失败（" + esc(errName(e)) + "）——<button class='mini' id='dd-retry'>重试</button></div></section>";
     var r = $("dd-retry");
     if (r) r.onclick = function () { renderDeviceDetail(); };
   });
   function paint(d) {
+    if (!currentDetail()) return;
     var gate = deviceGate(d);
     $("view").innerHTML =
       "<div class='crumb'><a href='#/devices'>设备</a> / " + esc(d.deviceName || shortIdPlain(d.deviceId)) + "</div>" +
@@ -1433,6 +1697,7 @@ function renderDeviceDetail() {
         ? "<button id='dd-toggle' class='warn'>" + ico("play") + " 恢复接收任务</button>"
         : "<button id='dd-toggle' class='warn'>" + ico("pause") + " 暂停接收任务</button>") +
       "<details class='adv' style='margin:0'><summary>更多操作</summary><div class='row'>" +
+      "<a class='btnlink' href='#/robots?device=" + encodeURIComponent(d.deviceId) + "'>机器人登记与绑定</a>" +
       "<button id='dd-unbind' class='ghost mini'>解绑 robot 绑定</button>" +
       "<button id='dd-delete' class='no mini'>删除陈旧记录</button></div>" +
       "<p class='note'>解绑/删除的影响在确认弹层中逐条说明。</p></details></div></div>" +
@@ -1470,6 +1735,8 @@ function renderDeviceDetail() {
       "<div id='dd-tab3' class='hiddenbox'><section class='card'><h3>相关审计事件 <span class='hint'>对象=本设备的变更记录（只读）</span></h3>" +
       "<table><thead><tr><th>时间</th><th>主体（谁）</th><th>动作（做了什么）</th><th>证据摘要</th></tr></thead>" +
       "<tbody id='dd-events'><tr><td colspan='4' class='empty'>加载中…</td></tr></tbody></table></section></div>";
+    detailNodeId = "dd-tab1";
+    detailNode = $(detailNodeId);
     forEach(".tab2[data-dt]", function (b) {
       b.onclick = function () {
         forEach(".tab2[data-dt]", function (x) { x.classList.remove("active"); });
@@ -1481,34 +1748,37 @@ function renderDeviceDetail() {
       };
     });
     $("dd-toggle").onclick = function () {
-      deviceActionConfirm(d.deviceId, d.status === "paused" ? "resume" : "pause", d.status === "paused" ? "恢复" : "暂停", function () { renderDeviceDetail(); });
+      deviceActionConfirm(d.deviceId, d.status === "paused" ? "resume" : "pause", d.status === "paused" ? "恢复" : "暂停", function () { renderDeviceDetail(operations); }, currentOperation);
     };
-    $("dd-unbind").onclick = function () { deviceActionConfirm(d.deviceId, "unbind", "解绑", function () { renderDeviceDetail(); }); };
-    $("dd-delete").onclick = function () { deleteDevice(d.deviceId, d.deviceName, function () { location.hash = "#/devices"; }); };
+    $("dd-unbind").onclick = function () { deviceActionConfirm(d.deviceId, "unbind", "解绑", function () { renderDeviceDetail(operations); }, currentOperation); };
+    $("dd-delete").onclick = function () { deleteDevice(d.deviceId, d.deviceName, function () { location.hash = "#/devices"; }, currentOperation); };
     $("dd-newtask").onclick = function () { WIZ.deviceId = d.deviceId; location.hash = "#/tasks-send"; };
     var cmdsLoaded = false, eventsLoaded = false;
     function loadCmds() {
-      if (cmdsLoaded) return;
+      if (!currentDetail() || cmdsLoaded) return;
       cmdsLoaded = true;
       setState($("dd-cmds"), "loading", 5);
-      api("GET", "/api/v1/admin/commands?target=" + encodeURIComponent(d.deviceId) + "&limit=20").then(function (j) {
-        var rows = (j.commands || []).map(function (c) {
+      api("GET", "/api/v1/admin/commands?target=" + encodeURIComponent(d.deviceId) + "&limit=20", undefined, undefined, currentDetail).then(function (j) {
+        if (!currentDetail()) return;
+        var rows = detailRows(j, "commands", function (c) { return typeof c.commandId === "string" && c.commandId && typeof c.type === "number" && typeof c.state === "string" && typeof c.riskClass === "string" && typeof c.createdAtMs === "number" && isFinite(c.createdAtMs); }).map(function (c) {
           return "<tr><td class='mono'>" + fmtMs(c.createdAtMs) + "</td><td>" + typeCell(c.type) + "</td>" +
             "<td>" + stPill(c.state) + "</td><td>" + riskPill(c.riskClass) + "</td>" +
             "<td><a href='#/tasks-current?id=" + encodeURIComponent(c.commandId) + "'>详情</a></td></tr>";
         });
         $("dd-cmds").innerHTML = rows.join("") || "<tr><td colspan='5' class='empty'>该设备暂无任务记录。</td></tr>";
       }).catch(function (e) {
+        if (!currentDetail()) return;
         setState($("dd-cmds"), (e && e.timeout) ? "timeout" : "error", 5, "", errName(e));
         cmdsLoaded = false;
       });
     }
     function loadEvents() {
-      if (eventsLoaded) return;
+      if (!currentDetail() || eventsLoaded) return;
       eventsLoaded = true;
       setState($("dd-events"), "loading", 4);
-      api("GET", "/api/v1/admin/logs/audit?limit=200").then(function (j) {
-        var rows = (j.entries || []).filter(function (e) {
+      api("GET", "/api/v1/admin/logs/audit?limit=200", undefined, undefined, currentDetail).then(function (j) {
+        if (!currentDetail()) return;
+        var rows = detailRows(j, "entries", function (e) { return typeof e.kind === "string" && typeof e.subject === "string" && typeof e.detail === "string" && typeof e.atMs === "number" && isFinite(e.atMs); }).filter(function (e) {
           return String(e.subject || "").indexOf(d.deviceId) >= 0 || String(e.detail || "").indexOf(d.deviceId) >= 0;
         }).slice(0, 30).map(function (e) {
           var n = auditNarrative(e);
@@ -1517,6 +1787,7 @@ function renderDeviceDetail() {
         });
         $("dd-events").innerHTML = rows.join("") || "<tr><td colspan='4' class='empty'>暂无与本设备相关的审计事件。</td></tr>";
       }).catch(function (e) {
+        if (!currentDetail()) return;
         setState($("dd-events"), (e && e.timeout) ? "timeout" : "error", 4, "", errName(e));
         eventsLoaded = false;
       });
@@ -2462,7 +2733,9 @@ function submitWithApproval() {
 /* ============ 任务工作区 · 任务轨迹（S09 唯一事实入口） ============
  * commandId + 状态时间线 E01→E19 + 结果回执（错误码/原因）+ 通知投递（独立结论）。
  * 终态（含结果未知）自动停止轮询；结果未知主按钮为「刷新核对」，无盲重试。 */
+var TASK_CURRENT_OWNER = null;
 function renderTaskCurrent() {
+  TASK_CURRENT_OWNER = null;
   if (ROUTE_Q.id) CURRENT_CMD_ID = String(ROUTE_Q.id); // ?id= 深链始终为准：换 id 即换任务；提交/openTaskCurrent 跳转不带 query，不受影响
   if (!CURRENT_CMD_ID) {
     $("view").innerHTML = wsTabs("tasks", "tasks-current") +
@@ -2481,18 +2754,34 @@ function renderTaskCurrent() {
     "<div id='tc-stale'></div>" +
     "<div id='tc-body'><div class='empty'>加载中…</div></div>";
   $("tc-back").onclick = function () { location.hash = "#/tasks-history"; };
-  bindAuto("tc-auto", loadTaskCurrent);
-  $("tc-refresh").onclick = loadTaskCurrent;
-  loadCatalog().then(function () { loadTaskCurrent(); });
+  var owner = { id: CURRENT_CMD_ID, node: $("tc-body"), hash: location.hash,
+    authRevision: AUTH_REVISION, request: 0, pending: false };
+  TASK_CURRENT_OWNER = owner;
+  owner.current = function () {
+    return TASK_CURRENT_OWNER === owner && CURRENT_CMD_ID === owner.id &&
+      location.hash === owner.hash && AUTH_REVISION === owner.authRevision && $("tc-body") === owner.node;
+  };
+  bindAuto("tc-auto", function () { loadTaskCurrent(true, owner); });
+  $("tc-refresh").onclick = function () { loadTaskCurrent(false, owner); };
+  loadCatalog(owner.current).then(function () {
+    if (owner.current() && !owner.request) loadTaskCurrent(false, owner);
+  });
 }
-function loadTaskCurrent() {
-  var id = CURRENT_CMD_ID;
-  if (!id) return;
+function loadTaskCurrent(automatic, owner) {
+  owner = owner || TASK_CURRENT_OWNER;
+  if (!owner || !owner.current() || (automatic === true && owner.pending)) return;
+  // Automatic ticks coalesce; only deliberate refreshes supersede an in-flight read.
+  var id = owner.id, request = ++owner.request;
+  owner.pending = true;
+  function current() { return owner.current() && owner.request === request; }
   var first = !$("tc-body").querySelector(".card");
   if (first) $("tc-body").innerHTML = "<div class='empty'>加载中…</div>";
-  api("GET", "/api/v1/admin/commands/" + encodeURIComponent(id)).then(function (j) {
+  api("GET", "/api/v1/admin/commands/" + encodeURIComponent(id), undefined, undefined, current).then(function (j) {
+    if (!current()) return;
+    if (!j || !j.command || j.command.commandId !== id || typeof j.command.state !== "string" || !j.command.state ||
+        !taskRowsValid(j.events) || !taskRowsValid(j.results)) throw new Error("Invalid task detail response");
     clearStale("tc-stale");
-    renderTaskCurrentBody(j);
+    renderTaskCurrentBody(j, owner.current);
     var c = j.command || {};
     if (TERMINAL_STATES[c.state] || c.terminalState) {
       // 终态（含 execution_unknown）停轮询；未知态保留手动「刷新核对」
@@ -2501,6 +2790,7 @@ function loadTaskCurrent() {
       stopAuto("tc-auto");
     }
   }).catch(function (e) {
+    if (!current()) return;
     // 刷新失败：保留最近成功渲染 + 陈旧提示（详情刷新失败保留最近状态，规格 F08）
     if ($("tc-body").querySelector(".card")) {
       setStale("tc-stale", (e && e.timeout) ? "刷新超时（可手动重试）" : "刷新失败——已保留最近状态");
@@ -2508,30 +2798,51 @@ function loadTaskCurrent() {
       $("tc-body").innerHTML = "<div class='warnbox'>任务详情加载失败（" + esc(errName(e)) + "）——" +
         "<button class='mini' id='tc-retry'>重试</button></div>";
       var r = $("tc-retry");
-      if (r) r.onclick = loadTaskCurrent;
+      if (r) r.onclick = function () { loadTaskCurrent(false, owner); };
     }
-  });
+  }).then(function () { if (current()) owner.pending = false; });
 }
-function taskDeliverySection(commandId) {
+function taskRowsValid(rows) {
+  return Array.isArray(rows) && rows.every(function (row) { return row && typeof row === "object" && !Array.isArray(row); });
+}
+// Task outbox rows carry independent record kinds and callback transport states.
+// Do not infer execution success, query completeness or receiver business processing.
+function taskOutboxKindLabel(kind) {
+  if (kind === "exec_result") return "执行回执（exec_result）";
+  if (kind === "query_result") return "查询结果（query_result）";
+  if (kind === undefined || kind === null || kind === "") return "类型未记录";
+  return "未知类型（" + String(kind) + "）";
+}
+function taskCallbackStatusText(row) {
+  if (row.status === "delivered") return "回调 HTTP 已接纳；不代表消息送达或业务完成";
+  if (row.status === "pending") return typeof row.attempts === "number" && row.attempts > 0 ? "等待回调重试" : "等待回调投递";
+  if (row.status === "dead") return "回调投递失败，已停止自动重试；接收方处理情况未知";
+  if (row.status === "skipped") return "回调已跳过，未投递";
+  if (row.status === undefined || row.status === null || row.status === "") return "回调状态未记录";
+  return "回调状态未知（" + String(row.status) + "）";
+}
+function taskDeliverySection(commandId, current) {
   // 投递与执行分离（T09）：读取最近投递记录并过滤本任务；接口暂不支持按
   // commandId 过滤——如实标注查询范围，不冒充全量。
-  return api("GET", "/api/v1/admin/callbacks/logs?limit=200").then(function (j) {
+  return api("GET", "/api/v1/admin/callbacks/logs?limit=200", undefined, undefined, current).then(function (j) {
+    if (!j || !taskRowsValid(j.logs)) throw new Error("Invalid task delivery response");
     var mine = (j.logs || []).filter(function (l) { return l.commandId === commandId; });
     if (!mine.length) return "<p class='empty'>本任务暂无投递记录（未配置接收器的事件可能直接 skipped，见「观测 → 回调记录」）。</p>";
     return "<table><thead><tr><th>更新时间</th><th>kind</th><th>状态</th><th>原因</th><th>尝试</th><th>下次尝试</th></tr></thead><tbody>" +
       mine.map(function (l) {
         return "<tr><td class='mono'>" + fmtMs(l.updatedAtMs) + "</td><td>" + esc(l.kind) + "</td>" +
           "<td><span class='pill st-" + esc(l.status) + "'>" + esc(l.status) + "</span></td>" +
-          "<td class='dim'>" + esc(deliveryReason(l)) + "</td><td>" + l.attempts + "</td>" +
-          "<td class='mono'>" + esc(deliveryNextAttemptText(l)) + "</td></tr>";
+          "<td class='dim'>" + esc(taskCallbackStatusText(l)) + "</td><td>" + esc(l.attempts) + "</td>" +
+          "<td class='mono'>" + esc(l.status === "pending" || l.status === "delivered" || l.status === "dead" || l.status === "skipped" ? deliveryNextAttemptText(l) : "重试计划未知") + "</td></tr>";
       }).join("") + "</tbody></table>";
   });
 }
-function taskEventStreamSection(commandId) {
+function taskEventStreamSection(commandId, current) {
   // 服务端事件流核对（GET logs/executions?commandId=）：全局流投影与上方详情
   // 时间线互为印证——结果未知核对场景下交叉检查两处证据，不一致即提示刷新，
   // 不以前端推断补齐（F08：不用本地事件累计制造重复/缺证）。
-  return api("GET", "/api/v1/admin/logs/executions?commandId=" + encodeURIComponent(commandId) + "&limit=50").then(function (j) {
+  return api("GET", "/api/v1/admin/logs/executions?commandId=" + encodeURIComponent(commandId) + "&limit=50", undefined, undefined, current).then(function (j) {
+    if (!j || !taskRowsValid(j.events)) throw new Error("Invalid task event response");
     var evs = j.events || [];
     if (!evs.length) return "<p class='empty'>全局事件流中暂无该任务的事件——若上方时间线也 empty 属一致；仅一处为空说明投影滞后，请刷新核对。</p>";
     var last = evs[0];
@@ -2566,17 +2877,22 @@ function heroStepperNodes(c) {
     return { t: n.t, ic: n.ic, st: "", d: subs[i] };
   });
 }
-function renderTaskCurrentBody(j) {
+function renderTaskCurrentBody(j, current) {
   var c = j.command || {};
   var concl = stateConclusion(c, j.results);
   var resultsHtml = (j.results || []).length ? (j.results || []).map(function (r) {
-    var ec = (r.payload && typeof r.payload === "object" && r.payload.errorCode !== undefined) ? r.payload.errorCode : undefined;
-    return "<div class='row'><span class='pill st-" + esc(r.status) + "'>" + esc(r.status) + "</span>" +
-      "<span class='dim'>尝试 " + r.attempts + " · " + fmtMs(r.createdAtMs) + "</span></div>" +
-      (r.lastError ? "<div class='errline'>lastError：" + esc(r.lastError) + "</div>" : "") +
+    var ec = (r.kind === "exec_result" && r.payload && typeof r.payload === "object" && r.payload.errorCode !== undefined) ? r.payload.errorCode : undefined;
+    return "<div class='row'><strong>" + esc(taskOutboxKindLabel(r.kind)) + "</strong>" +
+      "<span class='pill st-" + esc(r.status) + "'>" + esc(r.status) + "</span>" +
+      "<span class='dim'>尝试 " + esc(r.attempts) + " · " + fmtMs(r.createdAtMs) + "</span></div>" +
+      "<p class='note'>" + esc(taskCallbackStatusText(r)) + "</p>" +
+      (r.kind === "query_result" ? "<p class='note'>查询记录不代表执行成功或查询完整；执行状态以上方任务状态为准。</p>" : "") +
+      (r.lastError ? "<div class='errline'>回调错误 lastError：" + esc(r.lastError) + "</div>" : "") +
       (ec !== undefined ? errLine(ec) : "") +
-      "<details class='adv'><summary>原始回执（高级）</summary><pre class='json'>" + esc(prettyJSON(r.payload)) + "</pre></details>";
-  }).join("") : "<p class='empty'>暂无结果回执（未终态或未产生回执——不代表执行成功，也不代表失败）。</p>";
+      (r.kind === "exec_result" && hasDeviceDryRunClaim(c, r.payload) ? "<p class='note'>设备报告干跑：这是客户端声明，不是无副作用或收件方送达的证明；不评价历史尝试。</p>" : "") +
+      (r.kind === "exec_result" && hasLocalSendEvidence(c, r.payload) ? "<p class='note'>设备报告本机发送已确认；收件方送达未知。回调投递成功不代表消息送达。</p>" : "") +
+      "<details class='adv'><summary>原始记录（高级）</summary><pre class='json'>" + esc(prettyJSON(r.payload)) + "</pre></details>";
+  }).join("") : "<p class='empty'>暂无关联 outbox 记录；不能据此判断执行成败或是否存在查询内容。</p>";
   $("tc-body").innerHTML =
     "<div class='darkpanel'>" +
     "<div class='dp-head'><div><h2 style='font-size:20px'>" + (CAT.byType[c.type] ? esc(CAT.byType[c.type].name) : "type " + esc(String(c.type))) + "</h2>" +
@@ -2604,38 +2920,75 @@ function renderTaskCurrentBody(j) {
     "<div class='kvrow'><span class='k'>ACK 截止</span><span class='v mono'>" + fmtMs(c.ackDeadlineMs) + "</span></div>" +
     "<div class='kvrow'><span class='k'>终态</span><span class='v mono'>" + fmtMs(c.terminalAtMs) + " " + esc(stName(c.terminalState || "")) + "</span></div>" +
     "<div class='kvrow'><span class='k'>epoch/seq</span><span class='v mono'>" + esc(String(c.epoch)) + " / " + esc(String(c.seq)) + "</span></div>" +
-    "<div class='kvrow'><span class='k'>干跑</span><span class='v'>" + (c.dryRun ? "是（模拟轨迹，不与真实执行混用）" : "否") + "</span></div>" +
+    "<div class='kvrow'><span class='k'>" + (c.type === 203 ? "服务端干跑" : "干跑") + "</span><span class='v'>" + (c.dryRun ? "是（模拟轨迹，不与真实执行混用）" : "否") + "</span></div>" +
     "<details class='adv'><summary>查看请求内容（高级：载荷快照，只读）</summary><pre class='json'>" + esc(prettyJSON(c.payload)) + "</pre></details>" +
     "<div class='row' style='margin-top:12px'><button class='ghost mini' id='tc-copynew'>复制为新任务（重走预检/审批，新幂等键）</button>" +
     (c.state === "queued" ? "<a class='btnlink' href='#/tasks-queue'>去队列管理</a>" : "") + "</div></section>" +
     "</div>" +
     (concl.next.length ? "<section class='card concl " + esc(concl.tone) + "' style='border-left:5px solid var(--line)'><div class='ctitle' style='font-weight:800;font-size:15px'>" + esc(concl.title) + "</div>" +
       "<ul style='margin:6px 0 2px;padding-left:20px;font-size:12.5px;color:var(--dim)'>" + concl.next.map(function (n) { return "<li>" + esc(n) + "</li>"; }).join("") + "</ul></section>" : "") +
-    "<section class='card'><h3>结果回执 <span class='hint'>outbox exec_result · errorCode/lastError 即错误原因</span></h3>" + resultsHtml + "</section>" +
+    "<section class='card'><h3>结果与查询记录 <span class='hint'>按 outbox kind 区分；执行回执、查询内容与回调状态相互独立</span></h3>" + resultsHtml + "</section>" +
     "<section class='card'><h3>通知投递（回调） <span class='hint'>投递与执行相互独立：投递失败不把任务涂红为失败</span></h3>" +
     "<div id='tc-cb'><div class='empty'>加载中…</div></div>" +
     "<p class='note'>本区按最近 200 条投递记录过滤本任务（接口暂不支持按 commandId 过滤，不冒充全量）；全部记录见「观测 → 回调记录」。</p></section>" +
     "<section class='card'><h3>服务端事件流核对 <span class='hint'>GET logs/executions?commandId= · 全局流投影与时间线互证</span></h3>" +
     "<div id='tc-ev'><div class='empty'>加载中…</div></div></section>" +
     "<div class='warnband'>" + ico("warn") + "<span>排队、下发或接口受理均不代表设备执行成功，以设备回执和结果验证为准。</span></div>";
+  if ([503, 505, 506, 507].indexOf(Number(c.type)) !== -1) renderQueryRetentionResult(c, current);
   var cc = $("tc-cmdcopy");
   if (cc) cc.onclick = copyText(String(c.commandId));
   var cn = $("tc-copynew");
   if (cn) cn.onclick = function () { copyTaskAsDraft(c); };
-  taskDeliverySection(String(c.commandId)).then(function (html) {
+  // Child panels belong to this successful render, even while a new read is pending.
+  var callbackNode = $("tc-cb"), eventNode = $("tc-ev");
+  function callbackCurrent() { return (!current || current()) && $("tc-cb") === callbackNode; }
+  function eventCurrent() { return (!current || current()) && $("tc-ev") === eventNode; }
+  taskDeliverySection(String(c.commandId), callbackCurrent).then(function (html) {
     var box = $("tc-cb");
-    if (box) box.innerHTML = html;
+    if (callbackCurrent()) box.innerHTML = html;
   }).catch(function () {
     var box = $("tc-cb");
-    if (box) box.innerHTML = "<p class='empty'>投递记录读取失败（不影响上方执行结论）——可到「观测 → 回调记录」排查。</p>";
+    if (callbackCurrent()) box.innerHTML = "<p class='empty'>投递记录读取失败（不影响上方执行结论）——可到「观测 → 回调记录」排查。</p>";
   });
-  taskEventStreamSection(String(c.commandId)).then(function (html) {
+  taskEventStreamSection(String(c.commandId), eventCurrent).then(function (html) {
     var box = $("tc-ev");
-    if (box) box.innerHTML = html;
+    if (eventCurrent()) box.innerHTML = html;
   }).catch(function () {
     var box = $("tc-ev");
-    if (box) box.innerHTML = "<p class='empty'>事件流核对读取失败（不影响上方执行结论）——可刷新重试。</p>";
+    if (eventCurrent()) box.innerHTML = "<p class='empty'>事件流核对读取失败（不影响上方执行结论）——可刷新重试。</p>";
   });
+}
+function renderQueryRetentionResult(c, current) {
+  var host = $("tc-body"), node = document.createElement("section");
+  node.className = "card"; node.id = "tc-query-retention";
+  node.innerHTML = "<h3>查询正文与投递（独立于执行状态）</h3><p>读取结果元数据中</p>";
+  host.appendChild(node);
+  var revision = AUTH_REVISION, hash = location.hash;
+  function live() { return (!current || current()) && AUTH_REVISION === revision && location.hash === hash && $("tc-body") === host && $("tc-query-retention") === node; }
+  var url = "/api/v1/admin/commands/" + encodeURIComponent(c.commandId) + "/query-result";
+  var query = "?target=" + encodeURIComponent(c.target);
+  api("GET", url + query, undefined, undefined, live).then(function (row) {
+    if (!live()) return;
+    if (!row || row.commandId !== c.commandId || row.target !== c.target) throw new Error("Query ownership mismatch");
+    node.innerHTML = "<h3>查询正文与投递（独立于执行状态）</h3>" +
+      "<p>数据：" + esc(queryRetentionState(row.dataState)) + "；投递：" + esc(queryRetentionState(row.deliveryState)) + "</p>" +
+      "<p>冻结模式 " + esc(row.mode || "未接纳") + "；正文期限 " + (row.bodyExpires ? fmtMs(row.bodyExpires) : "未记录") + "</p>" +
+      "<p class='note'>有正文不代表执行成功；HTTP 接纳不代表业务送达。正文仅在主动查看时读取，过期正文不可恢复。</p>" +
+      "<button class='mini' id='tc-query-body'>主动查看正文</button><pre class='json' id='tc-query-content'></pre>";
+    $("tc-query-body").onclick = function () {
+      if (!live()) return;
+      this.disabled = true;
+      api("GET", url + "/body" + query, undefined, undefined, live).then(function (detail) {
+        if (!live()) return;
+        if (!detail || detail.commandId !== c.commandId || detail.target !== c.target) throw new Error("Query ownership mismatch");
+        $("tc-query-content").textContent = detail.body ? prettyJSON(detail.body) : "正文不可用：" + queryRetentionState(detail.dataState);
+      }).catch(function () { if (live()) $("tc-query-content").textContent = "正文读取失败，未显示旧数据。"; });
+    };
+  }).catch(function () { if (live()) node.innerHTML = "<h3>查询结果</h3><p>候选未启用或读取失败，不能据此判断有无结果。</p>"; });
+}
+function queryRetentionState(state) {
+  var names = {terminal_conflict:"执行终态证据冲突，停止释放", not_retained:"无保留记录（可能未接纳或已到期）", not_received:"未收到", not_queued:"未入队", provisional:"未确认", confirmed:"已确认", expired:"已过期", suppressed:"关闭后抑制", conflict:"正文冲突", pending:"等待投递", retry:"等待重试", inflight:"已获得发送许可，在途不可撤回", delivered:"HTTP 已接纳", dead:"停止投递", "rejected-terminal":"终态不支持成功确认", waiting:"等待成功终态确认", failed:"投递失败", delivery_unknown:"在途恢复后投递结果未知"};
+  return names[state] || String(state || "未记录");
 }
 function copyTaskAsDraft(c) {
   // 复制为新任务：重新走预检/审批，新幂等键（不复用旧审批/旧预检/旧提交键）
@@ -3178,11 +3531,134 @@ function renderApprovals() {
 }
 
 /* ============ 任务工作区 · 定时任务（cron 管理面——列表/创建/预览/启停/删除） ============ */
+var CRON_OWNER = null;
+// The reviewed request body is never added to durable intent metadata.
+// IndexedDB coordinates one explicit intent across this origin's tabs; the
+// server's authenticated receipt, not browser locking, provides idempotency.
+var CRON_CREATE = null;
+var CRON_INTENT_WINDOW = 86400000;
+function cronUTF8Size(value) {
+  try { return encodeURIComponent(value).replace(/%[0-9a-f]{2}/gi, "x").length; }
+  catch (_) { return Infinity; }
+}
+function cronIntentRecord(r) {
+  if (!r || typeof r !== "object" || Array.isArray(r) || r.version !== 1 ||
+      !/^cc1\.[0-9]{13}\.[0-9a-f]{32}$/.test(r.idempotencyKey || "") ||
+      !/^(pending|unknown|committed)$/.test(r.status || "") ||
+      !Number.isSafeInteger(r.createdAtMs) || r.createdAtMs !== Number(r.idempotencyKey.split(".")[1]) ||
+      !Number.isSafeInteger(r.updatedAtMs) ||
+      Object.keys(r).some(function(k) { return !/^(version|idempotencyKey|status|createdAtMs|updatedAtMs|jobId)$/.test(k); }) ||
+      (r.status === "committed" && !cronJobId(r.jobId))) throw new Error("intent metadata unavailable");
+  return r;
+}
+function cronJobId(id) { return typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id); }
+function cronIntentStore(change) {
+  return new Promise(function(resolve, reject) {
+    var db, tx, ended = false, result;
+    var timer = setTimeout(function() { fail(); }, API_TIMEOUT_MS);
+    function fail(reason) {
+      if (ended) return; ended = true; clearTimeout(timer);
+      try { if (tx) tx.abort(); } catch (_) {}
+      if (db) db.close();
+      var error = new Error("intent storage unavailable");
+      if (reason && reason.cronIntentChanged === true) error.cronIntentChanged = true;
+      reject(error);
+    }
+    try {
+      if (typeof indexedDB === "undefined") { fail(); return; }
+      var open = indexedDB.open("worktool-cron-creation-v1", 1);
+      open.onerror = open.onblocked = fail;
+      open.onupgradeneeded = function() { open.result.createObjectStore("intent"); };
+      open.onsuccess = function() {
+        db = open.result;
+        if (ended) { db.close(); return; }
+        db.onversionchange = function() { db.close(); };
+        try {
+          tx = db.transaction("intent", change ? "readwrite" : "readonly");
+          tx.onerror = tx.onabort = fail;
+          tx.oncomplete = function() {
+            if (ended) return; ended = true; clearTimeout(timer); db.close(); resolve(result);
+          };
+          var table = tx.objectStore("intent"), read = table.get("current");
+          read.onerror = fail;
+          read.onsuccess = function() {
+            try {
+              var before = read.result == null ? null : cronIntentRecord(read.result);
+              result = change ? change(before) : before;
+              if (change) table.put(cronIntentRecord(result), "current");
+            } catch (error) { fail(error); }
+          };
+        } catch (_) { fail(); }
+      };
+    } catch (_) { fail(); }
+  });
+}
+function cronIntentUpdate(key, state, jobId) {
+  return cronIntentStore(function(r) {
+    if (!r || r.idempotencyKey !== key) {
+      var conflict = new Error("intent changed"); conflict.cronIntentChanged = true; throw conflict;
+    }
+    // A late old response cannot downgrade a receipt recovered by another tab.
+    if (r.status === "committed") {
+      if (jobId && r.jobId !== jobId) throw new Error("receipt identity changed");
+      return r;
+    }
+    var next = { version: 1, idempotencyKey: key, status: state, createdAtMs: r.createdAtMs, updatedAtMs: Date.now() };
+    if (jobId) next.jobId = jobId;
+    return next;
+  });
+}
+function cronStrictRequest(method, url, body, auth) {
+  return new Promise(function(resolve, reject) {
+    var ended = false, ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    var timer = setTimeout(function() { fail(); if (ctrl) ctrl.abort(); }, API_TIMEOUT_MS);
+    function fail() { if (!ended) { ended = true; clearTimeout(timer); reject(new Error("creation result unknown")); } }
+    var opt = { method: method, redirect: "error", cache: "no-store", headers: { "Authorization": "Bearer " + auth } };
+    if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = body; }
+    if (ctrl) opt.signal = ctrl.signal;
+    try {
+      Promise.resolve(fetch(url, opt)).then(function(r) {
+        if (r.redirected || !/^application\/json(?:\s*;|\s*$)/i.test(r.headers.get("Content-Type") || "")) { fail(); return; }
+        return r.json().then(function(j) {
+          if (!j || typeof j !== "object" || Array.isArray(j)) { fail(); return; }
+          if (ended) return; ended = true; clearTimeout(timer); resolve({ status: r.status, body: j });
+        });
+      }).catch(fail);
+    } catch (_) { fail(); }
+  });
+}
+function cronCapability(auth) {
+  return cronStrictRequest("GET", "/api/v1/admin/cron-jobs/creation?capabilities=1", undefined, auth).then(function(r) {
+    var j = r.body;
+    if (r.status !== 200 || j.protocolVersion !== 1 || j.windowMs !== CRON_INTENT_WINDOW ||
+        !Number.isSafeInteger(j.serverTimeMs) || !/^[0-9]{13}$/.test(String(j.serverTimeMs))) throw new Error("creation protocol unavailable");
+    return j;
+  });
+}
+function cronReceipt(result, record, lookup) {
+  var j = result.body, c = j.creation, current = j.current;
+  if (result.status !== (lookup ? 200 : 201) || !c || typeof c !== "object" || Array.isArray(c) || c.idempotencyKey !== record.idempotencyKey ||
+      !cronJobId(c.jobId) || !Number.isSafeInteger(c.createdAtMs) || c.createdAtMs < record.createdAtMs ||
+      c.expiresAtMs !== record.createdAtMs + CRON_INTENT_WINDOW || c.createdAtMs >= c.expiresAtMs ||
+      !Number.isSafeInteger(j.serverTimeMs) || j.serverTimeMs < c.createdAtMs ||
+      typeof c.replayed !== "boolean" || (lookup && c.replayed !== true) ||
+      typeof c.expired !== "boolean" || c.expired !== (j.serverTimeMs >= c.expiresAtMs) || (!lookup && c.expired) ||
+      !current || typeof current !== "object" || Array.isArray(current) || !/^(enabled|disabled|deleted)$/.test(current.state)) return null;
+  if (current.state === "deleted") { if (current.job !== null) return null; }
+  else if (!current.job || typeof current.job !== "object" || Array.isArray(current.job) || current.job.jobId !== c.jobId || current.job.enabled !== (current.state === "enabled")) return null;
+  if (record.jobId && record.jobId !== c.jobId) return null;
+  return j;
+}
 function renderCronJobs() {
+  var owner = { authRevision: AUTH_REVISION, hash: location.hash, request: 0, preview: 0, pending: false };
+  CRON_OWNER = owner;
   $("view").innerHTML = wsTabs("tasks", "tasks-cron") +
     "<div class='crumb'><a href='#/tasks-history'>任务</a> / 定时任务</div>" +
-    pageHead({ title: "定时任务", sub: "提前规划 Android 设备任务，确认后再执行 · 表达式 5 字段 min hour dom mon dow，服务端 UTC 触发",
-      actions: btnPrimary("cjr-create", "保存计划草稿", "check") }) +
+    pageHead({ title: "定时任务", sub: "创建后立即启用，按计划触发 Android 设备任务 · 表达式 5 字段 min hour dom mon dow，服务端 UTC 触发",
+      actions: btnPrimary("cjr-create", "创建并启用计划", "check") }) +
+    "<p id='cjr-create-state' role='status' aria-live='polite' class='note'></p>" +
+    "<p id='cjr-intent-id' class='mono'></p>" +
+    "<div class='row'><button id='cjr-recover' class='mini' disabled>核对已保存的创建意图</button></div>" +
     "<div class='grid-main-side'>" +
     "<div>" +
     "<div class='darkpanel'><div class='dp-head'><h3>今日计划预览</h3><span class='dp-meta'>" + new Date().toISOString().slice(0, 10) + " · UTC</span></div>" +
@@ -3211,13 +3687,60 @@ function renderCronJobs() {
     "<p class='note'>L1/L2 指令建议先在「新建任务」页干跑验证载荷；保存后任务即按计划触发（触发前复验权限/策略/设备）。</p></section>" +
     "</div>" +
     "<div class='warnband'>" + ico("warn") + "<span>所有计划均由服务端统一管线触发（与手动提交同门禁）；触发指令可导航目标 App 或读取信息——不是纯页面展开动作。</span></div>";
-  loadCatalog();
+  owner.node = $("cj-body");
+  function currentCron() { return CRON_OWNER === owner && owner.authRevision === AUTH_REVISION && owner.hash === location.hash && $("cj-body") === owner.node; }
+  function syncCreate() {
+    if (!currentCron()) return;
+    var pending = CRON_CREATE && CRON_CREATE.state === "pending";
+    var record = owner.intent, unresolved = record && record.status !== "committed";
+    $("cjr-intent-id").textContent = record ? "本浏览器保存的创建意图：" + record.idempotencyKey : "";
+    $("cjr-create").disabled = !owner.intentReady || owner.storageFailed || pending || !!unresolved || !!owner.recovering;
+    $("cjr-create").textContent = pending ? "正在创建…" : record && record.status === "committed" ? "另建计划并启用（新意图）" : "创建并启用计划";
+    $("cjr-create").setAttribute("aria-busy", pending ? "true" : "false");
+    $("cjr-recover").disabled = !owner.intentReady || owner.storageFailed || pending || !!owner.recovering;
+    $("cjr-create-state").textContent = owner.storageFailed ?
+      "创建意图的持久存储不可用。已停止创建和重试；不能用临时内存替代重载保护。请保留现场并人工核对。" :
+      !owner.intentReady ? "正在读取本浏览器保存的创建意图…" : pending ?
+      "创建请求处理中。切换页面或令牌不会取消请求；请求只对应一个已保存的创建意图。" : owner.recovering ?
+      "正在以当前凭据只读核对创建回执，不会创建或启用计划。" : owner.createFeedback || (unresolved ?
+      "创建结果未知，计划可能已经启用。已保留同一创建意图，不能另建或重发。请核对回执；空列表或找不到回执均不能证明未创建。本页仅恢复已确认的历史创建，不保存表单。同源标签页只能明确恢复这一意图，不会按相同内容推断意图。" : record ?
+      "已保存历史创建回执。它不证明计划目前仍启用，请核对当前状态。再次创建必须明确选择新意图，即使内容相同。" : "创建时仅持久保存不透明意图编号和状态，不保存表单、参数、审批号或凭据。");
+  }
+  owner.syncCreate = syncCreate;
+  owner.readIntent = readIntent;
+  function readIntent() {
+    return cronIntentStore().then(function(record) {
+      if (!currentCron()) return null;
+      owner.intent = record; owner.intentReady = true;
+      if (record && CRON_CREATE && CRON_CREATE.state === "unknown" &&
+          (record.status === "committed" || CRON_CREATE.key !== record.idempotencyKey)) CRON_CREATE = null;
+      syncCreate(); return record;
+    }).catch(function() { if (currentCron()) { owner.storageFailed = true; syncCreate(); } return null; });
+  }
+  // A closed/replaced dialog's retained callback must not submit, even if the
+  // same cron view is still mounted. The reviewed body is a captured snapshot.
+  function confirmCreate(title, text, label, onOk) {
+    confirmBox(title, text, label, onOk);
+    var button = $("modal-ok"), accept = button.onclick;
+    button.onclick = function () {
+      if (!currentCron() || $("modal-ok") !== button || $("modal").style.display !== "flex") return;
+      accept();
+    };
+  }
+  syncCreate();
+  readIntent();
+  loadCatalog(currentCron);
   function load() {
-    setState($("cj-body"), "loading", 10);
+    if (!currentCron()) return;
+    syncCreate();
+    var request = ++owner.request; owner.pending = true;
+    function currentLoad() { return currentCron() && owner.request === request; }
+    setState(owner.node, "loading", 10);
     Promise.all([
-      api("GET", "/api/v1/admin/cron-jobs"),
-      api("GET", "/api/v1/admin/devices").catch(function () { return null; })
+      api("GET", "/api/v1/admin/cron-jobs", undefined, undefined, currentLoad),
+      api("GET", "/api/v1/admin/devices", undefined, undefined, currentLoad).catch(function () { return null; })
     ]).then(function (r) {
+      if (!currentLoad()) return; owner.pending = false;
       var jobs = (r[0] && r[0].jobs) || [];
       var robots = [], seen = {};
       ((r[1] && r[1].devices) || []).forEach(function (d) {
@@ -3225,7 +3748,7 @@ function renderCronJobs() {
       });
       $("cjr-robots").innerHTML = robots.sort().map(function (rb) { return "<option value='" + esc(rb) + "'>"; }).join("");
       // 今日计划预览：启用中计划按 nextFireMs 升序取 3
-      var upcoming = jobs.filter(function (j) { return j.enabled && j.nextFireMs; })
+      var upcoming = jobs.filter(function (j) { return j.enabled && j.nextFireMs && !j.admission; })
         .sort(function (a, b) { return a.nextFireMs - b.nextFireMs; }).slice(0, 3);
       $("cj-today").innerHTML = upcoming.length ? upcoming.map(function (j, i) {
         var hhmm = new Date(j.nextFireMs).toISOString().slice(11, 16);
@@ -3233,6 +3756,13 @@ function renderCronJobs() {
           "<div class='ic-circ'>" + ico("clock", 16) + "</div><div><div class='k'>" + esc(hhmm) + " UTC · " + esc(j.name) + "</div>" +
           "<div class='s'>每日/按计划 · " + esc(shortIdPlain(j.target)) + " · " + typePill(j.type, j.riskClass) + "</div></div></div></div>";
       }).join("") : "<div class='empty' style='color:#9db8dc'>暂无启用中的计划——在右侧「计划编辑」保存后，下次触发时刻将在此预览。</div>";
+      function admissionText(a) {
+        if (!a) return "";
+        return "<div class='dim'>" + esc(a.admissionState) + " · " + esc(a.blockedReasonCode) +
+          "<br>执行时点: " + fmtMs(a.scheduledAtMs) + " · 首次尝试: " + fmtMs(a.firstStartedAtMs) +
+          "<br>下次尝试: " + (a.admissionState === "manual_review" ? "不自动重投" : fmtMs(a.nextAttemptAtMs)) +
+          (a.admissionState === "manual_review" ? "<br>需要人工核对。不会自动重投，重新启用不会解除此状态。" : "") + "</div>";
+      }
       var rows = jobs.map(function (j) {
         return "<tr>" +
           "<td><div class='cell-main'>" + esc(j.name) + "</div></td>" +
@@ -3242,33 +3772,41 @@ function renderCronJobs() {
           "<td>" + riskPill(j.riskClass) + "</td>" +
           "<td><span class='pill " + (j.enabled ? "st-succeeded" : "st-dead") + "'>" + (j.enabled ? "启用中" : "已停用") + "</span></td>" +
           "<td class='mono'>" + fmtMs(j.lastFireMs) + "</td>" +
-          "<td>" + (j.lastResult ? stPill(j.lastResult) : "<span class='dim'>未触发</span>") + "</td>" +
+          "<td>" + (j.lastResult ? stPill(j.lastResult) : "<span class='dim'>未触发</span>") + admissionText(j.admission) + "</td>" +
           "<td class='mono'>" + fmtMs(j.nextFireMs) + "</td>" +
           "<td><button class='mini' data-cjtoggle='" + esc(j.jobId) + "|" + (j.enabled ? "0" : "1") + "'>" + (j.enabled ? "停用" : "启用") + "</button> " +
           "<button class='no mini' data-cjdel='" + esc(j.jobId) + "|" + esc(j.name) + "'>删除</button></td>" +
           "</tr>";
       });
+      var knownJobs = {}; jobs.forEach(function(j) { knownJobs[j.jobId] = true; });
+      ((r[0] && r[0].occurrences) || []).forEach(function(a) {
+        if (!knownJobs[a.jobId]) rows.push("<tr><td colspan='10'>已删除计划 " + esc(a.jobId) + admissionText(a) + "</td></tr>");
+      });
       $("cj-body").innerHTML = rows.join("") ||
         "<tr><td colspan='10' class='empty'>暂无定时任务：用右侧「计划编辑」登记（cron 表达式 5 字段，服务端 UTC 触发）。</td></tr>";
       forEach("[data-cjtoggle]", function (btn) {
         btn.onclick = function () {
+          if (!currentCron()) return;
           var parts = btn.getAttribute("data-cjtoggle").split("|");
           api("POST", "/api/v1/admin/cron-jobs/" + encodeURIComponent(parts[0]) + "/enabled",
-            { enabled: parts[1] === "1" })
-            .then(function (j2) { okmsg("任务已" + (j2.enabled ? "启用" : "停用")); load(); }).catch(function () {});
+            { enabled: parts[1] === "1" }, undefined, currentCron)
+            .then(function (j2) { if (!currentCron()) return; okmsg("任务已" + (j2.enabled ? "启用" : "停用")); load(); }).catch(function () {});
         };
       });
       forEach("[data-cjdel]", function (btn) {
         btn.onclick = function () {
+          if (!currentCron()) return;
           var parts = btn.getAttribute("data-cjdel").split("|");
           confirmBox("删除定时任务", "<p>确认删除 <b>" + esc(parts[1]) + "</b>（" + esc(parts[0]) + "）？删除后不再触发；历史触发的指令记录保留。操作落审计。</p>", "删除", function () {
-            api("DELETE", "/api/v1/admin/cron-jobs/" + encodeURIComponent(parts[0]))
-              .then(function () { okmsg("任务已删除"); load(); }).catch(function () {});
+            if (!currentCron()) return;
+            api("DELETE", "/api/v1/admin/cron-jobs/" + encodeURIComponent(parts[0]), undefined, undefined, currentCron)
+              .then(function () { if (!currentCron()) return; okmsg("任务已删除"); load(); }).catch(function () {});
           });
         };
       });
     }).catch(function (e) {
-      setState($("cj-body"), (e && e.timeout) ? "timeout" : "error", 10, "", errName(e));
+      if (!currentLoad()) return; owner.pending = false;
+      setState(owner.node, (e && e.timeout) ? "timeout" : "error", 10, "", errName(e));
     });
   }
   $("cjr-preset").onchange = function () {
@@ -3276,34 +3814,153 @@ function renderCronJobs() {
     if (v) $("cjr-expr").value = v;
   };
   $("cjr-preview").onclick = function () {
+    if (!currentCron()) return;
+    var preview = ++owner.preview;
+    function currentPreview() { return currentCron() && preview === owner.preview; }
     var expr = $("cjr-expr").value.trim();
     if (!expr) { banner("先填写 cron 表达式（5 字段）。"); return; }
-    api("GET", "/api/v1/admin/cron-jobs/preview?expr=" + encodeURIComponent(expr) + "&limit=5")
+    api("GET", "/api/v1/admin/cron-jobs/preview?expr=" + encodeURIComponent(expr) + "&limit=5", undefined, undefined, currentPreview)
       .then(function (j) {
+        if (!currentPreview()) return;
         $("cjr-preview-out").textContent = (j.previewUtc || []).join("\n") || "—";
         banner("");
       }).catch(function () {});
   };
+  function receiptFeedback(receipt) {
+    var state = receipt.current.state;
+    return "历史创建已确认（" + receipt.creation.jobId + "）。当前状态快照：" +
+      (state === "enabled" ? "启用中" : state === "disabled" ? "已停用，不会重新启用" : "已删除，不会恢复或重新启用") +
+      "；历史回执不代表目前仍启用，列表刷新可再次核对。" + (receipt.creation.expired ? " 原意图已超过 24 小时，只读恢复，不重发。" : "");
+  }
+  $("cjr-recover").onclick = function() {
+    if (!currentCron() || owner.storageFailed || owner.recovering || (CRON_CREATE && CRON_CREATE.state === "pending")) return;
+    owner.recovering = true; owner.createFeedback = ""; syncCreate();
+    var authRequest = ++ADMIN_AUTH_REQUEST;
+    readIntent().then(function(record) {
+      if (!currentCron() || owner.storageFailed) return null;
+      if (!record) { owner.createFeedback = "本浏览器未保存创建意图。不能由空列表推断其他浏览器或服务器的创建历史。"; return null; }
+      return cronStrictRequest("GET", "/api/v1/admin/cron-jobs/creation?idempotencyKey=" + encodeURIComponent(record.idempotencyKey), undefined, token).then(function(result) {
+        if (!currentCron()) return null;
+        var receipt = cronReceipt(result, record, true);
+        if (!receipt) { owner.createFeedback = "回执未能确认，创建结果仍未知。可能为未送达、权限不匹配、服务端变化或记录不可恢复；不会重发，也不会换新意图。请人工核对。"; return null; }
+        recordAdminAuth("verified", owner.authRevision, authRequest);
+        return cronIntentUpdate(record.idempotencyKey, "committed", receipt.creation.jobId).then(function(updated) {
+          if (!currentCron()) return;
+          owner.intent = updated; CRON_CREATE = null; owner.createFeedback = receiptFeedback(receipt);
+          load();
+        }).catch(function(error) {
+          if (!currentCron()) return;
+          if (error && error.cronIntentChanged) {
+            owner.createFeedback = "另一标签页已开始新的创建意图，旧回执未替换它。请核对当前保存的意图。";
+            return readIntent();
+          }
+          owner.storageFailed = true;
+        });
+      });
+    }).catch(function() {
+      if (currentCron()) owner.createFeedback = "回执核对失败，创建结果仍未知。未重发或另建，请稍后只读核对或人工检查服务端记录。";
+    }).then(function() { if (currentCron()) { owner.recovering = false; syncCreate(); } });
+  };
   $("cjr-create").onclick = function () {
+    if (!currentCron() || !owner.intentReady || owner.storageFailed || owner.recovering || CRON_CREATE ||
+        (owner.intent && owner.intent.status !== "committed")) return;
     var body = { name: $("cjr-name").value.trim(), target: $("cjr-target").value.trim(), cronExpr: $("cjr-expr").value.trim() };
-    body.type = parseInt($("cjr-type").value, 10);
+    var typeText = $("cjr-type").value.trim();
+    body.type = Number(typeText);
     if (!body.name || !body.target || !body.cronExpr) { banner("名称/目标/cron 表达式必填。"); return; }
-    if (!isFinite(body.type)) { banner("指令类型须为数字（目录见「新建任务」页）。"); return; }
+    if (cronUTF8Size(body.name) > 128) { banner("名称须为有效文本，UTF-8 编码不超过 128 字节。请缩短后重试。"); return; }
+    if (!/^[0-9]+$/.test(typeText) || !Number.isSafeInteger(body.type) || body.type < 1) { banner("指令类型须为正整数（目录见「新建任务」页）。"); return; }
+    if (body.cronExpr.split(/\s+/).length !== 5) { banner("cron 表达式须恰为 5 字段（min hour dom mon dow）。"); return; }
     var paramsRaw = $("cjr-params").value.trim();
     if (paramsRaw) {
       try { body.params = JSON.parse(paramsRaw); }
-      catch (e) { banner("参数 JSON 解析失败：" + e.message); return; }
+      catch (e) { banner("参数 JSON 格式无效，请检查后再创建。"); return; }
+      if (!body.params || typeof body.params !== "object" || Array.isArray(body.params)) { banner("参数 JSON 必须是对象，不能为 null、数组或标量。"); return; }
+      if (Object.prototype.hasOwnProperty.call(body.params, "type") && body.params.type !== body.type) { banner("参数中的 type 必须与执行动作的指令类型一致。"); return; }
     }
     var approval = $("cjr-approval").value.trim();
     if (approval) body.approvalId = approval;
-    api("POST", "/api/v1/admin/cron-jobs", body).then(function (j) {
-      var first = (j.previewUtc || [])[0];
-      okmsg("计划已保存（jobId " + j.job.jobId + "）· 首次触发 " + (first ? first.replace("T", " ").replace("Z", " UTC") : fmtMs(j.nextFireMs)));
-      load();
-    }).catch(function () {});
+    try {
+      // The keyed field adds 70 UTF-8 bytes; the actual endpoint caps 64 KiB.
+      if (cronUTF8Size(JSON.stringify(body)) + 70 > 65536) { banner("创建请求超过 64 KiB，请减少参数内容。"); return; }
+    } catch (_) { banner("参数嵌套过深，无法安全生成请求，请简化后重试。"); return; }
+    var previousKey = owner.intent ? owner.intent.idempotencyKey : null;
+    confirmCreate(previousKey ? "另建并启用计划（新的创建意图）" : "创建并启用定时计划",
+      "<p>确认后计划将<strong>立即启用</strong>，由服务端按 UTC 计划触发，不是保存草稿。</p>" +
+      (previousKey ? "<p><strong>这是另一项新的创建意图，即使内容相同也会创建另一个计划，不是重试旧请求。</strong></p>" : "") +
+      "<p>名称：" + esc(body.name) + "<br>目标：" + esc(body.target) + "<br>指令类型：" + esc(body.type) + "<br>cron：" + esc(body.cronExpr) + "</p>" +
+      "<p>触发会执行设备动作；权限、风险策略及常设审批仍由服务端校验。将提交本次确认前填写的内容。意图编号持久保存后才发送；结果不明时只读核对，不会自动重试。</p>", "创建并启用", function () {
+      if (!currentCron() || CRON_CREATE || owner.storageFailed || owner.recovering) return;
+      var operation = { state: "pending" }, auth = token;
+      CRON_CREATE = operation; owner.createFeedback = ""; syncCreate(); banner(""); okmsg("");
+      function releasePreflight(message) {
+        if (CRON_CREATE !== operation) return;
+        CRON_CREATE = null;
+        if (currentCron()) { owner.createFeedback = message; syncCreate(); }
+        else if (CRON_OWNER) CRON_OWNER.syncCreate();
+      }
+      function finish(receipt) {
+        if (CRON_CREATE !== operation || operation.state !== "pending") return;
+        // Stale view/credential responses never paint success or release a gate.
+        if (!currentCron()) receipt = null;
+        operation.state = "settling";
+        return cronIntentUpdate(operation.key, receipt ? "committed" : "unknown", receipt ? receipt.creation.jobId : undefined).then(function(record) {
+          operation.state = "unknown";
+          if (!currentCron()) { if (CRON_OWNER) CRON_OWNER.readIntent(); return; }
+          owner.intent = record;
+          if (receipt) {
+            CRON_CREATE = null; owner.createFeedback = receiptFeedback(receipt);
+            okmsg(owner.createFeedback); load();
+          }
+          syncCreate();
+        }).catch(function(error) {
+          operation.state = "unknown";
+          if (error && error.cronIntentChanged) { if (CRON_OWNER) return CRON_OWNER.readIntent(); return; }
+          if (currentCron()) { owner.storageFailed = true; syncCreate(); }
+          else if (CRON_OWNER) CRON_OWNER.readIntent();
+        });
+      }
+      cronCapability(auth).then(function(capability) {
+        if (!currentCron()) { releasePreflight(""); return; }
+        var random = new Uint8Array(16);
+        if (!window.crypto || typeof window.crypto.getRandomValues !== "function") { releasePreflight("无法生成安全创建意图编号，未发送创建请求。"); return; }
+        window.crypto.getRandomValues(random);
+        var key = "cc1." + capability.serverTimeMs + "." + Array.prototype.map.call(random, function(n) { return ("0" + n.toString(16)).slice(-2); }).join("");
+        var record = { version: 1, idempotencyKey: key, status: "pending", createdAtMs: capability.serverTimeMs, updatedAtMs: Date.now() };
+        return cronIntentStore(function(existing) {
+          if ((existing ? existing.idempotencyKey : null) !== previousKey || (existing && existing.status !== "committed")) {
+            var conflict = new Error("another tab changed the creation intent"); conflict.cronIntentChanged = true; throw conflict;
+          }
+          return record;
+        }).then(function(saved) {
+          operation.key = key;
+          if (currentCron()) { owner.intent = saved; syncCreate(); }
+          if (!currentCron()) return finish(null);
+          body.idempotencyKey = key;
+          var authRequest = ++ADMIN_AUTH_REQUEST;
+          // This is the sole create POST. Recovery is GET-only; no keyless
+          // fallback, redirected write, automatic retry or replacement key.
+          return cronStrictRequest("POST", "/api/v1/admin/cron-jobs", JSON.stringify(body), auth).then(function(result) {
+            var receipt = cronReceipt(result, saved, false);
+            if (currentCron() && receipt) recordAdminAuth("verified", owner.authRevision, authRequest);
+            if (currentCron() && !receipt) owner.createFeedback = "创建结果未确认（" + result.status + "），可能已有计划。已保留原意图，只读核对回执，不重发或另建。即使返回参数或审批拒绝，没有持久回执也保持限制，需要人工核对。";
+            return finish(receipt);
+          }).catch(function() { return finish(null); });
+        }).catch(function(error) {
+          if (operation.key) return finish(null);
+          releasePreflight("");
+          if (!currentCron()) return;
+          if (error && error.cronIntentChanged) {
+            owner.createFeedback = "另一标签页已改变创建意图，本次未发送。请核对已保存的同一意图，不要重复创建。";
+            return readIntent();
+          }
+          owner.storageFailed = true; syncCreate();
+        });
+      }).catch(function() { releasePreflight("服务端创建意图协议不可确认，或安全编号生成失败；未发送创建请求，不会退回无意图编号的旧接口。"); });
+    });
   };
   $("cj-refresh").onclick = load;
-  bindAuto("cj-auto", load);
+  bindAuto("cj-auto", function () { if (currentCron() && !owner.pending) load(); });
   load();
 }
 
@@ -3810,6 +4467,7 @@ function renderApi() {
   $("view").innerHTML = wsTabs("config", "int-api") +
     pageHead({ eyebrow: "OPENAPI INTEGRATION", title: "OpenAPI 接入", sub: "安全连接你的 Android 设备与业务系统。外部系统经同一管线提交指令（幂等/风控/审批/白名单与 Admin 一致）· API 前缀 /api/v1 · 认证 Bearer Token",
       actions: btnPrimary("tk-issue", "签发令牌", "plus") }) +
+    "<p class='note'>Token 仅是凭据，不会登记机器人或建立设备绑定。请先到 <a href='#/robots'>机器人登记与绑定</a> 明确登记稳定实体。</p>" +
     "<div class='steps'>" +
     "<span class='step active'><span class='n'>01</span><span class='t'>配置权限</span></span><span class='step-line'></span>" +
     "<span class='step'><span class='n'>02</span><span class='t'>创建凭证</span></span><span class='step-line'></span>" +
@@ -3833,7 +4491,7 @@ function renderApi() {
     "<div class='prin'>" +
     "<div class='pc'><div class='no'>01</div><div><b>最小权限</b><p>按需配置设备访问权限，仅授予业务必需的最小范围，降低安全风险。</p></div></div>" +
     "<div class='pc'><div class='no'>02</div><div><b>凭证保管</b><p>妥善保管访问凭证，避免在代码、日志或公开渠道中泄露；原始值签发时一次显示。</p></div></div>" +
-    "<div class='pc'><div class='no'>03</div><div><b>环境隔离</b><p>支持多环境（开发 / 测试 / 生产）独立凭证与访问范围，保障数据与操作隔离。</p></div></div>" +
+    "<div class='pc'><div class='no'>03</div><div><b>环境隔离</b><p>robotId 为全局身份；tenant 字段不等于独立机器人命名空间。本页不承诺租户隔离。</p></div></div>" +
     "</div>" +
     "<section class='card' style='margin-top:16px'><h3>接入概览 <span class='hint'>能力目录与 Admin 同源（GET /api/v1/admin/catalog）</span></h3>" +
     "<ul class='expl'>" +
@@ -3964,6 +4622,45 @@ function renderSettings() {
     "<li><b>审批决议令牌（P0-3）</b>：决议面独立身份，服务器以 <span class='mono'>-issue-approver-token</span> 签发后交决议人在「任务 → 审批」页单独粘贴；管理令牌不能决议（403 APPROVER_SCOPE_REQUIRED），决议令牌也不能提交指令（403 ADMIN_SCOPE_REQUIRED）——双向 scope 隔离。</li>" +
     "</ul></section>" +
     "</div></div>";
+  var retentionNode = document.createElement("section");
+  retentionNode.className = "card";
+  retentionNode.id = "query-retention-settings";
+  retentionNode.innerHTML = "<h3>查询结果保留策略（合成候选）</h3>" +
+    "<p>只影响新接纳的 503/505/506/507 结果，不追溯、不续期、不恢复已抑制投递。角色权限为全局管理员，并非租户隔离。</p>" +
+    "<label>模式 <select id='qr-mode' disabled><option value='' selected disabled>未读取</option><option value='A'>A：正文 24 小时，晚到 1 小时，去重 7 天</option><option value='B'>B：确认 7 天 / 未确认 48 小时，晚到 24 小时，去重 30 天</option></select></label> " +
+    "<button id='qr-save' class='mini' disabled>保存保留模式</button><p id='qr-status'>读取中</p>" +
+    "<p class='note'>关闭回调后 A 不新增结果正文（可靠收件箱可短暂落盘），B 仍保存供查询；两者均不补推历史。在途不可撤回。备份、WAL、设备副本需独立验收，尚不可生产启用。</p>";
+  $("view").appendChild(retentionNode);
+  setAuthPill();
+  var retentionAuth = AUTH_REVISION, retentionHash = location.hash, retentionVersion = 0, retentionRequest = 0;
+  function retentionCurrent() { return AUTH_REVISION === retentionAuth && location.hash === retentionHash && $("query-retention-settings") === retentionNode; }
+  function loadRetention() {
+    var request = ++retentionRequest;
+    retentionVersion = 0;
+    $("qr-mode").value = ""; $("qr-mode").disabled = true; $("qr-save").disabled = true;
+    $("qr-status").textContent = "读取中";
+    function currentRetentionRead() { return retentionCurrent() && request === retentionRequest; }
+    api("GET", "/api/v1/admin/settings/query-retention", undefined, undefined, currentRetentionRead).then(function (cfg) {
+      if (!currentRetentionRead()) return;
+      if (!cfg || (cfg.mode !== "A" && cfg.mode !== "B") || !Number.isSafeInteger(cfg.version) || cfg.version < 1) throw new Error("Invalid retention config");
+      retentionVersion = cfg.version;
+      $("qr-mode").value = cfg.mode; $("qr-mode").disabled = false; $("qr-save").disabled = false;
+      $("qr-status").textContent = "已保存模式 " + cfg.mode + "，版本 " + cfg.version + "；回调" + (cfg.enabled ? "开启" : "关闭");
+    }).catch(function () {
+      if (!currentRetentionRead()) return;
+      retentionVersion = 0; $("qr-mode").value = ""; $("qr-mode").disabled = true; $("qr-save").disabled = true;
+      $("qr-status").textContent = "保留候选未启用或读取失败，未显示假定配置。";
+    });
+  }
+  $("qr-save").onclick = function () {
+    if (!retentionCurrent() || !retentionVersion) return;
+    var mode = $("qr-mode").value, version = retentionVersion;
+    $("qr-save").disabled = true;
+    api("PUT", "/api/v1/admin/settings/query-retention", {mode: mode, expectedVersion: version}, undefined, retentionCurrent).then(function () {
+      if (retentionCurrent()) loadRetention();
+    }).catch(function () { if (retentionCurrent()) loadRetention(); });
+  };
+  loadRetention();
   function loadSettings() {
     api("GET", "/api/v1/admin/settings").then(function (j) {
       $("g-window").value = j.guard.l1WindowSeconds;
@@ -3981,7 +4678,7 @@ function renderSettings() {
       var c = j.counts || {};
       $("st-counts").textContent = "活跃令牌 " + (c.activeTokens != null ? c.activeTokens : "—") +
         " 枚 · 白名单条目 " + (c.whitelistEntries != null ? c.whitelistEntries : "—") + " 条";
-      $("sv-auth").innerHTML = token ? "<span class='pill on'>已认证</span>（管理令牌）" : "<span class='pill warn'>未设置令牌</span>";
+      setAuthPill();
     }).catch(function () {
       $("bk-info").textContent = "设置加载失败（含熔断状态）——可刷新重试";
       $("st-counts").textContent = "设置加载失败——可刷新重试（不显示伪零值）";
@@ -3998,7 +4695,7 @@ function renderSettings() {
     return api("PUT", "/api/v1/admin/settings/event-callbacks", {
       pushEventCallback: $("ev-push").checked,
       pushImage: $("ev-img").checked
-    });
+    }).then(function (j) { if (retentionCurrent()) loadRetention(); return j; });
   }
   $("sv-save-all").onclick = function () {
     saveGuard().then(function () { return saveEv(); })
@@ -4073,10 +4770,23 @@ function renderSettings() {
 }
 
 /* ============ 会话（顶栏）：令牌管理（逻辑保留：localStorage + #token= 深链吸收） ============ */
+// Presentation evidence only: never changes credentials, permissions or HTTP semantics.
+// A 401 may mean an invalid credential OR a valid credential outside Admin scope.
+function recordAdminAuth(status, revision, request) {
+  if (revision !== AUTH_REVISION || !token) return;
+  if (ADMIN_AUTH.revision === revision && request < ADMIN_AUTH.request) return;
+  ADMIN_AUTH = { revision: revision, request: request, status: status };
+  setAuthPill();
+}
 function setAuthPill() {
+  var status = ADMIN_AUTH.revision === AUTH_REVISION ? ADMIN_AUTH.status : "unverified";
+  var verified = !!token && status === "verified";
+  var label = !token ? "未设置令牌" : verified ? "已认证" :
+    status === "unauthorized" ? "当前请求未获授权" : "凭据已设置，待验证";
   var el = $("auth-state");
-  if (token) { el.className = "pill on"; el.textContent = "已认证"; }
-  else { el.className = "pill warn"; el.textContent = "未设置令牌"; }
+  if (el) { el.className = verified ? "pill on" : "pill warn"; el.textContent = label; }
+  var settings = $("sv-auth");
+  if (settings) settings.textContent = label;
 }
 $("open-session").onclick = function () {
   openModal(
@@ -4087,6 +4797,7 @@ $("open-session").onclick = function () {
     "<p class='note'>401 时所有写操作被拒绝并引导回本面板；签发管理面令牌须在服务器以 <span class='mono'>-issue-admin-token</span> 启动参数完成（打印后退出）；审批决议令牌另以 <span class='mono'>-issue-approver-token</span> 签发、在「任务 → 审批」页单独保存（P0-3 分持）。清除仅移除本浏览器副本——服务端令牌撤销能力未提供时不声称「全设备已退出」。</p>", true);
   $("token").value = token;
   $("save-token").onclick = function () {
+    ++AUTH_REVISION; banner(""); window.__lastSync = null; $("sync-time").textContent = "尚未加载数据";
     token = $("token").value.trim();
     localStorage.setItem(TOKEN_KEY, token);
     setAuthPill();
@@ -4095,10 +4806,12 @@ $("open-session").onclick = function () {
     route();
   };
   $("clear-token").onclick = function () {
+    ++AUTH_REVISION; banner(""); window.__lastSync = null; $("sync-time").textContent = "尚未加载数据";
     token = ""; localStorage.removeItem(TOKEN_KEY);
     $("token").value = "";
     setAuthPill();
     okmsg("已清除本浏览器保存的令牌");
+    route();
   };
   setAuthPill();
 };

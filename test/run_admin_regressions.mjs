@@ -1,0 +1,48 @@
+/* Run the actual checkout's admin regressions, without shell or dependencies. */
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const suites = [
+  "admin_home_pending.spec.mjs",
+  "admin_devices_async.spec.mjs",
+  "admin_device_detail_async.spec.mjs",
+  "admin_task_tracking_async.spec.mjs",
+  "admin_ui_v3.spec.mjs",
+  "admin_cron_admission_async.spec.mjs",
+  "admin_cron_create_async.spec.mjs",
+  "admin_query_retention_async.spec.mjs",
+  "admin_auth_presentation.spec.mjs",
+  "admin_device_dry_run_claim.spec.mjs",
+];
+
+// Individual suites may support overlays for diagnostics. Never silently accept
+// such an override as verification of the delivered checkout.
+if (Object.keys(process.env).some(key => key.toUpperCase() === "ADMIN_SOURCE")) {
+  console.error("ADMIN_SOURCE must be unset for checkout regression acceptance. Run an individual suite for overlay diagnostics.");
+  process.exitCode = 1;
+} else if (process.argv.length !== 2) {
+  console.error("Usage: node test/run_admin_regressions.mjs (no arguments)");
+  process.exitCode = 1;
+} else {
+  console.log(`Admin source: ${path.join(root, "admin/index.html")}`);
+  let failed = 0;
+  for (const suite of suites) {
+    console.log(`\n=== ${suite} ===`);
+    const result = spawnSync(process.execPath, [path.join(root, "test", suite)], {
+      cwd: root,
+      env: process.env,
+      shell: false,
+      stdio: "inherit",
+    });
+    if (result.error || result.signal || result.status !== 0) {
+      failed++;
+      console.error(`FAIL ${suite}: ${result.error?.message || (result.signal ? `signal ${result.signal}` : `exit ${result.status}`)}`);
+    } else {
+      console.log(`PASS ${suite}`);
+    }
+  }
+  console.log(`\nAdmin regression suites: ${suites.length - failed} passed, ${failed} failed, ${suites.length} total`);
+  process.exitCode = failed ? 1 : 0;
+}

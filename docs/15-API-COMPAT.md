@@ -19,5 +19,7 @@ robotInfo/get 9 字段、sort 参数全组、必填预校验 101011 前置、批
 ## 语义一致确认（无需动作）
 查询组 /history/results 11 字段+分页信封与文档逐一一致 ✓
 
+203结果可选限定（WorkTool-Open扩展，不改变既有11字段或分页）：单条结果、历史 `/history/results` 和兼容回调可携带 `deviceDryRun: true`（JSON boolean，仅在设备明确声明且与所属command/type/终态/服务端dryRun相符时提供）。这是客户端干跑声明，不证明无副作用或收件方送达；旧记录缺字段不推断或回填。服务端 `dryRun` 保持原提交含义。限定的 `LOCAL_SENT` / `recipientDelivery: UNKNOWN` 与该声明互斥；存在false/null/错型设备干跑标记时，也不能去掉标记再授予本机发送证据。详见 protocol/spec.md §4.3。
+
 ## 排期
 并入 **W-M5R 后的下一棒（T3.6 卡，W-M6 前）**：K1~K6 一个 Agent 实现（server/internal/api/compat/ 新薄层，不改动既有 /openapi/v1 面——双面并存），字段缺失 13 项随 B2/B3 执行器批次带。验收=apifox 文档原样报文 30 端点冒烟 100%。

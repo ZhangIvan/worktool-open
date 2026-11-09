@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Admin 凭据轮换 · 6003</title><link rel="stylesheet" href="/admin/credentials/app.css"><script defer src="/admin/credentials/app.js"></script></head>
+<body><main><h1>Admin 凭据轮换 · 6003</h1>
+<p><a href="/admin/">返回机器人登记与绑定</a>。此页独立持有凭据，不会替换其他页面的 token。</p>
+<p>轮换会在同一事务中启用你已持有的新凭据并撤销当前凭据。被撤销的凭据永久不可复用；不能单独撤销最后一个 Admin。不会在服务端生成或返回秘密。</p>
+<p>先在页面外安全保存高强度后继凭据，再提交。这里只在当前页面内存暂存；刷新、离开或清除会丢失内存副本。不要依赖浏览器保存密码。</p>
+<p><strong>结果未确认时不要重试轮换。</strong>清除或离开会丢失匹配凭据，但此页面保留未决写入锁，只能只读验证。重新加载不能证明旧请求已结束，也不提供跨页面的未决操作记录。</p>
+<form id="login" autocomplete="off"><label>当前 Admin token <input id="token" type="password" autocomplete="off" spellcheck="false"></label><button id="check" type="submit">只读验证此凭据</button></form>
+<form id="rotate" autocomplete="off"><label>已持有的后继凭据 <input id="successor" type="password" autocomplete="off" spellcheck="false"></label><label><input id="retained" type="checkbox">我已在页面外安全保存后继凭据，并确认撤销当前凭据</label><button id="rotate-button" type="submit" disabled>轮换并撤销当前凭据</button></form>
+<section id="resolution" hidden><h2>结果未确认</h2><p>不要重试轮换。用已保留的后继凭据或原凭据进行明确的只读验证；验证只说明该凭据目前有效，不自动重发任何写入。</p><button id="check-successor" type="button">只读验证保留的后继凭据</button><button id="check-old" type="button">只读验证保留的原凭据</button></section>
+<button id="clear" type="button">清除页面凭据</button><p id="notice" role="status" aria-live="polite"></p>
+</main></body></html>

@@ -15,3 +15,34 @@ AUD-05 C5：删除 `server/test/e2e/` 调用垫片，双路径入口合一；历
 - 指令验收：每指令真机 ≥5 次通过 + 回执错误码=0（`docs/01` 通用验收模板）
 - 红线：仅测试小号；禁止对真实联系人执行群发等风险动作
 - 真机设备：192.0.2.20（RIG:65000 通道，串行调度，单设备资源）
+
+## Admin Node regressions
+
+Run `node test/run_admin_regressions.mjs` from the repository root with Node.js 24
+(the CI version). No npm install, dependencies, browser, backend, credentials or
+real device are required. The runner also works from another working directory
+when invoked by its path: suite and admin source paths are checkout-relative.
+
+The fixed suite order is home pending state, device list, device detail, task
+tracking, and UI v3 contract. All five run sequentially with the current Node
+executable, without a shell. Nonzero exit, signal termination, spawn failure or
+a missing suite causes a nonzero aggregate exit; remaining suites still run.
+A successful aggregate requires all five suites to exit zero. These synthetic
+DOM/VM and source-contract tests are not actual-browser, Go, Android, E2E, race
+or production acceptance.
+
+The entry point takes no arguments and always verifies this checkout's
+`admin/index.html`. It rejects an inherited `ADMIN_SOURCE` variable (even empty,
+including differently cased names), rather than reporting an overlay as delivery
+acceptance. Unset that variable before running the entry point. For example,
+PowerShell: `Remove-Item Env:ADMIN_SOURCE -ErrorAction SilentlyContinue`;
+POSIX shell: `unset ADMIN_SOURCE`.
+
+For intentional source-overlay diagnostics only, run a supporting individual
+suite directly with `ADMIN_SOURCE` set: device list, device detail and task
+tracking support it. Home pending and UI v3 always read the checkout source.
+Do not count overlay results as aggregate checkout acceptance.
+
+`.github/workflows/ci.yml` has an independent `admin-regressions` job running this
+same command. It does not replace or relax the existing safety, Go or Android
+jobs; adding the job locally does not mean remote CI has run.

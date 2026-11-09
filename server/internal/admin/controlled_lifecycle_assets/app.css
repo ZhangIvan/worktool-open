@@ -1,0 +1,1 @@
+:root{color-scheme:light dark;font-family:system-ui,sans-serif}body{margin:0;padding:2rem}main{max-width:52rem;margin:auto}label{display:block;margin:1rem 0}input[type=password]{display:block;box-sizing:border-box;width:100%;max-width:38rem;padding:.6rem}button{padding:.6rem;margin:.3rem}section,form{padding:1rem;border:1px solid #888;margin:1rem 0}#notice{white-space:pre-wrap}

@@ -40,3 +40,13 @@ jobs:
           fi
 
   # 车道工作流：android.yml（JDK17+Gradle 构建/单测）、server.yml（Go vet/test；golangci-lint/镜像构建待 M2）
+
+  admin-regressions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Run admin Node regressions
+        run: node test/run_admin_regressions.mjs
