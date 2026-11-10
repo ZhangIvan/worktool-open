@@ -983,8 +983,8 @@ class DeviceSessionLoop(
             }
             MessageTypes.CREDENTIAL_REVOKED -> {
                 onEvent?.invoke("902 凭据撤销（meta.tokenVersion=${frame.meta.tokenVersion}）→ 停止会话走强制重配对")
+                stop() // revoke execution/transport authority before any asynchronous observer
                 onCredentialRevoked?.invoke()
-                stop()
             }
             MessageTypes.RESYNC_REQUEST ->
                 // 服务端随 4405 关流；重连机制自动以持久确认点补发（spec §5.4.4）

@@ -8,8 +8,9 @@ internal class SessionStartGate {
     private var pendingOwner: Any? = null
     private var stopDepth = 0
     private var restoreAllowed = true
-    fun request(restore: Boolean = false, owner: Any? = null, replacePending: Boolean = false): Long? = synchronized(lock) {
+    fun request(restore: Boolean = false, owner: Any? = null, replacePending: Boolean = false, available: () -> Boolean = { true }): Long? = synchronized(lock) {
         if ((pending && !replacePending) || stopDepth > 0 || (restore && !restoreAllowed)) return@synchronized null
+        if (!available()) return@synchronized null
         pending = true
         pendingOwner = owner
         if (!restore) restoreAllowed = true
@@ -27,6 +28,12 @@ internal class SessionStartGate {
     }
     fun finish(ticket: Long) = synchronized(lock) { if (ticket == generation) pending = false }
     fun cancelPending(owner: Any? = null) = synchronized(lock) { if (pending && pendingOwner === owner) { generation++; pending = false } }
+    fun retire(ticket: Long, detach: () -> Unit): Long? = synchronized(lock) {
+        if (ticket != generation || stopDepth > 0) return@synchronized null
+        generation++; pending = false; restoreAllowed = false
+        detach()
+        generation
+    }
     fun endStop() = synchronized(lock) { if (stopDepth > 0) stopDepth-- }
     fun cancel(suppressRestore: Boolean = true, detach: () -> Unit = {}) = synchronized(lock) {
         generation++; pending = false; stopDepth++

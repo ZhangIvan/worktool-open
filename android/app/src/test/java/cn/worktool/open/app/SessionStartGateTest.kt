@@ -84,6 +84,14 @@ class SessionStartGateTest {
         assertTrue(gate.current(paired))
         assertTrue(gate.activate(paired) {})
     }
+    @Test fun activationBetweenCallerSnapshotAndRequestCannotCreateSecondLoop() {
+        val gate = SessionStartGate()
+        val first = gate.request()!!
+        var running = false
+        gate.activate(first) { running = true }
+        assertNull(gate.request(available = { !running }))
+        assertTrue(gate.valid(first))
+    }
     @Test fun failedActivationReleasesPendingSlot() {
         val gate = SessionStartGate()
         val ticket = gate.request()!!
