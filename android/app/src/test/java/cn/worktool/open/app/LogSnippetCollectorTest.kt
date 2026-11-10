@@ -11,6 +11,15 @@ import java.util.zip.GZIPInputStream
 class LogSnippetCollectorTest {
     @get:Rule val temporary = TemporaryFolder()
     private fun decode(value: String) = GZIPInputStream(Base64.getDecoder().decode(value).inputStream()).bufferedReader().readText()
+    @Test fun credentialsInJsonHeadersAndAssignmentsCannotSurviveGzipExport() {
+        val dir=temporary.newFolder()
+        java.io.File(dir,"worktool_(2026_01_01).log").writeText(
+            "match {\"token\":\"abc-private\"}\nmatch Authorization: Bearer xyz-private\nmatch password=pwd-private\nmatch safe-line\n")
+        val result=LogSnippetCollector(dir).byMessage("match")!!
+        val body=decode(result.payloadBase64)
+        for(secret in listOf("abc-private","xyz-private","pwd-private"))assertFalse(body.contains(secret))
+        assertTrue(body.contains("safe-line"));assertEquals("3",result.meta["excludedSensitiveLines"])
+    }
     @Test fun enumeratesActualDatesAcrossYearWithoutGuessingCurrentYear() {
         val dir=temporary.newFolder()
         java.io.File(dir,"worktool_(2025_12_31).log").writeText("[12-31 23:59:59.001] synthetic-old\n")

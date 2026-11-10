@@ -17,6 +17,8 @@ data class AccessibilityEventSnapshot(
     val className: String?,
     val texts: List<String>,
     val eventTimeMillis: Long,
+    /** Event-origin window only; never treated as conversation identity. */
+    val windowId: Int? = null,
 )
 
 /** 事件消费方接口（服务持有注册表；T3.1 起由指令执行器/消息监听器注册）。 */

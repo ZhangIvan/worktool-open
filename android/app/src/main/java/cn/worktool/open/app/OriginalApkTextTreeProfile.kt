@@ -1,0 +1,51 @@
+package cn.worktool.open.app
+
+import cn.worktool.open.core.accessibility.tree.UiNode
+import cn.worktool.open.core.protocol.ItemMessageBean
+import cn.worktool.open.core.protocol.SubMessageBean
+
+/** Static source subset only. Not an approved profile for any installed WeCom version.
+ * j2.w A/F fallback SHA256 bfe637615089b42d8e3504db577938f6d6c90336e534cff3b2f7e28fd22f023b;
+ * r3.e0.z fallback SHA256 b2fa936809a41cae3655ca980190f37565a776c22e18d7eed3af8249ef2d73ba.
+ * No navigation, waits, notification interpretation, media guesses or stable-message dedup.
+ */
+internal object OriginalApkTextTreeProfile {
+    fun parse(root: UiNode): List<SubMessageBean> {
+        val nodes=descendants(root)
+        check(nodes.none { it.className == "android.widget.ProgressBar" }) { "Loading tree" }
+        val lists=nodes.filter { it.className in setOf("android.widget.ListView","androidx.recyclerview.widget.RecyclerView") }
+        val list=lists.singleOrNull() ?: error("Ambiguous message list")
+        check(list.childCount in 1..100) { "Unsupported row count" }
+        return (list.childCount-1 downTo 0).map { index -> parseRow(list.childAt(index) ?: error("Unreadable row")) }
+    }
+    private fun parseRow(row:UiNode):SubMessageBean {
+        val children=children(row)
+        val outer=children.filter { it.className=="android.widget.RelativeLayout" }.singleOrNull() ?: error("Unsupported message direction")
+        check(outer.childCount>=2 && outer.childAt(0)?.className=="android.widget.ImageView") { "Only received rows supported" }
+        val body=atDepth(outer,2).filter { it.className=="android.widget.RelativeLayout" }.singleOrNull() ?: error("Ambiguous text body")
+        val contents=descendants(body)
+        check(contents.none { it.className in setOf("android.widget.ProgressBar","android.widget.ImageView") }) { "Loading or nontext body" }
+        val text=contents.filter { it.className=="android.widget.TextView" }.singleOrNull()?.text ?: error("Nontext body")
+        check(text.isNotBlank() && text!="解析中" && text.length<=8192) { "Empty/loading/oversized text" }
+        val senderGroup=descendants(row).firstOrNull { it.className=="android.view.ViewGroup" } ?: error("Missing sender structure")
+        val names=descendants(senderGroup).filter { it.className=="android.widget.TextView" }.mapNotNull { it.text?.takeIf(String::isNotBlank) }
+        check(names.isNotEmpty() && names.size<=16) { "Missing sender text" }
+        val headers=children.filter { it.className=="android.widget.LinearLayout" }
+        check(headers.size<=1) { "Ambiguous row header" }
+        val items=mutableListOf<ItemMessageBean>()
+        headers.singleOrNull()?.let { head -> descendants(head).filter { it.className=="android.widget.TextView" }
+            .mapNotNull { it.text?.takeIf(String::isNotBlank) }.forEach { items += ItemMessageBean(feature=0,text=it) } }
+        items += ItemMessageBean(feature=2,text=text)
+        return SubMessageBean(sender=0,textType=1,itemMessageList=items,nameList=names)
+    }
+    private fun children(node:UiNode)= (0 until node.childCount).map { node.childAt(it) ?: error("Unreadable node") }
+    private fun atDepth(node:UiNode,depth:Int):List<UiNode> = if(depth==0)listOf(node) else children(node).flatMap { atDepth(it,depth-1) }
+    private fun descendants(root:UiNode):List<UiNode> {
+        val result=mutableListOf<UiNode>()
+        fun walk(node:UiNode,depth:Int) {
+            check(depth<=20 && result.size<4096 && node.childCount<=200) { "Tree budget exceeded" }
+            result+=node;children(node).forEach { walk(it,depth+1) }
+        }
+        walk(root,0);return result
+    }
+}

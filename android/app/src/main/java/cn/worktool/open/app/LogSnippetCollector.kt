@@ -37,6 +37,7 @@ internal class LogSnippetCollector(private val directory: File) {
         }?.sortedBy { it.first }.orEmpty()
         if (files.size > 32) return truncated()
         var scanned = 0L
+        var excludedSensitiveLines = 0
         val body = ByteArrayOutputStream()
         for ((date, file) in files) {
             // Refuse oversized input before readLine can allocate an unbounded line.
@@ -44,6 +45,8 @@ internal class LogSnippetCollector(private val directory: File) {
             if (scanned > 16L * 1024 * 1024) return truncated()
             file.bufferedReader(Charsets.UTF_8).useLines { lines ->
                 for (line in lines) if (matches(date, line)) {
+                    // Conservative export boundary: redact the entire matching line, never just a key/Bearer prefix.
+                    if (SENSITIVE_FIELD.containsMatchIn(line)) { excludedSensitiveLines++; continue }
                     val bytes = (LogRedactor.sanitize(line) + "\n").toByteArray(Charsets.UTF_8)
                     if (body.size() + bytes.size > MAX_RAW_BYTES) return truncated()
                     body.write(bytes)
@@ -55,8 +58,10 @@ internal class LogSnippetCollector(private val directory: File) {
         val encoded = Base64.getEncoder().encodeToString(gzip)
         if (encoded.length > MAX_BASE64_BYTES) return truncated()
         return LogSnippet(encoded, false, mapOf("compression" to "gzip", "encoding" to "base64", "charset" to "utf-8",
-            "originalBytes" to body.size().toString(), "compressedBytes" to gzip.size.toString(), "payloadBytes" to encoded.length.toString(), "truncated" to "false"))
+            "originalBytes" to body.size().toString(), "compressedBytes" to gzip.size.toString(), "payloadBytes" to encoded.length.toString(), "truncated" to "false", "excludedSensitiveLines" to excludedSensitiveLines.toString()))
     }
     private fun truncated() = LogSnippet("", true, emptyMap())
-    companion object { const val MAX_RAW_BYTES = 128 * 1024; const val MAX_BASE64_BYTES = 80 * 1024 }
+    companion object {
+        private val SENSITIVE_FIELD = Regex("""(?i)token|password|passwd|pwd|secret|authorization|bearer|cookie|credential|api[\s_-]?key|private[\s_-]?key|session[\s_-]?key|密码|密钥|口令|[A-Za-z0-9+/_=-]{32,}""")
+        const val MAX_RAW_BYTES = 128 * 1024; const val MAX_BASE64_BYTES = 80 * 1024 }
 }

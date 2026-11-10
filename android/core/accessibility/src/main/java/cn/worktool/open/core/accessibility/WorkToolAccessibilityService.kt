@@ -112,6 +112,7 @@ class WorkToolAccessibilityService : AccessibilityService() {
             className = event.className?.toString(),
             texts = event.text?.map { it.toString() } ?: emptyList(),
             eventTimeMillis = event.eventTime,
+            windowId = event.windowId,
         )
         eventSinks.forEach { it.onAccessibilityEvent(snapshot) }
     }

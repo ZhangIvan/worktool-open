@@ -18,7 +18,7 @@ internal object LogSnippetReceipt {
         }
         check(source["truncated"]?.jsonPrimitive?.content == "false")
         meta["truncated"] = JsonPrimitive(false)
-        for (key in listOf("originalBytes", "compressedBytes", "payloadBytes")) {
+        for (key in listOf("originalBytes", "compressedBytes", "payloadBytes", "excludedSensitiveLines")) {
             val count = source[key]?.jsonPrimitive?.content?.toLongOrNull() ?: error("Missing log size")
             check(count >= 0)
             if(key == "originalBytes") check(count <= LogSnippetCollector.MAX_RAW_BYTES)

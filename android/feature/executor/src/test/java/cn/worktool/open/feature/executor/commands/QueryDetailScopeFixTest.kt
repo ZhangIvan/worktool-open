@@ -61,7 +61,7 @@ class QueryDetailScopeFixTest {
         val itemId = if (type == 508) "group_list_item_name" else "meeting_item_name"
         fun item(name: String) = fakeNode(text = name, resId = "com.tencent.wework:id/$itemId", cls = TEXT_VIEW, clickable = true)
         fun detail(owner: String, key: String): FakeScreen = if (type == 508) {
-            val f = GroupDetailFixture(groupName = "same-name", owner = owner, announcement = "synthetic", members = listOf("synthetic-member"))
+            val f = GroupDetailFixture(groupName = if(key == "detail-second") "second-name" else "same-name", owner = owner, announcement = "synthetic", members = listOf("synthetic-member"))
             FakeScreen(key, f.screen.root)
         } else MeetingDetailFixture("2026-11-05 14:00", "", owner, screenName = key).screen
         if (mode == "rules-custom") {
@@ -120,6 +120,13 @@ class QueryDetailScopeFixTest {
         ) else ExecutorRegistry.defaultFullBatch(testBindings(structured = sink), if (mode == "rules-registry" || mode == "rules-custom") injected else null)
         val report = CommandRunner(Observed(d, mode), FakePauseGate()).execute(intent, registry)
         println("AUDIT type=$type mode=$mode status=${report.status} code=${report.errorCode} step=${report.errorStepId} outputs=${sink.results} current=${d.current?.name} actions=${d.actionLog}")
+        if (type == 508 && mode in listOf("back-false", "back-cross", "false-restored")) {
+            assertEquals(ExecutionStatus.FAILED,report.status)
+            assertEquals(ExecutorErrorCodes.ACTION_REJECTED,report.errorCode)
+            assertEquals(1,sink.results.size) // first content was read; failed Back never authorizes another target
+            assertFalse(d.actionLog.any { it.startsWith("click") && it.contains("second-name") })
+            return
+        }
         if (type == 508 && mode == "append") {
             assertEquals(ExecutionStatus.FAILED, report.status)
             assertEquals(3, sink.results.size) // page1 A, page2 A+B are observations, not stable identities

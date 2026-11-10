@@ -171,12 +171,13 @@ class GetAllGroupInfoExecutor(
                 continue
             }
             val root = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "群详情页") {
-                if (rules.find(it, WeworkSelectorIds.SETTINGS_GROUP_NAME_TITLE) != null) it else null
+                val titles = rules.findAll(it, WeworkSelectorIds.SETTINGS_GROUP_NAME_TITLE)
+                if (titles.size == 1 && titles.single().text == group) it else null
             }
             if (root == null) {
                 failed++
                 pushGroupResult(index, group, succeeded = false, reason = "群详情页未就绪")
-                driver.goBack()
+                if (!driver.goBack()) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.ACTION_REJECTED, "返回群列表未被接纳；停止后续观察")
                 continue
             }
             val owner = rules.find(root, WeworkSelectorIds.SETTINGS_GROUP_OWNER)?.text.orEmpty()
@@ -195,7 +196,7 @@ class GetAllGroupInfoExecutor(
                     put("nameList", kotlinx.serialization.json.JsonArray(members.map { JsonPrimitive(it) }))
                 },
             )
-            driver.goBack()
+            if (!driver.goBack()) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.ACTION_REJECTED, "返回群列表未被接纳；已读取结果不代表导航完成")
         }
         if (groups.isEmpty()) {
             StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "群聊列表为空（未找到群聊列表族）")

@@ -28,7 +28,10 @@ class ContinuousMessageCollectionTest {
     @Test fun productionRuntimeAndServiceActuallyRegisterOnlyClosedProfilePath() {
         val runtime=java.io.File("src/main/java/cn/worktool/open/app/SessionRuntime.kt").readText()
         assertTrue(runtime.contains("messageCollection = MessageCollectionSubscription"))
-        assertTrue(runtime.contains("ContinuousMessageCollection(extractor = null"))
+        assertTrue(runtime.contains("ContinuousMessageCollection(extractor = calibratedExtractor"))
+        assertTrue(runtime.contains("MessageCollectionProfiles.production(appContext)"))
+        val profiles=java.io.File("src/main/java/cn/worktool/open/app/MessageCollectionProfiles.kt").readText()
+        assertTrue(profiles.contains("PRODUCTION_APPROVALS=emptyList<ApprovedMessageTextProfile>()"))
         assertTrue(runtime.contains("messageCollection?.stop()"))
         val subscription=java.io.File("src/main/java/cn/worktool/open/app/MessageCollectionSubscription.kt").readText()
         assertTrue(subscription.contains("current.addEventSink(it)"))

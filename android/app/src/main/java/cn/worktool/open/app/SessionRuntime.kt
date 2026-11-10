@@ -225,6 +225,10 @@ class SessionRuntime(
 
     /** 会话是否在跑（主界面状态卡 not_started 判定）。 */
     private var messageCollection: MessageCollectionSubscription? = null
+    private val messageCollectionWorker = java.util.concurrent.ThreadPoolExecutor(1,1,30L,
+        java.util.concurrent.TimeUnit.SECONDS,java.util.concurrent.SynchronousQueue<Runnable>(),
+        { runnable -> Thread(runnable,"worktool-calibrated-message").apply { isDaemon=true } },
+        java.util.concurrent.ThreadPoolExecutor.AbortPolicy()).apply { allowCoreThreadTimeOut(true) }
     fun messageCollectionDiagnostic(): String = synchronized(lock) {
         messageCollection?.diagnostic() ?: "未就绪：持续消息采集未启动"
     }
@@ -481,15 +485,19 @@ class SessionRuntime(
             renegotiationSigner = signer,
         )
         portHub.attach(l) // 端口解环：回路构造完成即挂（structured/report 经此转发）
+        val calibratedExtractor = MessageCollectionProfiles.production(appContext) {
+            cn.worktool.open.core.accessibility.WorkToolAccessibilityService.instance?.rootNode()
+        }
         l.prepareStart() // SQLite and key/package preparation stay off the UI/lifecycle lock.
         val activated = try { CredentialCommitAuthority.withRevision(identityRevision) { startGate.activate(ticket) {
             synchronized(lock) {
                 loop = l; activeSigningIdentity = signingIdentity
                 messageCollection?.stop()
                 messageCollection = MessageCollectionSubscription {
-                    ContinuousMessageCollection(extractor = null,
+                    ContinuousMessageCollection(extractor = calibratedExtractor,
                         generation = { if (startGate.valid(ticket) && cn.worktool.open.core.accessibility.WorkToolAccessibilityService.instance != null) l.observationGeneration() else null },
-                        admit = { generation, bean -> l.admitObservedMessage(generation, bean) })
+                        admit = { generation, bean -> l.admitObservedMessage(generation, bean) },
+                        execute = { action -> messageCollectionWorker.execute { action() } })
                 }.also { it.start() }
             }
             statusTracker.onSessionStarted()

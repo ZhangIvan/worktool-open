@@ -14,6 +14,7 @@ internal class ContinuousMessageCollection(
     private val extractor: VerifiedMessageExtractor?,
     private val generation: () -> Long?,
     private val admit: (Long, WeworkMessageBean) -> Boolean,
+    private val execute: (() -> Unit) -> Unit = { it() },
 ) : AccessibilityEventSink {
     @Volatile private var closed = false
     @Volatile var diagnostic: String = "未就绪：消息事件与页面提取规则尚未校准"
@@ -23,6 +24,13 @@ internal class ContinuousMessageCollection(
         val profile = extractor ?: return // Do not inspect or retain any event text while uncalibrated.
         val observed = generation() ?: run { diagnostic="未就绪：会话尚未确认或权限不可用"; return }
         if (event.packageName != "com.tencent.wework") return
+        // Strip notification text; only the reviewed tree adapter may acquire content on the bounded worker.
+        val metadata=event.copy(texts=emptyList())
+        try { execute { consume(profile, metadata, observed) } }
+        catch (_: java.util.concurrent.RejectedExecutionException) { diagnostic="繁忙：当前事件未采集，不缓存、不补投" }
+    }
+    private fun consume(profile:VerifiedMessageExtractor,event:AccessibilityEventSnapshot,observed:Long) {
+        if(closed || generation()!=observed)return
         val beans = try { profile.extract(event) } catch (_: Exception) {
             diagnostic="未就绪：已校准提取器拒绝当前事件"; return
         }

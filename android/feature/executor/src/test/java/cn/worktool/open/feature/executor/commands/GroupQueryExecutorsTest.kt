@@ -54,6 +54,24 @@ class GroupQueryExecutorsTest {
         }
     }
 
+    @Test fun wrongDetailTitleCannotBeAttributedToRequestedGroup() {
+        val home=HomeFixture(conversations=listOf("synthetic"))
+        val contacts=ContactsFixture(withNewFriendsEntry=false,withGroupChatEntry=true)
+        val groups=cn.worktool.open.feature.executor.fixture.GroupListFixture(pages=listOf(listOf("requested")),itemClickable=true)
+        val wrong=GroupDetailFixture(groupName="different",owner="private-wrong-owner")
+        val driver=FakeUiDriver(clock).apply {
+            show(home.screen)
+            onClick(home.screen,home.contactsTab!!) { push(contacts.screen) }
+            onClick(contacts.screen,contacts.groupChatEntry!!) { push(groups.screen) }
+            onClick(groups.screen,groups.listContainer.children.single()) { push(wrong.screen) }
+            onScrollResult(groups.screen,groups.listContainer) { false }
+        }
+        val report=CommandRunner(driver,gate).execute(CommandIntent.GetAllGroupInfo(1),ExecutorRegistry.of(GetAllGroupInfoExecutor(structured,timeouts=timeouts)))
+        assertEquals(ExecutionStatus.FAILED,report.status)
+        assertEquals(kotlinx.serialization.json.JsonPrimitive(false),structured.results.single().second["succeeded"])
+        assertTrue(structured.results.none { it.second.toString().contains("private-wrong-owner") })
+    }
+
     @Test fun replacementPageCannotPretendEarlierItemWasRead() {
         val home=HomeFixture(conversations=listOf("synthetic"))
         val contacts=ContactsFixture(withNewFriendsEntry=false,withGroupChatEntry=true)
