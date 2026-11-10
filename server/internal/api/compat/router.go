@@ -51,6 +51,9 @@ type Deps struct {
 	Authn func(ctx context.Context, r *http.Request, robotID string) (tenant string, err *Err)
 	// ResolveTarget 目标解析桥（robotId → deviceId 或 v1:robotId）。
 	ResolveTarget func(ctx context.Context, robotID string) (target string, err *Err)
+	// DevicePaused 设备暂停门（S9：可选注入；nil = 不启用——旧装配行为不变）。
+	// 返回非 nil *Err 时整单 409 拒绝（与管理面/REST 面同语义）。
+	DevicePaused func(ctx context.Context, robotID string) *Err
 	// RobotRateAllow per-robot 60QPM（认证后计数；1 个 HTTP 请求计 1 次，list
 	// 条数不计——上游批量规避限流的官方定位）。
 	RobotRateAllow func(robotID string, now time.Time) bool
@@ -220,6 +223,13 @@ func (rt *router) handleSendRawMessage(w http.ResponseWriter, r *http.Request) {
 	if ae != nil {
 		writeCompatErr(w, ae.Status, ae.Code, ae.Message)
 		return
+	}
+	// S9 设备暂停门（可选注入；未注入保持旧行为）。原子拒绝：paused 设备整单 409。
+	if deps.DevicePaused != nil {
+		if pe := deps.DevicePaused(ctx, robotID); pe != nil {
+			writeCompatErr(w, pe.Status, pe.Code, pe.Message)
+			return
+		}
 	}
 
 	// ---- 逐条预检（原子拒绝）：注册表 + 必填表 + 入队去重 ----

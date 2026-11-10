@@ -182,7 +182,7 @@ func NewServeMux(opts ...Options) *http.ServeMux {
 	// T3.6 apifox 兼容适配层（docs/15）：K1/K2/K6 提交面挂载 + K3/K5 回调面
 	// 能力装配（双面并存——既有 /openapi/v1 面零改动）。compat.Mount 在其
 	// 挂载处自带 requestId 包装（deps.Log 注入），与全局面一致。
-	compat.Mount(mux, s.compatDeps())
+	compat.Mount(mux, s.compatDeps()) // Deps 内含 S9 设备暂停门注入（见 compatDeps）
 	s.wireOutboxCompat()
 	return mux
 }
@@ -203,6 +203,18 @@ func (s *Server) compatDeps() compat.Deps {
 	return compat.Deps{
 		DB: s.DB, Pipeline: s.Pipeline, Now: s.Now, Log: s.Log,
 		RateLimitPerMinute: s.openapiCfg.RateLimitPerMinute,
+		// S9 设备暂停门：与 REST 面/管理面同语义（paused → 409 DEVICE_PAUSED 兼容码）。
+		DevicePaused: func(ctx context.Context, robotID string) *compat.Err {
+			dev, ok, err := s.DB.GetDeviceByRobot(ctx, robotID)
+			if err != nil {
+				return &compat.Err{Status: http.StatusInternalServerError, Code: 101001, Message: err.Error()}
+			}
+			if ok && dev.Status == "paused" {
+				return &compat.Err{Status: http.StatusConflict, Code: 101019,
+					Message: "设备已被管理面暂停（恢复后再提交；已排队指令在网关派发侧同步拦截）"}
+			}
+			return nil
+		},
 		RateWindow:         s.openapiCfg.RateWindow,
 		Authn: func(ctx context.Context, r *http.Request, robotID string) (string, *compat.Err) {
 			t, ae := s.authenticate(ctx, r, robotID)
