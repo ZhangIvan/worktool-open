@@ -89,7 +89,7 @@ class DismissGroupExecutor(
         if (stillThere != null) {
             StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "解散后会话列表仍可见「${intent.groupName}」")
         } else {
-            StepOutcome.Success
+            StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "目标未显示不等于操作完成；缺少绑定目标的已校准后验")
         }
     }
 }
@@ -173,7 +173,7 @@ class ExitGroupExecutor(
                 "已提交退出但会话仍可见（请核实群状态）",
             )
         } else {
-            StepOutcome.Success
+            StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "目标未显示不等于操作完成；缺少绑定目标的已校准后验")
         }
     }
 }
