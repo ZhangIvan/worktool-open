@@ -181,6 +181,22 @@ class BestEffortSessionTest {
         wire.serverMessage(builder.build(3,encrypt=true,reliablePayload=JsonArray(listOf(ready))).text)
         return Running(loop,wire,builder,scheduler)
     }
+    @Test fun actualCaptureFactoryBodyUsesSessionReportAdmissionAndStoppedGenerationCannotReplay() {
+        val store=Store(scope)
+        val r=running(store,AtomicInteger(),registry=ExecutorRegistry.of())
+        val bean=OriginalApkTextTreeProfileTest().actualProducerBean()
+        val generation=r.loop.observationGeneration()!!
+        assertTrue(r.loop.admitObservedMessage(generation,bean))
+        val report=store.outgoing.values.map { it.event }.single { it.body["purpose"]==JsonPrimitive("report") }
+        assertEquals("",report.commandId)
+        assertEquals(codec.listElement(listOf(bean)),report.body["payload"])
+        assertEquals(101,report.body.getValue("payload").jsonArray.single().jsonObject.getValue("type").jsonPrimitive.int)
+        val size=store.outgoing.size
+        r.loop.stop()
+        assertFalse(r.loop.admitObservedMessage(generation,bean))
+        assertEquals(size,store.outgoing.size)
+    }
+
     private fun deliver(r: Running,id: String="33333333-3333-4333-8333-333333333333",beans: List<WeworkMessageBean> = listOf(bean())) {
         r.wire.serverMessage(r.builder.build(2,commandId=id,apiSend=1,list=beans,encrypt=true).text)
     }

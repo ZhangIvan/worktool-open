@@ -5,6 +5,8 @@ import cn.worktool.open.core.accessibility.tree.NodeRect
 import cn.worktool.open.core.accessibility.event.AccessibilityEventSnapshot
 import org.junit.Assert.*
 import org.junit.Test
+import cn.worktool.open.core.protocol.WeworkMessageBeanSerializer
+import kotlinx.serialization.json.*
 
 class OriginalApkTextTreeProfileTest {
     private class Node(override val className:String,override val text:String?=null,val children:MutableList<Node> = mutableListOf()):UiNode {
@@ -29,10 +31,15 @@ class OriginalApkTextTreeProfileTest {
         return node("android.widget.FrameLayout",node("android.widget.ListView",row))
     }
     private fun event()=AccessibilityEventSnapshot(2048,"com.tencent.wework","MessageListActivity",listOf("ignored-notification-text"),1,7)
+    private val review="synthetic-reviewed-page-and-room-evidence".toByteArray()
     private val identity=MessageCalibrationIdentity("synthetic",1,"a".repeat(64))
+    private fun profile(room:()->VerifiedRoom={VerifiedRoom("synthetic-room",1)})=ApprovedMessageTextProfile(
+        identity,MessageCaptureApproval("synthetic-profile",MessageCollectionProfiles.sha256(review),
+            "b".repeat(64),"c".repeat(64),"synthetic-room",1,0,Long.MAX_VALUE,
+            "display_title_class",true,true),{true}) { room() }
     @Test fun emptyPageCannotGenerateEmpty101() {
-        val factory=MessageCollectionProfiles(listOf(ApprovedMessageTextProfile(identity) { VerifiedRoom("synthetic-room",1) }))
-        val extractor=factory.create(identity) { node("android.widget.FrameLayout",node("android.widget.ListView")) }!!
+        val factory=MessageCollectionProfiles(listOf(profile()))
+        val extractor=factory.create(identity,review) { node("android.widget.FrameLayout",node("android.widget.ListView")) }!!
         var sent=0
         val gate=ContinuousMessageCollection(extractor,{1},{_,_->sent++;true})
         gate.onAccessibilityEvent(event())
@@ -51,25 +58,64 @@ class OriginalApkTextTreeProfileTest {
     }
     @Test fun actualFactoryClosedProfileDoesNotCaptureAndExactApprovedFixtureUsesSameConsumer() {
         var captures=0
-        assertNull(MessageCollectionProfiles(emptyList()).create(identity) { captures++;tree() })
+        assertNull(MessageCollectionProfiles(emptyList()).create(identity,review) { captures++;tree() })
         assertEquals(0,captures)
-        val factory=MessageCollectionProfiles(listOf(ApprovedMessageTextProfile(identity) { VerifiedRoom("synthetic-room",1) }))
-        assertNull(factory.create(identity.copy(versionCode=2)) { captures++;tree() })
-        assertNull(factory.create(identity.copy(assetSha256="b".repeat(64))) { captures++;tree() })
-        val extractor=factory.create(identity) { captures++;tree() }!!
+        val factory=MessageCollectionProfiles(listOf(profile()))
+        assertNull(factory.create(identity.copy(versionCode=2),review) { captures++;tree() })
+        assertNull(factory.create(identity.copy(assetSha256="b".repeat(64)),review) { captures++;tree() })
+        val extractor=factory.create(identity,review) { captures++;tree() }!!
         var sent=0
         val gate=ContinuousMessageCollection(extractor,{1},{_,bean ->
-            sent++;assertEquals(101,bean.type);assertEquals("synthetic-text",bean.subMessageList!!.single().itemMessageList!!.single().text);true
+            sent++;assertEquals(101,bean.type);assertNull(bean.subMessageList);assertEquals("synthetic-text",bean.extras.getValue("messageList").jsonArray.single().jsonObject.getValue("itemMessageList").jsonArray.single().jsonObject.getValue("text").jsonPrimitive.content);true
         })
         gate.onAccessibilityEvent(event());assertEquals(1,sent);assertEquals(2,captures)
         gate.close();gate.onAccessibilityEvent(event());assertEquals(1,sent)
     }
     @Test fun eventOriginWindowAndChangedRoomRejectBody() {
-        val factory=MessageCollectionProfiles(listOf(ApprovedMessageTextProfile(identity) { VerifiedRoom("synthetic-room",1) }))
-        val extractor=factory.create(identity) { tree() }!!
+        val factory=MessageCollectionProfiles(listOf(profile()))
+        val extractor=factory.create(identity,review) { tree() }!!
         assertTrue(runCatching { extractor.extract(event().copy(windowId=8)) }.isFailure)
         var read=0
-        val changed=MessageCollectionProfiles(listOf(ApprovedMessageTextProfile(identity) { VerifiedRoom("room-${read++}",1) })).create(identity) { tree() }!!
+        val changed=MessageCollectionProfiles(listOf(profile { VerifiedRoom(if(read++==0)"synthetic-room" else "changed-room",1) })).create(identity,review) { tree() }!!
         assertTrue(runCatching { changed.extract(event()) }.isFailure)
     }
+    internal fun actualProducerBean()=MessageCollectionProfiles(listOf(profile()),{1793664000000L})
+        .create(identity,review) { tree() }!!.extract(event()).single()
+    @Test fun actualFactorySerializerFixtureMatchesOriginalOuterFieldsAndCaptureExtension() {
+        val bean=actualProducerBean()
+        val bytes=Json.encodeToString(WeworkMessageBeanSerializer,bean)
+        val obj=Json.parseToJsonElement(bytes).jsonObject
+        assertEquals(setOf("type","roomType","titleList","messageList","capture"),obj.keys)
+        assertEquals("synthetic-room",obj.getValue("titleList").jsonArray.single().jsonPrimitive.content)
+        assertEquals("display_title_class",obj.getValue("capture").jsonObject.getValue("scopeKind").jsonPrimitive.content)
+        assertEquals("synthetic(1)",obj.getValue("capture").jsonObject.getValue("appVersion").jsonPrimitive.content)
+        assertEquals(1793664000000L,obj.getValue("capture").jsonObject.getValue("observedAt").jsonPrimitive.long)
+        assertEquals(0,obj.getValue("messageList").jsonArray.single().jsonObject.getValue("sender").jsonPrimitive.int)
+        assertEquals(bytes,Json.encodeToString(WeworkMessageBeanSerializer,Json.decodeFromString(WeworkMessageBeanSerializer,bytes)))
+        val file=java.io.File("build/contract-fixtures/capture101-actual-producer.json")
+        file.parentFile.mkdirs();file.writeText(bytes,Charsets.UTF_8)
+    }
+    @Test fun missingEvidenceOrMissingScopeOptInCannotActivate() {
+        val base=profile()
+        var reads=0
+        assertNull(MessageCollectionProfiles(listOf(base)).create(identity) { reads++;tree() })
+        assertNull(MessageCollectionProfiles(listOf(base)).create(identity,"wrong".toByteArray()) { reads++;tree() })
+        for(a in listOf(base.approval.copy(allowVisibleSnapshots=false),base.approval.copy(allowSameTitleRooms=false),
+            base.approval.copy(scopeKind="unique_identity"),base.approval.copy(expiresAt=100))) {
+            val ex=MessageCollectionProfiles(listOf(base.copy(approval=a)),{100L}).create(identity,review) { reads++;tree() }!!
+            assertTrue(ex.extract(event()).isEmpty())
+        }
+        assertEquals(0,reads)
+    }
+    @Test fun wrongTitleOrRevokedAuthorizationStopsBeforeBodyTraversal() {
+        // A malformed root would throw in the parser; wrong title returns without traversing it.
+        val base=profile { VerifiedRoom("another-title",1) }
+        val ex=MessageCollectionProfiles(listOf(base)).create(identity,review) { Node("unparseable") }!!
+        assertTrue(ex.extract(event()).isEmpty())
+        var current=true;var reads=0
+        val revoked=MessageCollectionProfiles(listOf(profile().copy(authorizationCurrent={current})))
+            .create(identity,review) { reads++;tree() }!!
+        current=false;assertTrue(revoked.extract(event()).isEmpty());assertEquals(0,reads)
+    }
+
 }

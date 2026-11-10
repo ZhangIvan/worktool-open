@@ -3,46 +3,91 @@ package cn.worktool.open.app
 import android.content.Context
 import cn.worktool.open.core.accessibility.tree.UiNode
 import cn.worktool.open.core.protocol.WeworkMessageBean
-import kotlinx.serialization.json.JsonPrimitive
+import cn.worktool.open.core.protocol.SubMessageBean
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.*
 
 internal data class MessageCalibrationIdentity(val versionName:String,val versionCode:Long,val assetSha256:String)
 internal data class VerifiedRoom(val title:String,val roomType:Int)
-internal data class ApprovedMessageTextProfile(val identity:MessageCalibrationIdentity,val readRoom:(UiNode)->VerifiedRoom?)
+/** A display-title class deliberately includes current and future same-title rooms, not an identity. */
+internal data class MessageCaptureApproval(
+    val profileId:String, val reviewRecordSha256:String,
+    val pageEvidenceSha256:String, val roomReaderEvidenceSha256:String,
+    val title:String, val roomType:Int, val validFrom:Long, val expiresAt:Long,
+    val scopeKind:String="", val allowVisibleSnapshots:Boolean=false, val allowSameTitleRooms:Boolean=false,
+)
+internal data class ApprovedMessageTextProfile(
+    val identity:MessageCalibrationIdentity, val approval:MessageCaptureApproval,
+    val authorizationCurrent:()->Boolean = { false },
+    val readRoom:(UiNode)->VerifiedRoom?,
+)
 
-/** Exact-match reviewed registry; production intentionally has no approved installed-version entry. */
-internal class MessageCollectionProfiles(private val approved:List<ApprovedMessageTextProfile>) {
-    fun create(identity:MessageCalibrationIdentity,capture:()->UiNode?):VerifiedMessageExtractor? {
+/** Exact-match registry. Descriptor hash proves only the source algorithm asset, not calibration.
+ * Review-record bytes are independently pinned to a reviewer-selected record, whose page/room
+ * evidence must be checked offline. No production record or revocation synchronization exists yet:
+ * the empty registry is intentional and cannot be activated by receiving a server grant.
+ */
+internal class MessageCollectionProfiles(private val approved:List<ApprovedMessageTextProfile>, private val clock:()->Long=System::currentTimeMillis) {
+    fun create(identity:MessageCalibrationIdentity,reviewRecord:ByteArray?=null,capture:()->UiNode?):VerifiedMessageExtractor? {
         val profile=approved.singleOrNull { it.identity==identity } ?: return null
-        check(Regex("[0-9a-f]{64}").matches(identity.assetSha256))
+        val a=profile.approval
+        val hash=Regex("[0-9a-f]{64}")
+        if(!hash.matches(identity.assetSha256) || !hash.matches(a.reviewRecordSha256) ||
+            !hash.matches(a.pageEvidenceSha256) || !hash.matches(a.roomReaderEvidenceSha256) ||
+            reviewRecord==null || sha256(reviewRecord)!=a.reviewRecordSha256 ||
+            !Regex("[A-Za-z0-9._-]{1,80}").matches(a.profileId) || a.title.isBlank())return null
+        fun allowed():Boolean {
+            val now=clock()
+            return a.scopeKind=="display_title_class" && a.allowVisibleSnapshots &&
+                a.allowSameTitleRooms && a.validFrom<=now && now<a.expiresAt &&
+                runCatching { profile.authorizationCurrent() }.getOrDefault(false)
+        }
         return VerifiedMessageExtractor { event ->
+            if(!allowed())return@VerifiedMessageExtractor emptyList() // no tree read before authorization
             check(event.packageName=="com.tencent.wework" && event.className?.substringAfterLast('.') in ACTIVITIES)
             val root=capture() ?: error("No active tree")
             check(root.packageName=="com.tencent.wework" && root.windowId!=null && root.windowId==event.windowId)
             val room=profile.readRoom(root) ?: error("Unverified conversation")
-            check(room.title.isNotBlank())
+            if(room.title!=a.title || room.roomType!=a.roomType || !allowed())
+                return@VerifiedMessageExtractor emptyList() // scope BEFORE any message body traversal
             val messages=OriginalApkTextTreeProfile.parse(root)
             if(messages.isEmpty()) return@VerifiedMessageExtractor emptyList()
             val after=capture() ?: error("Window disappeared")
             check(after.packageName==root.packageName && after.windowId==root.windowId && profile.readRoom(after)==room) { "Window or room changed" }
-            listOf(WeworkMessageBean(type=101,roomType=room.roomType,subMessageList=messages,
-                extras=mapOf("targetRoom" to JsonPrimitive(room.title))))
+            if(!allowed())return@VerifiedMessageExtractor emptyList()
+            listOf(WeworkMessageBean(type=101,roomType=room.roomType,extras=mapOf(
+                "titleList" to JsonArray(listOf(JsonPrimitive(room.title))),
+                "messageList" to Json.encodeToJsonElement(ListSerializer(SubMessageBean.serializer()),messages),
+                "capture" to buildJsonObject {
+                    put("version",1);put("semantics","visible_incoming_text_snapshot")
+                    put("scopeKind",a.scopeKind);put("profileId",a.profileId)
+                    put("profileHash",identity.assetSha256)
+                    put("appVersion","${identity.versionName}(${identity.versionCode})")
+                    put("observedAt",clock())
+                })))
         }
     }
     companion object {
+        internal fun sha256(bytes:ByteArray)=java.security.MessageDigest.getInstance("SHA-256")
+            .digest(bytes).joinToString("") { "%02x".format(it) }
         private val ACTIVITIES=setOf("ExternalGroupMessageListActivity","ExternalWechatUserMessageListActivity","MessageListActivity")
         private val PRODUCTION_APPROVALS=emptyList<ApprovedMessageTextProfile>()
         fun production(context:Context,capture:()->UiNode?):VerifiedMessageExtractor? {
             if(PRODUCTION_APPROVALS.isEmpty())return null // no package query or tree capture while closed
+            return runCatching {
             val installed=context.packageManager.getPackageInfo("com.tencent.wework",0)
             val candidate=PRODUCTION_APPROVALS.singleOrNull { it.identity.versionName==installed.versionName && it.identity.versionCode==installed.versionCode.toLong() } ?: return null
             val descriptor=context.assets.open("message-text-original-profile.json").use { it.readBytes() }
             val actualHash=java.security.MessageDigest.getInstance("SHA-256").digest(descriptor).joinToString("") { "%02x".format(it) }
             val actualIdentity=candidate.identity.copy(assetSha256=actualHash)
-            return MessageCollectionProfiles(PRODUCTION_APPROVALS).create(actualIdentity) {
+            // Separate reviewed-record bytes are not the parser descriptor or proof of live acceptance.
+            val review=context.assets.open("message-capture-review-${candidate.approval.profileId}.json").use { it.readBytes() }
+            MessageCollectionProfiles(PRODUCTION_APPROVALS).create(actualIdentity,review) {
                 val now=context.packageManager.getPackageInfo("com.tencent.wework",0)
                 check(now.versionName==candidate.identity.versionName && now.versionCode.toLong()==candidate.identity.versionCode)
                 capture()
             }
+            }.getOrNull()
         }
     }
 }
