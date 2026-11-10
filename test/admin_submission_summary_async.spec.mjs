@@ -9,12 +9,12 @@ const settle=async()=>{for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r))
 function harness(){
  const nodes=new Map();for(const id of ['send-go','send-dryrun','send-confirm','send-gate','send-notewarn','send-result','send-summary','send-actor'])nodes.set(id,{innerHTML:'',value:'',checked:true});
  const requests=[], messages=[];let rotations=0;
- const ctx={WIZ:{deviceId:'synthetic-lab',type:502,submitting:false,submitOutcome:'',devicesStale:false,manual:false},
+ const ctx={CAT:{byType:{}},WIZ:{deviceId:'synthetic-lab',type:502,submitting:false,submitOutcome:'',devicesStale:false,manual:false},
   $:id=>nodes.get(id),ico:()=>'',esc:String,currentEntry:()=>({type:502,name:'query',risk:'L0'}),currentPayload:()=>({v:{type:502}}),currentDevice:()=>({online:true,status:'active'}),missingRequired:()=>[],TYPED_FORMS:{},wizardGate:()=>({blocked:false,reasons:[]}),markSteps:()=>{},riskPill:()=>'',objCount:()=>0,
   buildBody:()=>({target:'synthetic-lab',type:502,idempotencyKey:'same-key'}),idemKey:()=> 'same-key',idemDone:()=>rotations++,renderApprovalCard:()=>{},okmsg:msg=>messages.push(msg),banner:msg=>messages.push(msg),location:{hash:'#/tasks-send'},
   api:(method,path,body)=>new Promise((resolve,reject)=>requests.push({method,path,body,resolve,reject})),
  };
- vm.createContext(ctx);for(const name of ['submitRouteDecision','submissionSummaryNote','updateGate','doSubmit','submitWithApproval'])vm.runInContext(source(name),ctx);
+ vm.createContext(ctx);for(const name of ['commandUnavailableReason','submitRouteDecision','submissionSummaryNote','updateGate','doSubmit','submitWithApproval'])vm.runInContext(source(name),ctx);
  return {ctx,nodes,requests,messages,rotations:()=>rotations};
 }
 for(const route of ['ordinary','approval'])for(const failure of ['timeout','network','500','unrecognized']){
@@ -57,3 +57,14 @@ for (const type of [215,216,217,231,232,241,242,239]) {
  h.ctx.updateGate();assert.equal(h.nodes.get('send-go').disabled,false,'explicit runtime capability clears only the availability gate');
 }
 console.log('PASS unavailable commands and opt-in239 through actual updateGate/buildBody; no requests');
+
+for (const type of [215,216,217,231,232,241,242,239]) {
+ const h=harness();h.ctx.WIZ.approval={approvalId:'old-approval'};h.ctx.WIZ.lastBody={target:'synthetic-lab',type,payload:{type}};
+ h.ctx.submitWithApproval();assert.equal(h.requests.length,0,'approval path respects unavailable type '+type);
+ assert.match(h.messages.at(-1),/不可用/);
+}
+{
+ const h=harness();h.ctx.WIZ.approval={approvalId:'approval-one'};h.ctx.WIZ.lastBody={target:'synthetic-lab',type:502,payload:{type:502}};
+ h.ctx.submitWithApproval();h.ctx.submitWithApproval();assert.equal(h.requests.length,1,'approval double-click is single flight');
+}
+console.log('PASS actual approved submission respects unavailable capability and single-flight');

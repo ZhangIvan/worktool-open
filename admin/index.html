@@ -2764,7 +2764,9 @@ function showApprovalStatus(hit) {
 }
 function submitWithApproval() {
   var a = WIZ.approval, b = WIZ.lastBody;
-  if (!a || !b) return;
+  if (!a || !b || WIZ.submitting) return;
+  var unavailable = commandUnavailableReason(b.type, CAT.byType[b.type]);
+  if (unavailable) { banner(unavailable); return; }
   WIZ.submitOutcome = "unknown";
   WIZ.submitting = true; updateGate();
   api("POST", "/api/v1/admin/commands", {
