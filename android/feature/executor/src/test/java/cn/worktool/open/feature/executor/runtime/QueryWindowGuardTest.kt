@@ -223,6 +223,27 @@ class QueryWindowGuardTest {
         assertFalse(report.errorReason!!.contains("root"))
     }
 
+    @Test fun actualRunnerRejectsInvalidExecutionBeforeAnyWindowObservation() {
+        val w = World()
+        var steps = 0
+        val executor = object : CommandExecutor {
+            override val commandType = 503
+            override fun riskLevel(intent: CommandIntent) = RiskLevel.L0
+            override fun buildPlan(intent: CommandIntent) = ExecutionPlan(503, RiskLevel.L0, "", "",
+                listOf(PlanStep("must-not-run", "synthetic") { steps++; StepOutcome.Success }))
+        }
+        val report = CommandRunner(FactoryDriver(w), FakePauseGate(), executionValid = { false })
+            .execute(CommandIntent.UnimplementedCall(503), ExecutorRegistry.of(executor))
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.TARGET_APP_LAUNCH_FAILED, report.errorCode)
+        assertEquals("Query active window or node is no longer trusted [query_window_v1:EXECUTION_INVALID]", report.errorReason)
+        assertEquals("ensure-target-foreground", report.errorStepId)
+        assertEquals(0, w.observes)
+        assertEquals(0, w.root.actions)
+        assertEquals(0, w.backs)
+        assertEquals(0, steps)
+    }
+
     @Test fun actualRunnerRejectsInitialUntrustedObservation() {
         val w = World(); w.trusted = false
         val report = run(502, FactoryDriver(w)) { fail("Must not execute"); StepOutcome.Success }

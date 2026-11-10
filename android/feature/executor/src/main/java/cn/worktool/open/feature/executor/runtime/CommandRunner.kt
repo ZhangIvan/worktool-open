@@ -175,12 +175,13 @@ class CommandRunner(
         }
         queryDriver?.bindExecutionValidity(executionValid)
         val executionDriver = queryDriver ?: driver
-        if (!executionValid() || !executionDriver.ensureTargetForeground()) {
+        val validBeforeForeground = executionValid()
+        if (!validBeforeForeground || !executionDriver.ensureTargetForeground()) {
             queryDriver?.close()
             return report(
                 ExecutionStatus.FAILED,
                 ExecutorErrorCodes.TARGET_APP_LAUNCH_FAILED,
-                executionDriver.lastTargetForegroundFailure ?: "企微前台不可得（自动拉起已禁用，请手动将企微切到前台；无障碍未连接或企微未安装亦报此门）",
+                if (!validBeforeForeground && queryDriver != null) "Query active window or node is no longer trusted [query_window_v1:EXECUTION_INVALID]" else executionDriver.lastTargetForegroundFailure ?: "企微前台不可得（自动拉起已禁用，请手动将企微切到前台；无障碍未连接或企微未安装亦报此门）",
                 "ensure-target-foreground",
                 plan,
                 emptyList(),
@@ -229,18 +230,26 @@ class CommandRunner(
                 )
             }
             val outcome = try {
-                check(executionValid()) { "Execution scope invalidated" }
+                if (!executionValid()) {
+                    if (executionDriver is QueryWindowGuard) throw QueryWindowRejected(QueryWindowRejection.EXECUTION_INVALID)
+                    error("Execution scope invalidated")
+                }
                 (executionDriver as? QueryWindowGuard)?.verifyWindow()
                 (if (plan.batchCellCollector != null)
                     plan.batchCellCollector.inScope(cellLease) { step.action(executionDriver) }
                 else step.action(executionDriver)).also {
-                    check(executionValid()) { "Execution scope invalidated" }
+                    if (!executionValid()) {
+                        if (executionDriver is QueryWindowGuard) throw QueryWindowRejected(QueryWindowRejection.EXECUTION_INVALID)
+                        error("Execution scope invalidated")
+                    }
                     (executionDriver as? QueryWindowGuard)?.verifyWindow()
                 }
             } catch (t: Throwable) {
                 StepOutcome.Failure(
                     ExecutorErrorCodes.STEP_ERROR,
-                    "步骤 ${step.id} 异常：${t::class.simpleName}: ${t.message}",
+                    (executionDriver as? QueryWindowGuard)?.rejectionDiagnostic?.let { "QueryWindowRejected: $it" }
+                        ?: if (t is QueryWindowRejected) "QueryWindowRejected: Query active window or node is no longer trusted [query_window_v1:${t.reason.name}]"
+                        else "步骤 ${step.id} 异常：${t::class.simpleName}: ${t.message}",
                 )
             }
             when (outcome) {

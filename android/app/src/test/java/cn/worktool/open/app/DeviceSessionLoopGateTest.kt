@@ -1213,10 +1213,36 @@ class DeviceSessionLoopGateTest {
             val terminal = wire.sent.last { it.contains("\"socketType\":3") }
             val result = codec.beans(Json.parseToJsonElement(terminal).jsonObject["list"]!!).single()
             assertEquals(ExecutorErrorCodes.STEP_ERROR, result.errorCode)
-            assertTrue(result.errorReason!!.contains("Query active window or node is no longer trusted"))
+            assertEquals("QueryWindowRejected: Query active window or node is no longer trusted [query_window_v1:OBSERVATION_UNAVAILABLE]", result.errorReason)
             assertTrue(!terminal.contains("private-synthetic"))
             loop.stop()
         }
+    }
+
+    @Test fun queryWindowDiagnosticReachesSameCommandFailureWithoutBusinessOrRetry() {
+        val wire=FakeTransport();var executions=0;var observations=0
+        val timing=StubDriver()
+        val guarded=object:UiDriver by timing,cn.worktool.open.feature.executor.runtime.QueryWindowDriverFactory {
+            override fun openQueryWindowDriver()=cn.worktool.open.feature.executor.runtime.QueryWindowGuard(timing,{
+                observations++
+                throw cn.worktool.open.feature.executor.runtime.QueryWindowRejected(
+                    cn.worktool.open.feature.executor.runtime.QueryWindowRejection.WINDOW_ROOT_ID_MISMATCH)
+            },{error("PRIVATE_BACK_MUST_NOT_RUN")})
+        }
+        val loop=newLoop(wire,InMemoryJournalStore(),ExecutorRegistry.of(ownedExecutor(503,{})),
+            cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(),mutableListOf(),
+            retryCount={3},driver=guarded,queryFactory={_,_->ExecutorRegistry.of(ownedExecutor(503,{executions++}))})
+        loop.start();wire.serverMessage(helloAckText(serverBuilder(now)))
+        val commandId="11111111-aaaa-4bbb-8ccc-000000000092"
+        wire.serverMessage(commandFrame(serverBuilder(now),commandId,type=503))
+        assertEquals(0,executions);assertEquals(1,observations)
+        assertEquals(0,wire.sent.count{it.contains("\"socketType\":2")})
+        val terminal=wire.sent.single{it.contains("\"socketType\":3")}
+        assertEquals(commandId,Json.parseToJsonElement(terminal).jsonObject["meta"]!!.jsonObject["commandId"]!!.jsonPrimitive.content)
+        val result=codec.beans(Json.parseToJsonElement(terminal).jsonObject["list"]!!).single()
+        assertEquals(ExecutorErrorCodes.TARGET_APP_LAUNCH_FAILED,result.errorCode)
+        assertEquals("Query active window or node is no longer trusted [query_window_v1:WINDOW_ROOT_ID_MISMATCH]",result.errorReason)
+        assertTrue(!terminal.contains("PRIVATE_"));loop.stop()
     }
 
 }
