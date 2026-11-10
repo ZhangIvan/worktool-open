@@ -1032,9 +1032,15 @@ func scanCommand(row interface{ Scan(...any) error }) (Command, bool, error) {
 // dry_run 指令除外（FR-54：干跑不产生真实副作用，绝不下发设备——由
 // ExecuteDryRun 在服务端同步走完同一状态机）。
 func (db *DB) QueuedForTarget(ctx context.Context, target string, limit int) ([]Command, error) {
+	return db.QueuedForTargetSince(ctx, target, limit, time.Time{})
+}
+
+// QueuedForTargetSince filters dispatch eligibility before LIMIT, so expired
+// backlog cannot be sent or starve younger queued rows before the E19 scanner.
+func (db *DB) QueuedForTargetSince(ctx context.Context, target string, limit int, oldest time.Time) ([]Command, error) {
 	rows, err := db.sql.QueryContext(ctx, `
 SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state
-FROM commands WHERE target = ? AND state = 'queued' AND dry_run = 0 ORDER BY created_at LIMIT ?`, target, limit)
+FROM commands WHERE target = ? AND state = 'queued' AND dry_run = 0 AND command_type NOT IN (215,216,217,231,232,241,242) AND created_at >= ? ORDER BY created_at, rowid LIMIT ?`, target, oldest.UnixMilli(), limit)
 	if err != nil {
 		return nil, err
 	}

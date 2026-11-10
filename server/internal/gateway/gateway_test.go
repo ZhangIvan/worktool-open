@@ -42,6 +42,10 @@ func newTestApp(t *testing.T) *testApp {
 		t.Fatalf("sqlite: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	// Production constructs the admin settings schema before starting WS workers.
+	if _, err := db.Exec(context.Background(), `CREATE TABLE admin_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_ms INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
 	machine := statemachine.Default()
 	pipeline := scheduler.New(db, machine)
 	hub := gateway.New(db, pipeline, machine, testLogger{t})
@@ -868,6 +872,17 @@ func TestV2FlushDrainsQueue(t *testing.T) {
 	a := newTestApp(t)
 	m := a.pairDevice(t)
 	c, _ := openV2Session(t, a, m, 0, 0, 0, 1)
+
+	// hello_ack precedes initial queue flush. Wait for a signed heartbeat to be
+	// consumed by the read loop before asserting the explicit flush's count.
+	beat := c.buildFrame(wire.SocketHeartbeat, nil, "", nil)
+	envelope, _ := wire.DecodeEnvelope(beat)
+	bm, _ := envelope.V2Meta()
+	c.send(beat)
+	waitFor(t, time.Second, func() (bool, string) {
+		_, ok, e := a.db.GetInboundReceipt(context.Background(), m.deviceID, bm.EventID)
+		return e == nil && ok, ""
+	})
 
 	const total = 70 // > v2FlushBatchSize(64)：至少跨两批
 	ids := make([]string, 0, total)

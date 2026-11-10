@@ -428,6 +428,9 @@ func (s *Service) rejectGuard(ctx context.Context, now time.Time, ge *GuardError
 }
 
 func validatePayload(commandType int, payload string) error {
+	if CommandUnavailable(commandType) {
+		return fmt.Errorf("COMMAND_UNAVAILABLE: type %d has no confirmed execution contract", commandType)
+	}
 	if commandType < 11 || commandType > 999 {
 		return fmt.Errorf("commandType %d 越界（11~999）", commandType)
 	}
@@ -460,7 +463,7 @@ func hashHex(s string) string {
 
 // QueuedForTarget 取目标待下发指令（gateway 在会话就绪后拉取）。
 func (s *Service) QueuedForTarget(ctx context.Context, target string, limit int) ([]sqlite.Command, error) {
-	return s.db.QueuedForTarget(ctx, target, limit)
+	return s.db.QueuedForTargetSince(ctx, target, limit, s.Now().UTC().Add(-QueuedTTLDefault))
 }
 
 // MarkDispatched 落 E03（queued→dispatched）：网关已实际发送帧后调用

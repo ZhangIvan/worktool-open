@@ -52,6 +52,10 @@ func (s *Service) ExecuteDryRun(ctx context.Context, commandID string) (*DryRunR
 		return nil, fmt.Errorf("scheduler/dryrun: 指令 %s 非干跑指令（dry_run=0，拒绝服务端代执行）", commandID)
 	}
 
+	if CommandUnavailable(cmd.CommandType) {
+		return nil, fmt.Errorf("COMMAND_UNAVAILABLE: type %d has no confirmed execution contract", cmd.CommandType)
+	}
+
 	switch cmd.State {
 	case "queued":
 		// E03（dispatch，证据=dry-run，无设备帧）

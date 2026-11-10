@@ -271,6 +271,12 @@ func (h *Hub) DispatchPumpLiveness() (lastTickMs, periodMs int64) {
 // buildSignedFrame 构造一帧已签名的 v2 出站信封；seq 在此处严格递增分配。
 // 设备能力 encryptTypeMax≥2 且载荷非空时自动走 AES-256-GCM（spec §5.3）。
 func (s *v2Session) buildSignedFrame(h *Hub, socketType int, list json.RawMessage, commandID string) (*wire.Envelope, *wire.FrameMeta, error) {
+	policyCtx, cancelPolicy := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelPolicy()
+	// Check before consuming a sequence or writing any business payload.
+	if err := h.enforceEncryption(policyCtx, s.EncryptMax, 2, false); err != nil {
+		return nil, nil, err
+	}
 	now := h.Now().UTC()
 	s.OutSeq++
 	seq := s.OutSeq

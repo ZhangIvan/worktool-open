@@ -93,11 +93,35 @@ ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_ms=excluded.updated
 	return err
 }
 
+// Caller holds breakerSettingsMu: settings publication and startup replay share one order.
+func (s *Server) persistSettingWithAudit(ctx context.Context, key, value, kind, detail string) error {
+	tx, err := s.db.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := s.now().UTC()
+	if _, err = tx.ExecContext(ctx, `INSERT INTO admin_settings(key,value,updated_ms) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_ms=excluded.updated_ms`, key, value, now.UnixMilli()); err != nil {
+		return err
+	}
+	if err = s.db.InsertAudit(ctx, tx, kind, "", detail, now); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		s.breakerSettingsUncertain = true
+		return err
+	}
+	return nil
+}
+
 // ApplyPersistedSettings 把持久化设置重放至进程内服务（启动装配时调用一次；
 // 集成步骤见 admin/README「接线」）。失败即返回错误（fail-fast，不静默降级）。
 func (s *Server) ApplyPersistedSettings(ctx context.Context) error {
 	s.breakerSettingsMu.Lock()
 	defer s.breakerSettingsMu.Unlock()
+	if _, err := s.db.EncryptionRequired(ctx); err != nil {
+		return err
+	}
 	if s.pipeline == nil {
 		return nil
 	}
@@ -110,9 +134,10 @@ func (s *Server) ApplyPersistedSettings(ctx context.Context) error {
 		if err := json.Unmarshal([]byte(raw), &g); err != nil {
 			return fmt.Errorf("admin: guard 配置持久化值损坏: %w", err)
 		}
-		if g.L1Window > 0 && g.L1MaxPerTx > 0 {
-			s.pipeline.SetGuardConfig(g)
+		if g.L1Window < time.Second || g.L1Window > time.Hour || g.L1MaxPerTx < 1 || g.L1MaxPerTx > 1000 {
+			return fmt.Errorf("admin: persisted guard configuration outside accepted bounds")
 		}
+		s.pipeline.SetGuardConfig(g)
 	}
 	// S5：熔断参数持久化重放（损坏/越界值 fail-fast，不静默回落——与 PUT 校验同尺）
 	if raw, ok, err := s.settingGet(ctx, settingsKeyBreaker); err != nil {
@@ -1372,13 +1397,15 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		"source":          map[bool]string{true: "persisted", false: "default"}[breakerPersisted],
 		"note":            "状态为进程内实时值（重启回 closed）；参数实时读回，PUT settings/breaker 调整并持久化（启动重放）",
 	}
-	encEnabled := false
-	if raw, ok, err := s.settingGet(ctx, settingsKeyEncryption); err == nil && ok {
-		encEnabled = raw == "1"
+	encEnabled, encErr := s.db.EncryptionRequired(ctx)
+	if encErr != nil {
+		s.storeError(w, encErr)
+		return
 	}
 	encryption := map[string]any{
-		"enabled": encEnabled,
-		"note":    "FR-43 通讯加密开关（默认关）。本开关持久化管理面意图并落审计；网关握手协商的强制接线属网关车道（dodDeferred，见 admin/README）",
+		"enabled":  encEnabled,
+		"enforced": encEnabled,
+		"note":     "开启后网关要求 v2 AES-GCM 能力并拒绝明文业务帧；v1 与低能力会话不得继续业务。关闭保留能力协商；不关闭 TLS/HMAC。已在途帧不可撤回。",
 	}
 	// 事件回调开关（T3.5）：api/events.go 分发内核逐事件只读同源 KV，改即生效。
 	pushEvent, pushImage, evSource := s.eventCallbackSwitches(ctx)
@@ -1423,14 +1450,19 @@ func (s *Server) handleGuardSettings(w http.ResponseWriter, r *http.Request) {
 		L1MaxPerTx:           req.L1MaxPerTx,
 		WhitelistDefaultDeny: req.WhitelistDefaultDeny,
 	}
-	s.pipeline.SetGuardConfig(cfg)
+	s.breakerSettingsMu.Lock()
+	defer s.breakerSettingsMu.Unlock()
+	if s.breakerSettingsUncertain {
+		(&adminError{http.StatusServiceUnavailable, "SETTINGS_UNCERTAIN", "设置提交待确认，请先重载持久设置"}).write(w)
+		return
+	}
 	raw, _ := json.Marshal(cfg)
 	ctx := r.Context()
-	if err := s.settingPut(ctx, settingsKeyGuard, string(raw)); err != nil {
+	if err := s.persistSettingWithAudit(ctx, settingsKeyGuard, string(raw), "admin_settings_guard", string(raw)); err != nil {
 		s.storeError(w, err)
 		return
 	}
-	_ = s.db.InsertAudit(ctx, nil, "admin_settings_guard", "", string(raw), s.now().UTC())
+	s.pipeline.SetGuardConfig(cfg)
 	writeJSON(w, http.StatusOK, map[string]any{"applied": true, "guard": map[string]any{
 		"l1WindowSeconds": req.L1WindowSeconds, "l1MaxPerTx": req.L1MaxPerTx,
 		"whitelistDefaultDeny": req.WhitelistDefaultDeny, "source": "persisted",
@@ -1438,7 +1470,7 @@ func (s *Server) handleGuardSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleBreakerSettings PUT /api/v1/admin/settings/breaker（S5：熔断参数调整——
-// 校验 → 实时 SetConfig + 持久化 admin_settings + 审计；启动重放见
+// 校验 → 同事务持久化 admin_settings + 审计 → 发布实时 SetConfig；启动重放见
 // ApplyPersistedSettings。参数为进程内实时值，状态机样本/状态不随调参重置）。
 func (s *Server) handleBreakerSettings(w http.ResponseWriter, r *http.Request) {
 	if s.requireAdmin(w, r) == nil {
@@ -1527,14 +1559,18 @@ func (s *Server) handleEncryptionSettings(w http.ResponseWriter, r *http.Request
 	if *req.Enabled {
 		value = "1"
 	}
+	s.breakerSettingsMu.Lock()
+	defer s.breakerSettingsMu.Unlock()
+	if s.breakerSettingsUncertain {
+		(&adminError{http.StatusServiceUnavailable, "SETTINGS_UNCERTAIN", "设置提交待确认，请先重载持久设置"}).write(w)
+		return
+	}
 	ctx := r.Context()
-	if err := s.settingPut(ctx, settingsKeyEncryption, value); err != nil {
+	if err := s.persistSettingWithAudit(ctx, settingsKeyEncryption, value, "admin_settings_encryption", "encryption_required="+value); err != nil {
 		s.storeError(w, err)
 		return
 	}
-	_ = s.db.InsertAudit(ctx, nil, "admin_settings_encryption", "",
-		"FR-43 通讯加密开关 → "+map[bool]string{true: "开", false: "关"}[*req.Enabled]+"（网关强制待接线）", s.now().UTC())
-	writeJSON(w, http.StatusOK, map[string]any{"enabled": *req.Enabled})
+	writeJSON(w, http.StatusOK, map[string]any{"enabled": *req.Enabled, "enforced": *req.Enabled})
 }
 
 // ---- ⑦ 事件回调开关（T3.5，W-M6；契约 local-private/parity/b3/events.md） ----
@@ -1547,17 +1583,20 @@ type adminEventCallbackSwitches struct {
 	PushImage         bool `json:"pushImage"`         // 图片回调独立门（缺省 false，doc-861677）
 }
 
-// eventCallbackSwitches 读当前开关（KV 缺失/损坏 → 缺省形态：总门开、图片关，
-// 与 api/events.go 读路径同一缺省策略——上游缺省，events.md §〇）。
+// eventCallbackSwitches shares the producer boundary: missing key=legacy default;
+// read failures/corrupt storage=disabled and unavailable, never a silent enable.
 func (s *Server) eventCallbackSwitches(ctx context.Context) (pushEvent, pushImage bool, source string) {
 	pushEvent, pushImage, source = true, false, "default"
 	raw, ok, err := s.settingGet(ctx, settingsKeyEventCallbacks)
-	if err != nil || !ok {
+	if err != nil {
+		return false, false, "unavailable"
+	}
+	if !ok {
 		return
 	}
 	var cfg adminEventCallbackSwitches
 	if json.Unmarshal([]byte(raw), &cfg) != nil {
-		return // 损坏值回落缺省
+		return false, false, "unavailable"
 	}
 	return cfg.PushEventCallback, cfg.PushImage, "persisted"
 }
@@ -1584,8 +1623,18 @@ func (s *Server) handleEventCallbackSettings(w http.ResponseWriter, r *http.Requ
 		s.saveQueryRetentionEventSwitches(w, r, req.PushEventCallback, req.PushImage)
 		return
 	}
+	s.breakerSettingsMu.Lock()
+	defer s.breakerSettingsMu.Unlock()
+	if s.breakerSettingsUncertain {
+		(&adminError{http.StatusServiceUnavailable, "SETTINGS_UNCERTAIN", "设置提交待确认，请先重载持久设置"}).write(w)
+		return
+	}
 	ctx := r.Context()
-	pushEvent, pushImage, _ := s.eventCallbackSwitches(ctx)
+	pushEvent, pushImage, source := s.eventCallbackSwitches(ctx)
+	if source == "unavailable" && (req.PushEventCallback == nil || req.PushImage == nil) {
+		(&adminError{503, "CALLBACK_SETTINGS_UNAVAILABLE", "当前回调设置不可读，须修复或明确提交全部设置"}).write(w)
+		return
+	}
 	if req.PushEventCallback != nil {
 		pushEvent = *req.PushEventCallback
 	}
@@ -1597,11 +1646,10 @@ func (s *Server) handleEventCallbackSettings(w http.ResponseWriter, r *http.Requ
 		s.storeError(w, err)
 		return
 	}
-	if err := s.settingPut(ctx, settingsKeyEventCallbacks, string(raw)); err != nil {
+	if err := s.persistSettingWithAudit(ctx, settingsKeyEventCallbacks, string(raw), "admin_settings_event_callbacks", string(raw)); err != nil {
 		s.storeError(w, err)
 		return
 	}
-	_ = s.db.InsertAudit(ctx, nil, "admin_settings_event_callbacks", "", string(raw), s.now().UTC())
 	writeJSON(w, http.StatusOK, map[string]any{"pushEventCallback": pushEvent, "pushImage": pushImage, "source": "persisted"})
 }
 
