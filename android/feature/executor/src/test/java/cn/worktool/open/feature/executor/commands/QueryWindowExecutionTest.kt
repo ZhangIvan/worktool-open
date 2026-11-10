@@ -14,6 +14,7 @@ class QueryWindowExecutionTest {
     private class Observed(val fake: FakeUiDriver, val rejectedLabel: String? = null) : UiDriver by fake, QueryWindowDriverFactory {
         var trusted = true
         var observations = 0
+        var afterBack: () -> Unit = {}
         private val windows = mutableMapOf<String, Int>()
         private fun window() = windows.getOrPut(fake.current!!.name) { windows.size + 1 }
         private inner class ApiNode(val node: UiNode) : UiNode by node {
@@ -34,7 +35,7 @@ class QueryWindowExecutionTest {
         override fun openQueryWindowDriver() = QueryWindowGuard(fake, {
             observations++
             if (!trusted) null else fake.currentRoot()?.let { QueryWindowObservation(ApiNode(it), window()) }
-        }, { fake.goBack() })
+        }, { fake.goBack().also { afterBack() } })
     }
 
     private fun world(type: Int, meetingFailure: String? = null): Pair<FakeUiDriver, CommandIntent> {
@@ -100,6 +101,60 @@ class QueryWindowExecutionTest {
             }
             else -> error("unsupported synthetic case")
         }
+    }
+
+    private fun pagedGroups(pages:List<List<String>>, drift:Boolean=false):Pair<cn.worktool.open.feature.executor.runtime.ExecutionReport,RecordingStructuredSink> {
+        val home=HomeFixture(listOf("synthetic-home"))
+        val contacts=ContactsFixture(withNewFriendsEntry=false,withGroupChatEntry=true)
+        val list=GroupListFixture(listOf(pages.first()),itemClickable=true)
+        val fake=FakeUiDriver();var page=0
+        fun bindPage() { list.listContainer.children.forEach { item ->
+            val detail=GroupDetailFixture(groupName=item.text!!,owner="owner-page-$page")
+            fake.onClick(list.screen,item) { push(detail.screen) }
+        } }
+        fake.show(home.screen)
+        fake.onClick(home.screen,home.contactsTab!!) { push(contacts.screen) }
+        fake.onClick(contacts.screen,contacts.groupChatEntry!!) { push(list.screen) }
+        bindPage()
+        fake.onScrollResult(list.screen,list.listContainer) {
+            if(page+1>=pages.size) false else {
+                page++;list.listContainer.children.toList().forEach { it.detachFromParent() }
+                pages[page].forEach { list.listContainer.add(fakeNode(text=it,resId="com.tencent.wework:id/group_list_item_name",cls=TEXT_VIEW,clickable=true)) }
+                bindPage();true
+            }
+        }
+        val observed=Observed(fake)
+        if(drift)observed.afterBack={ list.listContainer.add(fakeNode(text="unexpected",resId="com.tencent.wework:id/group_list_item_name",cls=TEXT_VIEW,clickable=true)) }
+        val sink=RecordingStructuredSink()
+        val report=CommandRunner(observed,FakePauseGate()).execute(CommandIntent.GetAllGroupInfo(1),ExecutorRegistry.defaultFullBatch(testBindings(structured=sink)))
+        assertTrue("no hidden Back retry",fake.actionLog.count { it=="back" } <= sink.results.count { it.second["succeeded"] == null })
+        return report to sink
+    }
+    @Test fun groupReplacementPagesAreReadInPlaceBeforeOldPageDisappears() {
+        val (report,sink)=pagedGroups(listOf(listOf("first"),listOf("second")))
+        assertEquals(ExecutionStatus.SUCCEEDED,report.status)
+        assertEquals(listOf("first","second"),sink.results.map { it.second["groupName"].toString().trim('"') })
+        assertEquals(listOf("owner-page-0","owner-page-1"),sink.results.map { it.second["groupOwner"].toString().trim('"') })
+        assertEquals(listOf("0","1"),sink.results.map { it.second["resultItemIndex"].toString() })
+    }
+    @Test fun groupDuplicateNamesWithinPageAndAcrossReplacementPagesAreNotChosenAgain() {
+        val (samePage,duplicates)=pagedGroups(listOf(listOf("same","same")))
+        assertEquals(ExecutionStatus.FAILED,samePage.status);assertEquals(2,duplicates.results.size)
+        assertTrue(duplicates.results.all { it.second["succeeded"].toString()=="false" })
+        val (crossPage,observed)=pagedGroups(listOf(listOf("same"),listOf("same","new")))
+        assertEquals(ExecutionStatus.FAILED,crossPage.status);assertEquals(3,observed.results.size)
+        assertEquals("false",observed.results[1].second["succeeded"].toString())
+        assertEquals("\"owner-page-1\"",observed.results.last().second["groupOwner"].toString())
+    }
+    @Test fun groupReturnListDriftStopsBeforeChoosingNextVisibleName() {
+        val (report,sink)=pagedGroups(listOf(listOf("first","second")),drift=true)
+        assertEquals(ExecutionStatus.FAILED,report.status);assertEquals(ExecutorErrorCodes.VERIFY_FAILED,report.errorCode)
+        assertEquals(1,sink.results.size);assertEquals("\"first\"",sink.results.single().second["groupName"].toString())
+    }
+    @Test fun groupIdenticalPageAfterAcceptedScrollDoesNotProveAdvanceOrLastPage() {
+        val (report,sink)=pagedGroups(listOf(listOf("same"),listOf("same")))
+        assertEquals(ExecutionStatus.FAILED,report.status);assertEquals(ExecutorErrorCodes.VERIFY_FAILED,report.errorCode)
+        assertEquals(2,sink.results.size);assertEquals("false",sink.results.last().second["succeeded"].toString())
     }
 
     @Test fun group508ProductionRunnerSpacesEveryActionIncludingScrollAndBack() {

@@ -56,3 +56,24 @@ private class ScopedNode(
     // Sibling chains must not confuse two distinct, visually identical nodes via weak value keys.
     override fun identityKey(): String = "scoped-position:$position"
 }
+
+/** A transient page observation, never stable group identity. Nodes must be reacquired after navigation. */
+internal data class ScopedListObservation(val signature:String,val names:List<String>,val container:UiNode)
+internal fun observeScopedList(root:UiNode,rules:WeworkScreenRules,containerSelector:String,itemSelector:String):ScopedListObservation? {
+    val tree=try { ScopedTree().copy(root) } catch (_:IncompleteScope) { return null }
+    val container=rules.findAll(tree,containerSelector).singleOrNull() as? ScopedNode ?: return null
+    container.parent=null
+    val items=rules.findAll(container,itemSelector)
+    if(items.size>500)return null
+    val names=items.map { it.text?.trim()?.takeIf(String::isNotEmpty) ?: return null }
+    val signature=StringBuilder()
+    fun field(value:String?) { signature.append(value?.length ?: -1).append(':').append(value.orEmpty()).append(';') }
+    fun walk(node:UiNode) {
+        field(node.className);field(node.viewIdResourceName);field(node.text);field(node.contentDescription)
+        field(node.bounds.toString());field(node.childCount.toString());field(node.isClickable.toString())
+        for(i in 0 until node.childCount)walk(node.childAt(i) ?: return)
+    }
+    field(root.packageName);field(root.windowId?.toString());walk(container)
+    val digest=java.security.MessageDigest.getInstance("SHA-256").digest(signature.toString().toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    return ScopedListObservation(digest,names,container.original)
+}

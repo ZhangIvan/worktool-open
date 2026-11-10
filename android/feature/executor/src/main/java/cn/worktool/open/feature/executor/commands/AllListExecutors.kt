@@ -13,6 +13,9 @@ import cn.worktool.open.feature.executor.intent.CommandIntent
 import cn.worktool.open.feature.executor.ports.StructuredResultSink
 import cn.worktool.open.feature.executor.risk.RiskLevel
 import cn.worktool.open.feature.executor.runtime.findUniqueListItem
+import cn.worktool.open.feature.executor.runtime.observeScopedList
+import cn.worktool.open.feature.executor.runtime.UiDriver
+import cn.worktool.open.core.accessibility.tree.ScrollDirection
 import cn.worktool.open.feature.executor.runtime.PaginatedListReader
 import cn.worktool.open.feature.executor.runtime.StepTimeouts
 import cn.worktool.open.feature.executor.runtime.WeworkScreenRules
@@ -115,13 +118,7 @@ class GetAllGroupInfoExecutor(
                 StepOutcome.Failure(ExecutorErrorCodes.COMMAND_UNSUPPORTED, "508 requires queryResultVersion=1; legacy output disabled")
             }),
         )
-        val reader = PaginatedListReader(
-            rules = rules,
-            containerSelector = WeworkSelectorIds.GROUP_LIST_CONTAINER,
-            itemSelector = WeworkSelectorIds.GROUP_LIST_ITEM,
-            what = "群聊列表",
-            preserveRepeatedNames = true,
-        )
+        val state = PageState()
         return ExecutionPlan(
             commandType = commandType,
             riskLevel = riskLevel(intent),
@@ -130,8 +127,15 @@ class GetAllGroupInfoExecutor(
             steps = listOf(
                 CommonSteps.openContactsTab(rules),
                 openGroupListStep(),
-            ) + reader.pageSteps(DEFAULT_MAX_PAGES, "collect-page") + listOf(
-                readEachGroupStep(reader),
+            ) + (1..DEFAULT_MAX_PAGES).map { page -> readPageStep(state, page) } + listOf(
+                PlanStep("verify-group-pages", "Verify bounded observation stopped; completeness remains unverified") {
+                    when {
+                        !state.stopped -> StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "群列表达到50页预算；未证明停止或完整")
+                        state.nextIndex == 0 -> StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "群列表没有可读观察项；不证明真实末页")
+                        state.failed > 0 -> StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "部分群观察无法确认身份或详情；名单范围未验证")
+                        else -> StepOutcome.Success
+                    }
+                },
             ),
         )
     }
@@ -149,62 +153,61 @@ class GetAllGroupInfoExecutor(
         CommonSteps.clickOrReject(driver, entry, "「群聊」入口")
     }
 
-    /** 段②：逐群读详情 → 每群一条推送；单群失败 → 该群 failList 推送并继续。 */
-    private fun readEachGroupStep(reader: PaginatedListReader): PlanStep = PlanStep(
-        id = "read-each-group",
-        description = "逐群进入详情读取并每群独立推送（共 ${reader.collected.size} 群，运行期计数）",
-    ) { driver ->
-        val groups = reader.collected.toList()
-        var failed = 0
-        for ((index, group) in groups.withIndex()) {
-            if (groups.count { it == group } > 1) {
-                failed++
-                pushGroupResult(index, group, succeeded = false, reason = "重复显示名无法证明群身份；保留观察项但不选择目标")
-                continue
-            }
-            val node = driver.currentRoot()?.let { root ->
-                findUniqueListItem(root, rules, WeworkSelectorIds.GROUP_LIST_CONTAINER, WeworkSelectorIds.GROUP_LIST_ITEM, group)
-            }
-            if (node == null || !driver.click(node)) {
-                failed++
-                pushGroupResult(index, group, succeeded = false, reason = "未能进入群详情（已退出或不可搜索）")
-                continue
-            }
-            val root = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "群详情页") {
-                val titles = rules.findAll(it, WeworkSelectorIds.SETTINGS_GROUP_NAME_TITLE)
-                if (titles.size == 1 && titles.single().text == group) it else null
-            }
-            if (root == null) {
-                failed++
-                pushGroupResult(index, group, succeeded = false, reason = "群详情页未就绪")
-                if (!driver.goBack()) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.ACTION_REJECTED, "返回群列表未被接纳；停止后续观察")
-                continue
-            }
-            val owner = rules.find(root, WeworkSelectorIds.SETTINGS_GROUP_OWNER)?.text.orEmpty()
-            val announcement = rules.find(root, WeworkSelectorIds.SETTINGS_ANNOUNCEMENT_VALUE)?.text.orEmpty()
-            val members = rules.findAll(root, WeworkSelectorIds.GROUP_MEMBER_LIST_ITEM)
-                .mapNotNull { it.text?.trim() }
-                .filter { it.isNotEmpty() }
-            structured.onStructuredResult(
-                MessageTypes.GET_GROUP_INFO,
-                buildJsonObject {
-                    put("queryResultVersion", 1)
-                    put("resultItemIndex", index)
-                    put("groupName", group)
-                    put("groupOwner", owner)
-                    put("groupAnnouncement", announcement)
-                    put("nameList", kotlinx.serialization.json.JsonArray(members.map { JsonPrimitive(it) }))
-                },
-            )
-            if (!driver.goBack()) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.ACTION_REJECTED, "返回群列表未被接纳；已读取结果不代表导航完成")
+    private class PageState {
+        var nextIndex=0;var failed=0;var stopped=false
+        val seenNames=mutableSetOf<String>()
+        val pages=mutableSetOf<String>()
+    }
+    private fun observe(driver:UiDriver)=driver.currentRoot()?.let {
+        observeScopedList(it,rules,WeworkSelectorIds.GROUP_LIST_CONTAINER,WeworkSelectorIds.GROUP_LIST_ITEM)
+    }
+    /** Read each page in place before scrolling. A return must match its observed full list signature. */
+    private fun readPageStep(state:PageState,page:Int)=PlanStep("read-group-page-$page","Read current group page in place and verify each single return") { driver ->
+        if(state.stopped)return@PlanStep StepOutcome.Success
+        val original=observe(driver) ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,"群列表观察不可读或不唯一")
+        if(original.names.isEmpty()) { state.stopped=true;return@PlanStep StepOutcome.Success }
+        if(!state.pages.add(original.signature)) {
+            original.names.forEach { name -> pushGroupResult(state.nextIndex++,name,false,"页面未证明前进；观察项不作为稳定群身份");state.failed++ }
+            return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,"滚动后页面签名重复；停止且不认定真实末页")
         }
-        if (groups.isEmpty()) {
-            StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "群聊列表为空（未找到群聊列表族）")
-        } else if (failed > 0) {
-            StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "部分群详情读取失败（$failed/${groups.size}）；已读取内容不代表完整名单")
-        } else {
-            StepOutcome.Success
+        val counts=original.names.groupingBy { it }.eachCount()
+        for(group in original.names) {
+            val index=state.nextIndex++
+            if(counts[group] != 1 || group in state.seenNames) {
+                state.failed++;pushGroupResult(index,group,false,"同名或重复观察无法证明群身份；不按名称选择目标")
+                continue
+            }
+            if(observe(driver)?.signature != original.signature) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,"群列表在读取前发生变化；停止选择")
+            val node=driver.currentRoot()?.let { findUniqueListItem(it,rules,WeworkSelectorIds.GROUP_LIST_CONTAINER,WeworkSelectorIds.GROUP_LIST_ITEM,group) }
+            if(node==null || !driver.click(node)) {
+                state.failed++;pushGroupResult(index,group,false,"群入口不唯一或点击未被接纳")
+                if(observe(driver)?.signature != original.signature)return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,"拒绝点击后群列表已变化")
+                continue
+            }
+            val detail=driver.awaitNode(timeouts.awaitNodeMs,timeouts.pollMs,"群详情页") {
+                val titles=rules.findAll(it,WeworkSelectorIds.SETTINGS_GROUP_NAME_TITLE)
+                if(titles.size==1 && titles.single().text==group)it else null
+            }
+            if(detail==null) {
+                state.failed++;pushGroupResult(index,group,false,"群详情未与当前观察项匹配")
+            } else structured.onStructuredResult(MessageTypes.GET_GROUP_INFO,buildJsonObject {
+                put("queryResultVersion",1);put("resultItemIndex",index);put("groupName",group)
+                put("groupOwner",rules.find(detail,WeworkSelectorIds.SETTINGS_GROUP_OWNER)?.text.orEmpty())
+                put("groupAnnouncement",rules.find(detail,WeworkSelectorIds.SETTINGS_ANNOUNCEMENT_VALUE)?.text.orEmpty())
+                put("nameList",kotlinx.serialization.json.JsonArray(rules.findAll(detail,WeworkSelectorIds.GROUP_MEMBER_LIST_ITEM)
+                    .mapNotNull { it.text?.trim()?.takeIf(String::isNotEmpty) }.map { JsonPrimitive(it) }))
+            })
+            if(!driver.goBack())return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.ACTION_REJECTED,"单次返回未被接纳；停止且不追加Back")
+            if(observe(driver)?.signature != original.signature)return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,"返回后列表签名漂移；已读取内容不代表导航完整")
         }
+        state.seenNames.addAll(original.names)
+        val current=observe(driver) ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,"翻页前列表不可读")
+        if(current.signature != original.signature)return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,"翻页前列表已变化")
+        if(!driver.scroll(current.container,ScrollDirection.FORWARD)) {
+            if(observe(driver)?.signature != original.signature)return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,"滚动未接纳且列表已变化；不能作为正常停止")
+            state.stopped=true
+        } else driver.sleep(200L)
+        StepOutcome.Success
     }
 
     private fun pushGroupResult(index: Int, group: String, succeeded: Boolean, reason: String) {

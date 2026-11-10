@@ -131,8 +131,17 @@ class QueryDetailScopeFixTest {
             assertEquals(ExecutionStatus.FAILED, report.status)
             assertEquals(3, sink.results.size) // page1 A, page2 A+B are observations, not stable identities
             assertEquals(listOf("0","1","2"), sink.results.map { it.second["resultItemIndex"].toString() })
-            assertTrue(sink.results.take(2).all { it.second["succeeded"] == JsonPrimitive(false) })
+            assertEquals(JsonPrimitive("intended-owner"),sink.results.first().second["groupOwner"])
+            assertEquals(JsonPrimitive(false),sink.results[1].second["succeeded"])
             assertEquals(JsonPrimitive("second-owner"), sink.results.last().second["groupOwner"])
+            return
+        }
+        if(type==508 && mode in listOf("true-stuck","missing-container","multiple-containers","missing-item")) {
+            assertEquals(ExecutionStatus.FAILED,report.status)
+            assertEquals(ExecutorErrorCodes.VERIFY_FAILED,report.errorCode)
+            assertEquals(1,sink.results.size)
+            assertEquals(JsonPrimitive("intended-owner"),sink.results.single().second["groupOwner"])
+            assertFalse(d.actionLog.any { it.startsWith("click") && it.contains("second-name") })
             return
         }
         if (mode == "back-false") {
@@ -152,7 +161,7 @@ class QueryDetailScopeFixTest {
             if (type == 508) {
                 assertEquals(ExecutionStatus.FAILED, report.status)
                 assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
-                assertEquals("read-each-group", report.errorStepId)
+                assertEquals("verify-group-pages", report.errorStepId)
                 assertEquals(if (mode in listOf("back-cross", "true-stuck", "duplicate")) 2 else 1, sink.results.size)
                 assertEquals(JsonPrimitive(false), sink.results.last().second["succeeded"])
                 if (mode in listOf("back-cross", "true-stuck")) assertEquals(JsonPrimitive("intended-owner"), sink.results.first().second["groupOwner"])

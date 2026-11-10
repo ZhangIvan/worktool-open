@@ -72,7 +72,7 @@ class GroupQueryExecutorsTest {
         assertTrue(structured.results.none { it.second.toString().contains("private-wrong-owner") })
     }
 
-    @Test fun replacementPageCannotPretendEarlierItemWasRead() {
+    @Test fun replacementPageReadsEarlierItemBeforeScrolling() {
         val home=HomeFixture(conversations=listOf("synthetic"))
         val contacts=ContactsFixture(withNewFriendsEntry=false,withGroupChatEntry=true)
         val groups=cn.worktool.open.feature.executor.fixture.GroupListFixture(pages=listOf(listOf("first")),itemClickable=true)
@@ -83,6 +83,7 @@ class GroupQueryExecutorsTest {
             show(home.screen)
             onClick(home.screen,home.contactsTab!!) { push(contacts.screen) }
             onClick(contacts.screen,contacts.groupChatEntry!!) { push(groups.screen) }
+            onClick(groups.screen,groups.listContainer.children.single()) { push(GroupDetailFixture(groupName="first",owner="first-owner").screen) }
             onScrollResult(groups.screen,groups.listContainer) {
                 if(moved) false else {
                     moved=true;groups.listContainer.children.toList().forEach { it.detachFromParent() }
@@ -93,9 +94,9 @@ class GroupQueryExecutorsTest {
             }
         }
         val report=CommandRunner(driver,gate).execute(CommandIntent.GetAllGroupInfo(1),ExecutorRegistry.of(GetAllGroupInfoExecutor(structured,timeouts=timeouts)))
-        assertEquals(ExecutionStatus.FAILED,report.status)
+        assertEquals(ExecutionStatus.SUCCEEDED,report.status)
         assertEquals(2,structured.results.size)
-        assertEquals(kotlinx.serialization.json.JsonPrimitive(false),structured.results.first().second["succeeded"])
+        assertEquals(kotlinx.serialization.json.JsonPrimitive("first-owner"),structured.results.first().second["groupOwner"])
         assertEquals(kotlinx.serialization.json.JsonPrimitive("first"),structured.results.first().second["groupName"])
         assertEquals(kotlinx.serialization.json.JsonPrimitive("second"),structured.results.last().second["groupName"])
     }
