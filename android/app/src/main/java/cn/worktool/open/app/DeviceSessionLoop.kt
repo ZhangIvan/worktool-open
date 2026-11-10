@@ -135,7 +135,7 @@ class DeviceSessionLoop(
      * 密钥对，重连重建会话后须以新 sessionId+serverX25519PublicKey 重派
      * [SessionCrypto]（设备保留配对时同一 ephemeral 私钥）。装配层（Lab/
      * SessionRuntime）持有私钥时注入；null = 协议层自持 ephemeral（W-M6：
-     * 重建 POST 上送新公钥+新私钥派生，产品变体第二连接起升 encryptType=2）。
+     * 仅已有 activeCrypto 时重建 POST 才上送新公钥并派生新密钥；冷启动 null 不自动升级）。
      */
     private val cryptoRebuilder: ((sessionId: String, serverX25519PublicKeyHex: String) -> SessionCrypto?)? = null,
     /**

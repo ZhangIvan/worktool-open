@@ -35,7 +35,7 @@ import java.util.Locale
  * 步骤 2：输入 6 位一次性配对码 → PairingClient.pair（Ed25519 签名公钥 +
  *         X25519 临时公钥，spec §5.1/§5.3；产品面不注册 lab 裸 IP 例外）；
  * 步骤 3：配对成功 → 凭据经 AndroidKeystoreCredentialStore 加密落盘（SR-05/G5）
- *         → **立即 [SessionRuntime.start]**（BP-1/SP-1 ①：配对完=立即在线，不让用户
+ *         → **立即 [SessionRuntime.start]**（提交后台准备；在线仍须验签 hello_ack，不让用户
  *         再手动拉起；经 [SessionRuntimeHolder] 单例操作，前台服务随之常驻）
  *         →「进入主界面」。
  *
