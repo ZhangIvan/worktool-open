@@ -35,28 +35,31 @@ func TestLocalSendEvidenceProjection(t *testing.T) {
 	cases := []struct {
 		name, meta                    string
 		commandType, resultType, code int
-		dry, want                     bool
+		dry, want, reject             bool
 	}{
-		{"actual_android_payload", valid, 203, 203, 0, false, true},
-		{"extra_private_metadata_not_projected", `{"executionEvidence":"LOCAL_SENT","recipientDelivery":"UNKNOWN","private":"synthetic-private-marker","nested":{"recipientDelivery":"DELIVERED"}}`, 203, 203, 0, false, true},
-		{"legacy_absent", "", 203, 203, 0, false, false},
-		{"legacy_unrelated", `{"dispatchId":"synthetic-id"}`, 203, 203, 0, false, false},
-		{"malformed", `{"executionEvidence":`, 203, 203, 0, false, false},
-		{"partial", `{"executionEvidence":"LOCAL_SENT"}`, 203, 203, 0, false, false},
-		{"device_preview", `{"executionEvidence":"LOCAL_SENT","recipientDelivery":"UNKNOWN","deviceDryRun":true}`, 203, 203, 0, false, false},
-		{"ambiguous_preview_flag", `{"executionEvidence":"LOCAL_SENT","recipientDelivery":"UNKNOWN","deviceDryRun":false}`, 203, 203, 0, false, false},
-		{"contradictory_fail_list", valid, 203, 203, 0, false, false},
-		{"delivery_not_supported", `{"executionEvidence":"LOCAL_SENT","recipientDelivery":"DELIVERED"}`, 203, 203, 0, false, false},
-		{"wrong_type", `{"executionEvidence":true,"recipientDelivery":"UNKNOWN"}`, 203, 203, 0, false, false},
-		{"duplicate", `{"executionEvidence":"UNKNOWN","executionEvidence":"LOCAL_SENT","recipientDelivery":"UNKNOWN"}`, 203, 203, 0, false, false},
-		{"escaped_duplicate", `{"executionEvidence":"LOCAL_SENT","recipientDelivery":"DELIVERED","recipient\u0044elivery":"UNKNOWN"}`, 203, 203, 0, false, false},
-		{"trailing_value", valid + ` {}`, 203, 203, 0, false, false},
-		{"array", `[` + valid + `]`, 203, 203, 0, false, false},
-		{"oversize", `{"executionEvidence":"LOCAL_SENT","recipientDelivery":"UNKNOWN","padding":"` + strings.Repeat("x", 65536) + `"}`, 203, 203, 0, false, false},
-		{"other_command", valid, 503, 203, 0, false, false},
-		{"other_result", valid, 203, 503, 0, false, false},
-		{"failure", valid, 203, 203, 201102, false, false},
-		{"dry_run", valid, 203, 203, 0, true, false},
+		{"actual_android_payload", valid, 203, 203, 0, false, true, false},
+		{"extra_private_metadata_not_projected", `{"executionEvidence":"LOCAL_SENT","recipientDelivery":"UNKNOWN","private":"synthetic-private-marker","nested":{"recipientDelivery":"DELIVERED"}}`, 203, 203, 0, false, true, false},
+		{"legacy_absent", "", 203, 203, 0, false, false, false},
+		{"legacy_unrelated", `{"dispatchId":"synthetic-id"}`, 203, 203, 0, false, false, false},
+		{"malformed", `{"executionEvidence":`, 203, 203, 0, false, false, false},
+		{"partial", `{"executionEvidence":"LOCAL_SENT"}`, 203, 203, 0, false, false, false},
+		{"device_preview", `{"executionEvidence":"LOCAL_SENT","recipientDelivery":"UNKNOWN","deviceDryRun":true}`, 203, 203, 0, false, false, false},
+		{"ambiguous_preview_flag", `{"executionEvidence":"LOCAL_SENT","recipientDelivery":"UNKNOWN","deviceDryRun":false}`, 203, 203, 0, false, false, false},
+		{"contradictory_fail_list", valid, 203, 203, 0, false, false, false},
+		{"delivery_not_supported", `{"executionEvidence":"LOCAL_SENT","recipientDelivery":"DELIVERED"}`, 203, 203, 0, false, false, false},
+		{"wrong_type", `{"executionEvidence":true,"recipientDelivery":"UNKNOWN"}`, 203, 203, 0, false, false, false},
+		{"duplicate", `{"executionEvidence":"UNKNOWN","executionEvidence":"LOCAL_SENT","recipientDelivery":"UNKNOWN"}`, 203, 203, 0, false, false, false},
+		{"escaped_duplicate", `{"executionEvidence":"LOCAL_SENT","recipientDelivery":"DELIVERED","recipient\u0044elivery":"UNKNOWN"}`, 203, 203, 0, false, false, false},
+		{"trailing_value", valid + ` {}`, 203, 203, 0, false, false, false},
+		{"array", `[` + valid + `]`, 203, 203, 0, false, false, false},
+		{"oversize", `{"executionEvidence":"LOCAL_SENT","recipientDelivery":"UNKNOWN","padding":"` + strings.Repeat("x", 65536) + `"}`, 203, 203, 0, false, false, false},
+		// 类型失配（结果 type ≠ 指令 type）：503 durable 车道起 HandleResult 显式
+		// 拒绝（scheduler/pipeline.go handleResultTxMode 不变量）——证据不得跨
+		// 指令类型投影（更严：结果整体不落地，无 outbox 行）。
+		{"other_command", valid, 503, 203, 0, false, false, true},
+		{"other_result", valid, 203, 503, 0, false, false, true},
+		{"failure", valid, 203, 203, 201102, false, false, false},
+		{"dry_run", valid, 203, 203, 0, true, false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,6 +81,17 @@ func TestLocalSendEvidenceProjection(t *testing.T) {
 			r.ErrorCode = tc.code
 			if tc.name == "contradictory_fail_list" {
 				r.FailList = []string{"synthetic-failed-target"}
+			}
+			if tc.reject {
+				// 类型失配拒绝路径：HandleResult 报错 + 无 outbox 行（证据面零投影）。
+				if _, err := f.api.Pipeline.HandleResult(ctx, res.CommandID, &r); err == nil {
+					t.Fatal("类型失配结果应被拒绝（result command type mismatch）")
+				}
+				items, err := f.db.OutboxByCommand(ctx, res.CommandID)
+				if err != nil || len(items) != 0 {
+					t.Fatalf("失配拒绝不得落 outbox 行: %d %v", len(items), err)
+				}
+				return
 			}
 			state, err := f.api.Pipeline.HandleResult(ctx, res.CommandID, &r)
 			if err != nil {

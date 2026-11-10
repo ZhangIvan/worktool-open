@@ -251,7 +251,9 @@ func (w *OutboxWorker) DeliverDue(ctx context.Context) error {
 }
 
 // hasRobotCallbacks 是否存在任意 per-robot 回调绑定（全局 URL 未配置时的
-// 唯一投递来源探测；一次 COUNT 查询）。
+// 投递来源探测；S3 后含两处注册面：openapi_callbacks（回调组 CRUD）与
+// openapi_robot_settings（QA 面 callbackUrl——openCallback=1 且非空才承载
+// upload_result 投递））。
 func (w *OutboxWorker) hasRobotCallbacks(ctx context.Context) (bool, error) {
 	rows, err := w.db.QueryDump(ctx, `SELECT COUNT(*) FROM openapi_callbacks`)
 	if err != nil {
@@ -262,22 +264,45 @@ func (w *OutboxWorker) hasRobotCallbacks(ctx context.Context) (bool, error) {
 		}
 		return false, fmt.Errorf("api/outbox: 接收器探测查询失败: %w", err)
 	}
-	if len(rows) != 1 {
-		return false, nil // 表未建（老库未装配兼容面）→ 视为无绑定
+	if len(rows) == 1 {
+		if n, _ := strconv.Atoi(rows[0][0]); n > 0 {
+			return true, nil
+		}
 	}
-	n, _ := strconv.Atoi(rows[0][0])
-	return n > 0, nil
+	// S3：QA 面 callbackUrl 注册（upload_result 行的投递目标面）。
+	srows, serr := w.db.QueryDump(ctx,
+		`SELECT COUNT(*) FROM openapi_robot_settings WHERE open_callback = 1 AND callback_url <> ''`)
+	if serr != nil {
+		if strings.Contains(serr.Error(), "no such table") {
+			return false, nil
+		}
+		return false, fmt.Errorf("api/outbox: QA 回调注册探测查询失败: %w", serr)
+	}
+	if len(srows) == 1 {
+		if n, _ := strconv.Atoi(srows[0][0]); n > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
-// callbackURLFor 解析本行的投递目标（按 kind 分域；T3.5 事件面扩展）：
+// callbackURLFor 解析本行的投递目标（按 kind 分域；T3.5 事件面扩展 + S1/S2/S3
+// 回调缺口闭环）：
 //   - exec_result 行：其 robot 登记了 type=1 指令结果回调绑定 → 该 URL；
 //   - query_result 行（511~515 查询结果推送，events.md §五「机器人配置的消息回调
 //     地址」）：commandID 反查 robot → type=11 消息回调绑定（qaUrl 语义）；
 //   - event_callback / image_callback / message_push 行（101~105 被动事件 /
 //     图片回调 / type=11 文本消息推送 T3.6 K4）：CommandID=管线目标键 → robot
 //     → type=11 消息回调绑定；
+//   - group_qrcode 行（S2：504 通道群二维码）：commandID 反查 robot → type=0
+//     群二维码回调绑定（未命中回落全局 URL，查询推送族语义）；
+//   - session_event 行（S1：type 5/6 上线/下线）：CommandID=deviceId → robot
+//     → payload.type 对应 type=5/6 绑定（不回落全局 URL，按注册面定向）；
+//   - upload_result 行（S3：文件上传结果）：CommandID="v1:<robotId>" →
+//     openapi_robot_settings（openCallback=1）callbackUrl（不回落全局 URL）；
 //   - 各域绑定未命中或无 robot → 部署级全局 URL（可能为空 = 本行不投递，
-//     行保持 pending；E7 未配置=仅回执不推送的双轨语义）。
+//     行保持 pending；E7 未配置=仅回执不推送的双轨语义；S1/S3 无全局回落的
+//     kind 空目标转 skipped 终态）。
 func (w *OutboxWorker) callbackURLFor(ctx context.Context, it sqlite.OutboxItem) (string, error) {
 	if w.db.ImmutableRobotOwnershipEnabled() {
 		var robot string
@@ -357,9 +382,71 @@ func (w *OutboxWorker) callbackURLFor(ctx context.Context, it sqlite.OutboxItem)
 			return "", err
 		}
 		return w.cfg.CallbackURL, nil
+	case outboxKindSessionEvent:
+		// S1（type 5/6）：CommandID=管线目标键（deviceId）→ robot → 按 payload.type
+		//（5 上线/6 下线）取对应绑定。**不回落全局 URL**——生命周期事件按注册面
+		// 定向（未注册该 type 的机器人不外推其在线状态；enqueue 侧同规则前置，
+		// 此处为绑定删改后的兜底；空目标行转 skipped 终态，不积压）。
+		robotID, err := w.robotIDForTarget(ctx, it.CommandID)
+		if err != nil {
+			return "", err
+		}
+		callbackType := openapiCallbackTypeOffline
+		var probe struct {
+			Type int `json:"type"`
+		}
+		if json.Unmarshal([]byte(it.Payload), &probe) == nil && probe.Type == openapiCallbackTypeOnline {
+			callbackType = openapiCallbackTypeOnline
+		}
+		return w.robotCallbackURL(ctx, robotID, callbackType)
+	case outboxKindGroupQRCode:
+		// S2（type=0 群二维码）：commandID 反查 robot（query_result 同型）→
+		// type=0 绑定；未命中回落全局 URL（查询推送族既有语义）。
+		if it.CommandID == "" {
+			return w.cfg.CallbackURL, nil
+		}
+		robotID, err := w.robotIDForCommand(ctx, it.CommandID)
+		if err != nil {
+			return "", err
+		}
+		if u, err := w.robotCallbackURL(ctx, robotID, 0); err == nil && u != "" {
+			return u, nil
+		} else if err != nil {
+			return "", err
+		}
+		return w.cfg.CallbackURL, nil
+	case outboxKindUploadResult:
+		// S3（文件上传结果 → QA callbackUrl）：CommandID="v1:<robotId>"（enqueue
+		// 侧约定）→ openapi_robot_settings（openCallback=1 且 callback_url 非空）。
+		// **不回落全局 URL**——上传结果按该注册面定向（不注册不推）。
+		robotID, err := w.robotIDForTarget(ctx, it.CommandID)
+		if err != nil {
+			return "", err
+		}
+		return w.robotUploadCallbackURL(ctx, robotID)
 	default:
 		return w.cfg.CallbackURL, nil
 	}
+}
+
+// robotUploadCallbackURL 取 robot 的 QA 面上传结果回调地址（openapi_robot_settings：
+// openCallback=1 且 callback_url 非空；表未建/未登记返回空串）。
+func (w *OutboxWorker) robotUploadCallbackURL(ctx context.Context, robotID string) (string, error) {
+	if robotID == "" {
+		return "", nil
+	}
+	rows, err := w.db.QueryDump(ctx,
+		`SELECT callback_url FROM openapi_robot_settings WHERE robot_id = ? AND open_callback = 1 AND callback_url <> '' LIMIT 1`, robotID)
+	if err != nil {
+		if strings.Contains(err.Error(), "no such table") {
+			return "", nil // b2 设置面未装配（老库）=未注册
+		}
+		return "", fmt.Errorf("robot→QA 回调地址查询失败: %w", err)
+	}
+	if len(rows) != 1 {
+		return "", nil
+	}
+	return rows[0][0], nil
 }
 
 // robotIDForCommand 由指令号反查 robot（commands.target 为 deviceId →
@@ -508,8 +595,12 @@ func (w *OutboxWorker) deliverOne(ctx context.Context, it sqlite.OutboxItem, now
 // 形态（api-44952776）：注入 messageId（=commandId，与提交响应 data 关联的对账
 // 键）、type（int 指令类型；原 "exec_result" 字符串字段改存别名 kind——存量
 // 消费者迁移注记）、runTime（=终态时间 at，毫秒）、rawMsg（指令原文，commands
-// payload 回查——零 schema 变更）；groupName/qrCode 仅载荷携带时透传（type=0
-// 群二维码回调本身 dodDeferred，字段位先留、有值才发）。解析失败防御性回落
+// payload 回查——零 schema 变更）；groupName/qrCode 仅载荷携带时透传。S2 闭环
+//（2026-11-10）：type=0 群二维码回调**不经本行**——端侧二维码走独立 504 结构化
+// 推送帧（socketType=2，{groupName, qrcode}，不入 exec_result rawMsg），由
+// events.go HandleQueryResult 消费为 outboxKindGroupQRCode 专用行投递（body 含
+// groupName/qrCode，路由 type=0 绑定）；本处字段位保留原「载荷携带才透传」语义
+//（exec_result 载荷现不携带、未来携带亦兼容）。解析失败防御性回落
 // 原始 payload（不因别名层失败丢投递）。
 func (w *OutboxWorker) compatExecResultBody(ctx context.Context, it sqlite.OutboxItem) []byte {
 	var payload map[string]any

@@ -57,6 +57,11 @@ const (
 	QueryPushGroupMembers   = 512 // 群成员（空成员列表仍推送）
 	QueryPushDeviceResource = 513 // 设备资源（data 14 字段透传）
 	QueryPushGroupRemark    = 515 // 群名+备注（轻量）
+	// QueryPushGroupQRCode 为 504 通道群二维码结构化推送（S2 type=0 回调数据源）：
+	// 端侧 GET_GROUP_QRCODE 执行器读码后经 socketType=2 查询上报帧推送
+	// {groupName, qrcode, extraText}（239 建群活码成功后附推同通道，extraText=
+	// "504"/"239" 区分来源）——此前服务端未消费该 type（「未消费载荷」日志丢弃）。
+	QueryPushGroupQRCode = 504
 )
 
 // outbox 事件面 kind（与 exec_result/report 同列；管理面回调日志按 kind 投影）。
@@ -65,6 +70,9 @@ const (
 	outboxKindQueryResult   = "query_result"   // 511/512/513/515 查询结果推送
 	outboxKindImageCallback = "image_callback" // 图片 fileBase64 回调
 	outboxKindMessagePush   = "message_push"   // type=11 文本消息推送（T3.6 K4）
+	outboxKindSessionEvent  = "session_event"  // type 5/6 机器人上线/下线（S1）
+	outboxKindGroupQRCode   = "group_qrcode"   // type=0 群二维码回调（S2，504 通道）
+	outboxKindUploadResult  = "upload_result"  // 文件上传结果推送（S3，QA callbackUrl）
 )
 
 // settingsKeyEventCallbacks 为事件回调开关 KV 键（admin_settings 表单一事实源；
@@ -308,6 +316,31 @@ func (s *Server) HandleQueryResult(ctx context.Context, target, commandID string
 		}
 		kind = "query_result"
 		body = map[string]any{"type": *probe.Type, "groupName": raw.GroupName, "groupRemark": raw.GroupRemark}
+	case QueryPushGroupQRCode: // 504 通道：{groupName, qrcode}（S2 type=0 群二维码回调）
+		var raw struct {
+			GroupName string `json:"groupName"`
+			QrCode    string `json:"qrcode"` // 端侧字段名全小写 qrcode（执行器契约）
+		}
+		if err := json.Unmarshal(item, &raw); err != nil {
+			return false, s.auditInvalidEvent(ctx, target, *probe.Type, "载荷解析失败")
+		}
+		// 缺码=失败不虚构（端侧执行器同款纪律：缺 groupName/qrcode 不推送）。
+		if raw.GroupName == "" || raw.QrCode == "" {
+			return false, s.auditInvalidEvent(ctx, target, *probe.Type, "缺 groupName/qrcode（缺码不虚构）")
+		}
+		kind = outboxKindGroupQRCode
+		// body 字段名对齐 ExecCallbackBean 群二维码字段位（outbox.go K3 注释：
+		// groupName/qrCode）；type=0 对齐回调注册面枚举（openapiCallbackTypeGroupQRCode）。
+		body = map[string]any{
+			"type":      openapiCallbackTypeGroupQRCode,
+			"groupName": raw.GroupName,
+			"qrCode":    raw.QrCode,
+		}
+		// 对账键（events.md §四建议统一附 messageId）：504 帧本身不带，取帧
+		// meta.commandId（HandleEventFrameItems 调用方传入）。
+		if commandID != "" {
+			body["messageId"] = commandID
+		}
 	default:
 		return false, nil // 非查询推送族
 	}
@@ -503,7 +536,8 @@ func normalizeAtMe(raw json.RawMessage) string {
 // 供网关车道在既有指令管线之外一次调用）：逐项识别——
 //   - type 101~105 事件族 → HandleDeviceEvent（type=101 与 receiveMessageList
 //     同号不同域：事件签名消歧后仍不分流消息上报，交回既有路径）；
-//   - type 511/512/513/515 → HandleQueryResult（commandID 用帧 meta.commandId）；
+//   - type 504（S2 群二维码通道）/ 511/512/513/515 → HandleQueryResult（commandID
+//     用帧 meta.commandId）；
 //   - 其余类型不动（调用方继续既有管线）。
 //
 // 返回 enqueue 行数。单项失败不撕裂整帧（逐项审计后继续）。
@@ -529,7 +563,12 @@ func (s *Server) HandleEventFrameItems(ctx context.Context, target, commandID st
 			if ok {
 				enqueued++
 			}
-		case 503, 505, 506, 507, QueryPushMeeting, QueryPushGroupMembers, QueryPushDeviceResource, QueryPushGroupRemark:
+		case 503, 505, 506, 507, QueryPushMeeting, QueryPushGroupMembers, QueryPushDeviceResource, QueryPushGroupRemark, QueryPushGroupQRCode:
+			// 504（S2）：群二维码结构化推送 → type=0 群二维码回调。commandID 关联
+			// 校验（HandleQueryResult 前置 ValidateQuerySource）要求 commandID 对应
+			// 指令 type=504——239 建群活码「成功后附推」（extraText="239"，帧
+			// commandId=239 指令号）不满足该严格关联，被拒并审计（放行需放宽共享
+			// 校验不变量，超出本车道外科式边界，如实登记）。
 			ok, err := s.HandleQueryResult(ctx, target, commandID, item)
 			if err != nil {
 				s.Log.Printf("api/events: 查询推送分发失败 target=%s command=%s: %v", target, commandID, err)
