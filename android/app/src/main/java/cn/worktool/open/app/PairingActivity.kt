@@ -261,8 +261,10 @@ class PairingActivity : Activity() {
                 pairedSigningPublicKeyHex = signingKey.publicHex,
             )
             val pairedCrypto = PairedSessionCrypto.derive(credentials, baseUrl, ephemeralPair.private)
-            cn.worktool.open.app.persistPairedCredentials(AndroidKeystoreCredentialStore(this), credentials)
-            AppSettings(this).serverAddress = baseUrl
+            cn.worktool.open.app.persistPairedCredentials(AndroidKeystoreCredentialStore(this), credentials) {
+                AppSettings(this).serverAddress = baseUrl
+                check(AppSettings(this).serverAddress == baseUrl) { "Paired endpoint commit unconfirmed" }
+            }
             mainHandler.post {
                 // 配对成功只提交后台会话启动；在线仍以已验签hello_ack为准
                 // （Holder 单例与主界面同一运行时；前台服务经 SessionRuntime.foreground 钩子拉起）。

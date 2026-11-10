@@ -864,9 +864,9 @@ class MainActivity : Activity() {
                     return@setPositiveButton
                 }
                 startupLoad.invalidate(suppressAutoStart = true)
+                runtime.stop()
                 settings.serverAddress = normalized
                 credentialStore.clear()
-                runtime.stop()
                 goPairing()
             }
             .setNegativeButton(R.string.main_dialog_cancel, null)

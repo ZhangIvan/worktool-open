@@ -54,7 +54,7 @@ class SessionStartupWiringTest {
         assertTrue(start.contains("startGate.request(owner = owner, available = { !isRunning() })"))
         assertFalse(start.contains("replacePending = true"))
         assertTrue(runtime.contains("sameCredentialIdentity(stored, loaded.first)"))
-        assertTrue(runtime.contains("check(CredentialCommitAuthority.revision() == identityRevision)"))
+        assertTrue(runtime.contains("CredentialCommitAuthority.withRevision(identityRevision) { startGate.activate(ticket)"))
     }
 
     @Test fun serviceAndBootDoNotDecryptOnCallbackThread() {

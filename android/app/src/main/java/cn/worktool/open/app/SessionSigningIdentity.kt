@@ -89,7 +89,7 @@ internal fun preparePairingSigningIdentity(loadSeed: () -> String?, saveSeed: (S
     }
 }
 
-internal fun persistPairedCredentials(store: cn.worktool.open.core.protocol.DeviceCredentialStore, credentials: DeviceCredentials) {
+internal fun persistPairedCredentials(store: cn.worktool.open.core.protocol.DeviceCredentialStore, credentials: DeviceCredentials, commitEndpoint: () -> Unit = {}) {
     CredentialCommitAuthority.commit {
     try {
         check(credentials.pairedSigningPublicKeyHex != null)
@@ -98,6 +98,7 @@ internal fun persistPairedCredentials(store: cn.worktool.open.core.protocol.Devi
         check(saved != null && saved.deviceId == credentials.deviceId &&
             saved.deviceTokenHex == credentials.deviceTokenHex && saved.tokenVersion == credentials.tokenVersion &&
             saved.pairedSigningPublicKeyHex == credentials.pairedSigningPublicKeyHex)
+        commitEndpoint()
     } catch (_: Exception) {
         throw IllegalStateException("Paired credential commit unconfirmed; session not started")
     }

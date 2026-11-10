@@ -11,6 +11,11 @@ internal object CredentialCommitAuthority {
     fun snapshot(store: DeviceCredentialStore): Pair<DeviceCredentials?, Long> = synchronized(lock) {
         store.load() to revision.get()
     }
+    /** Acquire before SessionStartGate, never inside it: slow writers cannot make stop wait on Gate. */
+    fun <T> withRevision(expected: Long, activate: () -> T): T = synchronized(lock) {
+        check(revision.get() == expected) { "Stored startup identity changed" }
+        activate()
+    }
     fun <T> commit(action: () -> T): T = synchronized(lock) {
         try { action() } finally { revision.incrementAndGet() }
     }

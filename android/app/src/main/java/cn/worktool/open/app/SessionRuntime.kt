@@ -477,15 +477,14 @@ class SessionRuntime(
         )
         portHub.attach(l) // 端口解环：回路构造完成即挂（structured/report 经此转发）
         l.prepareStart() // SQLite and key/package preparation stay off the UI/lifecycle lock.
-        val activated = try { startGate.activate(ticket) {
-            check(CredentialCommitAuthority.revision() == identityRevision) { "Stored startup identity changed" }
+        val activated = try { CredentialCommitAuthority.withRevision(identityRevision) { startGate.activate(ticket) {
             synchronized(lock) { loop = l; activeSigningIdentity = signingIdentity }
             statusTracker.onSessionStarted()
             check(l.startPrepared())
             foreground?.startRequested()
             heartbeatIntervalMillis = credentials.heartbeatIntervalSeconds * 1000L
             windowScheduler.startWith(clock())
-        } } catch (error: Exception) {
+        } } } catch (error: Exception) {
             if (synchronized(lock) { loop === l }) stop()
             throw error
         }
