@@ -133,8 +133,11 @@ func (s *Server) eventCallbackSettings(ctx context.Context) EventCallbackConfig 
 func (s *Server) HandleDeviceEvent(ctx context.Context, target string, item json.RawMessage) (bool, error) {
 	var shape map[string]json.RawMessage
 	_ = json.Unmarshal(item, &shape)
+	if _, nested := shape["messageList"]; nested {
+		return false, fmt.Errorf("MESSAGE_OBSERVATION_REQUIRES_CONTROLLED_INGRESS")
+	}
 	if _, nested := shape["subMessageList"]; nested {
-		return false, fmt.Errorf("CONTINUOUS_MESSAGE_BODY_UNSUPPORTED: no approved retention policy")
+		return false, fmt.Errorf("CONTINUOUS_MESSAGE_BODY_UNSUPPORTED: legacy subMessageList is not capture-v1")
 	}
 	var raw struct {
 		Type        *int     `json:"type"`

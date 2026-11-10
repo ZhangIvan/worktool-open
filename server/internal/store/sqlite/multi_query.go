@@ -213,6 +213,14 @@ func (q *QueryRetention) AdmitMultiItem(ctx context.Context, target, id string, 
 		total += pb
 		dr += pdr
 		dt += pdb
+		if cr, cb, cdr, cdb, e := q.captureBudgetTx(ctx, tx, target); e != nil {
+			return e
+		} else {
+			rows += cr
+			total += cb
+			dr += cdr
+			dt += cdb
+		}
 		size := int64(len(body) + len(digest) + len(id) + 256)
 		if rows >= q.options.MaxRows || dr >= q.options.MaxDeviceRows || total+size > q.options.MaxBytes || dt+size > q.options.MaxDeviceBytes || len(body) > q.options.MaxBodyBytes {
 			return ErrQueryRetentionFull

@@ -39,9 +39,10 @@ var DefaultRetryDelays = []time.Duration{time.Second, 2 * time.Second, 4 * time.
 
 // OutboxConfig 为回调分发配置。
 type OutboxConfig struct {
-	CallbackURL      string // 空 = 不投递（outbox 行保持 pending）
-	CallbackSecret   string // HMAC 密钥
-	AllowNonLoopback bool   // 默认 false：仅 loopback 接收器
+	Now              func() time.Time // Optional assembly clock; production defaults to wall clock.
+	CallbackURL      string           // 空 = 不投递（outbox 行保持 pending）
+	CallbackSecret   string           // HMAC 密钥
+	AllowNonLoopback bool             // 默认 false：仅 loopback 接收器
 	RetryDelays      []time.Duration
 	PollInterval     time.Duration // 轮询间隔（默认 250ms）
 	Client           *http.Client  // 测试注入
@@ -119,7 +120,11 @@ func NewOutboxWorker(db *sqlite.DB, cfg OutboxConfig, logger interface{ Printf(s
 			},
 		}
 	}
-	w := &OutboxWorker{db: db, cfg: cfg, client: client, now: time.Now, log: logger}
+	clock := cfg.Now
+	if clock == nil {
+		clock = time.Now
+	}
+	w := &OutboxWorker{db: db, cfg: cfg, client: client, now: clock, log: logger}
 	w.periodMs.Store(cfg.PollInterval.Milliseconds()) // 活性探针周期（PollInterval 缺省已收敛 >0）
 	return w, nil
 }

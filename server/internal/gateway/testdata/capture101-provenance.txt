@@ -1,0 +1,2 @@
+Exported from Android MessageCollectionProfiles actual factory -> WeworkMessageCodec, commit9a1bc6e. Source evidence: zcode-query-navigation-evidence-20261110/capture101-actual-producer-r1.json. No payload edits. Synthetic data only.
+SHA256=a6975aec32ca8249d8ab5c40adcb36313fcb56bbb149d16d6ade859fbbdf258b

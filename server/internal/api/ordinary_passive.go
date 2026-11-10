@@ -65,8 +65,30 @@ func (s *Server) HandleOrdinaryPassiveFrame(ctx context.Context, target, command
 		if typ == 101 {
 			var shape map[string]json.RawMessage
 			_ = json.Unmarshal(item, &shape)
+			if _, nested := shape["messageList"]; nested {
+				if len(items) != 1 || commandID != "" {
+					return true, false, false, errPassiveAdmission
+				}
+				if s.QueryRetention == nil {
+					return true, false, false, sqlite.ErrCaptureDisabled
+				}
+				dup, conflict, e := s.QueryRetention.AdmitCapture(ctx, target, eventID, item, s.Now().UTC())
+				if e != nil && s.Log != nil {
+					code := "INVALID_OR_UNAVAILABLE"
+					switch {
+					case errors.Is(e, sqlite.ErrCaptureDisabled):
+						code = "DISABLED"
+					case errors.Is(e, sqlite.ErrCaptureApproval):
+						code = "SCOPE_APPROVAL_REQUIRED"
+					case errors.Is(e, sqlite.ErrQueryRetentionFull):
+						code = "CAPACITY_EXCEEDED"
+					}
+					s.Log.Printf("api/capture: rejected code=%s (no body logged)", code)
+				}
+				return true, dup, conflict, e
+			}
 			if _, nested := shape["subMessageList"]; nested {
-				return true, false, false, errors.New("CONTINUOUS_MESSAGE_BODY_UNSUPPORTED: no approved retention policy")
+				return true, false, false, errors.New("CONTINUOUS_MESSAGE_BODY_UNSUPPORTED: legacy subMessageList is not capture-v1")
 			}
 		}
 		if typ >= 101 && typ <= 105 {

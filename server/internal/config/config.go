@@ -43,6 +43,8 @@ type Config struct {
 	EnableQuery239       bool
 	EnableQuery514       bool
 	EnableQuery508       bool
+	EnableMessageCapture bool
+	MessageCapturePolicy string
 	Query503GlobalDevice string
 
 	// ControlledQueryRetentionSynthetic is ephemeral acceptance only, never production.
@@ -172,6 +174,8 @@ func Load(argv []string, environ []string) (Config, error) {
 	fs := flag.NewFlagSet("server", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.BoolVar(&cfg.EnableQuery514, "enable-query-514", false, "enable controlled signed514 log receipts")
+	fs.BoolVar(&cfg.EnableMessageCapture, "enable-message-observations", false, "enable explicitly scoped incoming text snapshots")
+	fs.StringVar(&cfg.MessageCapturePolicy, "message-observation-policy", "", "explicit incoming-text-snapshot-24h-v1 consent policy")
 	fs.BoolVar(&cfg.EnableQuery508, "enable-query-508", false, "enable versioned multi-item508 results")
 	fs.BoolVar(&cfg.EnableQuery239, "enable-query-239", false, "opt in new 239 attached QR retention and schema extension")
 	fs.BoolVar(&cfg.EnableQueryRetention, "enable-query-retention", false, "enable persistent D2 query retention in ordinary runtime")
@@ -235,6 +239,9 @@ func Load(argv []string, environ []string) (Config, error) {
 // DBPath 为空在 Load 阶段兜底为默认值（Default 非空，env/flag 空值回落），
 // 故此处不重复判空。
 func (c Config) Validate() error {
+	if c.EnableMessageCapture && (!c.EnableQueryRetention || c.CallbackSecret == "" || c.MessageCapturePolicy != "incoming-text-snapshot-24h-v1") {
+		return fmt.Errorf("message observations require D2 and explicit incoming-text-snapshot-24h-v1 policy")
+	}
 	if (c.EnableQuery239 || c.EnableQuery514 || c.EnableQuery508) && !c.EnableQueryRetention {
 		return fmt.Errorf("query239/query508/query514 requires query retention")
 	}

@@ -1,0 +1,53 @@
+MESSAGE OBSERVATIONS V1 — DEFAULT CLOSED OFFLINE CANDIDATE
+
+This capability stores explicitly approved visible incoming-text snapshots. It does not establish stable message/conversation identity, message newness, semantic deduplication, exactly-once delivery or complete history. A first snapshot may contain old messages. Matching titleList[0]+roomType is a display-title class: all current/future conversations with that same displayed title can match. Grant creation requires both allowVisibleSnapshots=true and allowSameTitleRooms=true with scopeKind=display_title_class. If that scope is not expressly accepted, keep the feature closed.
+
+Both approvals are necessary and independent:
+- Android needs its separately reviewed local profile/asset/installed-WeCom-version and scope approval BEFORE parsing the tree. The production registry remains empty in this delivery.
+- Server needs an authenticated current pairing owner, a bound nonempty robot, registered type11 receiver, explicit startup policy and a current grant matching owner/receiver/profile hash/WeCom version/title-class exactly.
+- Server ready means only that a current server grant can accept matching snapshots. It neither authorizes the App to read nor remotely enables it. There is no server-to-App grant/revocation synchronization. No actual grant, device activation or robot binding was performed.
+
+Wire evidence:
+Original APK101 outer titleList/messageList and nested sender/textType/itemMessageList/nameList are the evidenced subset. The capture object is an explicitly versioned zcode extension. Old subMessageList payloads are rejected, not silently downgraded to a metadata-only success. Accept only one type101 per frame, commandId empty, sender explicitly0, textType1, optional feature0 header items followed by exactly one final feature2 text item. Unknown fields, attachments/outgoing/ambiguous types, duplicate JSON keys, absent or mismatching source metadata reject the complete frame.
+- titleList exactly1, title UTF8<=1024; roomType1..4; messageList1..100.
+- nameList1..16, names UTF8<=4096/nonblank; itemMessageList1..17; text UTF8<=32768/nonblank.
+- full raw and canonical body<=128KiB and shared D2 capacity. profileId ASCII[A-Za-z0-9_.:-]{1,128}; profileHash64 lowercase hex; appVersion UTF8<=128, format supplied by Android is installed WeCom versionName(versionCode), not zcode version.
+- capture.version1, semantics=visible_incoming_text_snapshot, scopeKind=display_title_class, profileId/profileHash/appVersion/observedAt(epoch ms).
+- observation time is checked against server business time (-5min/+30s), fresh capture cohort and grant approval time. No old data import/backfill.
+- Server does not independently attest the physical App installation or calibration asset: it checks the signed source claim against explicit administrator-approved metadata. Descriptor hash is not a substitute for real calibration evidence.
+
+Privacy policy is independent of query A/B:
+Explicit incoming-text-snapshot-24h-v1 keeps observation body at most24h and never beyond grant.validUntil. The grant itself lasts at most24h. This does NOT reuse query completion/provisional/A/B/7-day semantics: observations have no command terminal result. Shared mechanisms are the protected DB, D2 global enable/version gate, transaction owner, real pairing ownership, frozen typed callback, existing bounded capacities and signed HTTP sender. Parent query rows, multi-items and observations share body capacity; grant metadata has an additional bounded budget. Default per-device capacity is100 rows and2MiB, global1000 rows/16MiB, including retained dedup metadata. Capacity refusal is explicit, not silent eviction; this is a bounded candidate, not unlimited sustained throughput.
+Revoke, receiver rotation, owner change, feature flag removal and global callback disable logically erase bodies and suppress queued sends. Global disable revokes grants in the same transaction; reenable needs new explicit grants. Event tombstones and nonprivate grant metadata last at most7 days; title is erased on revoke/expiry. These are logical online cleanup deadlines, not secure physical erasure or deletion of protected backups/WAL while stopped.
+
+Transport/delivery:
+Dedup key is authenticated target+transport eventId, bound to the original grant owner. Same event/same body is a duplicate without new writes; same event/different canonical body conflicts, erases body and suppresses unsent delivery. Different events with identical content are separate observations (no semantic dedup). There is NO client durable ACK or automatic re-upload protocol. Best-effort App observations can be lost. Server callback retries reuse the exact saved body and add X-WT-Observation-Event (transport correlation only). Existing bounded retry schedule applies. Restart marks an in-flight callback delivery_unknown rather than resending it. Callback status is read, response body is never parsed into sends/tasks;203 remains closed. HTTP already sent cannot be retracted; current-owner recheck-to-network and ABA limits remain. No strict cross-event business ordering or recipient read receipt is promised.
+Default command/outbox/audit never contains snapshot title/name/text; observations live only in the controlled table and explicit body API. Fixed rejection classes avoid echoing private malformed IDs/meta keys or JSON errors to ordinary gateway logs.
+
+Startup (DO NOT RUN ON A REAL SERVICE WITHOUT A NEW CONCRETE APPROVAL):
+  server -listen 127.0.0.1:0 -db <NEW_SYNTHETIC_DB> -enable-query-retention -enable-message-observations -message-observation-policy incoming-text-snapshot-24h-v1
+Supply a nonempty temporary WT_CALLBACK_SECRET via process environment; no real credential or callback URL is needed for the no-grant local assembly smoke test. Do not combine v1, immutable registry or synthetic-controlled runtime. Default feature flag is false. Unknown or partial capture namespaces fail startup; enabling the flag does not create grants or pair/bind devices.
+
+Actual authenticated administration endpoints:
+GET /api/v1/admin/message-observations/grants/context?target=DEVICE
+  Returns current expectedOwner {realm,incarnation,robotId}, expectedCallback {id,version}, policy, enabled, maxValidUntil. No credentials or receiver URL. Missing trusted owner/registered callback refuses.
+POST /api/v1/admin/message-observations/grants
+  JSON fields: target, policy=incoming-text-snapshot-24h-v1, allowVisibleSnapshots=true, scopeKind=display_title_class, allowSameTitleRooms=true, approvalRef=NEW_OPAQUE_REVIEW_REFERENCE, validUntil=ABSOLUTE_EPOCH_MS_WITHIN24H, expectedOwner/expectedCallback from a freshly reviewed context, profileId/profileHash/appVersion, roomType,title. Read/accept the title-class and historical-snapshot implications first. Duplicate/unknown JSON keys reject. Existing overlapping active scopes reject. approvalRef is unique per target while retained; never blindly retry a timed-out create with a new reference.
+GET /api/v1/admin/message-observations/grants?target=DEVICE
+  Safe metadata lookup after uncertain create: grantId, profileId, appVersion, approvalRef, approvedAt, validUntil, revoked; no room title or private body.
+DELETE /api/v1/admin/message-observations/grants/GRANT_ID
+  Authenticated revocation atomically erases controlled body/suppresses unsent deliveries. It does not undo a sent HTTP request or revoke Android local permissions.
+These use existing global administrator auth. Audit records admin role and explicit approvalRef, not a natural person or unique credential identity (APIToken has no independent ID; token hashes are not logged).
+
+Read APIs:
+GET /api/v1/admin/message-observations?target=DEVICE&offset=0&limit=50
+  {target,enabled,policyState:disabled|approval_required|ready,snapshotSemantics:visible_incoming_text_not_new_message,items:[{eventId,deviceId,observedAt,receivedAt,messageCount,dataState,deliveryState,bodyExpires,bodyAvailable,profileId,appVersion}],nextOffset}
+GET /api/v1/admin/message-observations/EVENT_ID/body?target=DEVICE
+  Same single metadata plus optional controlled body. No-store; authenticated global administrator; no automatic body prefetch. Metadata excludes title/name/text/digest/receiver URL.
+
+Explicit migration and rollback:
+First opt-in validates exact schemas and transactionally adds three capture tables. The persistent runtime CHECK changes from id=1 to id=1 AND cohort_start>0, preserving original cohort/key. This explicit downgrade fence makes the exact424943f runtime reject the new DB before workers, proven using an actually built old binary with a synthetic migrated DB. Unknown runtime attached objects/incoming foreign keys/partial capture schema fail and roll back. No historical body adoption.
+Before real activation: stop isolated service, produce and verify complete consistent DB/WAL plus binary/config backup, record the exact candidate and approvals. Binary-only downgrade is forbidden: old code cannot maintain capture TTL. Rollback uses the exact stopped pre-upgrade DB+binary+config together; post-upgrade observations/grants would be lost, never replayed. No real installation/replacement/rollback happened here.
+
+Verification and outstanding conditions:
+The459-byte fixture in gateway/testdata is copied byte-for-byte from Android actual factory+serializer output at9a1bc6e. Signed WS->SQL->HTTP uses that exact payload; only injectable server business clocks align its fixed observedAt, transport clocks remain real. Receiver JSON is semantically equal and signature/event header checked. Synthetic grant creation uses the real authenticated API, not hand-inserted grants. Tests cover defaults, schema/key preservation, old-binary refusal, grant auth/CAS/same-title consent/duplicate keys, explicit body access, event vs semantic duplicates, rollback/conflict/revoke/owner/receiver/TTL/capacity/restart uncertainty, malicious callback reply and malformed-log canaries. PASS is offline only. Real calibrated device observation, actual scope authorization, callback deployment, client consent synchronization and business acceptance are NOT_RUN; no complete continuous collection claim.

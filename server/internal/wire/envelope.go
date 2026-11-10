@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"sort"
 	"time"
 )
 
@@ -77,7 +76,7 @@ func DecodeEnvelope(data []byte) (*Envelope, error) {
 		// （载荷 additionalProperties:true，spec §4.4 冻结状态表）。
 		env = Envelope{}
 		if err2 := json.Unmarshal(data, &env); err2 != nil {
-			return nil, fmt.Errorf("wire/envelope: JSON 解析失败: %w", err2)
+			return nil, errors.New("wire/envelope: invalid JSON envelope")
 		}
 	}
 	return &env, nil
@@ -96,7 +95,7 @@ func (e *Envelope) V2Meta() (*FrameMeta, error) {
 	}
 	var m FrameMeta
 	if err := json.Unmarshal(e.MetaRaw, &m); err != nil {
-		return nil, fmt.Errorf("wire/envelope: meta 解析失败: %w", err)
+		return nil, errors.New("wire/envelope: invalid meta JSON")
 	}
 	return &m, nil
 }
@@ -153,14 +152,14 @@ func (e *Envelope) ValidateV2() error {
 		return frameErr(CloseFrameInvalid, "v2 帧 socketType 非法: %d（仅 0/2/3）", e.SocketType)
 	}
 	if e.MessageID != "" && !messageIDPattern.MatchString(e.MessageID) {
-		return frameErr(CloseFrameInvalid, "v2 帧 messageId 格式非法: %q", e.MessageID)
+		return frameErr(CloseFrameInvalid, "v2 帧 messageId 格式非法")
 	}
 	if e.EncryptType != 0 && e.EncryptType != 2 {
 		return frameErr(CloseFrameInvalid, "v2 帧 encryptType 非法: %d（仅 0/2；1 为上游遗留默认禁用）", e.EncryptType)
 	}
 	m, err := e.V2Meta()
 	if err != nil {
-		return frameErr(CloseFrameInvalid, "meta 非法: %v", err)
+		return frameErr(CloseFrameInvalid, "meta 非法")
 	}
 	if m.Ver != 2 {
 		return frameErr(CloseFrameInvalid, "meta.ver 必须为 2，实际 %d", m.Ver)
@@ -178,10 +177,10 @@ func (e *Envelope) ValidateV2() error {
 		return frameErr(CloseFrameInvalid, "meta.seq 须 ≥1，实际 %d", m.Seq)
 	}
 	if !uuidPattern.MatchString(m.EventID) {
-		return frameErr(CloseFrameInvalid, "meta.eventId 非小写 UUID: %q", m.EventID)
+		return frameErr(CloseFrameInvalid, "meta.eventId 非小写 UUID")
 	}
 	if m.CommandID != "" && !uuidPattern.MatchString(m.CommandID) {
-		return frameErr(CloseFrameInvalid, "meta.commandId 须为空或小写 UUID: %q", m.CommandID)
+		return frameErr(CloseFrameInvalid, "meta.commandId 须为空或小写 UUID")
 	}
 	if m.TokenVersion < 1 {
 		return frameErr(CloseFrameInvalid, "meta.tokenVersion 须 ≥1，实际 %d", m.TokenVersion)
@@ -193,12 +192,7 @@ func (e *Envelope) ValidateV2() error {
 			delete(extra, k)
 		}
 		if len(extra) > 0 {
-			keys := make([]string, 0, len(extra))
-			for k := range extra {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			return frameErr(CloseFrameInvalid, "meta 含未定义字段: %v", keys)
+			return frameErr(CloseFrameInvalid, "meta 含未定义字段")
 		}
 	}
 	// 载荷与 encryptType 匹配（schema allOf 条件约束）
@@ -368,13 +362,13 @@ type HelloCaps struct {
 func DecodeHello(data []byte) (*Hello, error) {
 	var h Hello
 	if err := json.Unmarshal(data, &h); err != nil {
-		return nil, frameErr(CloseFrameInvalid, "hello 解析失败: %v", err)
+		return nil, frameErr(CloseFrameInvalid, "hello 解析失败")
 	}
 	if h.Type != "hello" {
-		return nil, frameErr(CloseFrameInvalid, "首帧 type 须为 hello，实际 %q", h.Type)
+		return nil, frameErr(CloseFrameInvalid, "首帧 type 须为 hello")
 	}
 	if !deviceIDPattern.MatchString(h.DeviceID) {
-		return nil, frameErr(CloseFrameInvalid, "deviceId 格式非法: %q", h.DeviceID)
+		return nil, frameErr(CloseFrameInvalid, "deviceId 格式非法")
 	}
 	if h.TokenVersion < 1 {
 		return nil, frameErr(CloseFrameInvalid, "tokenVersion 须 ≥1")

@@ -109,6 +109,9 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 		return fmt.Errorf("boot: D2 runtime unavailable: %w", err)
 	}
 	if runtimeRetention != nil {
+		if err := runtimeRetention.ConfigureCapture(ctx, cfg.EnableMessageCapture, cfg.MessageCapturePolicy); err != nil {
+			logger.Fatalf("message observation assembly failed: %v", err)
+		}
 		if err := runtimeRetention.RecoverInflight(ctx, time.Now().UTC()); err != nil {
 			return fmt.Errorf("boot: D2 recovery: %w", err)
 		}

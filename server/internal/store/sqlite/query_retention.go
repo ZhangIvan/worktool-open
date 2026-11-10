@@ -26,10 +26,11 @@ type QueryRetentionOptions struct {
 	durable503Receipts            bool
 }
 type QueryRetention struct {
-	db       *DB
-	options  QueryRetentionOptions
-	mu       sync.Mutex
-	poisoned atomic.Bool
+	captureEnabled bool
+	db             *DB
+	options        QueryRetentionOptions
+	mu             sync.Mutex
+	poisoned       atomic.Bool
 }
 type QueryRetentionConfig struct {
 	Query514Enabled     bool   `json:"query514Enabled"`
@@ -60,6 +61,7 @@ type QueryRetentionRecord struct {
 	permit        int64
 }
 type QuerySendPermit struct {
+	CaptureEventID        string
 	ItemIndex             *int
 	CommandID, Target     string
 	RobotID, RecipientURL string
@@ -236,6 +238,9 @@ func (q *QueryRetention) SetConfigTx(ctx context.Context, tx *sql.Tx, expected i
 		return e
 	}
 	if !enabled {
+		if e = q.disableCaptureTx(ctx, tx); e != nil {
+			return e
+		}
 		if _, e = tx.ExecContext(ctx, `UPDATE query_retention_v1 SET delivery_state='suppressed' WHERE delivery_state IN ('waiting','pending','retry')`); e != nil {
 			return e
 		}
@@ -437,6 +442,14 @@ func (q *QueryRetention) admitTx(ctx context.Context, tx *sql.Tx, target, id str
 		deviceRows += edr
 		deviceBytes += edb
 	}
+	if cr, cb, cdr, cdb, e := q.captureBudgetTx(ctx, tx, target); e != nil {
+		return zero, e
+	} else {
+		rows += cr
+		total += cb
+		deviceRows += cdr
+		deviceBytes += cdb
+	}
 	// Logical retained-byte budget includes identifiers and a conservative fixed
 	// allowance for scalar/status metadata. SQLite pages/WAL are separate.
 	size := int64(len(body) + len(digest) + len(id) + len(target) + 256)
@@ -583,6 +596,9 @@ func (q *QueryRetention) GetTx(ctx context.Context, tx *sql.Tx, id string, now t
 // remains bounded and is not evicted to make room.
 func (q *QueryRetention) SweepTx(ctx context.Context, tx *sql.Tx, now time.Time) error {
 	if e := q.lock(ctx, tx); e != nil {
+		return e
+	}
+	if e := q.sweepCaptureTx(ctx, tx, now); e != nil {
 		return e
 	}
 	rows, e := tx.QueryContext(ctx, `SELECT command_id FROM query_retention_v1`)
@@ -773,6 +789,9 @@ func (q *QueryRetention) CompletePermit(ctx context.Context, p QuerySendPermit, 
 
 // CompletePermitScheduled consumes the real sender's bounded retry schedule.
 func (q *QueryRetention) CompletePermitScheduled(ctx context.Context, p QuerySendPermit, httpStatus int, retry bool, now, next time.Time) error {
+	if p.CaptureEventID != "" {
+		return q.completeCapture(ctx, p, httpStatus, retry, now, next)
+	}
 	if p.ItemIndex != nil {
 		return q.completeMultiPermit(ctx, p, httpStatus, retry, now, next)
 	}
@@ -829,6 +848,11 @@ func (q *QueryRetention) RecoverInflight(ctx context.Context, now time.Time) err
 		}
 		if q.options.Enable508 || q.options.Enable514 {
 			if _, e := tx.ExecContext(ctx, `UPDATE d2_extended_results_items_v1 SET delivery_state='delivery_unknown' WHERE delivery_state='inflight'`); e != nil {
+				return e
+			}
+		}
+		if q.captureEnabled {
+			if _, e := tx.ExecContext(ctx, `UPDATE d2_message_capture_observations_v1 SET delivery_state='delivery_unknown' WHERE delivery_state='inflight'`); e != nil {
 				return e
 			}
 		}

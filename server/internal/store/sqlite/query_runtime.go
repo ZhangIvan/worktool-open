@@ -14,6 +14,7 @@ import (
 
 const Runtime503LabDevice = "lab-5e2abbae427894be"
 const d2RuntimeSchema = `CREATE TABLE d2_runtime_v1(id INTEGER PRIMARY KEY CHECK(id=1),cohort_start INTEGER NOT NULL,digest_key BLOB NOT NULL CHECK(length(digest_key)=32))`
+const d2RuntimeCaptureSchema = `CREATE TABLE d2_runtime_v1(id INTEGER PRIMARY KEY CHECK(id=1 AND cohort_start>0),cohort_start INTEGER NOT NULL,digest_key BLOB NOT NULL CHECK(length(digest_key)=32))`
 const d2GrantSchema = `CREATE TABLE d2_runtime_503_grants_v1(command_id TEXT PRIMARY KEY,recipient TEXT NOT NULL,FOREIGN KEY(command_id) REFERENCES query_retention_enrollment_v1(command_id) ON DELETE CASCADE)`
 
 // Runtime metadata belongs to the protected database and its consistent backup.
@@ -63,7 +64,7 @@ func (db *DB) OpenRuntimeQueryRetention(ctx context.Context, enabled bool, globa
 		if err := tx.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type='table' AND name='d2_runtime_v1'`).Scan(&ddl); err != nil {
 			return err
 		}
-		if ddl != d2RuntimeSchema {
+		if ddl != d2RuntimeSchema && ddl != d2RuntimeCaptureSchema {
 			return errors.New("unsupported D2 runtime metadata schema")
 		}
 		if err := tx.QueryRowContext(ctx, `SELECT cohort_start,digest_key FROM d2_runtime_v1 WHERE id=1`).Scan(&cohort, &key); err != nil {

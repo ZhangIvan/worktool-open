@@ -72,6 +72,21 @@ func (w *OutboxWorker) deliverRetainedQueries(ctx context.Context, now time.Time
 			}
 		}
 	}
+	observations, e := w.QueryRetention.PendingCapture(ctx, w.now().UTC())
+	if e != nil {
+		return e
+	}
+	for _, key := range observations {
+		permit, ok, e := w.QueryRetention.AcquireCapture(ctx, key.Target, key.Event, w.now().UTC())
+		if e != nil {
+			return e
+		}
+		if ok {
+			if e = w.deliverQueryPermit(ctx, permit); e != nil {
+				return e
+			}
+		}
+	}
 	return nil
 }
 
@@ -81,6 +96,9 @@ func (w *OutboxWorker) deliverQueryPermit(ctx context.Context, permit sqlite.Que
 	if err == nil {
 		ts := w.now().UnixMilli()
 		req.Header.Set("Content-Type", "application/json")
+		if permit.CaptureEventID != "" {
+			req.Header.Set("X-WT-Observation-Event", permit.CaptureEventID)
+		}
 		req.Header.Set("X-WT-Timestamp", strconv.FormatInt(ts, 10))
 		req.Header.Set("X-WT-Signature", Sign(w.cfg.CallbackSecret, ts, permit.Body))
 		req.Header.Set("X-WT-Delivery-Attempt", strconv.FormatInt(permit.Sequence, 10))
