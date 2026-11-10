@@ -239,4 +239,16 @@ class MessageCaptureReviewValidatorTest {
         private val ROOM_READER_HASH = sha256Hex("synthetic-room-reader-evidence")
         private val DESCRIPTOR_HASH = sha256Hex("synthetic-descriptor")
     }
+
+    // ---- F-8（独审）：任意短周期循环哈希族拒绝泛化 ----
+
+    @org.junit.Test
+    fun shortCycleHashesRejectedGenerically() {
+        val m = MessageCaptureReviewValidator::class.java.getDeclaredMethod("classifyHash", String::class.java)
+        m.isAccessible = true
+        org.junit.Assert.assertNotNull(m.invoke(MessageCaptureReviewValidator, "ab".repeat(32)))            // 周期2
+        org.junit.Assert.assertNotNull(m.invoke(MessageCaptureReviewValidator, "cafebabe".repeat(8)))       // 周期8
+        org.junit.Assert.assertNotNull(m.invoke(MessageCaptureReviewValidator, "0f".repeat(32)))            // 周期2（数字hex）
+        org.junit.Assert.assertNull(m.invoke(MessageCaptureReviewValidator, "0123456789abcdef".repeat(4)))  // 周期16 合法形状不属占位
+    }
 }

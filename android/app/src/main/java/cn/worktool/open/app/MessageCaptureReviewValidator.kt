@@ -13,7 +13,7 @@ import java.nio.charset.CodingErrorAction
  * 必填：pageEvidenceSha256 / roomReaderEvidenceSha256 / descriptorSha256（=assets/
  * message-text-original-profile.json 源描述符哈希）/ 安装版本(versionName+versionCode) /
  * 有效期(validFrom+expiresAt) / 审批范围(scopeKind+title+roomType+双 opt-in 旗标)。
- * 任一缺失或格式非法即整体拒绝；哈希为全零/空串/占位符时**显式**拒绝为
+ * 任一缺失或格式非法即整体拒绝；哈希为全零/空串/占位符/短周期循环时**显式**拒绝为
  * [ReviewFileRejection.PLACEHOLDER_HASH]——防“只填哈希字符串伪装校准”。
  * 本校验器只证明记录完整、非占位；哈希是否对应真实取证内容，由 CALIBRATION-C/D/E
  * 的证据链离线绑定（TODO(CALIBRATION-C/D/E)：真实 review 记录落地后由审计侧调用）。
@@ -187,10 +187,25 @@ internal object MessageCaptureReviewValidator {
     private fun classifyHash(value: String): ReviewFileRejection? = when {
         value.isBlank() -> ReviewFileRejection.PLACEHOLDER_HASH
         value.lowercase() in PLACEHOLDER_WORDS -> ReviewFileRejection.PLACEHOLDER_HASH
-        value.length == 64 && value.all { it == value.first() } -> ReviewFileRejection.PLACEHOLDER_HASH
-        value.lowercase() == "deadbeef".repeat(8) -> ReviewFileRejection.PLACEHOLDER_HASH
+        // F-8 修复（独审）：短周期循环检测泛化到任意周期 ≤8——"ab"×32、"cafebabe"×8、
+        // "0123456789abcdef" 循环等全部命中（真实 SHA-256 含 64 hex 字符、其最小周期
+        // 为 64 的概率 ≈ 1-64/16^64，可忽略误伤）；全同字符即周期 1 特例。
+        value.length == 64 && hasShortCycle(value.lowercase(), maxCycle = 8) -> ReviewFileRejection.PLACEHOLDER_HASH
         !HASH_FORMAT.matches(value) -> ReviewFileRejection.INVALID_FIELD_FORMAT
         else -> null
+    }
+
+    /** 最小周期 ≤ [maxCycle] 判定：取 p=1..min(maxCycle, len/2)，value 整除于 p 且
+     *  周期块循环即整个串。 */
+    private fun hasShortCycle(v: String, maxCycle: Int): Boolean {
+        if (v.length % 2 != 0) return v.all { it == v.first() }
+        val n = v.length
+        for (p in 1..minOf(maxCycle, n / 2)) {
+            if (n % p != 0) continue
+            val block = v.substring(0, p)
+            if ((0 until n step p).all { v.startsWith(block, it) }) return true
+        }
+        return false
     }
 
     private fun rejectUnknownKeys(

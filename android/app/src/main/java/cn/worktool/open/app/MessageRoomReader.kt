@@ -176,10 +176,23 @@ internal object MessageRoomReader {
         return RoomReadResult.Verified(VerifiedRoom(title, spec.roomType))
     }
 
-    /** 适配 [MessageCollectionProfiles] 的 readRoom:(UiNode)->VerifiedRoom? 契约（拒绝折叠为 null）。 */
-    fun asApprovedReadRoom(
+    /**
+     * 适配 [MessageCollectionProfiles] 的 readRoom:(UiNode)->VerifiedRoom? 契约（拒绝折叠为 null）。
+     * F-6 加固（独审）：默认 spec 为未校准合成常量，误入生产会静默读错结构——
+     * 未校准 spec 显式抛错而非静默使用；生产接入必须显式传入 CALIBRATION-C/D
+     * 批准的真实结构（经 review 校验器链），合成 spec 仅测试可用。
+     */
+    /** 仅测试桥（F-6）：命名即警示；生产路径用 asApprovedReadRoom(spec)（含未校准 require 守卫）。 */
+    fun asApprovedReadRoomForTest(
         spec: RoomPageStructure = RoomPageStructure.SYNTHETIC_UNCALIBRATED,
     ): (UiNode) -> VerifiedRoom? = { root -> (readRoom(root, spec) as? RoomReadResult.Verified)?.room }
+
+    fun asApprovedReadRoom(spec: RoomPageStructure): (UiNode) -> VerifiedRoom? {
+        require(spec !== RoomPageStructure.SYNTHETIC_UNCALIBRATED) {
+            "未校准合成 RoomPageStructure 禁止用于生产 readRoom（须传入 CALIBRATION-C/D 批准结构）"
+        }
+        return { root -> (readRoom(root, spec) as? RoomReadResult.Verified)?.room }
+    }
 
     /** 行校验：返回 null=行合法；否则返回该行的拒绝（首违规行决定整页原因）。 */
     private fun verifyRow(row: UiNode, spec: RoomPageStructure): RoomReadResult.Rejected? {

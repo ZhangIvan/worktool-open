@@ -164,7 +164,7 @@ class MessageRoomReaderTest {
     }
 
     @Test fun bridgeMatchesApprovedProfileReadRoomContract() {
-        val readRoom = MessageRoomReader.asApprovedReadRoom()
+        val readRoom = MessageRoomReader.asApprovedReadRoomForTest()
         assertEquals(VerifiedRoom("synthetic-room-title", 1), readRoom(page()))
         assertNull(readRoom(page(rows = listOf(row(outgoing = true)))))
         assertNull(readRoom(page(loadingNode = true)))
@@ -182,6 +182,17 @@ class MessageRoomReaderTest {
             val value = (hash as cn.worktool.open.core.accessibility.json.JsonValue.JsonString).value
             assertTrue(Regex("[0-9a-f]{64}").matches(value))
             assertTrue(value.any { it != value.first() }) // 非占位（非单字符重复）
+        }
+    }
+
+    // ---- F-6（独审）：未校准合成结构禁止进入生产 readRoom 桥 ----
+
+    @org.junit.Test
+    fun productionBridgeRejectsUncalibratedSyntheticSpec() {
+        try {
+            MessageRoomReader.asApprovedReadRoom(RoomPageStructure.SYNTHETIC_UNCALIBRATED)
+            org.junit.Assert.fail("未校准合成 spec 应 require 失败")
+        } catch (_: IllegalArgumentException) {
         }
     }
 }
