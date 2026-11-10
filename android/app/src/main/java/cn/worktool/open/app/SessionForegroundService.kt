@@ -13,7 +13,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore
 
 /**
  * 会话前台服务（BP-5/SP-2）：foregroundServiceType=dataSync + 常驻通知
@@ -74,13 +73,7 @@ class SessionForegroundService : Service() {
     /** START_STICKY 重启（进程被杀后）自愈：凭据仍在 → 重新拉起会话执行回路。 */
     private fun selfHealSessionIfNeeded() {
         val runtime = SessionRuntimeHolder.get(applicationContext)
-        val creds = AndroidKeystoreCredentialStore(applicationContext).load() ?: return
-        val baseUrl = AppSettings(applicationContext).serverAddress
-        if (SessionAutoStart.decide(runtime.isRunning(), creds, baseUrl) ==
-            SessionAutoStart.Decision.START
-        ) {
-            runtime.start(creds, baseUrl!!)
-        }
+        runtime.restoreStoredSession(onNotStarted = { stopSelf() })
     }
 
     /** 常驻通知「机器人运行中」：点击回 MainActivity；ongoing = 不可下滑清除。 */

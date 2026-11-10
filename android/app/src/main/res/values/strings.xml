@@ -216,4 +216,5 @@
     <string name="pair_probe_overall_ok">三层探测通过 ✓</string>
     <string name="pair_probe_overall_fail">探测未通过（失败层：%1$s）</string>
     <string name="ui_events_empty">本进程尚无事件记录；重启进程后不保留历史。</string>
+    <string name="main_session_load_failed">读取本机连接信息失败，请返回后重试；账号与配对未变更。</string>
 </resources>

@@ -268,22 +268,35 @@ class DeviceSessionLoop(
     private val reliableResumeGeneration=AtomicLong(0L)
     private val sendAuthorityLock = Any()
 
-    fun start() {
+    // Preparation may block on SQLite. Runtime performs it before publishing the loop.
+    internal fun prepareStart() { journal.pruneQuery503Receipts(clock()) }
+
+    fun start() { prepareStart(); startPrepared() }
+
+    private val startupLock = Any()
+    private var retired = false
+    private var started = false
+
+    /** One-shot activation: a stop before/during preparation cannot be undone. */
+    internal fun startPrepared(): Boolean = synchronized(startupLock) {
+        if (retired || started) return@synchronized false
+        started = true
         synchronized(sendAuthorityLock) {
             reliableResumeGeneration.incrementAndGet()
-            loopStopped=false
+            loopStopped = false
         }
-        journal.pruneQuery503Receipts(clock()) // 503 持久确认：过期记录机会性清理（防表增长）
-        executionQueue.start() // 串行执行队列先行（首条指令到来前 worker 已就绪）
-        session.start()
-        if(reliableMode != null) scheduleReliableResume()
+        executionQueue.start()
+        session.start() // production transport connects asynchronously; no journal preparation here
+        if (reliableMode != null) scheduleReliableResume()
         onEvent?.invoke("执行回路启动 deviceId=${credentials.deviceId}")
+        true
     }
 
     internal fun logUploadAuthorization() =
         if (loopStopped) null else session.logUploadAuthorization()
 
     fun stop() {
+        synchronized(startupLock) { retired = true }
         synchronized(sendAuthorityLock) {
             loopStopped=true
             reliableResumeGeneration.incrementAndGet()

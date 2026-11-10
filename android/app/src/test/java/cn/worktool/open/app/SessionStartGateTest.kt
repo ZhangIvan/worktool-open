@@ -1,0 +1,84 @@
+package cn.worktool.open.app
+import org.junit.Assert.*
+import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+class SessionStartGateTest {
+    @Test fun stoppedPreparationCannotActivateAndDoesNotBlockStop() {
+        val gate = SessionStartGate()
+        val ticket = gate.request()!!
+        val preparing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        var activated = false
+        val worker = Thread {
+            preparing.countDown(); release.await()
+            activated = gate.activate(ticket) { fail("stopped request activated") }
+        }
+        worker.start()
+        assertTrue(preparing.await(1, TimeUnit.SECONDS))
+        gate.cancel(); gate.endStop()
+        assertFalse(gate.current(ticket))
+        assertNull(gate.request(restore = true))
+        release.countDown(); worker.join(1000)
+        assertFalse(worker.isAlive)
+        assertFalse(activated)
+    }
+    @Test fun oldFinishCannotConsumeReplacementAndOnlyOneRequestIsPending() {
+        val gate = SessionStartGate()
+        val old = gate.request()!!
+        assertNull(gate.request())
+        gate.cancelPending()
+        val replacement = gate.request()!!
+        gate.finish(old)
+        assertTrue(gate.current(replacement))
+        assertFalse(gate.activate(old) { fail() })
+        var count = 0
+        assertTrue(gate.activate(replacement) { count++ })
+        assertFalse(gate.activate(replacement) { count++ })
+        assertEquals(1, count)
+    }
+    @Test fun stopDetachesBeforeNewRequestAndInvalidatesActiveCallbacks() {
+        val gate = SessionStartGate()
+        val ticket = gate.request()!!
+        assertTrue(gate.activate(ticket) {})
+        assertTrue(gate.valid(ticket))
+        var detached = false
+        gate.cancel { detached = true }
+        assertTrue(detached)
+        assertFalse(gate.valid(ticket))
+        gate.observe(ticket) { fail("stale status callback") }
+        assertNull(gate.request())
+        gate.endStop()
+        assertNotNull(gate.request())
+    }
+    @Test fun overlappingStopsCannotReopenGateEarly() {
+        val gate = SessionStartGate()
+        gate.cancel(); gate.cancel()
+        gate.endStop()
+        assertNull(gate.request())
+        gate.endStop()
+        assertNotNull(gate.request())
+    }
+    @Test fun activityStopCannotCancelServiceOrAnotherActivityStart() {
+        val gate = SessionStartGate()
+        val owner = Any()
+        val other = Any()
+        val ticket = gate.request(owner = owner)!!
+        gate.cancelPending(other)
+        assertTrue(gate.current(ticket))
+        gate.cancelPending(owner)
+        assertFalse(gate.current(ticket))
+        val serviceTicket = gate.request(restore = true)!!
+        gate.cancelPending(owner)
+        assertTrue(gate.current(serviceTicket))
+    }
+    @Test fun failedActivationReleasesPendingSlot() {
+        val gate = SessionStartGate()
+        val ticket = gate.request()!!
+        try { gate.activate(ticket) { error("activation failed") }; fail() }
+        catch (_: IllegalStateException) { }
+        assertFalse(gate.pending())
+        assertNotNull(gate.request())
+    }
+}

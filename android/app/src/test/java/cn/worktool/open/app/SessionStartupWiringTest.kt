@@ -1,0 +1,32 @@
+package cn.worktool.open.app
+import java.io.File
+import org.junit.Assert.*
+import org.junit.Test
+class SessionStartupWiringTest {
+    private fun source(name: String) = File("src/main/java/cn/worktool/open/app/$name.kt").readText()
+    @Test fun runtimePreparesOffThreadBeforeActivation() {
+        val runtime = source("SessionRuntime")
+        val enqueue = runtime.substringAfter("private fun enqueueStart").substringBefore("private fun assembleStart")
+        assertTrue(enqueue.contains("startupWorker.execute"))
+        assertTrue(enqueue.contains("assembleStart(loaded.first, loaded.second, ticket)"))
+        assertTrue(runtime.indexOf("l.prepareStart()") < runtime.indexOf("startGate.activate(ticket)"))
+        val activation = runtime.substringAfter("startGate.activate(ticket)").substringBefore("catch (error:")
+        assertFalse(activation.contains("loadSeed"))
+        assertFalse(activation.contains("prepareStart()"))
+        assertTrue(activation.contains("l.startPrepared()"))
+    }
+    @Test fun serviceAndBootDoNotDecryptOnCallbackThread() {
+        assertFalse(source("SessionForegroundService").contains("CredentialStore"))
+        assertTrue(source("SessionForegroundService").contains("runtime.restoreStoredSession"))
+        assertFalse(source("BootCompletedReceiver").contains("CredentialStore"))
+        assertTrue(source("BootCompletedReceiver").contains("SessionForegroundService.start(app)"))
+    }
+    @Test fun activityStopCancelsPendingRuntimePreparationAndFailuresDoNotRePair() {
+        val activity = source("MainActivity")
+        assertTrue(activity.substringAfter("override fun onStop()").substringBefore("override fun onDestroy()").contains("runtime.cancelPendingStart(startupOwner)"))
+        val failure = activity.substringAfter("if (data == null)").substringBefore("wecomResult = data.second")
+        assertTrue(failure.contains("main_session_load_failed"))
+        assertFalse(failure.contains("PairingActivity"))
+        assertFalse(failure.contains("credentialStore.clear"))
+    }
+}

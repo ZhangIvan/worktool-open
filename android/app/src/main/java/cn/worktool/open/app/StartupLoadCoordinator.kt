@@ -8,8 +8,7 @@ import cn.worktool.open.core.protocol.DeviceCredentials
 /**
  * Background onStart loading with generation-scoped UI application.
  * Late results cannot revive a stopped session or attach ticks to a stopped Activity.
- * This does not move onCreate routing or SessionRuntime.start off the main thread;
- * cold-start latency and Android ANR acceptance remain separate work.
+ * Used for cold-route loading too; physical cold-start/ANR acceptance remains separate work.
  */
 class StartupLoadCoordinator {
 

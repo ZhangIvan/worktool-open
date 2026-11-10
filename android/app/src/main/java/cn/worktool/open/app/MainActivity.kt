@@ -64,9 +64,11 @@ class MainActivity : Activity() {
 
     /** D1 启动加载状态机（onStart 后台解密在途去重 + 路由判定的单测锚点）。 */
     private val startupLoad = StartupLoadCoordinator()
+    private val startupOwner = Any()
 
     private val tick = object : Runnable {
         override fun run() {
+            if (runtime.isRunning()) NotificationPermissionGate.requestOnce(this@MainActivity)
             renderStatusCard()
             renderPausePanel()
             renderRecentEvents()
@@ -131,31 +133,7 @@ class MainActivity : Activity() {
         settings = AppSettings(this)
         credentialStore = AndroidKeystoreCredentialStore(this)
 
-        // 启动路由（SP-1/SP-3 接线）：未授权无障碍 → 引导页 → 未配对 → 配对流 → 已配对 → 主界面
-        // U7「不再询问」：无障碍未授权且用户已记 skip → 不再强制引导页（降级按配对态；
-        // 状态卡警示行持续可见，安全边界见 AppLaunchRoute.decide KDoc）。
-        val paired = OnboardingForms.launchRoute(credentialStore, settings.serverAddress) ==
-            OnboardingForms.LaunchRoute.MAIN
-        when (
-            AppLaunchRoute.decide(
-                paired,
-                AccessibilityServiceGate.isAuthorized(this),
-                settings.guideSkipAccessibility,
-            )
-        ) {
-            AppLaunchRoute.Route.SETUP_GUIDE -> {
-                startActivity(Intent(this, SetupGuideActivity::class.java))
-                finish()
-                return
-            }
-            AppLaunchRoute.Route.PAIRING -> {
-                startActivity(Intent(this, PairingActivity::class.java))
-                finish()
-                return
-            }
-            AppLaunchRoute.Route.MAIN -> Unit
-        }
-
+        // Render first; Keystore-backed route selection is applied by onStart's worker.
         setContentView(R.layout.activity_main)
         findViewById<Button>(R.id.main_btn_recovery).setOnClickListener {
             startActivity(Intent(this, RecoveryHistoryActivity::class.java))
@@ -207,13 +185,19 @@ class MainActivity : Activity() {
         }
         Thread {
             // 阻塞面集中在后台线程（与 UI 无关）：Keystore 解密 + binder 查询。
-            val creds = credentialStore.load()
-            val wecom = WecomCompatCheck.readInstalledResult(packageManager)
+            val loaded = runCatching {
+                credentialStore.load() to WecomCompatCheck.readInstalledResult(packageManager)
+            }
             mainHandler.post {
                 if (!startupLoad.markApplied(ticket, settings.serverAddress)) return@post
                 if (isFinishing || isDestroyed) return@post // 已 finish/销毁：丢弃本轮结果
-                wecomResult = wecom
-                applyStartupData(creds, ticket.serverAddress)
+                val data = loaded.getOrNull()
+                if (data == null) {
+                    sessionDetail.text = getString(R.string.main_session_load_failed)
+                    return@post // unreadable storage is not "unpaired"; never clear/re-pair implicitly
+                }
+                wecomResult = data.second
+                applyStartupData(data.first, ticket.serverAddress)
             }
         }.start()
     }
@@ -224,6 +208,16 @@ class MainActivity : Activity() {
      * SessionAutoStart 幂等自启 → 通知权限一次性请求 → 会话信息/事件渲染 → tick。
      */
     private fun applyStartupData(creds: DeviceCredentials?, loadedAddress: String?) {
+        when (AppLaunchRoute.decide(creds != null && loadedAddress != null,
+            AccessibilityServiceGate.isAuthorized(this), settings.guideSkipAccessibility)) {
+            AppLaunchRoute.Route.SETUP_GUIDE -> {
+                startActivity(Intent(this, SetupGuideActivity::class.java)); finish(); return
+            }
+            AppLaunchRoute.Route.PAIRING -> {
+                startActivity(Intent(this, PairingActivity::class.java)); finish(); return
+            }
+            AppLaunchRoute.Route.MAIN -> Unit
+        }
         val decision = StartupLoadCoordinator.decide(creds, loadedAddress)
         if (decision !is StartupLoadCoordinator.Decision.StartSession) {
             startActivity(Intent(this, PairingActivity::class.java))
@@ -244,8 +238,8 @@ class MainActivity : Activity() {
         // BP-1/SP-1 ②：已配对 → 自动恢复会话。幂等（SessionAutoStart.KEEP_RUNNING =
         // 在跑不重启，避免每次 onStart 重拨 WS 抖动）；重配对的新会话由 PairingActivity
         // 成功回调显式 stop-then-start。前台服务随 start/stop 由 SessionRuntime.foreground 钩子联动。
-        when (SessionAutoStart.decide(runtime.isRunning(), creds, baseUrl)) {
-            SessionAutoStart.Decision.START -> if (startupLoad.mayAutoStart()) runtime.start(creds, baseUrl)
+        when (SessionAutoStart.decide(runtime.isStartingOrRunning(), creds, baseUrl)) {
+            SessionAutoStart.Decision.START -> if (startupLoad.mayAutoStart()) runtime.start(creds, baseUrl, owner = startupOwner)
             else -> Unit // KEEP_RUNNING / SKIP_*：路由层已保证主界面只在已配对时可达
         }
         // CR Q4：主界面路径补 POST_NOTIFICATIONS 一次性请求——引导页只在「无障碍未授权」
@@ -268,6 +262,7 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         startupLoad.invalidate()
+        if (::runtime.isInitialized) runtime.cancelPendingStart(startupOwner)
         super.onStop()
         mainHandler.removeCallbacks(tick)
     }

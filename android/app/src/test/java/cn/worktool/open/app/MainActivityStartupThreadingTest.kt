@@ -23,6 +23,15 @@ class MainActivityStartupThreadingTest {
         File("src/main/java/cn/worktool/open/app/MainActivity.kt").readText()
 
     @Test
+    fun `cold route never loads keystore in onCreate`() {
+        val create = source().substringAfter("override fun onCreate(").substringBefore("override fun onStart()")
+        assertFalse(create.contains("OnboardingForms.launchRoute"))
+        assertFalse(create.contains("credentialStore.load()"))
+        assertTrue(create.contains("setContentView"))
+        assertTrue(source().contains("AppLaunchRoute.decide(creds != null && loadedAddress != null"))
+    }
+
+    @Test
     fun `onStart不再主线程解密-load只在后台Thread块内调用`() {
         val src = source()
         val start = src.substringAfter("override fun onStart()").substringBefore("override fun onResume()")
@@ -67,8 +76,8 @@ class MainActivityStartupThreadingTest {
         val src = source()
         val apply = src.substringAfter("private fun applyStartupData(").substringBefore("override fun onResume()")
         assertTrue(apply.contains("StartupLoadCoordinator.decide(creds, loadedAddress)"))
-        assertTrue(apply.contains("SessionAutoStart.decide(runtime.isRunning(), creds, baseUrl)"))
-        assertTrue(apply.contains("runtime.start(creds, baseUrl)"))
+        assertTrue(apply.contains("SessionAutoStart.decide(runtime.isStartingOrRunning(), creds, baseUrl)"))
+        assertTrue(apply.contains("runtime.start(creds, baseUrl, owner = startupOwner)"))
         assertTrue(apply.contains("renderSessionDetail(creds.deviceId, creds.sessionId)"))
         assertTrue(apply.contains("PairingActivity::class.java"))
     }
