@@ -782,7 +782,7 @@ func (h *Hub) dispatchV2Payload(ctx context.Context, s *v2Session, env *wire.Env
 		if n, err := h.EventBypass(ctx, s.DeviceID, meta.CommandID, json.RawMessage(listJSON)); err != nil {
 			h.Log.Printf("gateway: 事件旁路失败 deviceId=%s: %v", s.DeviceID, err)
 		} else if n > 0 {
-			h.Log.Printf("gateway: 事件旁路 deviceId=%s → %d 项入回调 outbox", s.DeviceID, n)
+			h.Log.Printf("gateway: 事件旁路已接纳 deviceId=%s count=%d（非交付确认）", s.DeviceID, n)
 		}
 	}
 	now := h.Now().UTC()
@@ -843,7 +843,11 @@ func (h *Hub) dispatchV2Payload(ctx context.Context, s *v2Session, env *wire.Env
 		case t == wire.TypeHeartbeat:
 			// 信封化心跳（socketType=0 之外的 type=11 载荷）：无操作
 		default:
-			h.Log.Printf("gateway: 未消费载荷 type=%d", t)
+			if env.SocketType == wire.SocketMessageList && h.EventBypass != nil && (t == 503 || t == 504 || t == 505 || t == 506 || t == 507 || t == 511 || t == 512 || t == 513 || t == 515) {
+				h.Log.Printf("gateway: 主执行分发不处理 type=%d；旁路独立处理（本行不证明接纳或投递）", t)
+			} else {
+				h.Log.Printf("gateway: 未消费载荷 type=%d", t)
+			}
 		}
 	}
 	// H1 服务端半边（性能审计）：结果帧处理后即回写 receipt 并记忆——重复帧

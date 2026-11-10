@@ -140,3 +140,17 @@ func TestQuery239MigrationRollbackAfterDDL(t *testing.T) {
 		t.Fatal("rollback published capability")
 	}
 }
+
+func TestQuery239ExtensionAttachedTriggerFailsClosed(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	if _, e := db.OpenRuntimeQueryRetention(ctx, true, "", "", true); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := db.Exec(ctx, `CREATE TRIGGER unrelated_name AFTER INSERT ON d2_query239_route_v1 BEGIN SELECT 1;END`); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := db.OpenRuntimeQueryRetention(ctx, true, "", "", true); e == nil {
+		t.Fatal("unrecognized extension trigger accepted")
+	}
+}

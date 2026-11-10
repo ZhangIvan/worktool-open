@@ -140,7 +140,7 @@ func TestQuery239FailureExpiryDisableAndReceiverChange(t *testing.T) {
 func TestQuery239SourceRejectsNoMarkerWrongCommandAndOld(t *testing.T) {
 	s, db, ctx, _, _, _, _ := qr239Fixture(t)
 	insertQR239(t, db, ctx, "qr-command")
-	for _, body := range []string{`{"type":504,"groupName":"g","qrcode":"q"}`, `{"type":504,"extraText":"504","groupName":"g","qrcode":"q"}`, `{"type":504,"extraText":"239","groupName":"g","qrcode":"q","unexpected":"private"}`} {
+	for _, body := range []string{`{"type":504,"groupName":"g","qrcode":"q"}`, `{"type":504,"extraText":"504","groupName":"g","qrcode":"q"}`, `{"type":504,"extraText":"239","groupName":"g","qrcode":"q","unexpected":"private"}`, `{"type":504,"extraText":"239","groupName":"g","qrcode":"  \t"}`} {
 		if ok, e := s.HandleQueryResult(ctx, "qr-device", "qr-command", json.RawMessage(body)); ok {
 			t.Fatal("bad body accepted", body, e)
 		}
@@ -206,5 +206,23 @@ func TestQuery239NoTypeZeroCannotFallBackOrEnroll(t *testing.T) {
 	}
 	if ok, e := s.HandleQueryResult(ctx, "wrong-device", "no-type-zero", json.RawMessage(qr239Body)); e == nil || ok {
 		t.Fatal("wrong device accepted")
+	}
+}
+
+func TestQuery239OppositeActualReceiptClearsBodyInSameTransaction(t *testing.T) {
+	s, db, ctx, _, p, _, _ := qr239Fixture(t)
+	insertQR239(t, db, ctx, "conflicting")
+	if _, e := s.HandleQueryResult(ctx, "qr-device", "conflicting", json.RawMessage(qr239Body)); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := p.HandleResult(ctx, "conflicting", &wire.ExecResult{Type: 239, ErrorCode: 0, TimeCost: 12}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := p.HandleResult(ctx, "conflicting", &wire.ExecResult{Type: 239, ErrorCode: 201104, TimeCost: 13}); e != nil {
+		t.Fatal(e)
+	}
+	rows, e := db.QueryDump(ctx, `SELECT body,data_state,delivery_state FROM query_retention_v1 WHERE command_id='conflicting'`)
+	if e != nil || len(rows) != 1 || rows[0][0] != "" || rows[0][1] != "terminal_conflict" || rows[0][2] != "suppressed" {
+		t.Fatal("raw committed conflict body", rows, e)
 	}
 }

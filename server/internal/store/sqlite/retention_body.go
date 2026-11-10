@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 )
 
 // ValidateRetentionBody follows current Android flat 503/messageList/corpList/nameList
@@ -52,7 +53,7 @@ func ValidateRetentionBody(item json.RawMessage) error {
 		}
 		if typ == 503 || typ == 504 {
 			var s string
-			if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &s) != nil || len(s) > 16384 || (typ == 504 && (s == "" || (k == "extraText" && s != "239"))) || (typ == 503 && len(s) > 1024) {
+			if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &s) != nil || len(s) > 16384 || (typ == 504 && (strings.TrimSpace(s) == "" || (k == "extraText" && s != "239"))) || (typ == 503 && len(s) > 1024) {
 				return errors.New("invalid query string")
 			}
 		} else {

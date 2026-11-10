@@ -188,7 +188,7 @@ func (q *QueryRetention) MarkTerminalConflictTx(ctx context.Context, tx *sql.Tx,
 	if err != nil || n == 0 {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE query_retention_v1 SET data_state='terminal_conflict',delivery_state=CASE WHEN delivery_state IN ('waiting','pending','retry') THEN 'suppressed' ELSE delivery_state END WHERE command_id=?`, id); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE query_retention_v1 SET data_state='terminal_conflict',body=CASE WHEN type=239 THEN '' ELSE body END,delivery_state=CASE WHEN delivery_state IN ('waiting','pending','retry') THEN 'suppressed' ELSE delivery_state END WHERE command_id=?`, id); err != nil {
 		return err
 	}
 	return q.db.InsertAudit(ctx, tx, "query_terminal_conflict", id, `{"release":"suppressed","executionStateChanged":false}`, now)

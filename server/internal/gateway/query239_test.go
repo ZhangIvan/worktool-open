@@ -6,6 +6,7 @@ import (
 	"cn.worktool.open/server/internal/wire"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,8 @@ import (
 
 func TestQuery239SignedBodyWaitsForActualResultThenTypeZeroHTTP(t *testing.T) {
 	a := newTestApp(t)
+	capture := &query239CaptureLog{}
+	a.hub.Log = capture
 	ctx := context.Background()
 	q, e := a.db.OpenRuntimeQueryRetention(ctx, true, "", "", true)
 	if e != nil {
@@ -51,6 +54,10 @@ func TestQuery239SignedBodyWaitsForActualResultThenTypeZeroHTTP(t *testing.T) {
 	if e != nil || row.DataState != "provisional" {
 		t.Fatal("body admission", row, e)
 	}
+	if logs := capture.snapshot(); strings.Contains(logs, "未消费载荷 type=504") || strings.Contains(logs, "项入回调 outbox") || !strings.Contains(logs, "事件旁路已接纳") {
+		t.Fatal("misleading admission log", logs)
+	}
+
 	worker, e := api.NewOutboxWorker(a.db, api.OutboxConfig{CallbackSecret: "local-secret"}, testLogger{t})
 	if e != nil {
 		t.Fatal(e)
@@ -79,4 +86,20 @@ func TestQuery239SignedBodyWaitsForActualResultThenTypeZeroHTTP(t *testing.T) {
 	if len(bodies) != 1 || !strings.Contains(bodies[0], `"type":0`) || !strings.Contains(bodies[0], id) || !strings.Contains(bodies[0], "local-code") {
 		t.Fatal("callback", bodies)
 	}
+}
+
+type query239CaptureLog struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *query239CaptureLog) Printf(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines = append(l.lines, fmt.Sprintf(format, args...))
+}
+func (l *query239CaptureLog) snapshot() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Join(l.lines, "\n")
 }

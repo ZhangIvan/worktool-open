@@ -19,7 +19,7 @@ func prepareQuery239Schema(ctx context.Context, tx *sql.Tx, enabled bool, _ time
 		return e
 	}
 	var n int
-	if e := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name GLOB 'd2_query239_*'`).Scan(&n); e != nil {
+	if e := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name GLOB 'd2_query239_*' OR (tbl_name GLOB 'd2_query239_*' AND sql IS NOT NULL)`).Scan(&n); e != nil {
 		return e
 	}
 	if n != 0 {
