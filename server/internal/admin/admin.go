@@ -160,6 +160,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	amux.HandleFunc("PUT /api/v1/admin/settings/encryption", s.handleEncryptionSettings)
 	amux.HandleFunc("PUT /api/v1/admin/settings/event-callbacks", s.handleEventCallbackSettings)
 	amux.HandleFunc("POST /api/v1/admin/breaker/reset", s.handleBreakerReset)
+	amux.HandleFunc("PUT /api/v1/admin/settings/breaker", s.handleBreakerSettings) // S5 熔断参数调整
 	amux.HandleFunc("GET /api/v1/admin/risk/{type}", s.handleRiskQuery)
 	amux.HandleFunc("/api/v1/admin/whitelist", s.handleWhitelist)
 	amux.HandleFunc("GET /api/v1/admin/tokens", s.handleTokensList)
