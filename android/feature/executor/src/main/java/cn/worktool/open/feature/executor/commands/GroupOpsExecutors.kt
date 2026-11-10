@@ -81,8 +81,11 @@ class DismissGroupExecutor(
         id = "verify-dismissed",
         description = "返回会话列表校验群「${intent.groupName}」已消失",
     ) { driver ->
-        driver.goBack()
-        val stillThere = driver.currentRoot()?.let { rules.findByText(it, intent.groupName) }
+        if (!driver.goBack()) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "返回列表失败，不能确认群操作结果")
+        val root = driver.currentRoot() ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "列表不可读，不能确认群操作结果")
+        val lists = rules.findAll(root, WeworkSelectorIds.CONVERSATION_LIST_CONTAINER)
+        if (lists.size != 1) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "会话列表范围不明确，不能确认群操作结果")
+        val stillThere = rules.findByText(lists.single(), intent.groupName)
         if (stillThere != null) {
             StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "解散后会话列表仍可见「${intent.groupName}」")
         } else {
@@ -159,8 +162,11 @@ class ExitGroupExecutor(
         id = "verify-exited",
         description = "返回会话列表校验已退出并清空「${intent.groupName}」",
     ) { driver ->
-        driver.goBack()
-        val stillThere = driver.currentRoot()?.let { rules.findByText(it, intent.groupName) }
+        if (!driver.goBack()) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "返回列表失败，不能确认群操作结果")
+        val root = driver.currentRoot() ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "列表不可读，不能确认群操作结果")
+        val lists = rules.findAll(root, WeworkSelectorIds.CONVERSATION_LIST_CONTAINER)
+        if (lists.size != 1) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "会话列表范围不明确，不能确认群操作结果")
+        val stillThere = rules.findByText(lists.single(), intent.groupName)
         if (stillThere != null) {
             StepOutcome.Failure(
                 ExecutorErrorCodes.VERIFY_FAILED,

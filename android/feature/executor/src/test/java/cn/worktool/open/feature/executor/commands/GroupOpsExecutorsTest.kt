@@ -91,12 +91,12 @@ class GroupOpsExecutorsTest {
     // ---- 219 ----
 
     @Test
-    fun `219成功-群主解散并校验消失`() {
+    fun `219目标消失但Back被拒绝不能宣称完成`() {
         val driver = settingsWorld(dismissEntry = true)
         val registry = ExecutorRegistry.of(DismissGroupExecutor(timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(CommandIntent.DismissGroup("测试群01"), registry)
 
-        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(ExecutionStatus.FAILED, report.status)
         assertEquals(RiskLevel.L2, report.riskLevel)
         assertEquals("verify-dismissed", report.executedSteps.last().id)
     }
@@ -135,12 +135,12 @@ class GroupOpsExecutorsTest {
     // ---- 244 ----
 
     @Test
-    fun `244成功-普通成员退出并清会话`() {
+    fun `244目标消失但Back被拒绝不能宣称完成`() {
         val driver = settingsWorld(exitEntry = true)
         val registry = ExecutorRegistry.of(ExitGroupExecutor(timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(CommandIntent.ExitGroup("测试群01"), registry)
 
-        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(ExecutionStatus.FAILED, report.status)
         assertEquals(RiskLevel.L1, report.riskLevel)
     }
 

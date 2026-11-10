@@ -88,8 +88,8 @@ class PassFriendExecutor(
         id = "$ACCEPT_STEP_PREFIX-$index",
         description = "点击第 $index 个待处理请求的「接受」按钮（列表已清空则空过）",
     ) { driver ->
-        val acceptButton = driver.currentRoot()
-            ?.let { rules.find(it, WeworkSelectorIds.FRIEND_ACCEPT_BUTTON) }
+        val root = driver.currentRoot() ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "好友请求页面不可读，不能判定已清空")
+        val acceptButton = rules.find(root, WeworkSelectorIds.FRIEND_ACCEPT_BUTTON)
             ?: return@PlanStep StepOutcome.Success // 无剩余待处理请求：空过（零副作用）
         if (!driver.click(acceptButton)) {
             return@PlanStep StepOutcome.Failure(
@@ -104,15 +104,16 @@ class PassFriendExecutor(
         id = "verify-no-pending",
         description = "校验待处理好友请求已清空（上限 $limit）",
     ) { driver ->
-        val remaining = driver.currentRoot()
-            ?.let { rules.find(it, WeworkSelectorIds.FRIEND_ACCEPT_BUTTON) }
+        val root = driver.currentRoot() ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "好友请求页面不可读，不能判定已清空")
+        val remaining = rules.find(root, WeworkSelectorIds.FRIEND_ACCEPT_BUTTON)
         if (remaining != null) {
             return@PlanStep StepOutcome.Failure(
                 ExecutorErrorCodes.VERIFY_FAILED,
                 "通过后仍存在待处理请求（超出单轮上限 $limit 或界面未清空，需分批重试）",
             )
         }
-        StepOutcome.Success
+        // No calibrated empty-request-page anchor exists. Missing buttons alone are not proof.
+        StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "未观察到已校准的请求清空凭据；接受动作不等于全部通过")
     }
 
     private fun clickOrReject(driver: UiDriver, node: UiNode, what: String): StepOutcome =
