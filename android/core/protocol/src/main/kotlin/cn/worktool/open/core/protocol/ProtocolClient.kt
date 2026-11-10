@@ -548,9 +548,9 @@ object ProtocolClient {
                 // 2026-11-04 W-M6：无外部 cryptoRebuilder 且初始 crypto 存在（加密
                 // 模式）→ **自持 ephemeral**：每轮重建生成新 X25519 对，公钥随
                 // POST 上送（服务端 createSessionRequest.x25519EphemeralPublicKey，
-                // 会话行按其派生共享密钥）→ 以新私钥重派会话密钥。产品变体
-                // （SessionRuntime，跨重启无配对临时私钥）凭此在第二连接起升
-                // encryptType=2，无需持久化任何私钥。
+                // 会话行按其派生共享密钥）→ 以新私钥重派会话密钥。
+                // 仅已持有 activeCrypto 的会话可走此分支。冷启动没有临时私钥且
+                // activeCrypto=null 时不会自动升级为 encryptType=2。
                 var selfPrivate: java.security.PrivateKey? = null
                 val ephemeralPubHex = if (cryptoRebuilder == null && activeCrypto != null) {
                     val pair = cn.worktool.open.core.protocol.crypto.X25519.generateKeyPair()
