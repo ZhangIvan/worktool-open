@@ -4,7 +4,7 @@ v0.1 管理端（W-M4 最小面 → **W-P0 完整管理后台**）：Go 直接�
 
 UI：单文件 SPA（`index.html`），Hash 路由多视图 + 左侧导航（图标+文字）+ 顶部面包屑；深色主题（`#1e1e2e`）；JSON/日志等宽字体展示；CSS 全内嵌，**零外部资源**（无 CDN/字体/图片/统计，G3/G4）。
 
-## 视图总览（11 视图）
+## 视图总览（17 路由视图；`admin/index.html` ROUTES 表为单一事实源）
 
 | 视图 | 数据面 |
 |---|---|
@@ -19,6 +19,8 @@ UI：单文件 SPA（`index.html`），Hash 路由多视图 + 左侧导航（图
 | 指令执行日志 | `GET …/logs/executions?commandId=&target=`（时间线：E01→E18 状态流转轨迹） |
 | 系统审计日志 | `GET …/logs/audit?kind=`（谁在什么时候做了什么，SR-12） |
 | 设置 | guard 限流/白名单策略（`PUT …/settings/guard`）、熔断状态+人工复位（`POST …/breaker/reset`）、分级查询（`GET …/risk/{type}`）、L1 白名单 CRUD（`/api/v1/admin/whitelist`）、API Token（`GET …/tokens` 仅 hash 前 8 位 + 签发/吊销）、通讯加密开关（FR-43，`PUT …/settings/encryption`） |
+
+上表为 README 历史口径；实际 17 路由另含：工作台 home、设备详情 devices-detail、添加设备 devices-pair、新建任务 tasks-send、任务轨迹 tasks-current、任务中心 tasks-history、指令队列 tasks-queue、定时任务 tasks-cron、OpenAPI 接入 int-api、安全设置 settings 细分（`index.html:1033-1052` ROUTES）。
 
 ## API 面（`server/internal/admin`，全部 Bearer admin token）
 
@@ -112,7 +114,7 @@ adm.Register(mux)
 _ = adm.ApplyPersistedSettings(ctx)              // 启动重放 guard/加密开关设置（可选，建议）
 ```
 
-- **cmd/server 尚未挂载本包**（W-M4 以来的集成步骤，归装配/集成棒）：挂载前管理面不可达（默认不暴露，攻击面纪律）。
+- **cmd/server 已挂载本包**（`cmd/server/main.go` `adminSrv.Register(mux)`；`-admin-ui` 指定 UI 目录，默认不暴露=攻击面纪律保持）。
 - **在线状态**：`Online` 不注入则恒 `online:false`（诚实降级）。真实探测需网关车道为 `Hub` 增设只读快照（如 `OnlineTargets()`）后注入闭包——不建议用 `device_sessions.state='open'` 兜底（崩溃后陈旧行不清，误报在线）。
 - 测试：`go test -C server ./internal/admin/`（httptest：四端点正反例 + 概览聚合/设备暂停门/提交审批流/详情轨迹/队列操作/回调 CRUD/日志查询/设置面 + UI 伺服与零外部资源断言）。
 

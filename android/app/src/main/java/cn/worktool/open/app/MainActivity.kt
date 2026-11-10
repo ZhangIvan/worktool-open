@@ -39,7 +39,8 @@ import cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore
  *   状态机由 [PausePanelState] 映射，不可绕过）+ 干跑开关（FR-54 端侧干跑门，
  *   [SessionRuntime.dryRunEnabled] → DeviceSessionLoop.dryRunGate：下发指令只产出
  *   预览零副作用，回执 metaJson.deviceDryRun=true 标记）。
- *   FR-50 悬浮窗控制（P1）不在本冲刺范围（dodDeferred，见 SessionRuntime 类注）。
+ *   FR-50 悬浮窗控制已实现接线（FloatControlService/FloatControlUi + 设置页开关与
+ *   悬浮权限门，见本文件悬浮窗入口段；历史 dodDeferred 注释已随实现移除）。
  * - 底部标签页：状态（设备/会话信息 + 事件日志）| 指令（P0 目录 + 上次执行状态 +
  *   详情干跑预览 FR-54）| 设置（server 地址 / 断开配对 / 日志开关 / 关于）。
  *
