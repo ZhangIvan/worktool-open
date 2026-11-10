@@ -71,7 +71,7 @@ func TestSessionEventHookDelayedOnlineSerializedAndOtherDeviceIndependent(t *tes
 	other.tokenHex = pr.DeviceToken
 	cc, _ := openV2SessionEvt(t, a, &other, wire.NewUUID())
 	defer cc.conn.Close()
-	waitFor(t, time.Second, func() (bool, string) { return a.hub.HasActiveSession(other.deviceID), "other device blocked" })
+	waitFor(t, time.Second, func() (bool, string) { return a.hub.HasActiveSession(other.deviceID), "" })
 	if len(rec.snapshot()) != 0 {
 		t.Fatal("successor hook passed old pending online")
 	}

@@ -413,6 +413,13 @@ func (s *Service) GetApprovalRow(ctx context.Context, approvalID string) (sqlite
 	return s.db.GetApproval(ctx, approvalID)
 }
 
+// GuardConfig returns a synchronized snapshot of the actually enforced policy.
+func (s *Service) GuardConfig() GuardConfig {
+	s.guard.mu.Lock()
+	defer s.guard.mu.Unlock()
+	return s.guard.cfg
+}
+
 // SetGuardConfig 供测试与未来 admin 面注入分级策略配置（FR-53"分级策略可配置"）。
 func (s *Service) SetGuardConfig(cfg GuardConfig) {
 	s.guard.mu.Lock()

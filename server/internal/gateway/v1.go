@@ -14,6 +14,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"cn.worktool.open/server/internal/scheduler"
 	"cn.worktool.open/server/internal/store/sqlite"
 	"cn.worktool.open/server/internal/wire"
 )
@@ -44,6 +45,10 @@ type pendingRef struct {
 
 // HandleV1 处理 GET /webserver/wework/{robotId}（v1 兼容 WS）。
 func (h *Hub) HandleV1(w http.ResponseWriter, r *http.Request) {
+	if !h.allowV1(r.Context()) {
+		http.Error(w, "encryption policy unavailable or unmet", http.StatusForbidden)
+		return
+	}
 	robotID := r.PathValue("robotId")
 	if robotID == "" || strings.ContainsAny(robotID, "/\\") {
 		http.Error(w, `{"error":"INVALID_ROBOT_ID"}`, http.StatusBadRequest)
@@ -122,6 +127,9 @@ func (h *Hub) HandleV1(w http.ResponseWriter, r *http.Request) {
 
 // handleFrame 分发一帧 v1 消息；返回 true 表示连接应终止。
 func (c *v1Conn) handleFrame(ctx context.Context, data []byte) bool {
+	if !c.hub.allowV1(ctx) {
+		return true
+	}
 	var peek map[string]json.RawMessage
 	if err := json.Unmarshal(data, &peek); err != nil {
 		c.hub.Log.Printf("gateway: v1 JSON 解析失败 robot=%s: %v", c.robotID, err)
@@ -252,6 +260,12 @@ func (c *v1Conn) flushQueued(ctx context.Context) (int, error) {
 	}
 	n := 0
 	for _, cmd := range cmds {
+		if cmd.CreatedAt.Before(c.hub.Pipeline.Now().UTC().Add(-scheduler.QueuedTTLDefault)) {
+			continue
+		}
+		if !c.hub.allowV1(ctx) {
+			return n, errEncryptionPolicy
+		}
 		epoch, err := c.hub.DB.BumpEpoch(ctx, c.target)
 		if err != nil {
 			return n, err

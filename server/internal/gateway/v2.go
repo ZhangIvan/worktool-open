@@ -466,6 +466,10 @@ func (h *Hub) serveV2(ctx context.Context, s *v2Session, conn *websocket.Conn) {
 	if hello.Capabilities != nil {
 		s.EncryptMax = hello.Capabilities.EncryptMax
 	}
+	if err := h.enforceEncryption(ctx, s.EncryptMax, 0, false); err != nil {
+		h.rejectV2(s, conn, &wire.FrameError{Code: wire.CloseFrameInvalid, Msg: errEncryptionPolicy.Error()})
+		return
+	}
 	if h.reliable != nil && hello.Capabilities != nil && hello.Capabilities.ReliableIngest == wire.ReliableProtocol {
 		s.ReliableIncarnation = h.reliable.incarnations[s.DeviceID]
 		s.Reliable = s.ReliableIncarnation != "" && s.EncryptMax == 2
@@ -592,6 +596,10 @@ func (h *Hub) handleV2Frame(ctx context.Context, s *v2Session, conn *websocket.C
 		h.rejectV2(s, conn, &wire.FrameError{Code: wire.CloseAuthFailure, Msg: "HMAC 验签失败"})
 		return true
 	}
+	if err := h.enforceEncryption(ctx, s.EncryptMax, env.EncryptType, hasBusinessList(env.List)); err != nil {
+		h.rejectV2(s, conn, &wire.FrameError{Code: wire.CloseFrameInvalid, Msg: errEncryptionPolicy.Error()})
+		return true
+	}
 	ctx, err = h.authenticatedSessionContext(ctx, s)
 	if err != nil {
 		h.rejectV2(s, conn, &wire.FrameError{Code: wire.CloseAuthFailure, Msg: "session pairing changed"})
@@ -648,6 +656,12 @@ func (h *Hub) handleV2Frame(ctx context.Context, s *v2Session, conn *websocket.C
 		if receipt, ok, _ := h.DB.GetInboundReceipt(ctx, s.DeviceID, meta.EventID); ok && receipt != "" {
 			var rc receiptContent
 			if err := json.Unmarshal([]byte(receipt), &rc); err != nil || len(rc.List) == 0 {
+				// Historical opaque receipts cannot be proved encrypted or safely rebuilt.
+				required, policyErr := h.DB.EncryptionRequired(ctx)
+				if policyErr != nil || required {
+					h.rejectV2(s, conn, &wire.FrameError{Code: wire.CloseFrameInvalid, Msg: errEncryptionPolicy.Error()})
+					return true
+				}
 				_ = writeRaw(&s.writeMu, conn, []byte(receipt))
 			} else if err := h.writeReceipt(s, []byte(receipt)); err != nil {
 				h.Log.Printf("gateway: 重复帧回执回写失败 eventId=%s: %v", meta.EventID, err)
@@ -971,6 +985,9 @@ func (s *v2Session) flushBatch(ctx context.Context, h *Hub) (int, error) {
 	n := 0
 	buildErr := error(nil)
 	for i, cmd := range cmds {
+		if cmd.CreatedAt.Before(h.Pipeline.Now().UTC().Add(-scheduler.QueuedTTLDefault)) {
+			continue
+		}
 		if h.queryRetention != nil {
 			if err := h.queryRetention.ValidateDispatchOwner(ctx, cmd.CommandID, s.DeviceID); err != nil {
 				buildErr = err

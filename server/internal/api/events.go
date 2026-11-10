@@ -22,8 +22,7 @@
 //
 // 开关持久化于 admin_settings KV（key=event_callback_config，JSON 两布尔）：
 // 管理面 PUT /api/v1/admin/settings/event-callbacks 为唯一写方（落审计 SR-12），
-// 本包只读同一单一事实源；表未建/值损坏 → 回落缺省（总门开、图片关——与上游
-// 缺省形态一致，不静默扩权）。
+// 本包只读同一单一事实源；真实缺行保持历史缺省，读故障/缺表/损坏均关闭。
 //
 // 语义对拍登记（events.md §五）：查询指令双轨——ExecCallbackBean 回执（任务成败，
 // 既有 exec_result outbox 行）+ 查询结果推送（数据本体，本文件）；回调地址未配置
@@ -95,19 +94,26 @@ func DefaultEventCallbackConfig() EventCallbackConfig {
 // 超限跳过 + 审计。var 供测试注入小值）。
 var MaxImageCallbackPayloadBytes = 16 << 20
 
-// eventCallbackSettings 读取开关（admin_settings KV；表未建 → 缺省；值损坏 →
-// 缺省 + 日志——读路径永不失败，缺省即上游缺省形态）。
+// eventCallbackSettings: a missing key keeps the historical default; unreadable
+// storage (including a missing management table) or corrupt data must not enable callbacks.
 func (s *Server) eventCallbackSettings(ctx context.Context) EventCallbackConfig {
 	def := DefaultEventCallbackConfig()
 	rows, err := s.DB.QueryDump(ctx,
 		`SELECT value FROM admin_settings WHERE key = ?`, settingsKeyEventCallbacks)
-	if err != nil || len(rows) != 1 {
-		return def // 表未建（管理面未装配）或行缺失 = 上游缺省
+	if err != nil {
+		s.Log.Printf("api/events: callback policy unavailable; callbacks suppressed")
+		return EventCallbackConfig{}
+	}
+	if len(rows) == 0 {
+		return def
+	}
+	if len(rows) != 1 || len(rows[0]) != 1 {
+		return EventCallbackConfig{}
 	}
 	var cfg EventCallbackConfig
 	if err := json.Unmarshal([]byte(rows[0][0]), &cfg); err != nil {
-		s.Log.Printf("api/events: 开关持久化值损坏，回落缺省（总门开/图片关）: %v", err)
-		return def
+		s.Log.Printf("api/events: callback policy invalid; callbacks suppressed")
+		return EventCallbackConfig{}
 	}
 	return cfg
 }

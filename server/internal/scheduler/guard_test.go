@@ -58,10 +58,10 @@ func TestRiskClassify(t *testing.T) {
 func TestUnregisteredTypeFailClosed(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	const payload = `{"type":215,"targetRoom":"任意群","receivedContent":"x"}`
+	const payload = `{"type":998,"targetRoom":"任意群","receivedContent":"x"}`
 
 	res, err := f.svc.Submit(ctx, SubmitRequest{
-		Actor: "op-1", Target: testTarget, CommandType: 215, Payload: payload,
+		Actor: "op-1", Target: testTarget, CommandType: 998, Payload: payload,
 	})
 	if err == nil {
 		t.Fatal("未登记类型应 fail-closed 进入审批门")
@@ -89,7 +89,7 @@ func TestUnregisteredTypeFailClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	r2, err := f.svc.Submit(ctx, SubmitRequest{
-		Actor: "op-1", Target: testTarget, CommandType: 215, Payload: payload, ApprovalID: res.ApprovalID,
+		Actor: "op-1", Target: testTarget, CommandType: 998, Payload: payload, ApprovalID: res.ApprovalID,
 	})
 	if err != nil {
 		t.Fatalf("决议后提交失败: %v", err)
@@ -430,7 +430,6 @@ func TestL1WhitelistGroupMembers(t *testing.T) {
 		t.Fatalf("期望 RECIPIENT_NOT_WHITELISTED，实际 %s", code)
 	}
 }
-
 
 // TestL1WhitelistCanonicalFields（P0-1 负向回归，2026-11-04 外部审计实锤修复）：
 // 规范目录字段（titleList/selectList/friend.name/friend.phone）此前不在白名单
