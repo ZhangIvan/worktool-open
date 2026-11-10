@@ -733,6 +733,11 @@ function deviceGate(d) {
   return { selectable: true, reason: "在线且未暂停。权限/目标 App 登录状态服务端未上报——就绪程度以干跑与服务端门禁为准", submitBlocked: false, submitReason: "" };
 }
 // 提交门（条件禁用 + 原因）。forDry=true 时豁免暂停/陈旧/离线确认（干跑为服务端模拟，不触达设备）。
+function commandUnavailableReason(type, entry) {
+  if ([215,216,217,231,232,241,242].indexOf(Number(type)) >= 0) return "此指令不可用：业务契约待定义，不支持正式提交或干跑；是否纳入首发待确认";
+  if (Number(type) === 239 && (!entry || entry.runtimeAvailable !== true)) return "239 不可用：" + ((entry && entry.runtimeReason) || "服务端尚未确认正文持久回传能力；需显式启用并核对 type=0 接收器");
+  return "";
+}
 function wizardGate(st) {
   var r = [];
   if (!st.device) r.push("未选择执行设备");
@@ -740,7 +745,8 @@ function wizardGate(st) {
   if (!st.forDry && st.offlineNeed) r.push("设备离线：需勾选「设备上线后排队执行」确认后才能提交——离线指令保留在队列（约 24 小时未投递自动取消，E19 以服务端策略为准）");
   if (!st.forDry && st.devicesStale) r.push("设备列表已过期（最近一次刷新失败）：请刷新成功后再提交");
   if (!st.type) r.push("未选择指令动作");
-  if ([215,216,217,231,232,241,242].indexOf(Number(st.type)) >= 0) r.push("此指令不可用：业务契约待定义，不支持正式提交或干跑；是否纳入首发待确认");
+  var unavailable = commandUnavailableReason(st.type, st);
+  if (unavailable) r.push(unavailable);
   if (st.missing && st.missing.length) r.push("必填参数未填写：" + st.missing.join("、"));
   if (st.payloadError) r.push("载荷 JSON 解析失败：" + st.payloadError);
   if (st.submitting) r.push("正在提交中…");
@@ -2571,7 +2577,9 @@ function updateGate() {
     devicePaused: !!(d && d.status === "paused"),
     offlineNeed: !!(d && !d.online && !(WIZ.offlineGo && WIZ.offlineFor === WIZ.deviceId)),
     devicesStale: WIZ.devicesStale,
-    type: !!WIZ.type,
+    type: WIZ.type,
+    runtimeAvailable: entry && entry.runtimeAvailable,
+    runtimeReason: entry && entry.runtimeReason,
     missing: missing,
     payloadError: p.err || "",
     submitting: WIZ.submitting
@@ -2630,6 +2638,8 @@ function buildBody(dry) {
     banner("目录未载且载荷缺 type：请在高级模式 JSON 手写 type（如 {\"type\":203,\"titleList\":[\"演示会话\"],\"receivedContent\":\"内容\"}）。");
     return null;
   }
+  var unavailable = commandUnavailableReason(entry ? entry.type : p.v.type, entry);
+  if (unavailable) { banner(unavailable); return null; }
   var body = { target: WIZ.deviceId, type: entry ? entry.type : p.v.type, payload: p.v, dryRun: dry,
                actor: ($("send-actor").value.trim() || "admin") };
   var ap = $("send-approval").value.trim();
@@ -4624,7 +4634,7 @@ function renderSettings() {
     "</div></div></section>" +
     "<section class='card'><div class='sect'><div class='no'>02</div><div class='bd'>" +
     "<h3>事件回调开关 <span class='hint'>PUT /api/v1/admin/settings/event-callbacks · 改即生效</span></h3>" +
-    "<p class='sd'>总门覆盖被动事件与查询推送；推送实际外呼仍须对应 robot 配置 type=11 绑定。</p>" +
+    "<p class='sd'>总门覆盖被动事件与查询推送。239 附推 504 须显式启用服务端查询能力，并由原 robot 的 type=0 接收器接收；没有该绑定不回落至 type=11 或全局地址。其他已接通的查询遵循各自路由。</p>" +
     "<div class='row'><label><input type='checkbox' id='ev-push'> pushEventCallback 事件回调总门</label>" +
     "<label><input type='checkbox' id='ev-img'> pushImage 图片回调独立门</label>" +
     "<button id='ev-save' class='primary mini'>保存开关</button><span class='dim' id='ev-src'></span></div>" +

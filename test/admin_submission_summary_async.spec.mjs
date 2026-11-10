@@ -40,3 +40,20 @@ for(const reply of [{commandId:'command-one'},{approvalId:'approval-one',state:'
  assert.equal(h.requests.length,1,'editing a new draft never submits it');
 }
 console.log('PASS submission summary actual async consumers');
+
+// Exercise the actual updateGate producer, not just wizardGate with a hand-made numeric type.
+for (const type of [215,216,217,231,232,241,242,239]) {
+ const h=harness();
+ for(const name of ['commandUnavailableReason','wizardGate','buildBody'])vm.runInContext(source(name),h.ctx);
+ h.ctx.WIZ.type=type;h.ctx.currentEntry=()=>({type,name:'synthetic',risk:'L0'});h.ctx.currentPayload=()=>({v:{type}});
+ h.ctx.updateGate();assert.equal(h.nodes.get('send-go').disabled,true);assert.equal(h.nodes.get('send-dryrun').disabled,true);
+ assert.match(h.nodes.get('send-gate').innerHTML,/不可用/);
+ assert.equal(h.ctx.buildBody(false),null);assert.equal(h.ctx.buildBody(true),null);
+ assert.equal(h.requests.length,0);
+}
+{
+ const h=harness();for(const name of ['commandUnavailableReason','wizardGate'])vm.runInContext(source(name),h.ctx);
+ h.ctx.WIZ.type=239;h.ctx.currentEntry=()=>({type:239,name:'synthetic',risk:'L0',runtimeAvailable:true});
+ h.ctx.updateGate();assert.equal(h.nodes.get('send-go').disabled,false,'explicit runtime capability clears only the availability gate');
+}
+console.log('PASS unavailable commands and opt-in239 through actual updateGate/buildBody; no requests');
