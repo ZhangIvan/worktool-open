@@ -103,7 +103,7 @@ class QueryWindowExecutionTest {
         }
     }
 
-    private fun pagedGroups(pages:List<List<String>>, drift:Boolean=false):Pair<cn.worktool.open.feature.executor.runtime.ExecutionReport,RecordingStructuredSink> {
+    private fun pagedGroups(pages:List<List<String>>, drift:Boolean=false, returnMode:String="normal"):Pair<cn.worktool.open.feature.executor.runtime.ExecutionReport,RecordingStructuredSink> {
         val home=HomeFixture(listOf("synthetic-home"))
         val contacts=ContactsFixture(withNewFriendsEntry=false,withGroupChatEntry=true)
         val list=GroupListFixture(listOf(pages.first()),itemClickable=true)
@@ -125,10 +125,34 @@ class QueryWindowExecutionTest {
         }
         val observed=Observed(fake)
         if(drift)observed.afterBack={ list.listContainer.add(fakeNode(text="unexpected",resId="com.tencent.wework:id/group_list_item_name",cls=TEXT_VIEW,clickable=true)) }
+        if(returnMode!="normal")observed.afterBack={
+            val existing=list.listContainer.children.toList()
+            existing.forEach { it.detachFromParent() }
+            val restored=if(returnMode=="reorder")existing.reversed() else existing.map {
+                fakeNode(text=it.text,resId=it.viewIdResourceName,cls=it.className!!,clickable=it.isClickable)
+            }
+            restored.forEach { list.listContainer.add(it) };bindPage()
+        }
         val sink=RecordingStructuredSink()
         val report=CommandRunner(observed,FakePauseGate()).execute(CommandIntent.GetAllGroupInfo(1),ExecutorRegistry.defaultFullBatch(testBindings(structured=sink)))
         assertTrue("no hidden Back retry",fake.actionLog.count { it=="back" } <= sink.results.count { it.second["succeeded"] == null })
         return report to sink
+    }
+    @Test fun groupReturnCloneObjectsWithSameObservablePageAreAcceptedWithoutIdentityClaim() {
+        val (report,sink)=pagedGroups(listOf(listOf("first","second")),returnMode="clone")
+        assertEquals(ExecutionStatus.SUCCEEDED,report.status);assertEquals(2,sink.results.size)
+    }
+    @Test fun groupReturnSameNameSetWithChangedOrderIsRejected() {
+        val (report,sink)=pagedGroups(listOf(listOf("first","second")),returnMode="reorder")
+        assertEquals(ExecutionStatus.FAILED,report.status);assertEquals(ExecutorErrorCodes.VERIFY_FAILED,report.errorCode)
+        assertEquals(1,sink.results.size)
+    }
+    @Test fun groupSignatureRejectsHugeFieldAndTotalCharactersBeforeAnyDetailOutput() {
+        for(names in listOf(listOf("x".repeat(8193)),(1..300).map { "group-$it-"+"x".repeat(1000) })) {
+            val (report,sink)=pagedGroups(listOf(names))
+            assertEquals(ExecutionStatus.FAILED,report.status);assertEquals(ExecutorErrorCodes.VERIFY_FAILED,report.errorCode)
+            assertTrue(sink.results.isEmpty())
+        }
     }
     @Test fun groupNonemptyPageFollowedByEmptyRegionNeverBecomesSuccessfulCompletion() {
         val (report,sink)=pagedGroups(listOf(listOf("first"),emptyList()))

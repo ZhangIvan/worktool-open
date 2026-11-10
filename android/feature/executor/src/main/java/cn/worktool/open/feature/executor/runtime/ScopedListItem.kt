@@ -65,15 +65,24 @@ internal fun observeScopedList(root:UiNode,rules:WeworkScreenRules,containerSele
     container.parent=null
     val items=rules.findAll(container,itemSelector)
     if(items.size>500)return null
-    val names=items.map { it.text?.trim()?.takeIf(String::isNotEmpty) ?: return null }
+    val names=items.map {
+        val text=it.text ?: return null
+        if(text.length>8192)return null
+        text.trim().takeIf(String::isNotEmpty) ?: return null
+    }
     val signature=StringBuilder()
-    fun field(value:String?) { signature.append(value?.length ?: -1).append(':').append(value.orEmpty()).append(';') }
+    fun field(value:String?) {
+        val size=value?.length ?: 0
+        if(size>8192 || signature.length+size+16>262144)throw IncompleteScope()
+        signature.append(value?.length ?: -1).append(':').append(value.orEmpty()).append(';')
+    }
     fun walk(node:UiNode) {
         field(node.className);field(node.viewIdResourceName);field(node.text);field(node.contentDescription)
         field(node.bounds.toString());field(node.childCount.toString());field(node.isClickable.toString())
         for(i in 0 until node.childCount)walk(node.childAt(i) ?: return)
     }
-    field(root.packageName);field(root.windowId?.toString());walk(container)
+    try { field(root.packageName);field(root.windowId?.toString());walk(container) }
+    catch (_:IncompleteScope) { return null }
     val digest=java.security.MessageDigest.getInstance("SHA-256").digest(signature.toString().toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
     return ScopedListObservation(digest,names,container.original)
 }
