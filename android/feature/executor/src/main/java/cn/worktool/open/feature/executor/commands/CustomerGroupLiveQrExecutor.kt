@@ -143,11 +143,16 @@ class CreateCustomerGroupLiveQrCodeExecutor(
             ExecutorErrorCodes.STEP_TIMEOUT,
             "活码内容未出现（二维码内容解析失败族）",
         )
+        val content = qr.text
+        if (content.isNullOrBlank()) return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.VERIFY_FAILED,
+            "活码内容为空，无法确认回传正文",
+        )
         structured.onStructuredResult(
             MessageTypes.GET_GROUP_QRCODE,
             buildJsonObject {
                 put("groupName", intent.newGroupName)
-                put("qrcode", qr.text.orEmpty())
+                put("qrcode", content)
                 put("extraText", LIVE_QR_MARKER)
             },
         )

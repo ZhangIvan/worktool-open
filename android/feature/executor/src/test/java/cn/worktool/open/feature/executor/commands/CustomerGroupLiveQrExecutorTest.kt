@@ -34,11 +34,12 @@ class CustomerGroupLiveQrExecutorTest {
     private val gate = FakePauseGate()
     private val structured = RecordingStructuredSink()
 
-    private fun world(saveOk: Boolean = true, existingGroups: List<String> = emptyList()): FakeUiDriver {
+    private fun world(saveOk: Boolean = true, existingGroups: List<String> = emptyList(), qrText: String? = "https://work.weixin.qq.cn/liveqr/xyz"): FakeUiDriver {
         val home = HomeFixture(conversations = listOf("工作群"))
         val workbench = WorkbenchFixture(withCustomerGroup = true)
         home.screen.root.children.last().add(workbench.workbenchTab)
         val liveQr = LiveQrFixture(saveClickable = saveOk)
+        liveQr.qrContentNode.textValue = qrText
         existingGroups.forEach { liveQr.screen.root.add(
             cn.worktool.open.feature.executor.fake.fakeNode(text = it, cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW, clickable = true),
         ) }
@@ -57,6 +58,28 @@ class CustomerGroupLiveQrExecutorTest {
                 onClick(liveQr.screen, save) { /* 保存到相册成功 */ }
             }
         }
+    }
+
+    @Test fun blankQrContentFailsWithoutStructuredPush() {
+        for (text in listOf(null, "", "  ", "\n\t")) {
+            val driver = world(qrText = text)
+            val report = CommandRunner(driver, gate).execute(
+                CommandIntent.CreateCustomerGroupLiveQrCode("create", emptyList(), "synthetic"),
+                ExecutorRegistry.of(CreateCustomerGroupLiveQrCodeExecutor(structured, timeouts = timeouts)),
+            )
+            assertEquals(ExecutionStatus.FAILED, report.status)
+            assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
+            assertTrue(structured.results.isEmpty())
+        }
+    }
+    @Test fun nonblankQrContentIsNotTrimmedOrClaimedDecoded() {
+        val raw = "  synthetic-nonempty-body  "
+        val report = CommandRunner(world(qrText = raw), gate).execute(
+            CommandIntent.CreateCustomerGroupLiveQrCode("create", emptyList(), "synthetic"),
+            ExecutorRegistry.of(CreateCustomerGroupLiveQrCodeExecutor(structured, timeouts = timeouts)),
+        )
+        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(kotlinx.serialization.json.JsonPrimitive(raw), structured.results.single().second["qrcode"])
     }
 
     @Test
