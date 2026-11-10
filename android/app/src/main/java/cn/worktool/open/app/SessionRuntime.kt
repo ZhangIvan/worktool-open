@@ -244,7 +244,8 @@ class SessionRuntime(
     fun isStartingOrRunning(): Boolean = startGate.pending() || isRunning()
 
     /** Accepted for preparation, not a claim of connection/hello_ack success. */
-    fun start(credentials: DeviceCredentials, baseUrl: String, owner: Any? = null, replacePendingAfterPairing: Boolean = false): Boolean {
+    fun start(credentials: DeviceCredentials, baseUrl: String, owner: Any? = null, replacePendingAfterPairing: Boolean = false, pairedCrypto: PairedSessionCrypto? = null): Boolean {
+        require(pairedCrypto == null || replacePendingAfterPairing) { "Pairing crypto requires committed pairing start" }
         repeat(if (replacePendingAfterPairing) 2 else 1) {
             if (isRunning()) {
                 if (owner != null) return false // automatic UI restore never replaces an active loop
@@ -253,7 +254,7 @@ class SessionRuntime(
             val ticket = startGate.request(restore = owner != null, owner = owner,
                 replacePending = replacePendingAfterPairing, available = { !isRunning() })
             if (ticket != null) {
-                enqueueStart(ticket) { credentials to baseUrl }
+                enqueueStart(ticket, pairedCrypto = pairedCrypto) { credentials to baseUrl }
                 return true
             }
             if (!replacePendingAfterPairing || !isRunning()) return false
@@ -273,13 +274,13 @@ class SessionRuntime(
         }
     }
 
-    private fun enqueueStart(ticket: Long, onNotStarted: () -> Unit = {}, load: () -> Pair<DeviceCredentials, String>?) {
+    private fun enqueueStart(ticket: Long, onNotStarted: () -> Unit = {}, pairedCrypto: PairedSessionCrypto? = null, load: () -> Pair<DeviceCredentials, String>?) {
         startupWorker.execute {
             try {
                 if (!startGate.current(ticket)) return@execute
                 val loaded = load() ?: return@execute
                 if (!startGate.current(ticket)) return@execute
-                assembleStart(loaded.first, loaded.second, ticket)
+                assembleStart(loaded.first, loaded.second, ticket, pairedCrypto)
             } catch (error: Exception) {
                 appendEvent("会话启动失败 error=${error.javaClass.simpleName}")
             } finally {
@@ -315,7 +316,7 @@ class SessionRuntime(
         }.apply { name = "wt-credential-revoke"; isDaemon = true }.start()
     }
 
-    private fun assembleStart(credentials: DeviceCredentials, baseUrl: String, ticket: Long): Boolean {
+    private fun assembleStart(credentials: DeviceCredentials, baseUrl: String, ticket: Long, pairedCrypto: PairedSessionCrypto?): Boolean {
         RecoveryReadOnlyRuntimeHolder.invalidate()
         val wsPath = credentials.wsPath
         if (wsPath.isNullOrBlank() && credentials.sessionId.isNullOrBlank()) {
@@ -379,7 +380,7 @@ class SessionRuntime(
         val l = DeviceSessionLoop(
             credentials = credentials,
             baseUrl = baseUrl,
-            sessionCrypto = null, // 重启无临时私钥 → encryptType 0（TLS + 逐帧 HMAC，见类注边界）
+            sessionCrypto = pairedCrypto?.forSession(credentials, baseUrl), // cold restore has no private key: max0, never pretend AES-GCM
             // 2026-11-09 503 闭环修复装配核验：journal（SqliteJournalStore）即 503
             // 持久确认存储（query503_receipt 表，随库升级建表）——生产装配真实接入，
             // 非仅测试实例化；executionQueueFactory 不注入 = SerialCommandExecutionQueue

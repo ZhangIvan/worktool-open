@@ -8,7 +8,7 @@ class SessionStartupWiringTest {
         val runtime = source("SessionRuntime")
         val enqueue = runtime.substringAfter("private fun enqueueStart").substringBefore("private fun assembleStart")
         assertTrue(enqueue.contains("startupWorker.execute"))
-        assertTrue(enqueue.contains("assembleStart(loaded.first, loaded.second, ticket)"))
+        assertTrue(enqueue.contains("assembleStart(loaded.first, loaded.second, ticket, pairedCrypto)"))
         assertTrue(runtime.indexOf("l.prepareStart()") < runtime.indexOf("startGate.activate(ticket)"))
         val activation = runtime.substringAfter("startGate.activate(ticket)").substringBefore("catch (error:")
         assertFalse(activation.contains("loadSeed"))
@@ -35,6 +35,16 @@ class SessionStartupWiringTest {
     @Test fun serviceRestoreRechecksActiveLoopUnderTicketGate() {
         val restore = source("SessionRuntime").substringAfter("fun restoreStoredSession(").substringBefore("private fun enqueueStart")
         assertTrue(restore.contains("startGate.request(restore = true, available = { !isRunning() })"))
+    }
+    @Test fun pairedCryptoUsesExistingEphemeralMaterialAndColdRestoreDoesNotInventKeys() {
+        val pairing = source("PairingActivity")
+        assertTrue(pairing.contains("PairedSessionCrypto.derive(credentials, baseUrl, ephemeralPair.private)"))
+        assertTrue(pairing.contains("replacePendingAfterPairing = true, pairedCrypto = pairedCrypto"))
+        val runtime = source("SessionRuntime")
+        assertTrue(runtime.contains("sessionCrypto = pairedCrypto?.forSession(credentials, baseUrl)"))
+        val restore = runtime.substringAfter("fun restoreStoredSession(").substringBefore("private fun enqueueStart")
+        assertFalse(restore.contains("PairedSessionCrypto.derive"))
+        assertFalse(restore.contains("postCreateSession"))
     }
     @Test fun serviceAndBootDoNotDecryptOnCallbackThread() {
         assertFalse(source("SessionForegroundService").contains("CredentialStore"))
