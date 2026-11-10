@@ -725,7 +725,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle(R.string.capture_consent_title).setView(scroll)
             .setPositiveButton("刷新范围（一次）") { _,_->
                 runtime.refreshCaptureScopes()
-                Toast.makeText(this,"已请求一次同步。稍后重新打开查看；失败不会自动重试。",Toast.LENGTH_LONG).show()
+                Toast.makeText(this,runtime.captureStatus()+"\n稍后重新打开查看实际结果；失败不会自动重试。",Toast.LENGTH_LONG).show()
             }.setNeutralButton("全部撤销") { _,_->runtime.revokeCaptureConsent();showCaptureConsent() }
             .setNegativeButton("关闭",null).show()
     }

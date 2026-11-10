@@ -118,6 +118,7 @@ object ProtocolClient {
         /** 传输层事件观察口（断连原因/会话重建留痕；诊断面，不参与控制流）。 */
         private val onTransportEvent: ((String) -> Unit)? = null,
         val reliableMode: ReliableMode? = null,
+        private val captureBoundary:Any=Any(),
         private val persistRenewedCredentials: ((DeviceCredentials, DeviceCredentials) -> Unit)? = null,
     ) {
         private val httpClient = httpClient
@@ -397,23 +398,35 @@ object ProtocolClient {
             queryConnectionGeneration.takeIf { reliableMode==null && activeCrypto!=null && canPublishQueryOutput(it) }
         }
         fun sendCaptureScopeProbe(generation:Long,nonce:String,authorized:()->Boolean={true}):Boolean = synchronized(reliableLock) {
-            if(reliableMode!=null || activeCrypto==null || !canPublishQueryOutput(generation) || !Regex("[0-9a-f]{32}").matches(nonce) || !authorized())return@synchronized false
-            val accepted=try {
-                val built=builder.build(socketType=MessageTypes.SOCKET_MESSAGE_LIST,apiSend=0,commandId="",
-                    list=listOf(WeworkMessageBean(904,extras=buildJsonObject { put("request","capture_scope_v1");put("nonce",nonce) })),encrypt=true)
-                ws.send(built.text)
-            } catch(_:Exception) { false }
-            if(!accepted)retireUncertainQuerySend(generation)
+            if(reliableMode!=null || activeCrypto==null || !canPublishQueryOutput(generation) || !Regex("[0-9a-f]{32}").matches(nonce))return@synchronized false
+            var attempted=false
+            val accepted=synchronized(captureBoundary) {
+                if(!authorized())false else {
+                    attempted=true
+                    try {
+                        val built=builder.build(socketType=MessageTypes.SOCKET_MESSAGE_LIST,apiSend=0,commandId="",
+                            list=listOf(WeworkMessageBean(904,extras=buildJsonObject { put("request","capture_scope_v1");put("nonce",nonce) })),encrypt=true)
+                        if(authorized())ws.send(built.text) else false
+                    } catch(_:Exception) { false }
+                }
+            }
+            if(attempted && !accepted)retireUncertainQuerySend(generation)
             accepted
         }
         fun sendCapturedObservation(generation:Long,bean:WeworkMessageBean,authorized:()->Boolean):Boolean = synchronized(reliableLock) {
-            if(reliableMode!=null || activeCrypto==null || !canPublishQueryOutput(generation) || !authorized())return@synchronized false
-            // Visible observations are never added to an outbox or replayed after lease loss.
-            val accepted=try {
-                val built=builder.build(socketType=MessageTypes.SOCKET_MESSAGE_LIST,apiSend=0,commandId="",list=listOf(bean),encrypt=true)
-                ws.send(built.text)
-            } catch(_:Exception) { false }
-            if(!accepted)retireUncertainQuerySend(generation)
+            if(reliableMode!=null || activeCrypto==null || !canPublishQueryOutput(generation))return@synchronized false
+            var attempted=false
+            val accepted=synchronized(captureBoundary) {
+                if(!authorized())false else {
+                    attempted=true
+                    // Capture boundary remains held through transport admission; revocation cannot overtake it.
+                    try {
+                        val built=builder.build(socketType=MessageTypes.SOCKET_MESSAGE_LIST,apiSend=0,commandId="",list=listOf(bean),encrypt=true)
+                        if(authorized())ws.send(built.text) else false
+                    } catch(_:Exception) { false }
+                }
+            }
+            if(attempted && !accepted)retireUncertainQuerySend(generation)
             accepted
         }
 

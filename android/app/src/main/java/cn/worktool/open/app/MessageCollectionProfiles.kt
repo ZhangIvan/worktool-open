@@ -45,6 +45,9 @@ internal class MessageCollectionProfiles(private val approved:List<ApprovedMessa
                 a.allowSameTitleRooms && a.validFrom<=now && now<a.expiresAt &&
                 runCatching { profile.authorizationCurrent() }.getOrDefault(false)
         }
+        // Revocation denies new admissions and final publication. An already admitted bounded
+        // extraction can finish reading in memory; no lock is held across accessibility Binder reads.
+        // We do not promise to interrupt an in-flight read or erase already-read memory immediately.
         return VerifiedMessageExtractor { event ->
             if(!allowed())return@VerifiedMessageExtractor emptyList() // no tree read before authorization
             check(event.packageName=="com.tencent.wework" && event.className?.substringAfterLast('.') in ACTIVITIES)

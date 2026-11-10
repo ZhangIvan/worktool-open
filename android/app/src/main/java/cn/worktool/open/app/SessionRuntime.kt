@@ -226,14 +226,15 @@ class SessionRuntime(
     /** 会话是否在跑（主界面状态卡 not_started 判定）。 */
     private var messageCollection: MessageCollectionSubscription? = null
     private var captureConsent:RuntimeCaptureConsent?=null
-    internal fun captureRows()=synchronized(lock){captureConsent?.rows().orEmpty()}
-    internal fun captureStatus()=synchronized(lock){captureConsent?.diagnostic() ?: "尚无运行会话；采集关闭"}
-    internal fun refreshCaptureScopes() { synchronized(lock){captureConsent?.begin()} }
+    private fun currentCaptureConsent()=synchronized(lock){captureConsent}
+    internal fun captureRows()=currentCaptureConsent()?.rows().orEmpty()
+    internal fun captureStatus()=currentCaptureConsent()?.diagnostic() ?: "尚无运行会话；采集关闭"
+    internal fun refreshCaptureScopes() { currentCaptureConsent()?.begin() }
     internal fun decideCaptureScope(id:String,allow:Boolean,result:(Boolean)->Unit={}) {
         val current=synchronized(lock){captureConsent}
         if(current==null)result(false) else current.decide(id,allow,result)
     }
-    internal fun revokeCaptureConsent() { synchronized(lock){captureConsent?.revoke()} }
+    internal fun revokeCaptureConsent() { currentCaptureConsent()?.revoke() }
 
     private val messageCollectionWorker = java.util.concurrent.ThreadPoolExecutor(1,1,30L,
         java.util.concurrent.TimeUnit.SECONDS,java.util.concurrent.SynchronousQueue<Runnable>(),
@@ -340,12 +341,14 @@ class SessionRuntime(
 
     private fun handleCredentialRevocation(ticket: Long, identity: SessionSigningIdentity) {
         // DeviceSessionLoop has already stopped its transport/queue before this callback.
+        var retiredCapture:RuntimeCaptureConsent?=null
         val revokedGeneration = startGate.retire(ticket) {
-            synchronized(lock) { captureConsent?.stop();captureConsent=null; messageCollection?.stop(); messageCollection=null; loop = null; activeSigningIdentity = null }
+            synchronized(lock) { retiredCapture=captureConsent;captureConsent=null; messageCollection?.stop(); messageCollection=null; loop = null; activeSigningIdentity = null }
             statusTracker.onSessionStopped()
             windowScheduler.stop()
             foreground?.stopRequested()
         } ?: return
+        retiredCapture?.stop()
         RecoveryReadOnlyRuntimeHolder.invalidate()
         Thread {
             try {
@@ -507,10 +510,11 @@ class SessionRuntime(
             cn.worktool.open.core.accessibility.WorkToolAccessibilityService.instance?.rootNode()
         }
         l.prepareStart() // SQLite and key/package preparation stay off the UI/lifecycle lock.
+        var previousCapture:RuntimeCaptureConsent?=null
         val activated = try { CredentialCommitAuthority.withRevision(identityRevision) { startGate.activate(ticket) {
             synchronized(lock) {
                 loop = l; activeSigningIdentity = signingIdentity
-                captureConsent?.stop();captureConsent=controller
+                previousCapture=captureConsent;captureConsent=controller
                 messageCollection?.stop()
                 messageCollection = MessageCollectionSubscription {
                     ContinuousMessageCollection(extractor = calibratedExtractor,
@@ -528,6 +532,7 @@ class SessionRuntime(
             if (synchronized(lock) { loop === l }) stop()
             throw error
         }
+        previousCapture?.stop()
         if (!activated) {
             controller.stop()
             signingIdentity.invalidate()
@@ -578,15 +583,17 @@ class SessionRuntime(
         homeNavigationGeneration.incrementAndGet()
         RecoveryReadOnlyRuntimeHolder.invalidate()
         var detached: DeviceSessionLoop? = null
+        var detachedCapture:RuntimeCaptureConsent?=null
         var identity: SessionSigningIdentity? = null
         startGate.cancel {
             startupFailure = null
             synchronized(lock) {
-                captureConsent?.stop();captureConsent=null; messageCollection?.stop(); messageCollection=null
+                detachedCapture=captureConsent;captureConsent=null; messageCollection?.stop(); messageCollection=null
                 detached = loop; loop = null
                 identity = activeSigningIdentity; activeSigningIdentity = null
             }
         }
+        detachedCapture?.stop()
         try {
             identity?.invalidate()
             val l = detached ?: return

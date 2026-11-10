@@ -92,8 +92,12 @@ class BestEffortSessionTest {
     }
 
     private class ImmediateScheduler : Scheduler {
+        var executeZeroImmediately=false
         val tasks=mutableListOf<Pair<Long,()->Unit>>()
         override fun schedule(delayMillis: Long,task: ()->Unit): Cancellable {
+            if(delayMillis==0L && executeZeroImmediately) {
+                task();return object:Cancellable { override fun cancel() {} }
+            }
             val item=delayMillis to task;tasks+=item
             return object: Cancellable { override fun cancel() { tasks.remove(item) } }
         }
@@ -284,6 +288,83 @@ class BestEffortSessionTest {
         control.revoke();assertFalse(control.admit(generation,bean))
         val last=r.wire.sent.size;monotonic+=20000;r.scheduler.tick(1000);assertEquals(last,r.wire.sent.size)
         control.stop();r.loop.stop()
+    }
+
+    @Test fun actualServerResponseBytesRequireLocalConsentAndShareAtomicRevokeWireBoundary() {
+        val raw=java.io.File("src/test/resources/capture-scope-actual-server-response.json").readText(Charsets.UTF_8)
+        val payload=Json.parseToJsonElement(raw).jsonArray
+        val response=payload.single().jsonObject
+        now=response.getValue("serverTime").jsonPrimitive.long
+        val nonce=response.getValue("nonce").jsonPrimitive.content
+        val grant=response.getValue("scopes").jsonArray.single().jsonObject.getValue("grantId").jsonPrimitive.content
+        var controller:RuntimeCaptureConsent?=null
+        val r=running(Store(scope),AtomicInteger(),registry=ExecutorRegistry.of(),ordinary=true,captureResponse={g,b->controller?.receive(g,b)})
+        val consent=CaptureConsent("actual-fixture-synthetic-identity",{"b".repeat(64)},{now},{100L},{nonce})
+        var blockDecision=false
+        val checked=java.util.concurrent.CountDownLatch(1);val release=java.util.concurrent.CountDownLatch(1)
+        val control=RuntimeCaptureConsent(consent,r.loop,r.scheduler) {
+            val resolver:(CaptureScope)->String?={
+                if(blockDecision) { checked.countDown();check(release.await(5,java.util.concurrent.TimeUnit.SECONDS)) }
+                "b".repeat(64)
+            };resolver
+        }
+        controller=control;control.begin();r.scheduler.tick(0)
+        r.wire.serverMessage(r.builder.build(2,commandId="",encrypt=true,reliablePayload=payload).text)
+        assertEquals(1,control.rows().size);assertFalse(control.rows().single().approved)
+        // Pause within the actual decision check->write call; later refusal must win in lock order.
+        blockDecision=true
+        control.decide(grant,true){}
+        val approveThread=Thread { r.scheduler.tick(0) }.apply { isDaemon=true;start() }
+        assertTrue(checked.await(2,java.util.concurrent.TimeUnit.SECONDS))
+        val rejected=java.util.concurrent.CountDownLatch(1)
+        val rejectThread=Thread { control.decide(grant,false){};rejected.countDown() }.apply { isDaemon=true;start() }
+        assertFalse(rejected.await(100,java.util.concurrent.TimeUnit.MILLISECONDS))
+        release.countDown();approveThread.join(2000);rejectThread.join(2000)
+        assertEquals(0L,rejected.count);assertFalse(control.rows().single().approved)
+        blockDecision=false;control.decide(grant,true){};r.scheduler.tick(0);assertTrue(control.rows().single().approved)
+        val generation=r.loop.captureScopeGeneration()!!;val bean=OriginalApkTextTreeProfileTest().actualProducerBean()
+        val authorizing=java.util.concurrent.CountDownLatch(1);val allowWire=java.util.concurrent.CountDownLatch(1)
+        val revoked=java.util.concurrent.CountDownLatch(1);var sent=false
+        val sender=Thread {
+            sent=r.loop.admitLeasedObservation(generation,bean) {
+                authorizing.countDown();check(allowWire.await(5,java.util.concurrent.TimeUnit.SECONDS));consent.allowsBean(generation,bean)
+            }
+        }.apply { isDaemon=true;start() }
+        assertTrue(authorizing.await(2,java.util.concurrent.TimeUnit.SECONDS))
+        val revoker=Thread { control.revoke();revoked.countDown() }.apply { isDaemon=true;start() }
+        assertFalse(revoked.await(100,java.util.concurrent.TimeUnit.MILLISECONDS))
+        allowWire.countDown();sender.join(2000);revoker.join(2000)
+        assertTrue(sent);assertEquals(0L,revoked.count)
+        val count=r.wire.sent.size;assertFalse(control.admit(generation,bean));assertEquals(count,r.wire.sent.size)
+        control.stop();r.loop.stop()
+    }
+    @Test fun synchronousInitialScheduleCannotCancelItsRenewalSuccessor() {
+        val payload=Json.parseToJsonElement(java.io.File("src/test/resources/capture-scope-actual-server-response.json").readText()).jsonArray
+        val response=payload.single().jsonObject;now=response.getValue("serverTime").jsonPrimitive.long
+        var controller:RuntimeCaptureConsent?=null
+        val r=running(Store(scope),AtomicInteger(),registry=ExecutorRegistry.of(),ordinary=true,captureResponse={g,b->controller?.receive(g,b)})
+        var monotonic=1L;var nonceCount=0
+        val consent=CaptureConsent("synthetic-sync-schedule",{null},{now},{monotonic},{
+            if(nonceCount++==0)response.getValue("nonce").jsonPrimitive.content else "f".repeat(32)
+        })
+        val control=RuntimeCaptureConsent(consent,r.loop,r.scheduler){{null}};controller=control
+        r.scheduler.executeZeroImmediately=true;control.begin()
+        assertTrue(r.scheduler.tasks.any { it.first==1000L })
+        r.wire.serverMessage(r.builder.build(2,commandId="",encrypt=true,reliablePayload=payload).text)
+        val before=r.wire.sent.size;monotonic+=5000;r.scheduler.tick(1000)
+        assertEquals(before+1,r.wire.sent.size);assertTrue(r.scheduler.tasks.any { it.first==1000L })
+        control.stop();r.loop.stop()
+    }
+    @Test fun deadlineLostDuringBuildNeverReachesWireAndRetiresAllocatedSequence() {
+        for(probe in listOf(true,false)) {
+            val r=running(Store(scope),AtomicInteger(),registry=ExecutorRegistry.of(),ordinary=true)
+            val generation=r.loop.captureScopeGeneration()!!;val before=r.wire.sent.size;var checks=0
+            val allowed={ ++checks==1 } // first gate live, post-build deadline no longer live
+            val accepted=if(probe)r.loop.requestCaptureScope(generation,"a".repeat(32),allowed)
+                else r.loop.admitLeasedObservation(generation,OriginalApkTextTreeProfileTest().actualProducerBean(),allowed)
+            assertFalse(accepted);assertEquals(2,checks);assertEquals(before,r.wire.sent.size)
+            assertNull(r.loop.captureScopeGeneration());r.loop.stop()
+        }
     }
 
     private fun deliver(r: Running,id: String="33333333-3333-4333-8333-333333333333",beans: List<WeworkMessageBean> = listOf(bean())) {

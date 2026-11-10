@@ -230,8 +230,12 @@ class DeviceSessionLoop(
         expiredTtlMillis = { expiredTtlMillis?.invoke() },
     )
 
+    private val captureBoundary=Any()
+    internal fun <T> withCaptureBoundary(action:()->T):T=synchronized(captureBoundary){action()}
+
     private val session: ProtocolClient.V2Session = ProtocolClient.V2Session(
         reliableMode = reliableMode,
+        captureBoundary = captureBoundary,
         credentials = credentials,
         baseUrl = baseUrl,
         sessionCrypto = sessionCrypto,
