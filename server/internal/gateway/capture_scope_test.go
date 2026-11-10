@@ -81,8 +81,7 @@ func TestCaptureScopeEncryptedProductionGrantAndRevoke(t *testing.T) {
 	}
 
 	c, sid := openPairingTestSession(t, a, m, 1)
-	send := func(nonce string) {
-		list := json.RawMessage(`[{"type":904,"request":"capture_scope_v1","nonce":"` + nonce + `"}]`)
+	send := func(list json.RawMessage) {
 		env, _ := wire.DecodeEnvelope(c.buildFrame(2, list, "", nil))
 		meta, _ := env.V2Meta()
 		sealed, e := wire.SealList(c.sessionKey(sid), wire.GCMNonce(meta.EventID), wire.GCMAAD(meta.Seq, meta.EventID, meta.Ts), list)
@@ -115,13 +114,32 @@ func TestCaptureScopeEncryptedProductionGrantAndRevoke(t *testing.T) {
 			if want == 1 && (v.Scopes[0].Title != body.Titles[0] || !v.Scopes[0].AllowSameTitleRooms) {
 				t.Fatal("grant mismatch")
 			}
+			if want == 1 {
+				if path := os.Getenv("WT_CAPTURE_SCOPE_RESPONSE_FIXTURE"); path != "" {
+					if e := os.WriteFile(path, raw, 0600); e != nil {
+						t.Fatal(e)
+					}
+				}
+			}
 			return
 		}
 		t.Fatal("missing reply")
 	}
 	before := reliableCount(t, a, `SELECT count(*) FROM inbound_events`)
-	send(strings.Repeat("a", 32))
-	read(strings.Repeat("a", 32), 1)
+	request, e := os.ReadFile("testdata/capture-scope-actual-request.json")
+	if e != nil {
+		t.Fatal(e)
+	}
+	var requestItems []json.RawMessage
+	if e = json.Unmarshal(request, &requestItems); e != nil || len(requestItems) != 1 {
+		t.Fatal("actual Android request shape", e)
+	}
+	nonce, e := sqlite.ParseCaptureScopeRequest(requestItems[0])
+	if e != nil {
+		t.Fatal(e)
+	}
+	send(request)
+	read(nonce, 1)
 	if reliableCount(t, a, `SELECT count(*) FROM inbound_events`) != before || reliableCount(t, a, `SELECT count(*) FROM commands`) != "0" || reliableCount(t, a, `SELECT count(*) FROM outbox`) != "0" {
 		t.Fatal("control persisted or scheduled")
 	}
@@ -130,7 +148,7 @@ func TestCaptureScopeEncryptedProductionGrantAndRevoke(t *testing.T) {
 	if e = q.RevokeCaptureGrant(ctx, created["grantId"].(string), time.Now()); e != nil {
 		t.Fatal(e)
 	}
-	send(strings.Repeat("b", 32))
+	send(json.RawMessage(`[{"type":904,"request":"capture_scope_v1","nonce":"` + strings.Repeat("b", 32) + `"}]`))
 	read(strings.Repeat("b", 32), 0)
 }
 
