@@ -91,7 +91,7 @@ class SessionRuntime(
     var onEventLine: ((String) -> Unit)? = null
 
     /** 902 凭据撤销（外部走强制重配对 → 引导流）。 */
-    var onCredentialRevoked: (() -> Unit)? = null
+    var onCredentialRevoked: ((CredentialRevocationNotice) -> Unit)? = null
 
     /**
      * 前台服务拉起/停止钩子（BP-5/SP-2；由 [SessionRuntimeHolder] 装配 Android 实现
@@ -244,17 +244,27 @@ class SessionRuntime(
     fun isStartingOrRunning(): Boolean = startGate.pending() || isRunning()
 
     /** Accepted for preparation, not a claim of connection/hello_ack success. */
-    fun start(credentials: DeviceCredentials, baseUrl: String, owner: Any? = null): Boolean {
-        if (isRunning()) stop()
-        val ticket = startGate.request(owner = owner) ?: return false
-        enqueueStart(ticket) { credentials to baseUrl }
-        return true
+    fun start(credentials: DeviceCredentials, baseUrl: String, owner: Any? = null, replacePendingAfterPairing: Boolean = false): Boolean {
+        repeat(if (replacePendingAfterPairing) 2 else 1) {
+            if (isRunning()) {
+                if (owner != null) return false // automatic UI restore never replaces an active loop
+                stop()
+            }
+            val ticket = startGate.request(restore = owner != null, owner = owner,
+                replacePending = replacePendingAfterPairing, available = { !isRunning() })
+            if (ticket != null) {
+                enqueueStart(ticket) { credentials to baseUrl }
+                return true
+            }
+            if (!replacePendingAfterPairing || !isRunning()) return false
+        }
+        return false
     }
 
     /** Boot/service recovery shares the same cancellation generation as explicit stop. */
     fun restoreStoredSession(onNotStarted: () -> Unit = {}) {
         if (isRunning()) return
-        val ticket = startGate.request(restore = true) ?: return
+        val ticket = startGate.request(restore = true, available = { !isRunning() }) ?: return
         enqueueStart(ticket, onNotStarted) {
             val address = AppSettings(appContext).serverAddress
             val credentials = cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore(appContext).load()
@@ -277,6 +287,32 @@ class SessionRuntime(
                 startGate.finish(ticket)
             }
         }
+    }
+
+    private fun handleCredentialRevocation(ticket: Long, identity: SessionSigningIdentity) {
+        // DeviceSessionLoop has already stopped its transport/queue before this callback.
+        val revokedGeneration = startGate.retire(ticket) {
+            synchronized(lock) { loop = null; activeSigningIdentity = null }
+            statusTracker.onSessionStopped()
+            windowScheduler.stop()
+            foreground?.stopRequested()
+        } ?: return
+        RecoveryReadOnlyRuntimeHolder.invalidate()
+        Thread {
+            try {
+                val expected = identity.boundIdentity() ?: return@Thread
+                identity.invalidate()
+                val revision = CredentialCommitAuthority.clearIfMatches(
+                    cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore(appContext), expected)
+                    ?: return@Thread
+                val notice = CredentialRevocationNotice {
+                    startGate.valid(revokedGeneration) && CredentialCommitAuthority.revision() == revision
+                }
+                if (notice.isCurrent()) onCredentialRevoked?.invoke(notice)
+            } catch (error: Exception) {
+                appendEvent("撤销凭据清理未确认 error=${error.javaClass.simpleName}; 会话保持停止")
+            }
+        }.apply { name = "wt-credential-revoke"; isDaemon = true }.start()
     }
 
     private fun assembleStart(credentials: DeviceCredentials, baseUrl: String, ticket: Long): Boolean {
@@ -367,13 +403,7 @@ class SessionRuntime(
                 cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore(appContext),
             ),
             onCredentialRotated = { _, _, _ -> RecoveryReadOnlyRuntimeHolder.invalidate() },
-            onCredentialRevoked = {
-                if (startGate.valid(ticket)) {
-                    RecoveryReadOnlyRuntimeHolder.invalidate()
-                    statusTracker.onSessionStopped()
-                    onCredentialRevoked?.invoke()
-                }
-            },
+            onCredentialRevoked = { handleCredentialRevocation(ticket, signingIdentity) },
             onEvent = { line -> appendEvent(line) },
             onLocalExecResult = { _, commandType, errorCode, success, deviceDryRun, localTextSent ->
                 synchronized(lock) {

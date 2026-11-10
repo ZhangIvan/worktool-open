@@ -9,6 +9,8 @@ internal class SessionSigningIdentity {
     private var generation = 0L
     private var boundCredentials: DeviceCredentials? = null
 
+    @Synchronized fun boundIdentity(): DeviceCredentials? = boundCredentials
+
     @Synchronized fun invalidate() { generation++ }
 
     @Synchronized fun capture(
@@ -44,7 +46,7 @@ internal class SessionSigningIdentity {
                     "Signing identity unavailable; explicit pairing required"
                 }
                 val current = try { currentCredentials() } catch (_: Exception) { null }
-                check(current != null && sameStoredIdentity(current, boundCredentials)) {
+                check(current != null && sameCredentialIdentity(current, boundCredentials)) {
                     "Signing credential binding changed"
                 }
                 Hex.encode(Ed25519Keys.sign(key, "$deviceId|$ts|$nonce".toByteArray(Charsets.UTF_8)))
@@ -57,24 +59,20 @@ internal class SessionSigningIdentity {
         val ownGeneration = generation
         return { previous, renewed ->
             synchronized(this) {
-                check(generation == ownGeneration && sameStoredIdentity(previous, boundCredentials))
-                check(sameStoredIdentity(store.load(), previous))
+                check(generation == ownGeneration && sameCredentialIdentity(previous, boundCredentials))
+                CredentialCommitAuthority.commit {
+                check(sameCredentialIdentity(store.load(), previous))
                 check(renewed.deviceId == previous.deviceId &&
                     renewed.pairedSigningPublicKeyHex == previous.pairedSigningPublicKeyHex &&
                     renewed.tokenVersion > previous.tokenVersion)
                 store.save(renewed)
-                check(sameStoredIdentity(store.load(), renewed))
+                check(sameCredentialIdentity(store.load(), renewed))
                 boundCredentials = renewed
+                }
             }
         }
     }
 
-    private fun sameStoredIdentity(left: DeviceCredentials?, right: DeviceCredentials?): Boolean =
-        left != null && right != null &&
-            left.deviceId == right.deviceId && left.deviceTokenHex == right.deviceTokenHex &&
-            left.tokenVersion == right.tokenVersion && left.sessionId == right.sessionId &&
-            left.wsPath == right.wsPath && left.serverX25519PublicKeyHex == right.serverX25519PublicKeyHex &&
-            left.pairedSigningPublicKeyHex == right.pairedSigningPublicKeyHex
 
 }
 
@@ -92,6 +90,7 @@ internal fun preparePairingSigningIdentity(loadSeed: () -> String?, saveSeed: (S
 }
 
 internal fun persistPairedCredentials(store: cn.worktool.open.core.protocol.DeviceCredentialStore, credentials: DeviceCredentials) {
+    CredentialCommitAuthority.commit {
     try {
         check(credentials.pairedSigningPublicKeyHex != null)
         store.save(credentials)
@@ -102,4 +101,5 @@ internal fun persistPairedCredentials(store: cn.worktool.open.core.protocol.Devi
     } catch (_: Exception) {
         throw IllegalStateException("Paired credential commit unconfirmed; session not started")
     }
+}
 }

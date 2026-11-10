@@ -73,6 +73,25 @@ class SessionStartGateTest {
         gate.cancelPending(owner)
         assertTrue(gate.current(serviceTicket))
     }
+    @Test fun explicitPairedCredentialsReplaceOldPreparationButRestoreCannot() {
+        val gate = SessionStartGate()
+        val old = gate.request(owner = Any())!!
+        assertNull(gate.request(restore = true))
+        val paired = gate.request(replacePending = true)!!
+        assertFalse(gate.current(old))
+        assertFalse(gate.activate(old) { fail("old identity activated") })
+        gate.finish(old)
+        assertTrue(gate.current(paired))
+        assertTrue(gate.activate(paired) {})
+    }
+    @Test fun activationBetweenCallerSnapshotAndRequestCannotCreateSecondLoop() {
+        val gate = SessionStartGate()
+        val first = gate.request()!!
+        var running = false
+        gate.activate(first) { running = true }
+        assertNull(gate.request(available = { !running }))
+        assertTrue(gate.valid(first))
+    }
     @Test fun failedActivationReleasesPendingSlot() {
         val gate = SessionStartGate()
         val ticket = gate.request()!!

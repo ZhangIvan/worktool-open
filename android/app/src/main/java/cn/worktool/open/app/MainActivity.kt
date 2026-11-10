@@ -146,13 +146,12 @@ class MainActivity : Activity() {
         // 同一加载面）；本 activity 再显式同步 logEnabled（覆盖「进程存活、Activity 重建」
         // 路径，此时构造加载不重跑），其余三门 onStart 统一同步。
         runtime.logEnabled = settings.logEnabled
-        runtime.onCredentialRevoked = {
-            // 902 凭据撤销（服务端强制重配对）：停会话（连带停前台服务）→ 清凭据 → 引导流。
-            // post 到主线程执行（回调发生在回路线程内，避免 stop() 重入自身线程）。
+        runtime.onCredentialRevoked = { notice ->
+            // Runtime已停止原会话并在后台按原身份CAS清理；UI仅消费仍当前的通知。
+            // 新配对持久化即废弃旧通知，即使其start回填尚未执行。
             mainHandler.post {
+                if (!notice.isCurrent() || isFinishing || isDestroyed) return@post
                 startupLoad.invalidate(suppressAutoStart = true)
-                runtime.stop()
-                credentialStore.clear()
                 Toast.makeText(this, R.string.main_credential_revoked, Toast.LENGTH_LONG).show()
                 startActivity(
                     Intent(this, PairingActivity::class.java).apply {
