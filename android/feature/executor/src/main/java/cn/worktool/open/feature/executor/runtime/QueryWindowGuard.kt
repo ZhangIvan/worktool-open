@@ -14,7 +14,7 @@ interface QueryWindowDriverFactory {
 data class QueryWindowObservation(val root: UiNode, val windowId: Int)
 
 /** No page text, names, coordinates, or platform exception details may escape this failure. */
-class QueryWindowRejected : IllegalStateException("Query active window or node is no longer trusted")
+class QueryWindowRejected(val reason: QueryWindowRejection = QueryWindowRejection.OBSERVATION_UNAVAILABLE) : IllegalStateException("Query active window or node is no longer trusted")
 
 /**
  * Per-execution observation guard for six read queries, not an OS/UI lock or account proof.
@@ -31,6 +31,9 @@ class QueryWindowGuard(
 ) : UiDriver {
     private var closed = false
     private var rejected = false
+    var firstRejection: QueryWindowRejection? = null
+        private set
+    val rejectionDiagnostic: String? get() = firstRejection?.let { "Query active window or node is no longer trusted [query_window_v1:${it.name}]" }
     private var stageWindow: Int? = null
     private var lastRoot: GuardedNode? = null
     private var profileNavigation = false
@@ -49,26 +52,31 @@ class QueryWindowGuard(
 
     private fun settleNavigation() {
         if (!profileNavigation) return
-        if (Thread.currentThread().isInterrupted) reject()
-        safely { timing.sleep(800) }
-        if (Thread.currentThread().isInterrupted) reject()
+        if (Thread.currentThread().isInterrupted) reject(QueryWindowRejection.NAVIGATION_INTERRUPTED)
+        safely(QueryWindowRejection.NAVIGATION_WAIT_FAILED) { timing.sleep(800) }
+        if (Thread.currentThread().isInterrupted) reject(QueryWindowRejection.NAVIGATION_INTERRUPTED)
     }
 
     fun close() { closed = true }
     fun verifyWindow() { observation() }
 
-    private inline fun <T> safely(block: () -> T): T = try { block() }
-        catch (_: Exception) { reject() }
+    private inline fun <T> safely(reason: QueryWindowRejection = QueryWindowRejection.NODE_READ_FAILED, block: () -> T): T = try { block() }
+        catch (e: QueryWindowRejected) { reject(e.reason) }
+        catch (_: Exception) { reject(reason) }
 
-    private fun reject(): Nothing {
+    private fun reject(reason: QueryWindowRejection = QueryWindowRejection.NODE_CHANGED): Nothing {
+        if (firstRejection == null) firstRejection = reason
         rejected = true
-        throw QueryWindowRejected()
+        throw QueryWindowRejected(firstRejection!!)
     }
 
     private fun observation(): QueryWindowObservation {
-        if (closed || rejected || !executionValid()) reject()
-        val found = try { observe() } catch (_: Exception) { reject() } ?: reject()
-        if (stageWindow != null && stageWindow != found.windowId) reject()
+        if (rejected) reject(firstRejection!!)
+        if (closed) reject(QueryWindowRejection.EXECUTION_CLOSED)
+        if (!safely(QueryWindowRejection.EXECUTION_INVALID) { executionValid() }) reject(QueryWindowRejection.EXECUTION_INVALID)
+        val found = safely(QueryWindowRejection.OBSERVATION_READ_FAILED) { observe() }
+            ?: reject(QueryWindowRejection.OBSERVATION_UNAVAILABLE)
+        if (stageWindow != null && stageWindow != found.windowId) reject(QueryWindowRejection.STAGE_WINDOW_CHANGED)
         stageWindow = found.windowId
         return found
     }
@@ -78,7 +86,7 @@ class QueryWindowGuard(
         true
     } catch (_: QueryWindowRejected) { false }
 
-    override val lastTargetForegroundFailure: String = "Query requires an unambiguous active application window"
+    override val lastTargetForegroundFailure: String get() = rejectionDiagnostic ?: "Query requires an unambiguous active application window"
 
     override fun currentRoot(): UiNode {
         val observed = observation()
@@ -103,11 +111,11 @@ class QueryWindowGuard(
 
         fun fresh(): UiNode = safely {
             val observed = observation()
-            if (observed.windowId != acquiredWindow) reject()
+            if (observed.windowId != acquiredWindow) reject(QueryWindowRejection.NODE_WINDOW_CHANGED)
             var node = observed.root
             if (stamp(node) != ancestry[0]) reject()
             for ((depth, index) in path.withIndex()) {
-                node = node.childAt(index) ?: reject()
+                node = node.childAt(index) ?: reject(QueryWindowRejection.NODE_MISSING)
                 if (stamp(node) != ancestry[depth + 1]) reject()
             }
             node
@@ -128,7 +136,7 @@ class QueryWindowGuard(
         override val bounds: NodeRect get() = safely { fresh().bounds }
         override fun childAt(index: Int): UiNode? = safely {
             // A corrupt/cyclic framework tree must not turn path reacquisition into unbounded work.
-            if (path.size >= 128) reject()
+            if (path.size >= 128) reject(QueryWindowRejection.NODE_DEPTH_EXCEEDED)
             val child = fresh().childAt(index) ?: return@safely null
             GuardedNode(path + index, ancestry + stamp(child), acquiredWindow)
         }
@@ -141,16 +149,16 @@ class QueryWindowGuard(
     }
 
     private fun act(node: UiNode, action: Int, text: String? = null): Boolean = safely {
-        val guarded = node as? GuardedNode ?: reject()
-        if (guarded.owner !== this) reject()
+        val guarded = node as? GuardedNode ?: reject(QueryWindowRejection.NODE_FOREIGN)
+        if (guarded.owner !== this) reject(QueryWindowRejection.NODE_FOREIGN)
         val current = guarded.fresh()
-        if (current.isVisibleToUser != true || current.isEnabled != true) reject()
+        if (current.isVisibleToUser != true || current.isEnabled != true) reject(QueryWindowRejection.NODE_NOT_ACTIONABLE)
         val navigation = action == NodeAction.CLICK
         if (action !in listOf(NodeAction.CLICK, NodeAction.SCROLL_FORWARD,
-                NodeAction.SCROLL_BACKWARD, NodeAction.SET_TEXT)) reject()
+                NodeAction.SCROLL_BACKWARD, NodeAction.SET_TEXT)) reject(QueryWindowRejection.ACTION_UNSUPPORTED)
         // Node action only: no screen coordinates, clipboard writes, or paste fallback.
-        if (profileNavigation && Thread.currentThread().isInterrupted) reject()
-        val accepted = safely { current.performAction(action, text) }
+        if (profileNavigation && Thread.currentThread().isInterrupted) reject(QueryWindowRejection.NAVIGATION_INTERRUPTED)
+        val accepted = safely(QueryWindowRejection.ACTION_FAILED) { current.performAction(action, text) }
         if (accepted && navigation) {
             stageWindow = null
             lastRoot = null
@@ -161,7 +169,7 @@ class QueryWindowGuard(
     }
 
     override fun click(node: UiNode): Boolean = act(node, NodeAction.CLICK)
-    override fun longClick(node: UiNode): Boolean = reject()
+    override fun longClick(node: UiNode): Boolean = reject(QueryWindowRejection.ACTION_UNSUPPORTED)
     override fun inputText(node: UiNode, text: String): Boolean =
         if (text.isEmpty()) false else act(node, NodeAction.SET_TEXT, text)
     override fun scroll(node: UiNode, direction: ScrollDirection): Boolean = act(node,
@@ -170,8 +178,8 @@ class QueryWindowGuard(
     override fun goBack(): Boolean {
         // If a plan inspected a page, do not apply back to a different page observed in its place.
         lastRoot?.fresh() ?: observation()
-        if (profileNavigation && Thread.currentThread().isInterrupted) reject()
-        val accepted = safely { back() }
+        if (profileNavigation && Thread.currentThread().isInterrupted) reject(QueryWindowRejection.NAVIGATION_INTERRUPTED)
+        val accepted = safely(QueryWindowRejection.ACTION_FAILED) { back() }
         if (accepted) { stageWindow = null; lastRoot = null; settleNavigation() }
         observation()
         return accepted
