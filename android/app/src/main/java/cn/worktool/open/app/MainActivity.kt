@@ -23,6 +23,7 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import cn.worktool.open.core.accessibility.WorkToolAccessibilityService
+import cn.worktool.open.core.protocol.DeviceCredentials
 import cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore
 
 /**
@@ -41,8 +42,9 @@ import cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore
  *   预览零副作用，回执 metaJson.deviceDryRun=true 标记）。
  *   FR-50 悬浮窗控制已实现接线（FloatControlService/FloatControlUi + 设置页开关与
  *   悬浮权限门，见本文件悬浮窗入口段；历史 dodDeferred 注释已随实现移除）。
- * - 底部标签页：状态（设备/会话信息 + 事件日志）| 指令（P0 目录 + 上次执行状态 +
- *   详情干跑预览 FR-54）| 设置（server 地址 / 断开配对 / 日志开关 / 关于）。
+ * - 底部标签页：状态（设备/会话信息 + 事件日志）| 指令（P0 置顶快捷 8 条 + 服务端
+ *   权威目录全量 52 条（D2+P3，与管理台同源）+ 上次执行状态 + 详情干跑预览 FR-54）|
+ *   设置（server 地址 / 断开配对 / 日志开关 / 关于）。
  *
  * 启动路由（BP-1/SP-1 + BP-7/SP-3 接线，判定 [AppLaunchRoute]）：**未授权无障碍 →
  * [SetupGuideActivity]（三卡引导，全绿放行）→ 未配对（无凭据或缺 server 地址）→
@@ -59,6 +61,10 @@ class MainActivity : Activity() {
     private lateinit var commandAdapter: CommandListAdapter
 
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    /** D1 启动加载状态机（onStart 后台解密在途去重 + 路由判定的单测锚点）。 */
+    private val startupLoad = StartupLoadCoordinator()
+
     private val tick = object : Runnable {
         override fun run() {
             renderStatusCard()
@@ -106,6 +112,14 @@ class MainActivity : Activity() {
     private lateinit var queueContent: View
     private lateinit var queueSummary: TextView
     private lateinit var queueAdapter: DeferredQueueAdapter
+
+    /**
+     * D2+P3 服务端权威目录条目（APK assets 内 `admin-command-examples.json` 的解析缓存；
+     * bindCommandsTab 读一次，tick 刷新只做条目→行映射不重复解析）。三份字节一致
+     * （protocol/fixtures 权威源 / main assets / test resources）由
+     * CommandCatalogFixtureTest 锁定。
+     */
+    private var catalogFixtureEntries: List<CommandCatalog.FixtureEntry> = emptyList()
 
     // 设置 tab
     private lateinit var settingsServerValue: TextView
@@ -180,23 +194,48 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         if (::runtime.isInitialized.not()) return // 未配对路由已 finish
-        val creds = credentialStore.load() ?: run {
+        // D1（2026-11-10）：credentialStore.load()（AndroidKeystore AES-GCM 解密，硬件
+        // keystore 往返）与 PackageManager 企微版本查询移后台 Thread——onStart 每次回
+        // 前台都会执行，两项阻塞调用落主线程构成 ANR 风险（范式同 PairingActivity
+        // onProbeConnection 的 Thread+post）。凭据就绪前界面如实显示「加载中」不阻塞；
+        // 结果 post 回主线程后与旧 onStart 逐序等价（同判定/同自启/同渲染，见
+        // applyStartupData）。在途加载未回填时重复 onStart 不重复派发。
+        if (!startupLoad.beginLoad()) return
+        if (::sessionDetail.isInitialized) {
+            sessionDetail.text = getString(R.string.main_session_detail_loading)
+        }
+        Thread {
+            // 阻塞面集中在后台线程（与 UI 无关）：Keystore 解密 + binder 查询。
+            val creds = credentialStore.load()
+            val wecom = WecomCompatCheck.readInstalledResult(packageManager)
+            mainHandler.post {
+                startupLoad.markApplied()
+                if (isFinishing || isDestroyed) return@post // 已 finish/销毁：丢弃本轮结果
+                wecomResult = wecom
+                applyStartupData(creds)
+            }
+        }.start()
+    }
+
+    /**
+     * 后台启动加载结果回主线程应用（与旧 onStart 逐序等价）：
+     * 路由判定（凭据/server 任一缺失 → 配对流）→ 四门设置同步 → 悬浮窗 →
+     * SessionAutoStart 幂等自启 → 通知权限一次性请求 → 会话信息/事件渲染 → tick。
+     */
+    private fun applyStartupData(creds: DeviceCredentials?) {
+        val decision = StartupLoadCoordinator.decide(creds, settings.serverAddress)
+        if (decision !is StartupLoadCoordinator.Decision.StartSession) {
             startActivity(Intent(this, PairingActivity::class.java))
             finish()
             return
         }
-        val baseUrl = settings.serverAddress ?: run {
-            startActivity(Intent(this, PairingActivity::class.java))
-            finish()
-            return
-        }
+        val creds = decision.credentials
+        val baseUrl = decision.baseUrl
         runtime.logEnabled = settings.logEnabled
         runtime.dryRunEnabled = settings.dryRunEnabled
         // U4 TTL 门 + 采纳项 #12 重试次数（AppSettings → SessionRuntime → DeviceSessionLoop）。
         runtime.expiredTtlMillis = if (settings.skipExpiredEnabled) settings.expiredTtlHours * 3_600_000L else null
         runtime.retryCount = settings.retryCount
-        // U6 企微版本检测缓存刷新（onStart 一次；安装/升级企微后回到前台自然刷新）。
-        wecomResult = WecomCompatCheck.readInstalledResult(packageManager)
         // U2 悬浮窗：开关开 + 已授权 → 拉起（进程重启后恢复常驻气泡）。
         if (settings.floatWindowEnabled && Settings.canDrawOverlays(this)) {
             FloatControlService.start(this)
@@ -216,6 +255,8 @@ class MainActivity : Activity() {
         }
         renderSessionDetail(creds.deviceId, creds.sessionId)
         renderRecentEvents()
+        // 异步回填可能落在上一轮 tick 钩子之后：先撤再挂，保证至多一条 tick 链。
+        mainHandler.removeCallbacks(tick)
         mainHandler.post(tick)
     }
 
@@ -446,10 +487,20 @@ class MainActivity : Activity() {
     // ---- 指令 tab：目录 / 待执行 分段（docs/16 U3）----
 
     private fun bindCommandsTab() {
-        commandAdapter = CommandListAdapter(CommandCatalog.p0())
+        // D2+P3：目录 fixture 从 APK assets 读入并解析一次（小文件一次性读，非每 tick）。
+        // 资产随构建打包 + 测试锁三份字节一致；缺/损坏 = fail-loud（目录页凭空缺行
+        // 比崩溃更难发现，见 CommandCatalog.parseFixture 契约）。
+        catalogFixtureEntries = CommandCatalog.parseFixture(
+            assets.open(CATALOG_FIXTURE_ASSET).use { it.readBytes().toString(Charsets.UTF_8) },
+        )
+        commandAdapter = CommandListAdapter()
+        commandAdapter.refresh(runtime.snapshotOutcomeByType())
         commandListView = findViewById(R.id.main_command_list)
         commandListView.adapter = commandAdapter
-        commandListView.setOnItemClickListener { _, _, position, _ -> showCommandDetail(commandAdapter.rows[position]) }
+        commandListView.setOnItemClickListener { _, _, position, _ ->
+            (commandAdapter.itemAt(position) as? CatalogItem.Entry)
+                ?.let { showCommandDetail(it.row) }
+        }
 
         queueContent = findViewById(R.id.main_cmd_queue_content)
         queueSummary = findViewById(R.id.main_queue_summary)
@@ -541,29 +592,59 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private inner class CommandListAdapter(initialRows: List<CommandCatalog.Row>) : BaseAdapter() {
+    /** 指令 tab 列表项（D2+P3）：分组标题或目录行（ListView 双视图类型）。 */
+    sealed class CatalogItem {
+        class Header(val text: String) : CatalogItem()
+        class Entry(val row: CommandCatalog.Row) : CatalogItem()
+    }
 
-        var rows: List<CommandCatalog.Row> = initialRows
-            private set
+    /**
+     * 目录适配器（D2+P3）：两段式 = P0 置顶快捷段（docs/05 首批 8 条，快捷位不变）
+     * + 服务端权威目录全量段（fixture 顺序全部条目，名称/示例逐条来自 fixture）。
+     * tick 每秒 refresh：只做条目→行映射（含执行回执回填），fixture 解析已缓存。
+     */
+    private inner class CommandListAdapter : BaseAdapter() {
+
+        private var items: List<CatalogItem> = emptyList()
+            set(value) {
+                field = value
+                notifyDataSetChanged()
+            }
+
+        fun itemAt(position: Int): CatalogItem = items[position]
 
         fun refresh(outcomes: Map<Int, CommandCatalog.Row.Outcome>) {
-            rows = CommandCatalog.p0(outcomes)
-            notifyDataSetChanged()
+            val p0Rows = CommandCatalog.p0(outcomes)
+            val fixtureRows = CommandCatalog.fixtureRows(catalogFixtureEntries, outcomes)
+            items = buildList {
+                add(CatalogItem.Header(getString(R.string.catalog_section_p0)))
+                addAll(p0Rows.map { CatalogItem.Entry(it) })
+                add(CatalogItem.Header(getString(R.string.catalog_section_full, fixtureRows.size)))
+                addAll(fixtureRows.map { CatalogItem.Entry(it) })
+            }
         }
 
-        override fun getCount(): Int = rows.size
-        override fun getItem(position: Int): CommandCatalog.Row = rows[position]
-        override fun getItemId(position: Int): Long = rows[position].commandType.toLong()
+        override fun getCount(): Int = items.size
+        override fun getItem(position: Int): Any = items[position]
+        override fun getItemId(position: Int): Long = position.toLong()
+        override fun getViewTypeCount(): Int = 2
+        override fun getItemViewType(position: Int): Int =
+            if (items[position] is CatalogItem.Header) VIEW_TYPE_HEADER else VIEW_TYPE_ENTRY
 
-        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val view = convertView ?: layoutInflater.inflate(R.layout.item_command, parent, false)
-            val row = rows[position]
-            view.findViewById<TextView>(R.id.cmd_row_title).text = row.title
-            view.findViewById<TextView>(R.id.cmd_row_types).text =
-                getString(R.string.cmd_row_types, row.allTypes.joinToString("/"), CommandCatalog.riskLabel(row.risk))
-            view.findViewById<TextView>(R.id.cmd_row_last).text =
-                getString(R.string.cmd_row_last, CommandCatalog.lastStatusText(row.lastOutcome))
-            return view
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View = when (val item = items[position]) {
+            is CatalogItem.Header ->
+                (convertView ?: layoutInflater.inflate(R.layout.item_catalog_section, parent, false))
+                    .also { it.findViewById<TextView>(R.id.catalog_section_title).text = item.text }
+            is CatalogItem.Entry -> {
+                val view = convertView ?: layoutInflater.inflate(R.layout.item_command, parent, false)
+                val row = item.row
+                view.findViewById<TextView>(R.id.cmd_row_title).text = row.title
+                view.findViewById<TextView>(R.id.cmd_row_types).text =
+                    getString(R.string.cmd_row_types, row.allTypes.joinToString("/"), CommandCatalog.riskLabel(row.risk))
+                view.findViewById<TextView>(R.id.cmd_row_last).text =
+                    getString(R.string.cmd_row_last, CommandCatalog.lastStatusText(row.lastOutcome))
+                view
+            }
         }
     }
 
@@ -796,5 +877,10 @@ class MainActivity : Activity() {
     private companion object {
         const val TICK_MILLIS = 1_000L
         const val ACTOR = "app-main"
+
+        /** D2+P3 目录资产（src/main/assets 双份拷贝之一；与 protocol fixture 字节一致）。 */
+        const val CATALOG_FIXTURE_ASSET = "admin-command-examples.json"
+        const val VIEW_TYPE_HEADER = 0
+        const val VIEW_TYPE_ENTRY = 1
     }
 }

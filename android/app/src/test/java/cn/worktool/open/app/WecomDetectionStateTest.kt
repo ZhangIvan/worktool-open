@@ -58,7 +58,11 @@ class WecomDetectionStateTest {
         val source = File("src/main/java/cn/worktool/open/app/MainActivity.kt").readText()
         assertTrue(source.contains("WecomCompatCheck.Verdict.NOT_CHECKED, null,"))
         val start = source.substringAfter("override fun onStart()").substringBefore("override fun onResume()")
-        assertTrue(start.contains("wecomResult = WecomCompatCheck.readInstalledResult(packageManager)"))
+        // D1：PackageManager 查询在 onStart 派发的后台线程内，结果回主线程缓存
+        // （阻塞调用不再落主线程；查询仍随每次 onStart 刷新）。
+        val backgroundBlock = start.substringAfter("Thread {").substringBefore("}.start()")
+        assertTrue(backgroundBlock.contains("WecomCompatCheck.readInstalledResult(packageManager)"))
+        assertTrue(start.contains("wecomResult = wecom"))
         assertFalse(source.contains("readInstalledVersion("))
         assertFalse(source.contains("Verdict.UNVERIFIED, WecomCompatCheck.Verdict.UNKNOWN"))
         for ((verdict, resource) in listOf("UNKNOWN" to "unknown", "QUERY_DENIED" to "query_denied",

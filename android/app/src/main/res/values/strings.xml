@@ -165,6 +165,12 @@
     <!-- U3 待执行队列视图 + 清空（FR-37 设备侧面） -->
     <string name="main_cmd_seg_catalog">目录</string>
     <string name="main_cmd_seg_queue">待执行</string>
+
+    <!-- D2+P3 指令 tab 分组标题（P0 置顶快捷段 + 服务端权威目录全量段） -->
+    <string name="catalog_section_p0">P0 快捷（docs/05 首批，置顶 8 条）</string>
+    <string name="catalog_section_full">服务端指令目录（%1$d 条，与管理台同源）</string>
+    <!-- D1 启动凭据后台加载的过渡态（不阻塞界面） -->
+    <string name="main_session_detail_loading">凭据加载中…（后台解密，完成后自动连接）</string>
     <string name="main_queue_summary">设备侧待执行：%1$d 条（暂停期间只入队不执行，恢复执行时按序冲刷；服务端暂存队列请在服务端管理页清空）</string>
     <string name="main_queue_item">%1$s · type=%2$d</string>
     <string name="main_queue_clear">清空待执行队列</string>
