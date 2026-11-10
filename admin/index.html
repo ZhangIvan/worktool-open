@@ -3207,7 +3207,7 @@ function downloadRetainedLog(body, commandId) {
   } finally { link.remove(); setTimeout(function() { URL.revokeObjectURL(url); }, 1000); }
 }
 function queryRetentionState(state) {
-  var names = {terminal_conflict:"执行终态证据冲突，停止释放", not_retained:"无保留记录（可能未接纳或已到期）", not_received:"未收到", not_queued:"未入队", provisional:"未确认", confirmed:"已确认", expired:"已过期", suppressed:"关闭后抑制", conflict:"正文冲突", pending:"等待投递", retry:"等待重试", inflight:"已获得发送许可，在途不可撤回", delivered:"HTTP 已接纳", dead:"停止投递", "rejected-terminal":"终态不支持成功确认", waiting:"等待成功终态确认", failed:"投递失败", delivery_unknown:"在途恢复后投递结果未知"};
+  var names = {observed:"已保存的观察快照",revoked:"审批或保存授权已失效，正文已清除",terminal_conflict:"执行终态证据冲突，停止释放", not_retained:"无保留记录（可能未接纳或已到期）", not_received:"未收到", not_queued:"未入队", provisional:"未确认", confirmed:"已确认", expired:"已过期", suppressed:"关闭后抑制", conflict:"正文冲突", pending:"等待投递", retry:"等待重试", inflight:"已获得发送许可，在途不可撤回", delivered:"HTTP 已接纳", dead:"停止投递", "rejected-terminal":"终态不支持成功确认", waiting:"等待成功终态确认", failed:"投递失败", delivery_unknown:"在途恢复后投递结果未知"};
   return names[state] || String(state || "未记录");
 }
 function copyTaskAsDraft(c) {

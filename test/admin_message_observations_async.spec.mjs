@@ -18,7 +18,7 @@ function harness(){
  vm.createContext(c);vm.runInContext(['esc','queryRetentionState','messageObservationMetadataValid','renderMessageObservations'].map(fn).join('\n'),c);
  c.renderMessageObservations();return{c,get,requests};
 }
-const item=(eventId='event-a',more={})=>({eventId,deviceId:'device-a',observedAt:1000,receivedAt:1100,messageCount:2,dataState:'confirmed',deliveryState:'pending',bodyExpires:86401000,bodyAvailable:true,profileId:'test-profile',appVersion:'test(1)',...more});
+const item=(eventId='event-a',more={})=>({eventId,deviceId:'device-a',observedAt:1000,receivedAt:1100,messageCount:2,dataState:'observed',deliveryState:'pending',bodyExpires:86401000,bodyAvailable:true,profileId:'test-profile',appVersion:'test(1)',...more});
 const listing=(items=[item()],more={})=>({target:'device-a',enabled:true,policyState:'ready',snapshotSemantics:'visible_incoming_text_not_new_message',items,nextOffset:null,...more});
 function query(h){h.get('mo-target').value='device-a';h.get('mo-load').onclick();return h.requests.at(-1);}
 function select(h,event='event-a'){h.get('mo-choice').value=event;h.get('mo-choice').onchange();h.get('mo-body').onclick();return h.requests.at(-1);}
@@ -58,6 +58,9 @@ for(const fence of ['target','selection','token','refresh']){
 }
 {
  const h=harness();query(h).resolve(listing());await tick();select(h).resolve({...item(),bodyAvailable:false,dataState:'expired'});await tick();assert.match(h.get('mo-content').textContent,/已过期/);
+}
+{
+ const h=harness();query(h).resolve(listing());await tick();select(h).resolve({...item(),bodyAvailable:false,dataState:'revoked'});await tick();assert.match(h.get('mo-content').textContent,/正文已清除/);
 }
 {
  const h=harness();query(h).resolve(listing());await tick();select(h).resolve({...item(),deviceId:'device-b',body:{private:'wrong'}});await tick();assert.match(h.get('mo-content').textContent,/读取失败/);assert.doesNotMatch(h.get('mo-content').textContent,/wrong/);
