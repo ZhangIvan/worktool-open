@@ -15,14 +15,30 @@ func (h *Hub) handleCaptureScopeFrame(ctx context.Context, s *v2Session, env *wi
 	if json.Unmarshal(raw, &items) != nil {
 		return false, false
 	}
-	requested := bytes.Contains(raw, []byte(`"capture_scope_v1"`))
+	requested := false
 	for _, item := range items {
-		var v struct {
-			Request string `json:"request"`
+		// Examine only top-level request values, preserving duplicate keys for
+		// strict rejection later. Business text can equal the protocol name.
+		d := json.NewDecoder(bytes.NewReader(item))
+		token, err := d.Token()
+		if err != nil || token != json.Delim('{') {
+			continue
 		}
-		_ = json.Unmarshal(item, &v)
-		if v.Request == "capture_scope_v1" {
-			requested = true
+		for d.More() {
+			key, err := d.Token()
+			if err != nil {
+				break
+			}
+			var value json.RawMessage
+			if d.Decode(&value) != nil {
+				break
+			}
+			if key == "request" {
+				var name string
+				if json.Unmarshal(value, &name) == nil && name == "capture_scope_v1" {
+					requested = true
+				}
+			}
 		}
 	}
 	if !requested {

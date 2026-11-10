@@ -1,6 +1,6 @@
 Capture scope synchronization v1 (zcode extension; no device activation)
 
-Ordinary signed v2 only, after hello_ack, negotiated encryptTypeMax=2 and actual GCM encrypted request. Cold restored clients without the session key cannot request. Reliable canonical sessions are unsupported; no changes to hello_ack, 503 or journal. Default client synchronization off. User explicitly starts one probe; timeout, unsupported, rejection or disconnect clears lease and stops probing. Only a supported lease permits 5-second renewal. Reconnect never restarts probing automatically.
+Ordinary signed v2 only, after hello_ack, negotiated encryptTypeMax=2 and actual GCM encrypted request. Cold restored clients without the session key cannot request. Reliable canonical sessions are unsupported: this ordinary array request fails DecodeReliableEvent before this handler. An independently wrapped legacy canonical recovery904 remains the old durable recovery observation path (inbox/audit, no scope reply); it is not this protocol. The no-inbox guarantee applies only to the ordinary capture_scope_v1 exchange. No changes to hello_ack, 503 or journal. Default client synchronization off. User explicitly starts one probe; timeout, unsupported, rejection or disconnect clears lease and stops probing. Only a supported lease permits 5-second renewal. Reconnect never restarts probing automatically.
 
 Request socketType2, empty meta.commandId, exactly one item:
 {"type":904,"request":"capture_scope_v1","nonce":"32 lowercase hex characters"}

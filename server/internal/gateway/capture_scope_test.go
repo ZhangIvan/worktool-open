@@ -165,3 +165,18 @@ func TestCaptureScopeLegacyUnknownRequestStillRecordsOnlyTransport(t *testing.T)
 		t.Fatal("legacy probe behavior changed")
 	}
 }
+
+func TestCaptureScopeBusinessLiteralDoesNotHijackTransport(t *testing.T) {
+	a := newTestApp(t)
+	m := a.pairDevice(t)
+	c, _ := openPairingTestSession(t, a, m, 1)
+	// Normal robot report contains the literal as content, not request discriminator.
+	raw := c.buildFrame(2, json.RawMessage(`[{"type":301,"message":"capture_scope_v1","nested":{"request":"capture_scope_v1"}}]`), "", nil)
+	env, _ := wire.DecodeEnvelope(raw)
+	meta, _ := env.V2Meta()
+	c.send(raw)
+	awaitSignedHeartbeat(t, a, c)
+	if reliableCount(t, a, `SELECT count(*) FROM inbound_events WHERE event_id=?`, meta.EventID) != "1" {
+		t.Fatal("normal report hijacked")
+	}
+}
