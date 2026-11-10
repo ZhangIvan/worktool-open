@@ -98,6 +98,24 @@ class ScanAndUnimplementedExecutorsTest {
     // ---- 243 ----
 
     @Test
+    fun `243 capability read failure rejects before any side effect`() {
+        var calls = 0
+        val port = object : cn.worktool.open.feature.executor.ports.QrCodeJoinPort {
+            override val calibrated: Boolean get() = error("unavailable calibration")
+            override fun downloadAndSaveToAlbum(fileUrl: String): Boolean { calls++; return true }
+            override fun weChatScanAlbumJoin(): QrJoinOutcome { calls++; return QrJoinOutcome.JOINED }
+        }
+        val report = CommandRunner(FakeUiDriver(clock), gate).execute(
+            CommandIntent.QrCodeJoinGroup(fileUrl = "https://example.com/qr.jpg"),
+            ExecutorRegistry.of(QrCodeJoinGroupExecutor(port)),
+        )
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.COMMAND_UNSUPPORTED, report.errorCode)
+        assertEquals(0, calls)
+    }
+
+
+    @Test
     fun `243 uncalibrated port rejects before album or navigation`() {
         val port = FakeQrJoin(calibrated = false)
         val report = CommandRunner(FakeUiDriver(clock), gate).execute(
