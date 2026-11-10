@@ -28,6 +28,14 @@ val wtKeyPassword: String? = System.getenv("WORKTOOL_KEY_PASSWORD")
 val hasReleaseSigning = !wtStoreFile.isNullOrBlank() && !wtStorePassword.isNullOrBlank() &&
     !wtKeyAlias.isNullOrBlank() && !wtKeyPassword.isNullOrBlank()
 
+// Explicit candidate identity is display metadata only. Keep ordinary builds byte-compatible
+// in version naming; never accept arbitrary text in manifest/build configuration.
+val worktoolCandidateRevision: String? = providers.gradleProperty("worktoolCandidateRevision").orNull?.also {
+    require(it.matches(Regex("[0-9a-fA-F]{7,40}"))) {
+        "worktoolCandidateRevision must be 7..40 hexadecimal characters"
+    }
+}?.lowercase()
+
 android {
     namespace = "cn.worktool.open.app"
     compileSdk = 34
@@ -80,7 +88,7 @@ android {
             initWith(getByName("debug"))
             isDebuggable = true
             applicationIdSuffix = ".lab"
-            versionNameSuffix = "-lab"
+            versionNameSuffix = worktoolCandidateRevision?.let { "-lab-$it" } ?: "-lab"
             matchingFallbacks += listOf("debug") // 库模块无 labDebug 变体 → 回落 debug
         }
     }
