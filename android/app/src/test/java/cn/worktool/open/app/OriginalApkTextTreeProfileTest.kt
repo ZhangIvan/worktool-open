@@ -47,6 +47,7 @@ class OriginalApkTextTreeProfileTest {
         assertEquals(0,captures)
         val factory=MessageCollectionProfiles(listOf(ApprovedMessageTextProfile(identity) { VerifiedRoom("synthetic-room",1) }))
         assertNull(factory.create(identity.copy(versionCode=2)) { captures++;tree() })
+        assertNull(factory.create(identity.copy(assetSha256="b".repeat(64))) { captures++;tree() })
         val extractor=factory.create(identity) { captures++;tree() }!!
         var sent=0
         val gate=ContinuousMessageCollection(extractor,{1},{_,bean ->

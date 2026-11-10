@@ -1,0 +1,9 @@
+{
+  "algorithm": "original-apk-received-text-subset-v1",
+  "status": "uncalibrated-production-disabled",
+  "sources": {
+    "j2.w.A_F": "bfe637615089b42d8e3504db577938f6d6c90336e534cff3b2f7e28fd22f023b",
+    "r3.e0.z": "b2fa936809a41cae3655ca980190f37565a776c22e18d7eed3af8249ef2d73ba"
+  },
+  "scope": "received direction, textType1, no navigation, no stable message dedup"
+}
