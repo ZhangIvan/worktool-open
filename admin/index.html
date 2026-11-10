@@ -735,7 +735,13 @@ function deviceGate(d) {
 // 提交门（条件禁用 + 原因）。forDry=true 时豁免暂停/陈旧/离线确认（干跑为服务端模拟，不触达设备）。
 function commandUnavailableReason(type, entry) {
   if ([215,216,217,231,232,241,242].indexOf(Number(type)) >= 0) return "此指令不可用：业务契约待定义，不支持正式提交或干跑；是否纳入首发待确认";
-  if (Number(type) === 239 && (!entry || entry.runtimeAvailable !== true)) return "239 不可用：" + ((entry && entry.runtimeReason) || "服务端尚未确认正文持久回传能力；需显式启用并核对 type=0 接收器");
+  if ([239,508,514].indexOf(Number(type)) >= 0 && (!entry || entry.runtimeAvailable !== true)) return String(type) + " 不可用：" + ((entry && entry.runtimeReason) || "服务端尚未确认受控正文能力；需显式启用并核对可信接收器");
+  return "";
+}
+function queryBindingReason(type, device, stale) {
+  var receiver = {239:0,508:11,514:1}[Number(type)];
+  if (receiver === undefined) return "";
+  if (stale || !device || typeof device.robotId !== "string" || !device.robotId.trim()) return "查询尚未就绪：需原设备业务机器人绑定及 type=" + receiver + " 可信接收器。配对和在线不等于业务绑定；本页不会自动绑定。";
   return "";
 }
 function wizardGate(st) {
@@ -747,6 +753,8 @@ function wizardGate(st) {
   if (!st.type) r.push("未选择指令动作");
   var unavailable = commandUnavailableReason(st.type, st);
   if (unavailable) r.push(unavailable);
+  var binding = queryBindingReason(st.type, st.selectedDevice, st.devicesStale);
+  if (binding) r.push(binding);
   if (st.missing && st.missing.length) r.push("必填参数未填写：" + st.missing.join("、"));
   if (st.payloadError) r.push("载荷 JSON 解析失败：" + st.payloadError);
   if (st.submitting) r.push("正在提交中…");
@@ -2574,6 +2582,7 @@ function updateGate() {
   var missing = (!WIZ.manual && entry) ? (TYPED_FORMS[entry.type] ? typedMissing(entry, p.v) : missingRequired(entry, p.v)) : [];
   var st = {
     device: !!WIZ.deviceId,
+    selectedDevice: d,
     devicePaused: !!(d && d.status === "paused"),
     offlineNeed: !!(d && !d.online && !(WIZ.offlineGo && WIZ.offlineFor === WIZ.deviceId)),
     devicesStale: WIZ.devicesStale,
@@ -2591,7 +2600,7 @@ function updateGate() {
   $("send-dryrun").disabled = gDry.blocked;
   $("send-go").disabled = gReal.blocked || !confirmed;
   $("send-gate").innerHTML = gReal.blocked
-    ? "暂不能提交：" + esc(gReal.reasons.join("；"))
+    ? "暂不能提交：" + esc(gReal.reasons.join("；")) + (queryBindingReason(WIZ.type, d, WIZ.devicesStale) ? " <a href='#/robots'>查看机器人登记与绑定</a> · <a href='#/int-callbacks'>查看可信回调配置</a>" : "")
     : (!confirmed ? "请勾选右侧「我已核对目标与内容」后提交。" :
       (entry && entry.risk === "L2"
         ? "提交后将自动登记 L2 审批申请（不直达设备）"
@@ -2640,6 +2649,8 @@ function buildBody(dry) {
   }
   var unavailable = commandUnavailableReason(entry ? entry.type : p.v.type, entry);
   if (unavailable) { banner(unavailable); return null; }
+  var binding = queryBindingReason(entry ? entry.type : p.v.type, currentDevice(), WIZ.devicesStale);
+  if (binding) { banner(binding); return null; }
   var body = { target: WIZ.deviceId, type: entry ? entry.type : p.v.type, payload: p.v, dryRun: dry,
                actor: ($("send-actor").value.trim() || "admin") };
   var ap = $("send-approval").value.trim();
@@ -2767,6 +2778,9 @@ function submitWithApproval() {
   if (!a || !b || WIZ.submitting) return;
   var unavailable = commandUnavailableReason(b.type, CAT.byType[b.type]);
   if (unavailable) { banner(unavailable); return; }
+  var device = (WIZ.devices || []).filter(function(d) { return d.deviceId === b.target; })[0];
+  var binding = queryBindingReason(b.type, device, WIZ.devicesStale);
+  if (binding) { banner(binding); return; }
   WIZ.submitOutcome = "unknown";
   WIZ.submitting = true; updateGate();
   api("POST", "/api/v1/admin/commands", {
@@ -2983,7 +2997,7 @@ function renderTaskCurrentBody(j, current) {
     "<section class='card'><h3>服务端事件流核对 <span class='hint'>GET logs/executions?commandId= · 全局流投影与时间线互证</span></h3>" +
     "<div id='tc-ev'><div class='empty'>加载中…</div></div></section>" +
     "<div class='warnband'>" + ico("warn") + "<span>排队、下发或接口受理均不代表设备执行成功，以设备回执和结果验证为准。</span></div>";
-  if ([503, 505, 506, 507].indexOf(Number(c.type)) !== -1) renderQueryRetentionResult(c, current);
+  if ([239, 503, 505, 506, 507].indexOf(Number(c.type)) !== -1) renderQueryRetentionResult(c, current);
   var cc = $("tc-cmdcopy");
   if (cc) cc.onclick = copyText(String(c.commandId));
   var cn = $("tc-copynew");

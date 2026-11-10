@@ -14,7 +14,7 @@ function harness(){
   buildBody:()=>({target:'synthetic-lab',type:502,idempotencyKey:'same-key'}),idemKey:()=> 'same-key',idemDone:()=>rotations++,renderApprovalCard:()=>{},okmsg:msg=>messages.push(msg),banner:msg=>messages.push(msg),location:{hash:'#/tasks-send'},
   api:(method,path,body)=>new Promise((resolve,reject)=>requests.push({method,path,body,resolve,reject})),
  };
- vm.createContext(ctx);for(const name of ['commandUnavailableReason','submitRouteDecision','submissionSummaryNote','updateGate','doSubmit','submitWithApproval'])vm.runInContext(source(name),ctx);
+ vm.createContext(ctx);for(const name of ['queryBindingReason','commandUnavailableReason','submitRouteDecision','submissionSummaryNote','updateGate','doSubmit','submitWithApproval'])vm.runInContext(source(name),ctx);
  return {ctx,nodes,requests,messages,rotations:()=>rotations};
 }
 for(const route of ['ordinary','approval'])for(const failure of ['timeout','network','500','unrecognized']){
@@ -42,9 +42,9 @@ for(const reply of [{commandId:'command-one'},{approvalId:'approval-one',state:'
 console.log('PASS submission summary actual async consumers');
 
 // Exercise the actual updateGate producer, not just wizardGate with a hand-made numeric type.
-for (const type of [215,216,217,231,232,241,242,239]) {
+for (const type of [215,216,217,231,232,241,242,239,508,514]) {
  const h=harness();
- for(const name of ['commandUnavailableReason','wizardGate','buildBody'])vm.runInContext(source(name),h.ctx);
+ for(const name of ['queryBindingReason','commandUnavailableReason','wizardGate','buildBody'])vm.runInContext(source(name),h.ctx);
  h.ctx.WIZ.type=type;h.ctx.currentEntry=()=>({type,name:'synthetic',risk:'L0'});h.ctx.currentPayload=()=>({v:{type}});
  h.ctx.updateGate();assert.equal(h.nodes.get('send-go').disabled,true);assert.equal(h.nodes.get('send-dryrun').disabled,true);
  assert.match(h.nodes.get('send-gate').innerHTML,/不可用/);
@@ -52,13 +52,13 @@ for (const type of [215,216,217,231,232,241,242,239]) {
  assert.equal(h.requests.length,0);
 }
 {
- const h=harness();for(const name of ['commandUnavailableReason','wizardGate'])vm.runInContext(source(name),h.ctx);
- h.ctx.WIZ.type=239;h.ctx.currentEntry=()=>({type:239,name:'synthetic',risk:'L0',runtimeAvailable:true});
+ const h=harness();for(const name of ['queryBindingReason','commandUnavailableReason','wizardGate'])vm.runInContext(source(name),h.ctx);
+ h.ctx.currentDevice=()=>({deviceId:'synthetic-lab',robotId:'synthetic-robot',online:true,status:'active'});h.ctx.WIZ.type=239;h.ctx.currentEntry=()=>({type:239,name:'synthetic',risk:'L0',runtimeAvailable:true});
  h.ctx.updateGate();assert.equal(h.nodes.get('send-go').disabled,false,'explicit runtime capability clears only the availability gate');
 }
 console.log('PASS unavailable commands and opt-in239 through actual updateGate/buildBody; no requests');
 
-for (const type of [215,216,217,231,232,241,242,239]) {
+for (const type of [215,216,217,231,232,241,242,239,508,514]) {
  const h=harness();h.ctx.WIZ.approval={approvalId:'old-approval'};h.ctx.WIZ.lastBody={target:'synthetic-lab',type,payload:{type}};
  h.ctx.submitWithApproval();assert.equal(h.requests.length,0,'approval path respects unavailable type '+type);
  assert.match(h.messages.at(-1),/不可用/);
@@ -68,3 +68,14 @@ for (const type of [215,216,217,231,232,241,242,239]) {
  h.ctx.submitWithApproval();h.ctx.submitWithApproval();assert.equal(h.requests.length,1,'approval double-click is single flight');
 }
 console.log('PASS actual approved submission respects unavailable capability and single-flight');
+
+for(const type of [239,508,514]) {
+ const h=harness();for(const name of ['queryBindingReason','commandUnavailableReason','wizardGate','buildBody'])vm.runInContext(source(name),h.ctx);
+ h.ctx.WIZ.type=type;h.ctx.currentEntry=()=>({type,name:'synthetic',risk:'L0',runtimeAvailable:true});h.ctx.currentPayload=()=>({v:{type}});
+ h.ctx.CAT.byType[type]=h.ctx.currentEntry();h.ctx.WIZ.approval={approvalId:'old'};h.ctx.WIZ.lastBody={target:'synthetic-lab',type,payload:{type}};
+ h.ctx.updateGate();assert.equal(h.nodes.get('send-go').disabled,true);assert.match(h.nodes.get('send-gate').innerHTML,/不会自动绑定/);
+ assert.equal(h.ctx.buildBody(false),null);h.ctx.submitWithApproval();assert.equal(h.requests.length,0);
+ // Approval must use the original target, not a newly selected bound draft device.
+ h.ctx.WIZ.devices=[{deviceId:'different',robotId:'bound'}];h.ctx.submitWithApproval();assert.equal(h.requests.length,0);
+}
+console.log('PASS trusted binding readiness on actual query creation/approval; no automatic binding or request');

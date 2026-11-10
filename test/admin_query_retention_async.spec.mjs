@@ -77,7 +77,7 @@ console.log('PASS admin query retention async: config CAS, token/navigation guar
 
 // 505 joins the real task-render gate and uses explicit text-only body display.
 {
- assert.match(fn('renderTaskCurrentBody'), /\[503, 505, 506, 507\].*renderQueryRetentionResult/);
+ assert.match(fn('renderTaskCurrentBody'), /\[239, 503, 505, 506, 507\].*renderQueryRetentionResult/);
  const h=harness(),cmd={commandId:'recent-505',target:'synthetic-device',type:505};
  h.c.renderQueryRetentionResult(cmd,()=>true);
  h.requests[0].resolve({...cmd,dataState:'rejected-terminal',deliveryState:'suppressed'});await settle();
@@ -98,4 +98,14 @@ console.log('PASS admin query retention async: config CAS, token/navigation guar
  reads.at(-1).reject(new Error('401'));await settle();
  assert.equal(h.get('qr-mode').value,'','failed reload cannot present stale B as current');
  assert.equal(h.get('qr-save').disabled,true);
+}
+
+// The existing239 production result uses the same explicit metadata/body consumer.
+{
+ const h=harness(),cmd={commandId:'qr-239',target:'synthetic-device',type:239};
+ h.c.renderQueryRetentionResult(cmd,()=>true);
+ assert.equal(h.requests.length,1);assert.ok(!h.requests[0].url.includes('/body'));
+ h.requests[0].resolve({...cmd,dataState:'confirmed',deliveryState:'pending'});await settle();
+ h.get('tc-query-body').onclick();h.requests[1].resolve({...cmd,body:{type:504,extraText:'239',groupName:'synthetic',qrcode:'<script>not-html</script>'}});await settle();
+ assert.match(h.get('tc-query-content').textContent,/not-html/);assert.equal(h.get('tc-query-content').innerHTML,'');
 }
