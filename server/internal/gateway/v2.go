@@ -634,6 +634,9 @@ func (h *Hub) handleV2Frame(ctx context.Context, s *v2Session, conn *websocket.C
 		listJSON = plain
 	}
 
+	if handled, close := h.handleCaptureScopeFrame(ctx, s, env, meta, listJSON); handled {
+		return close
+	}
 	if h.handleLog514Frame(ctx, s, env, meta, listJSON, digest) {
 		return false
 	}

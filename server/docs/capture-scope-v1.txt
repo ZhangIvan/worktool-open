@@ -1,0 +1,21 @@
+Capture scope synchronization v1 (zcode extension; no device activation)
+
+Ordinary signed v2 only, after hello_ack, negotiated encryptTypeMax=2 and actual GCM encrypted request. Cold restored clients without the session key cannot request. Reliable canonical sessions are unsupported; no changes to hello_ack, 503 or journal. Default client synchronization off. User explicitly starts one probe; timeout, unsupported, rejection or disconnect clears lease and stops probing. Only a supported lease permits 5-second renewal. Reconnect never restarts probing automatically.
+
+Request socketType2, empty meta.commandId, exactly one item:
+{"type":904,"request":"capture_scope_v1","nonce":"32 lowercase hex characters"}
+Strict unique keys/known fields/512-byte limit. Nonce is random128 bits. New handler runs after signature/sequence/GCM and before RememberInboundEvent, passive reports or journal. No durable request record or task/replay queue. Malformed requests close4400 with fixed reason. No private fields in diagnostics.
+
+Reply socketType2, signed and GCM encrypted under the current session:
+[{"type":904,"request":"capture_scope_v1","nonce":"same nonce","status":"ok|disabled|unavailable","serverTime":epochMillis,"leaseExpiresAt":epochMillis,"scopes":[...]}]
+Ok lease at most10seconds (serverTime+10000), non-ok leaseExpiresAt=serverTime and empty scopes. Scope fields exactly: grantId/profileId/profileHash/appVersion/title/roomType/scopeKind/allowVisibleSnapshots/allowSameTitleRooms/approvedAt/expiresAt. Whole snapshot replacement, max16; over-cap refuses whole response, never truncates. Empty scopes revokes all local scope leases. No passive server push to old clients.
+
+Client must correlate current connection/generation/session, original nonce once and original request monotonic deadline <=10seconds; delayed packets do not reset the deadline. Scope expiry is independently enforced. Local clock skew >30seconds, malformed/non-ok replies, disconnection or lease loss must clear access. Renewal does not imply user consent. Approved title class explicitly includes same displayed titles and historical visible snapshots, not stable conversation identity.
+
+Server snapshot reads first commit invalidation/sweep, then verify authenticated trusted pairing owner/current robot, global enable and capture flag, immutable grant and frozen registered type11 receiver. Scope grantId uniquely binds immutable owner realm/incarnation/robot/callback id+version+URL/profile/app/title; production updates only revoke and erase title. Changes require fresh grantId. No re-pairing/backfill/automatic grant. Client consent must bind complete scope + paired identity/public key + endpoint + independent calibrated local review. Remote grant is only approval material and cannot authorize tree parsing alone.
+
+Revocation is bounded, not instantaneous across process/network: a previously issued lease can remain until its original <=10s deadline. HTTP already sent cannot be retracted. Server current-check-to-socket-write races do not create an indefinite lease. Local stop/expiry must guard before any private parsing/publication. Current production calibration is empty; no actual scopes installed.
+
+Baseline30fea21 unknown904 request is NOT ignored: it records inbound transport event then decodes absent entries and invokes ReconcileJournal(nil); the loop executes zero iterations and changes no tasks. It provides no response. The retained legacy-path loopback regression checks original running task unchanged and transport event present. Therefore explicit one-shot probing and unsupported timeout STOP are mandatory. New capture_scope_v1 bypasses this persistence entirely.
+
+No schema changes or admin API changes. Existing grant context/create/list/revoke remain sole admin consumers. Tests are offline synthetic SQL/HTTP/WS only. Deployment, real grant/local consent, calibrated UI observation and real callback acceptance NOT_RUN.
