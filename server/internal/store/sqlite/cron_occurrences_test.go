@@ -50,7 +50,7 @@ func TestCronFutureSchemaRejectedWithoutMigrationWrites(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = db.Exec(context.Background(), `INSERT INTO schema_migrations VALUES(6,123); DROP TRIGGER cron_revision_insert`); e != nil {
+	if _, e = db.Exec(context.Background(), `INSERT INTO schema_migrations VALUES(7,123); DROP TRIGGER cron_revision_insert`); e != nil {
 		t.Fatal(e)
 	}
 	db.Close()
@@ -242,7 +242,7 @@ func TestCronV4MigrationRejectsPreexistingOwnedObject(t *testing.T) {
 				change = `DROP INDEX cron_one_pending_job; CREATE INDEX cron_one_pending_job ON cron_occurrences(job_id);`
 			}
 			// Construct a v4-labelled synthetic database with a conflicting owned name.
-			if _, err = db.Exec(context.Background(), change+` DELETE FROM schema_migrations WHERE version=5; DROP INDEX cron_retry_due;`); err != nil {
+			if _, err = db.Exec(context.Background(), change+` DELETE FROM schema_migrations WHERE version>=5; DROP INDEX cron_retry_due;`); err != nil {
 				t.Fatal(err)
 			}
 			db.Close()

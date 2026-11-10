@@ -57,8 +57,10 @@ func (s *Server) ensureOpenAPISchema(ctx context.Context) error {
 	return nil
 }
 
-// 回调 type 枚举（上游 get 面全集 0/1/5/6/11）。5/6（上线/下线）当前仅登记与
-// 查询——触发点在网关会话生命周期（网关车道接线），本面不伪造事件（dodDeferred）。
+// 回调 type 枚举（上游 get 面全集 0/1/5/6/11）。5/6（上线/下线）触发点已在网关
+// v2 会话生命周期接线（S1，2026-11-10：gateway Hub.SessionEventHook → api
+// HandleSessionEvent → session_event outbox 行，按本表 type=5/6 绑定投递；
+// 见 session_events.go）；0（群二维码）由 504 通道查询推送触发（S2，events.go）。
 const (
 	openapiCallbackTypeGroupQRCode = 0  // 群二维码回调
 	openapiCallbackTypeExecResult  = 1  // 指令结果回调（outbox worker 已接线按 robot 投递）

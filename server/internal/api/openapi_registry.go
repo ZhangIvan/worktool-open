@@ -95,6 +95,8 @@ func OpenAPIIntent(commandType int) string { return openapiIntentByType[commandT
 // 不复用不覆盖，spec §4.3/§9 Q2 完整表留 W-M4 apifox 全量冒烟冻结）。
 const (
 	openapiCodeSuccess          = 0
+	// S9 设备暂停门兼容码（与管理面 DEVICE_PAUSED 同语义；兼容码族 101001~ 后续顺延）
+	openapiCodeDevicePaused = 101019
 	openapiCodeInvalidBody      = 101001
 	openapiCodeUnknownCommand   = 101002
 	openapiCodeIdemKeyRequired  = 101003

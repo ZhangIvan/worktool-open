@@ -43,11 +43,12 @@ type Hub struct {
 	Now            func() time.Time
 	Log            Logger
 
-	mu      sync.Mutex
-	creds   map[string]*LiveCred  // deviceID → 活动凭据（原始 token 仅内存）
-	v2      map[string]*v2Session // sessionID → 会话
-	v2ByDev map[string]*v2Session // deviceID → 当前活动会话（一设备一会话）
-	v1      map[string]*v1Conn    // robotId → v1 兼容连接
+	mu             sync.Mutex
+	lifecycleLocks map[string]*sessionLifecycleLock
+	creds          map[string]*LiveCred  // deviceID → 活动凭据（原始 token 仅内存）
+	v2             map[string]*v2Session // sessionID → 会话
+	v2ByDev        map[string]*v2Session // deviceID → 当前活动会话（一设备一会话）
+	v1             map[string]*v1Conn    // robotId → v1 兼容连接
 
 	// renegMu/renegNonce 为凭据重协商 nonce 单次化表（M-2，安全审计 TOP5：
 	// Hub 级 5 分钟内存去重窗——重协商发生在会话建立前，无 v2Session 可挂，
@@ -75,6 +76,15 @@ type Hub struct {
 	// 事件回调 outbox；101/结果类交回既有管线——内部分发器自过滤，gateway 不
 	// 识别具体类型）。nil = 不旁路（历史行为）。
 	EventBypass func(ctx context.Context, target, commandID string, list json.RawMessage) (int, error)
+
+	// SessionEventHook 为 v2 会话生命周期事件钩子（S1 type 5/6 上线/下线回调
+	// 触发点，api.Server 装配时注入 = HandleSessionEvent）：会话建立成功
+	//（hello/hello_ack 完成、登记活动注册表后）→ online=true，每会话恰一次
+	//（重连=新会话=新上线事件为正确语义）；会话真正关闭（读循环退出/45s 失联/
+	// 停止，且未被新会话顶替——顶替关闭不出下线，设备仍在线）→ online=false，
+	// 恰一次。nil = 不通知（历史行为/测试骨架）。robot 解析与回调分发由 api 层
+	// 承担（gateway 不 import api，依赖方向与 EventBypass 同型）。
+	SessionEventHook func(ctx context.Context, deviceID string, online bool)
 
 	upgrader websocket.Upgrader
 }

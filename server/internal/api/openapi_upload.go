@@ -134,6 +134,101 @@ func (s *Server) uploadGuard(w http.ResponseWriter, r *http.Request) (string, bo
 	return robotID, true
 }
 
+// uploadResultEvent 为 S3 上传终态事件字段（成功全量；失败按已知程度填——
+// 失败也推，含错误信息，不虚构未到达阶段的字段）。
+type uploadResultEvent struct {
+	FileID      string
+	FileName    string
+	Size        int64
+	Sha256      string
+	URL         string // 成功终态的取回地址（与响应 data.url 同值）
+	Success     bool
+	ErrorCode   int    // 失败：与 HTTP 响应一致的业务码（openapi 面同源）
+	ErrorReason string // 失败：与 HTTP 响应一致的 message
+}
+
+// notifyUploadResult S3（dodDeferred 闭环，2026-11-10）：/fileUpload/upload 到达
+// 终态（成功/失败）→ 经回调 outbox 推送该 robot 的 QA 面 callbackUrl
+//（openapi_robot_settings：openCallback=1 且 callback_url 非空——b2 §2.1
+// robotInfo/update 登记处；openapi_callbacks 回调组枚举 0/1/5/6/11 无上传类型
+// 粒度，上传事件按该注册面定向，登记于注释）。best-effort：推送失败仅日志，
+// 不影响上传响应本身。开关：pushEventCallback 总门 + 注册门（不注册不推，
+// 无全局 URL 回落——callbackURLFor upload_result 分支同规则兜底）。
+func (s *Server) notifyUploadResult(ctx context.Context, robotID string, ev uploadResultEvent) {
+	if robotID == "" {
+		return
+	}
+	cfg := s.eventCallbackSettings(ctx)
+	if !cfg.PushEventCallback {
+		return // 总门关：不分发
+	}
+	registered, err := s.robotRegisteredUploadCallback(ctx, robotID)
+	if err != nil {
+		s.Log.Printf("api/openapi: 上传回调注册查询失败 robot=%s: %v", robotID, err)
+		return
+	}
+	if !registered {
+		return // 不注册不推
+	}
+	body := map[string]any{
+		"type":      outboxKindUploadResult,
+		"robotId":   robotID,
+		"success":   ev.Success,
+		"timestamp": s.Now().UTC().UnixMilli(),
+	}
+	if ev.FileID != "" {
+		body["fileId"] = ev.FileID
+	}
+	if ev.FileName != "" {
+		body["fileName"] = ev.FileName
+	}
+	if ev.Size > 0 {
+		body["size"] = ev.Size
+	}
+	if ev.Sha256 != "" {
+		body["sha256"] = ev.Sha256
+	}
+	if ev.Success && ev.URL != "" {
+		body["url"] = ev.URL
+	}
+	if !ev.Success {
+		body["errorCode"] = ev.ErrorCode
+		body["errorReason"] = ev.ErrorReason
+	}
+	// CommandID="v1:<robotId>"（管线目标键命名空间直读形态）——callbackURLFor
+	// upload_result 分支经 robotIDForTarget 反查后读 openapi_robot_settings。
+	if _, err := s.enqueueEventCallback(ctx, outboxKindUploadResult, robotID, "v1:"+robotID, body); err != nil {
+		s.Log.Printf("api/openapi: 上传结果 enqueue 失败 robot=%s: %v", robotID, err)
+	}
+}
+
+// robotRegisteredUploadCallback 报告 robot 是否登记了生效的 QA 面 callbackUrl
+//（openapi_robot_settings：openCallback=1 且 callback_url 非空；表未建=未注册）。
+func (s *Server) robotRegisteredUploadCallback(ctx context.Context, robotID string) (bool, error) {
+	rows, err := s.DB.QueryDump(ctx,
+		`SELECT COUNT(*) FROM openapi_robot_settings WHERE robot_id = ? AND open_callback = 1 AND callback_url <> ''`, robotID)
+	if err != nil {
+		if strings.Contains(err.Error(), "no such table") {
+			return false, nil // b2 设置面未装配（老库）=未注册
+		}
+		return false, err
+	}
+	if len(rows) != 1 {
+		return false, nil
+	}
+	return rows[0][0] != "0", nil
+}
+
+// uploadFileName 清洗 multipart 文件名为基名（与主流程成功路径同口径；失败
+// 终态时清洗后为空则事件体省略该字段——不虚构）。
+func uploadFileName(raw string) string {
+	n := filepath.Base(strings.TrimSpace(raw))
+	if n == "" || n == "." || n == "/" {
+		return ""
+	}
+	return n
+}
+
 // HandleFileUpload POST /fileUpload/upload?robotId=（multipart part 名 file）。
 // 响应 data:{fileId,url,size,sha256}；url 为绝对地址（取自请求 Host/TLS 推断，
 // 反向代理部署以 X-Forwarded-Proto 为准的改写属部署侧职责，登记于此）。
@@ -150,6 +245,8 @@ func (s *Server) HandleFileUpload(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, openapiUploadMaxBytes+(1<<20))
 	mr, err := r.MultipartReader()
 	if err != nil {
+		s.notifyUploadResult(r.Context(), robotID, uploadResultEvent{Success: false,
+			ErrorCode: openapiUpstreamIllegalData, ErrorReason: "请求须为 multipart/form-data（part 名 file）"})
 		writeOpenAPIErr(w, http.StatusBadRequest, openapiUpstreamIllegalData, "请求须为 multipart/form-data（part 名 file）")
 		return
 	}
@@ -161,6 +258,8 @@ func (s *Server) HandleFileUpload(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if perr != nil {
+			s.notifyUploadResult(r.Context(), robotID, uploadResultEvent{Success: false,
+				ErrorCode: openapiUpstreamIllegalData, ErrorReason: "multipart 解析失败: " + perr.Error()})
 			writeOpenAPIErr(w, http.StatusBadRequest, openapiUpstreamIllegalData, "multipart 解析失败: "+perr.Error())
 			return
 		}
@@ -171,6 +270,8 @@ func (s *Server) HandleFileUpload(w http.ResponseWriter, r *http.Request) {
 		break
 	}
 	if part == nil {
+		s.notifyUploadResult(r.Context(), robotID, uploadResultEvent{Success: false,
+			ErrorCode: openapiUpstreamIllegalData, ErrorReason: "缺名为 file 的 multipart part（b2 契约 part 名=file）"})
 		writeOpenAPIErr(w, http.StatusBadRequest, openapiUpstreamIllegalData, "缺名为 file 的 multipart part（b2 契约 part 名=file）")
 		return
 	}
@@ -178,12 +279,16 @@ func (s *Server) HandleFileUpload(w http.ResponseWriter, r *http.Request) {
 	fileID := wire.NewUUID()
 	dir := s.fileDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
+		s.notifyUploadResult(r.Context(), robotID, uploadResultEvent{Success: false,
+			ErrorCode: 101001, ErrorReason: "存储目录不可用: " + err.Error()})
 		writeOpenAPIErr(w, http.StatusInternalServerError, 101001, "存储目录不可用: "+err.Error())
 		return
 	}
 	dst := filepath.Join(dir, fileID)
 	f, err := os.Create(dst)
 	if err != nil {
+		s.notifyUploadResult(r.Context(), robotID, uploadResultEvent{Success: false,
+			ErrorCode: 101001, ErrorReason: err.Error()})
 		writeOpenAPIErr(w, http.StatusInternalServerError, 101001, err.Error())
 		return
 	}
@@ -195,16 +300,24 @@ func (s *Server) HandleFileUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		_ = os.Remove(dst)
+		s.notifyUploadResult(r.Context(), robotID, uploadResultEvent{Success: false,
+			FileID: fileID, ErrorCode: 101001, ErrorReason: err.Error()})
 		writeOpenAPIErr(w, http.StatusInternalServerError, 101001, err.Error())
 		return
 	}
 	if size == 0 {
 		_ = os.Remove(dst)
+		s.notifyUploadResult(r.Context(), robotID, uploadResultEvent{Success: false,
+			FileID: fileID, FileName: uploadFileName(filename), ErrorCode: openapiUpstreamIllegalData,
+			ErrorReason: "文件为空（b2 负例：空文件 101011）"})
 		writeOpenAPIErr(w, http.StatusBadRequest, openapiUpstreamIllegalData, "文件为空（b2 负例：空文件 101011）")
 		return
 	}
 	if size > openapiUploadMaxBytes {
 		_ = os.Remove(dst)
+		s.notifyUploadResult(r.Context(), robotID, uploadResultEvent{Success: false,
+			FileID: fileID, FileName: uploadFileName(filename), Size: size, ErrorCode: openapiUpstreamIllegalData,
+			ErrorReason: fmt.Sprintf("文件超上限（%d 字节 > %d；b2 契约 ≤50M）", size, openapiUploadMaxBytes)})
 		writeOpenAPIErr(w, http.StatusRequestEntityTooLarge, openapiUpstreamIllegalData,
 			fmt.Sprintf("文件超上限（%d 字节 > %d；b2 契约 ≤50M）", size, openapiUploadMaxBytes))
 		return
@@ -222,6 +335,9 @@ func (s *Server) HandleFileUpload(w http.ResponseWriter, r *http.Request) {
 	used, qerr := s.openapiFileTodayBytesUsed(r.Context(), robotID, now)
 	if qerr != nil {
 		_ = os.Remove(dst)
+		s.notifyUploadResult(r.Context(), robotID, uploadResultEvent{Success: false,
+			FileID: fileID, FileName: name, Size: size, Sha256: sum, ErrorCode: 101001,
+			ErrorReason: "配额统计失败: " + qerr.Error()})
 		writeOpenAPIErr(w, http.StatusInternalServerError, 101001, "配额统计失败: "+qerr.Error())
 		return
 	}
@@ -230,6 +346,10 @@ func (s *Server) HandleFileUpload(w http.ResponseWriter, r *http.Request) {
 		_ = s.DB.InsertAudit(r.Context(), nil, auditKindOpenAPI+"_file_upload_quota_rejected", robotID,
 			fmt.Sprintf("fileUpload 当日磁盘配额已满（当日已存 %d 字节，配额 %d 字节，拒绝 size=%d）",
 				used, fileUploadQuotaPerRobotPerDay, size), now)
+		s.notifyUploadResult(r.Context(), robotID, uploadResultEvent{Success: false,
+			FileID: fileID, FileName: name, Size: size, Sha256: sum, ErrorCode: openapiCodeRateLimited,
+			ErrorReason: fmt.Sprintf("fileUpload 当日磁盘配额已满（robot=%s 当日已存 %d 字节，配额 %d 字节；次日 UTC 零点重置）",
+				robotID, used, fileUploadQuotaPerRobotPerDay)})
 		writeOpenAPIErr(w, http.StatusTooManyRequests, openapiCodeRateLimited,
 			fmt.Sprintf("fileUpload 当日磁盘配额已满（robot=%s 当日已存 %d 字节，配额 %d 字节；次日 UTC 零点重置）",
 				robotID, used, fileUploadQuotaPerRobotPerDay))
@@ -239,6 +359,9 @@ func (s *Server) HandleFileUpload(w http.ResponseWriter, r *http.Request) {
 INSERT INTO openapi_files(file_id, robot_id, name, size, sha256, path, created_ms) VALUES (?,?,?,?,?,?,?)`,
 		fileID, robotID, name, size, sum, dst, now.UnixMilli()); err != nil {
 		_ = os.Remove(dst)
+		s.notifyUploadResult(r.Context(), robotID, uploadResultEvent{Success: false,
+			FileID: fileID, FileName: name, Size: size, Sha256: sum, ErrorCode: 101001,
+			ErrorReason: err.Error()})
 		writeOpenAPIErr(w, http.StatusInternalServerError, 101001, err.Error())
 		return
 	}
@@ -248,9 +371,13 @@ INSERT INTO openapi_files(file_id, robot_id, name, size, sha256, path, created_m
 	if r.TLS != nil {
 		scheme = "https"
 	}
+	fileURL := scheme + "://" + r.Host + "/files/" + fileID
+	// S3：成功终态（元数据已落库）→ 推送（url 与响应 data.url 同值）。
+	s.notifyUploadResult(r.Context(), robotID, uploadResultEvent{Success: true,
+		FileID: fileID, FileName: name, Size: size, Sha256: sum, URL: fileURL})
 	writeOpenAPIData(w, http.StatusOK, openapiCodeSuccess, map[string]any{
 		"fileId": fileID,
-		"url":    scheme + "://" + r.Host + "/files/" + fileID,
+		"url":    fileURL,
 		"size":   size,
 		"sha256": sum,
 	})
@@ -362,10 +489,13 @@ type openapiRobotSettingsUpdateRequest struct {
 // HandleRobotInfoUpdate POST /robot/robotInfo/update?robotId=（b2 §2.1 QA 面消息
 // 回调配置）。持久化 openapi_robot_settings；响应 {code:0,message:success}。
 //
-// 语义边界（如实登记，不夸大）：本端点落**配置事实**；openCallback=1 时新消息
-// 推送到 callbackUrl 的实际分发属网关/事件车道（与回调组 type 5/6 同 dodDeferred
-// 口径，openapi_rest.go 回调枚举注释同源）。callbackUrl 提供时受 SR-09 loopback
-// 纪律约束（与回调绑定同款，AllowNonLoopbackCallbacks 显式放行例外）。
+// 语义边界（S3 闭环后更新，2026-11-10）：本端点落**配置事实**；该 callbackUrl
+// 现承载文件上传结果推送（notifyUploadResult：/fileUpload/upload 终态 → outbox
+// upload_result 行，openCallback=1 且 callback_url 非空才推）。QA 面「新消息
+// 推送」分发仍不在本端点（消息事件走设备帧旁路 → openapi_callbacks type=11
+// 绑定，events.go HandleTextMessagePush——两注册面并行，登记于此）。callbackUrl
+// 提供时受 SR-09 loopback 纪律约束（与回调绑定同款，AllowNonLoopbackCallbacks
+// 显式放行例外）。
 func (s *Server) HandleRobotInfoUpdate(w http.ResponseWriter, r *http.Request) {
 	if !methodGuard(w, r, "POST", http.MethodPost) {
 		return

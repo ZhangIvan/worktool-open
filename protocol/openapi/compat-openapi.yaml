@@ -1,0 +1,2079 @@
+# WorkTool-Open 服务端 HTTP 面机器可读契约（OpenAPI 3.0.3，P1+P2 契约固化）。
+#
+# 事实源纪律（W1 车道，2026-11-10）：本文件以 **server 代码为唯一事实** 固化
+# api.NewServeMux + compat.Mount 注册的全部 (method,path) 路由与字段面
+# （api.go / openapi.go / openapi_rest.go / openapi_upload.go / compat/router.go /
+# gateway/v2.go / gateway/v1.go / pair.go）。protocol/spec.md §1 将「REST 业务
+# API 路由细节」列为 Out of scope（冻结于 server/），本文件即该面的库内权威
+# 机器件；与代码注释矛盾处一律以代码为准并在描述中如实标注。
+#
+# 一致性锁：server/internal/api/openapi_spec_sync_test.go 断言本文件 paths 的
+# (method,path) 集合与路由注册清单双向一致（防路由漂移）。改路由必须同步本文件。
+#
+# 示例纪律：全部为可复现合成数据（robot-demo-01 / demo-device-01 / 合成 UUID /
+# 掩码手机号 13800000000），不含任何真实姓名、IP 或设备标识。
+openapi: 3.0.3
+info:
+  title: WorkTool-Open server HTTP surface（compat 兼容面 + v2 控制面 + 运维探针）
+  version: 1.2.0
+  description: |
+    版本口径：对齐 protocol/spec.md 协议版本 v1.2.0（2026-11-03）。spec.md §1
+    将 REST 业务 API 路由细节（apifox 兼容面）列为 Out of scope——本文件为该面
+    的库内自有契约（compat-openapi v1.2.0，随协议版本号走，独立演进时在此注明）。
+
+    面分组：
+    - 运维探针：/healthz、/readyz（无鉴权）。
+    - v2 控制面（spec.md In-scope）：POST /api/v2/pair、POST /api/v2/device-sessions、
+      GET /api/v2/device-sessions/{sessionId}（WS 升级，帧协议见 spec.md §4/§5）。
+    - apifox 兼容面（FR-34/ADR-08，代码冻结）：/openapi/v1/robots/{robotId}/* 全量组
+      + b2 补齐组（/fileUpload/upload、/files/{fileId}、/robot/robotInfo/update）
+      + 510 契约端点（/robot/clientLog/upload，设备凭据鉴权）
+      + T3.6 文档原样提交面 POST /wework/sendRawMessage（docs/15）。
+    - v1 兼容 WS（默认不挂载）：GET /webserver/wework/{robotId}，
+      仅 Options.EnableV1Compat（flag -enable-v1-compat）显式 opt-in 才注册
+      （H-2：robotId 即身份的弱鉴权面）。
+
+    统一响应信封（兼容面）：{code:int, message:string, data?:any, detail?:any,
+    errors?:[]}——code=0 成功；服务端自分配段 101001~101010/101031 与上游语义段
+    101011~101018/201xxx/501xxx（见 openapi_registry.go，不复用不覆盖）。
+    v2 控制面错误信封：{"error": CODE, "message": string}。
+servers:
+  - url: http://localhost:8080
+    description: 默认监听（cmd/server flag -addr；生产部署侧须前置 TLS，SR-01）
+tags:
+  - name: ops
+    description: 运维探针（liveness/readiness，无鉴权）
+  - name: device-control
+    description: v2 设备配对与会话（spec.md §5；帧协议 Out of scope 于本文件）
+  - name: compat-commands
+    description: 指令提交与结果查询（/openapi/v1/robots/{robotId}/commands*）
+  - name: compat-robot-config
+    description: 机器人配置组（info/online/logs/corps/groups）
+  - name: compat-callbacks
+    description: 回调配置 CRUD（type 0/1/5/6/11）
+  - name: compat-history
+    description: 历史查询组（commands/results/callbacks/messages）
+  - name: compat-queue
+    description: 队列管理组（GET/DELETE queue、queue/priority、queue/{commandId}）
+  - name: compat-files
+    description: 文件上传/取回与设备日志上传（b2 + 510 契约端点）
+  - name: compat-doc-shape
+    description: apifox 文档原样端点（T3.6 薄适配层，docs/15）
+  - name: v1-compat-ws
+    description: v1 兼容 WS（默认不挂载，显式 opt-in）
+security: []
+paths:
+  /healthz:
+    get:
+      tags: [ops]
+      operationId: getHealthz
+      summary: 存活探针（api.go handleHealthz；方法守卫 GET/HEAD，其余 405）
+      responses:
+        '200':
+          description: 进程存活
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+              example:
+                status: ok
+        '405':
+          description: '非 GET/HEAD（响应头 Allow: GET, HEAD）'
+    head:
+      tags: [ops]
+      operationId: headHealthz
+      summary: 存活探针 HEAD 形态（同 GET handler）
+      responses:
+        '200':
+          description: 进程存活（无响应体）
+  /readyz:
+    get:
+      tags: [ops]
+      operationId: getReadyz
+      summary: 就绪探针（api.go handleReadyz；DB ping + 派发泵/回调 worker/cron 三循环活性）
+      description: |
+        判定口径：readiness = DB 可达且三后台循环（dispatch_pump/callback_worker/
+        cron_loop）活性通过（已启动且最近唤醒 ≤ 3×周期）。200=ready / 503=not_ready。
+        如实登记：handler 不做方法守卫（任意方法同响应；本契约文档面为 GET）。
+      responses:
+        '200':
+          description: ready
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadyzBody'
+              example:
+                status: ready
+                liveness: alive
+                readiness: ready
+                checks:
+                  db: {ok: true, detail: ''}
+                  dispatch_pump: {ok: true, state: alive, lastTickMs: 1793613599800, periodMs: 1000, maxAgeMs: 3000}
+                  callback_worker: {ok: true, state: alive, lastTickMs: 1793613599900, periodMs: 2000, maxAgeMs: 6000}
+                  cron_loop: {ok: true, state: alive, lastTickMs: 1793613595000, periodMs: 10000, maxAgeMs: 30000}
+        '503':
+          description: not_ready（DB 失败或任一循环 not_started/stalled）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadyzBody'
+              example:
+                status: not_ready
+                liveness: dead
+                readiness: not_ready
+                checks:
+                  db: {ok: false, detail: 'database is closed'}
+                  dispatch_pump: {ok: false, state: not_started, lastTickMs: 0, periodMs: 0, maxAgeMs: 0}
+  /api/v2/pair:
+    post:
+      tags: [device-control]
+      operationId: pairDevice
+      summary: 设备配对（pair.go HandlePair；spec.md §5.1）
+      description: |
+        一次性配对码（6 位数字、TTL 10 分钟、单次有效，CreatePairingCode 签发）。
+        H-1 防爆破：per-IP 5 次/分钟限速 + 连续 20 次失败封禁 15 分钟（解析/触码
+        之前计数）；429 携 Retry-After。请求体 64KiB 上限，additionalProperties=false
+        （未知字段即 400 INVALID_BODY）。同 Ed25519 公钥重配对 = 同设备身份归并。
+      parameters:
+        - name: X-WorkTool-Recovery-Binding
+          in: header
+          required: false
+          description: 值 "1" 时走恢复绑定注册（RegisterRecoveryPair，响应携带 recoveryBinding）
+          schema:
+            type: string
+            enum: ['1']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PairRequest'
+            example:
+              pairingCode: '824193'
+              deviceId: demo-device-01
+              deviceName: demo-device-01
+              ed25519PublicKey: 1111111111111111111111111111111111111111111111111111111111111111
+              x25519EphemeralPublicKey: 2222222222222222222222222222222222222222222222222222222222222222
+      responses:
+        '201':
+          description: 配对成功（deviceToken 仅此一次返回；服务端仅存 SHA-256 hash）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PairResponse'
+              example:
+                deviceId: demo-device-01
+                sessionId: 6f1c2b34-0000-4000-8000-00000000a001
+                deviceToken: demo-token-646362616665643362356664
+                tokenVersion: 1
+                serverX25519PublicKey: 3333333333333333333333333333333333333333333333333333333333333333
+                heartbeatIntervalSeconds: 15
+                sessionTimeoutSeconds: 45
+                rotationIntervalDays: 30
+                issuedAt: 1793613600000
+                wsPath: /api/v2/device-sessions/6f1c2b34-0000-4000-8000-00000000a001
+        '400':
+          description: 'INVALID_BODY / INVALID_PAIRING_CODE_FORMAT / INVALID_DEVICE_ID / INVALID_DEVICE_NAME / INVALID_ED25519_PUBLIC_KEY / INVALID_X25519_PUBLIC_KEY'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/V2Error'
+              example:
+                error: INVALID_PAIRING_CODE_FORMAT
+                message: pairingCode 须为 6 位数字
+        '403':
+          description: PAIRING_CODE_INVALID（配对码无效、过期或已使用；计入连续失败）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/V2Error'
+              example:
+                error: PAIRING_CODE_INVALID
+                message: 配对码无效、过期或已使用
+        '405':
+          description: METHOD_NOT_ALLOWED（仅 POST）
+        '429':
+          description: RATE_LIMITED（per-IP 限速或封禁；响应头 Retry-After 秒数）
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: 冷却剩余秒数
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/V2Error'
+              example:
+                error: RATE_LIMITED
+                message: 请求超出配对端点 per-IP 限速（5 次/1m0s）
+        '500':
+          description: 'STORE / KEYGEN（内部错误，信封同 V2Error）'
+  /api/v2/device-sessions:
+    post:
+      tags: [device-control]
+      operationId: createDeviceSession
+      summary: 创建设备会话（gateway/v2.go HandleCreateSession；spec.md §5.2）
+      description: |
+        已配对设备建立会话（响应 wsPath 供 WS 升级）。服务端无活动凭据（重启/撤销
+        后）或显式携带 renegotiate 时须 Ed25519(deviceId|ts|nonce) 换发证明
+        （±30s 容差、nonce 5 分钟单次化）；换发成功响应携带新 deviceToken（一次返回）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSessionRequest'
+            example:
+              deviceId: demo-device-01
+      responses:
+        '201':
+          description: 会话已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateSessionResponse'
+              example:
+                sessionId: 6f1c2b34-0000-4000-8000-00000000b002
+                wsPath: /api/v2/device-sessions/6f1c2b34-0000-4000-8000-00000000b002
+                serverX25519PublicKey: 4444444444444444444444444444444444444444444444444444444444444444
+                heartbeatIntervalSeconds: 15
+                sessionTimeoutSeconds: 45
+        '400':
+          description: 'INVALID_BODY / INVALID_DEVICE_ID / INVALID_X25519_PUBLIC_KEY'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/V2Error'
+        '401':
+          description: RENEGOTIATION_REQUIRED / RENEGOTIATE_FAILED（缺/坏换发证明）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/V2Error'
+              example:
+                error: RENEGOTIATION_REQUIRED
+                message: '服务端无活动凭据（重启/撤销后），须携带 renegotiate{ts,nonce,signature}=Ed25519(deviceId|ts|nonce)（spec §5.5.1）'
+        '403':
+          description: UNKNOWN_DEVICE（设备未配对，先走 POST /api/v2/pair）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/V2Error'
+        '405':
+          description: METHOD_NOT_ALLOWED（仅 POST）
+        '500':
+          description: 'STORE / KEYGEN'
+  /api/v2/device-sessions/{sessionId}:
+    get:
+      tags: [device-control]
+      operationId: connectDeviceSession
+      summary: v2 设备会话 WebSocket 升级（帧协议 spec.md §4/§5，Out of scope 于本文件）
+      description: |
+        WS 升级端点（gorilla/websocket；单帧读上限 1MiB）。HTTP 层仅暴露会话存在
+        性与凭据记忆校验错误；帧信封/加密/seq/hello-ack 契约见 protocol/spec.md
+        与 protocol/schema/*.schema.json。升级前校验：会话存在且未 closed（否则
+        404 SESSION_NOT_FOUND）、配对归属未变（否则 401 PAIRING_CHANGED）、服务端
+        仍有活动凭据（否则 401 RENEGOTIATION_REQUIRED——须重建会话重协商）。
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: 6f1c2b34-0000-4000-8000-00000000b002
+      responses:
+        '101':
+          description: 切换 WebSocket 协议（OpenAPI 3.0 不建模帧协议）
+        '401':
+          description: 'PAIRING_CHANGED / RENEGOTIATION_REQUIRED（text/plain JSON 体）'
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: '{"error":"SESSION_NOT_FOUND"}'
+        '404':
+          description: SESSION_NOT_FOUND（会话不存在或已 closed）
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: '{"error":"SESSION_NOT_FOUND"}'
+        '500':
+          description: store error（text/plain）
+  /openapi/v1/robots/{robotId}/commands:
+    post:
+      tags: [compat-commands]
+      operationId: submitCommand
+      summary: 提交指令（openapi.go HandleOpenAPICommand；指令报文=v1 WeworkMessageBean 单条）
+      description: |
+        统一前置：Bearer 鉴权（token 归属核对 robotId）→ 60QPM per-robot 限流（鉴权
+        后计数，REV-SRV-04）→ Idempotency-Key 强制（spec.md §5.6.1 借鉴②）。指令
+        type 须在兼容面注册表（openapi_registry.go：201~214/218~230/233/234/236~240/
+        244/303/304/501~515；上报/心跳/未定义类型 101002 拒绝，WTO-004）。入队去重
+        101014（同目标同 type 同载荷仍 queued）。干跑 X-WT-Dry-Run:true（FR-54）。
+        审批提交 X-WT-Approval-Id（FR-53）。请求体上限 512KiB。
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: '#/components/parameters/RobotIdPath'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/DryRunHeader'
+        - $ref: '#/components/parameters/ApprovalIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WeworkMessageBean'
+            example:
+              type: 203
+              roomType: 1
+              targetRoom: demo-group
+              receivedContent: 你好，这是 WorkTool-Open 合成示例消息
+              at: []
+              atList: []
+      responses:
+        '200':
+          description: 已受理（queued 或重放/干跑收敛）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatSubmitData'
+              example:
+                code: 0
+                message: success
+                data:
+                  commandId: 6f1c2b34-0000-4000-8000-00000000c003
+                  status: queued
+                  dryRun: false
+                  replay: false
+        '202':
+          description: 101006 待独立 approver 决议（指令未入队，data 携审批号）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 101006
+                message: 指令须独立审批（FR-53）
+                data:
+                  approvalId: 6f1c2b34-0000-4000-8000-00000000d004
+                  status: awaiting_approval
+        '400':
+          description: '101001（体/方法）101002（未注册 type）101003（缺 Idempotency-Key）101011 族；101014 指令重复（data.queuedCommandId）'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 101002
+                message: '指令 type=999 不在兼容面注册表（上报/心跳/未定义类型不可经 REST 提交；注册表见 openapi_registry.go）'
+        '401':
+          description: 501012（缺/坏 Bearer token）
+        '403':
+          description: '501011（token 不属于该 robot，含 admin/approver 保留名硬拒）101005（非白名单）101008（风险冻结）'
+        '409':
+          description: '101007 同幂等键变参（IDEMPOTENCY_CONFLICT）；101019 设备被管理面暂停（S9 门：与管理台同语义，恢复后再提交）'
+        '429':
+          description: 101004 请求超出限流（60QPM）
+        '500':
+          description: 101001（内部错误信封）
+        '503':
+          description: 101009 熔断开启
+    parameters:
+      - $ref: '#/components/parameters/RobotIdPath'
+  /openapi/v1/robots/{robotId}/commands/{commandId}:
+    get:
+      tags: [compat-commands]
+      operationId: getCommandResult
+      summary: RAW_CONFIRM 结果查询（openapi.go HandleOpenAPIResult）
+      description: |
+        终态指令回填 socketType=3 ExecCallbackBean 语义字段（errorCode/errorReason/
+        timeCost/successList/failList + errorCodeName 注解 + 203 结果限定字段）。
+        归属校验：指令 target 须等于该 robot 解析目标（配对设备或 v1:robotId）。
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: '#/components/parameters/RobotIdPath'
+        - name: commandId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: 6f1c2b34-0000-4000-8000-00000000c003
+      responses:
+        '200':
+          description: 指令现状（终态附回执字段）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatResultData'
+              example:
+                code: 0
+                message: success
+                data:
+                  commandId: 6f1c2b34-0000-4000-8000-00000000c003
+                  type: 203
+                  status: succeeded
+                  dryRun: false
+                  riskClass: L3
+                  createdAt: 1793613600000
+                  terminal: true
+                  finalState: succeeded
+                  errorCode: 0
+                  errorReason: ''
+                  timeCost: 1200
+                  successList: [demo-user]
+                  failList: []
+                  errorCodeName: ''
+        '401':
+          description: 501012
+        '403':
+          description: 501011
+        '404':
+          description: 101010 指令不存在或不属于该 robot
+        '429':
+          description: 101004（60QPM）
+        '500':
+          description: 101001
+  /openapi/v1/robots/{robotId}/info:
+    get:
+      tags: [compat-robot-config]
+      operationId: getRobotInfo
+      summary: 机器人信息（openapi_rest.go HandleOpenAPIRobotInfo）
+      description: 配对绑定 + 租户 + 风险基线视角的设备行（未配对 v1 命名空间机器人仅返回 paired=false，不伪造字段）。
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: '#/components/parameters/RobotIdPath'
+      responses:
+        '200':
+          description: 机器人信息
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 0
+                message: success
+                data:
+                  robotId: robot-demo-01
+                  paired: true
+                  deviceId: demo-device-01
+                  deviceName: demo-device-01
+                  deviceStatus: active
+                  epoch: 3
+                  pairedAt: 1793610000000
+        '401':
+          description: 501012
+        '403':
+          description: 501011
+        '429':
+          description: 101004
+        '500':
+          description: 101001
+  /openapi/v1/robots/{robotId}/online:
+    get:
+      tags: [compat-robot-config]
+      operationId: getRobotOnlineStatus
+      summary: 在线状态（openapi_rest.go HandleOpenAPIRobotOnline）
+      description: 网关活连接探测（Hub.HasLiveCred）+ 最近一条会话行（lastSession 可为 null）。
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: '#/components/parameters/RobotIdPath'
+      responses:
+        '200':
+          description: 在线状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 0
+                message: success
+                data:
+                  robotId: robot-demo-01
+                  online: true
+                  deviceId: demo-device-01
+                  lastSession:
+                    sessionId: 6f1c2b34-0000-4000-8000-00000000b002
+                    state: opened
+                    createdAt: 1793613400000
+                    openedAt: 1793613401000
+        '401':
+          description: 501012
+        '403':
+          description: 501011
+        '429':
+          description: 101004
+        '500':
+          description: 101001
+  /openapi/v1/robots/{robotId}/logs:
+    get:
+      tags: [compat-robot-config]
+      operationId: getRobotLoginLogs
+      summary: 登录日志（openapi_rest.go HandleOpenAPIRobotLogs；设备会话开合历史）
+      description: 未配对 v1 命名空间机器人返回空列表（无设备会话，不伪造）。分页对齐上游 list 面。
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: '#/components/parameters/RobotIdPath'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: 会话行分页（上游分页信封）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 0
+                message: success
+                data:
+                  pageNum: 1
+                  pageSize: 10
+                  totalPage: 1
+                  total: 1
+                  list:
+                    - sessionId: 6f1c2b34-0000-4000-8000-00000000b002
+                      state: closed
+                      createdAt: 1793613400000
+                      openedAt: 1793613401000
+                      closedAt: 1793613500000
+        '401':
+          description: 501012
+        '403':
+          description: 501011
+        '429':
+          description: 101004
+        '500':
+          description: 101001
+  /openapi/v1/robots/{robotId}/corps:
+    get:
+      tags: [compat-robot-config]
+      operationId: getRobotCorpSnapshot
+      summary: 企业列表快照（openapi_rest.go HandleOpenAPIRobotCorps；数据源最近一次真实 506 指令回执）
+      description: 快照语义：最近一次 506 指令（非干跑、终态）的 successList；无快照返回 snapshot=false + 空列表。
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: '#/components/parameters/RobotIdPath'
+      responses:
+        '200':
+          description: 企业快照
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 0
+                message: success
+                data:
+                  robotId: robot-demo-01
+                  snapshot: true
+                  commandId: 6f1c2b34-0000-4000-8000-00000000c003
+                  updatedAt: 1793613600000
+                  corps: [demo-corp]
+        '401':
+          description: 501012
+        '403':
+          description: 501011
+        '429':
+          description: 101004
+        '500':
+          description: 101001
+  /openapi/v1/robots/{robotId}/callbacks:
+    get:
+      tags: [compat-callbacks]
+      operationId: listCallbackBindings
+      summary: 回调绑定列表（openapi_rest.go handleCallbacksGet；type 升序）
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: '#/components/parameters/RobotIdPath'
+      responses:
+        '200':
+          description: 绑定列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 0
+                message: success
+                data:
+                  list:
+                    - id: 1
+                      type: 1
+                      callbackUrl: 'http://127.0.0.1:9999/callback'
+                      typeName: 指令结果回调
+        '401':
+          description: 501012
+        '403':
+          description: 501011
+        '429':
+          description: 101004
+        '500':
+          description: 101001
+    post:
+      tags: [compat-callbacks]
+      operationId: bindCallbackBinding
+      summary: 新增/覆盖回调绑定（handleCallbacksWrite op=bind；同 type 覆盖语义登记 05 矩阵）
+      description: |
+        绑定校验硬性：目标接口须以 200 + application/json 应答 GET 探测（3s 超时、
+        不跟随重定向）；默认仅 loopback 接收器（SR-09），AllowNonLoopbackCallbacks
+        显式放行后可绑外网（部署侧强制 TLS，SR-01）。写操作强制 Idempotency-Key。
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: '#/components/parameters/RobotIdPath'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallbackBinding'
+            example:
+              type: 1
+              callBackUrl: 'http://127.0.0.1:9999/callback'
+      responses:
+        '200':
+          description: 绑定成功（data=绑定后全量列表）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 0
+                message: success
+                data:
+                  list:
+                    - id: 1
+                      type: 1
+                      callbackUrl: 'http://127.0.0.1:9999/callback'
+                      typeName: 指令结果回调
+        '400':
+          description: '101001（体）101011（type 不在枚举 0/1/5/6/11 / URL 非法 / 探测未通过 101012）'
+        '401':
+          description: 501012
+        '403':
+          description: '501011 / 101005（默认禁外网，仅 loopback）'
+        '429':
+          description: 101004
+        '500':
+          description: 101001
+    put:
+      tags: [compat-callbacks]
+      operationId: updateCallbackBinding
+      summary: 更新已存在绑定（handleCallbacksWrite op=update；不存在 404/101010）
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: '#/components/parameters/RobotIdPath'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallbackBinding'
+            example:
+              type: 1
+              callBackUrl: 'http://127.0.0.1:9999/callback-v2'
+      responses:
+        '200':
+          description: 更新成功（data=绑定后全量列表）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+        '400':
+          description: 101001/101011/101012
+        '401':
+          description: 501012
+        '403':
+          description: '501011 / 101005'
+        '404':
+          description: 101010 type 未登记绑定（PUT 仅更新已存在；新绑定用 POST）
+        '429':
+          description: 101004
+        '500':
+          description: 101001
+    delete:
+      tags: [compat-callbacks]
+      operationId: deleteCallbackBinding
+      summary: 按 type 删除绑定（handleCallbacksDelete；上游 deleteByType 形态，data=剩余列表）
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: '#/components/parameters/RobotIdPath'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - name: type
+          in: query
+          required: false
+          description: 回调 type（query ?type=N 或 body {"type":N}，二选一；type=0 为合法值）
+          schema:
+            type: integer
+            enum: [0, 1, 5, 6, 11]
+            example: 1
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                type:
+                  type: integer
+                  enum: [0, 1, 5, 6, 11]
+              example:
+                type: 1
+      responses:
+        '200':
+          description: 删除成功（data=剩余绑定列表）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 0
+                message: success
+                data:
+                  list: []
+        '400':
+          description: 101011 缺 type / type 非整数
+        '401':
+          description: 501012
+        '403':
+          description: 501011
+        '404':
+          description: 101010 type 未登记绑定
+        '429':
+          description: 101004
+        '500':
+          description: 101001
+  /openapi/v1/robots/{robotId}/groups:
+    get:
+      tags: [compat-robot-config]
+      operationId: getRobotGroupSnapshot
+      summary: 群列表快照（openapi_rest.go HandleOpenAPIGroups；数据源最近一次真实 508 指令回执）
+      description: 上游对应 /robot/wework/group/list（其文档已标 deprecated 并推荐消息回调——本面等价提供，05 矩阵登记 deprecated 对齐）。
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: '#/components/parameters/RobotIdPath'
+      responses:
+        '200':
+          description: 群快照（无快照 snapshot=false + 空列表）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 0
+                message: success
+                data:
+                  robotId: robot-demo-01
+                  snapshot: false
+                  groups: []
+        '401':
+          description: 501012
+        '403':
+          description: 501011
+        '429':
+          description: 101004
+        '500':
+          description: 101001
+  /openapi/v1/robots/{robotId}/queue:
+    get:
+      tags: [compat-queue]
+      operationId: getCommandQueue
+      summary: 待执行队列快照（openapi_rest.go handleQueueGet；FIFO 顺序）
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: '#/components/parameters/RobotIdPath'
+        - name: limit
+          in: query
+          required: false
+          description: 快照条数上限（默认 50，上限 500）
+          schema:
+            type: integer
+            default: 50
+            maximum: 500
+            example: 50
+      responses:
+        '200':
+          description: 队列快照
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 0
+                message: success
+                data:
+                  robotId: robot-demo-01
+                  target: demo-device-01
+                  count: 1
+                  list:
+                    - commandId: 6f1c2b34-0000-4000-8000-00000000c003
+                      type: 203
+                      status: queued
+                      riskClass: L3
+                      position: 1
+                      createTime: 1793613600000
+        '401':
+          description: 501012
+        '403':
+          description: 501011
+        '429':
+          description: 101004
+        '500':
+          description: 101001
+    delete:
+      tags: [compat-queue]
+      operationId: clearCommandQueue
+      summary: 清空队列（handleQueueClear；上游 304 语义，逐条 101018 取消回执）
+      description: |
+        L2 审批门（REV-SRV-05）：与 304 经 /commands 提交同门——未携 X-WT-Approval-Id
+        回 202 登记待审批（data 携 approvalId）；携已决议（approved + 参数指纹一致 +
+        独立 approver）审批号方执行。一次性审批在执行前原子消费。admin scope 豁免。
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: '#/components/parameters/RobotIdPath'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ApprovalIdHeader'
+      responses:
+        '200':
+          description: 已清空（每条被清指令落 101018 回执，仅回执通道）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 0
+                message: success
+                data:
+                  operationId: 6f1c2b34-0000-4000-8000-00000000e005
+                  cleared: 1
+                  commandIds: [6f1c2b34-0000-4000-8000-00000000c003]
+        '202':
+          description: 101006 待审批（未携审批号；决议后携 X-WT-Approval-Id 重试）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 101006
+                message: '队列操作须独立 approver 确认（FR-53，与 304 指令同门）：审批 6f1c2b34-0000-4000-8000-00000000e005 已登记待决议'
+                data:
+                  approvalId: 6f1c2b34-0000-4000-8000-00000000e005
+                  status: awaiting_approval
+                  commandType: 304
+        '400':
+          description: 101003 缺 Idempotency-Key
+        '401':
+          description: 501012
+        '403':
+          description: '501011 / 101006（审批不存在/未决议/自批/指纹不一致/已消费）'
+        '429':
+          description: 101004
+        '500':
+          description: 101001
+  /openapi/v1/robots/{robotId}/queue/priority:
+    post:
+      tags: [compat-queue]
+      operationId: prioritizeQueuedCommand
+      summary: 指令插队（openapi_rest.go HandleOpenAPIQueuePriority；序键抬至队首前）
+      description: 把 queued 指令的队列序键（created_at）抬到队首之前；真实提交时间以 command_events E01 行与审计留痕为准（响应携带 originalCreateTime）。
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: '#/components/parameters/RobotIdPath'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [commandId]
+              properties:
+                commandId:
+                  type: string
+            example:
+              commandId: 6f1c2b34-0000-4000-8000-00000000c003
+      responses:
+        '200':
+          description: 插队结果（已在队首时 adjusted=false）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 0
+                message: success
+                data:
+                  commandId: 6f1c2b34-0000-4000-8000-00000000c003
+                  previousPosition: 3
+                  position: 1
+                  adjusted: true
+                  originalCreateTime: 1793613550000
+        '400':
+          description: '101001 缺 Idempotency-Key / 101011 请求体非法'
+        '401':
+          description: 501012
+        '403':
+          description: 501011
+        '404':
+          description: 101010 指令不存在、不属于该 robot 或不在队列中
+        '429':
+          description: 101004
+        '500':
+          description: 101001
+  /openapi/v1/robots/{robotId}/queue/{commandId}:
+    delete:
+      tags: [compat-queue]
+      operationId: cancelQueuedCommand
+      summary: 指定取消（openapi_rest.go HandleOpenAPIQueueItem；上游 305 语义，仅 queued 可清）
+      description: |
+        L2 审批门（REV-SRV-05）：305 未登记分级表按 L2 fail-closed，与 304 同门；
+        审批指纹绑定到具体 commandID（防「审批 A 清 B」）。被清指令落 101018 回执。
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: '#/components/parameters/RobotIdPath'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ApprovalIdHeader'
+        - name: commandId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: 6f1c2b34-0000-4000-8000-00000000c003
+      responses:
+        '200':
+          description: 已取消
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 0
+                message: success
+                data:
+                  commandId: 6f1c2b34-0000-4000-8000-00000000c003
+                  status: cancelled
+                  errorCode: 101018
+                  errorCodeName: 指令取消
+                  operationId: 6f1c2b34-0000-4000-8000-00000000f006
+        '202':
+          description: 101006 待审批（commandType=305，指纹绑定 commandId）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+        '400':
+          description: 101003 缺 Idempotency-Key
+        '401':
+          description: 501012
+        '403':
+          description: '501011 / 101006（审批门拒绝）'
+        '404':
+          description: 101010 指令不存在或不属于该 robot
+        '409':
+          description: 101012 指令不在队列中（仅 queued 待执行指令可清除）
+        '429':
+          description: 101004
+        '500':
+          description: 101001
+  /openapi/v1/robots/{robotId}/history/commands:
+    get:
+      tags: [compat-history]
+      operationId: listCommandHistory
+      summary: 指令调用历史（上游 listRawMessage 等价面）
+      description: 字段对齐统一管线（commandId/type/status/riskClass/dryRun），messageId=commandId 双名。
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: '#/components/parameters/RobotIdPath'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - $ref: '#/components/parameters/FilterMessageId'
+        - $ref: '#/components/parameters/FilterType'
+        - $ref: '#/components/parameters/FilterStatus'
+        - $ref: '#/components/parameters/FilterStartTime'
+        - $ref: '#/components/parameters/FilterEndTime'
+      responses:
+        '200':
+          description: 指令历史分页
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 0
+                message: success
+                data:
+                  pageNum: 1
+                  pageSize: 10
+                  totalPage: 1
+                  total: 1
+                  list:
+                    - messageId: 6f1c2b34-0000-4000-8000-00000000c003
+                      commandId: 6f1c2b34-0000-4000-8000-00000000c003
+                      type: 203
+                      status: succeeded
+                      riskClass: L3
+                      dryRun: false
+                      createTime: 1793613600000
+                      finalState: succeeded
+        '400':
+          description: 101011 过滤参数非法（type 非整数/时间戳非毫秒）
+        '401':
+          description: 501012
+        '403':
+          description: 501011
+        '429':
+          description: 101004
+        '500':
+          description: 101001
+  /openapi/v1/robots/{robotId}/history/results:
+    get:
+      tags: [compat-history]
+      operationId: listResultHistory
+      summary: 指令执行结果历史（上游 rawMsg/list 等价面，messageId 闭环）
+      description: 仅含有 exec_result 回执的指令；errorCode 透传 + errorCodeName 注解 + 203 结果限定字段（docs/15 语义一致确认项）。
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: '#/components/parameters/RobotIdPath'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - $ref: '#/components/parameters/FilterMessageId'
+        - $ref: '#/components/parameters/FilterType'
+        - $ref: '#/components/parameters/FilterStartTime'
+        - $ref: '#/components/parameters/FilterEndTime'
+      responses:
+        '200':
+          description: 结果历史分页
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 0
+                message: success
+                data:
+                  pageNum: 1
+                  pageSize: 10
+                  totalPage: 1
+                  total: 1
+                  list:
+                    - messageId: 6f1c2b34-0000-4000-8000-00000000c003
+                      robotId: robot-demo-01
+                      type: 203
+                      rawMsg: '{"type":203,"roomType":1,"targetRoom":"demo-group","receivedContent":"你好","at":[],"atList":[]}'
+                      apiSend: 1
+                      runTime: 1793613601200
+                      finalState: succeeded
+                      rawSuccess: 0
+                      errorReason: ''
+                      timeCost: 1200
+                      successList: [demo-user]
+                      failList: []
+        '400':
+          description: 101011 过滤参数非法
+        '401':
+          description: 501012
+        '403':
+          description: 501011
+        '429':
+          description: 101004
+        '500':
+          description: 101001
+  /openapi/v1/robots/{robotId}/history/callbacks:
+    get:
+      tags: [compat-history]
+      operationId: listCallbackDeliveryHistory
+      summary: 回调投递日志（outbox 投递行；上游 qaLog 面 data schema 未公布——本面以投递日志等价提供，05 矩阵登记）
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: '#/components/parameters/RobotIdPath'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: 回调投递历史分页
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 0
+                message: success
+                data:
+                  pageNum: 1
+                  pageSize: 10
+                  totalPage: 1
+                  total: 1
+                  list:
+                    - id: 1
+                      messageId: 6f1c2b34-0000-4000-8000-00000000c003
+                      kind: exec_result
+                      status: delivered
+                      attempts: 1
+                      lastError: ''
+                      startTime: 1793613602000
+                      updatedAt: 1793613602100
+        '401':
+          description: 501012
+        '403':
+          description: 501011
+        '429':
+          description: 101004
+        '500':
+          description: 101001
+  /openapi/v1/robots/{robotId}/history/messages:
+    get:
+      tags: [compat-history]
+      operationId: listInboundEventHistory
+      summary: 历史消息查询（上游 wework/message 面等价，deprecated）
+      description: |
+        上游已标 deprecated 并推荐消息回调。本面仅提供入向事件元数据
+        （eventId/digest/createTime）；消息正文按 spec.md §6.1 不落库不回显
+        （contentRetained=false，如实标注 deprecated）。
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: '#/components/parameters/RobotIdPath'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: 入向事件元数据分页（deprecated 面）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 0
+                message: success
+                data:
+                  deprecated: true
+                  note: 上游已标 deprecated（推荐消息回调）；本面仅入向事件元数据，消息正文不落库不回显（§6.1）
+                  page:
+                    pageNum: 1
+                    pageSize: 10
+                    totalPage: 1
+                    total: 1
+                    list:
+                      - eventId: 6f1c2b34-0000-4000-8000-000000001007
+                        digest: 5f2a1b9c
+                        createTime: 1793613590000
+        '401':
+          description: 501012
+        '403':
+          description: 501011
+        '429':
+          description: 101004
+        '500':
+          description: 101001
+  /fileUpload/upload:
+    post:
+      tags: [compat-files]
+      operationId: uploadFile
+      summary: 文件上传（openapi_upload.go HandleFileUpload；b2 契约，multipart part 名 file）
+      description: |
+        robotId 取自 query（b2 契约形态）。单文件 ≤50MiB（413 超限）；当日（UTC）
+        per-robot 磁盘配额 200MiB（超限 429 即删）。响应 url 为绝对地址（取自请求
+        Host/TLS 推断；反代改写属部署侧职责）。url 可被 218 推送文件指令 fileUrl
+        字段直接引用。
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: '#/components/parameters/RobotIdQuery'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: 文件 part（名固定 file；非 file part 被跳过）
+            example:
+              file: demo-notice.txt
+      responses:
+        '200':
+          description: 上传成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 0
+                message: success
+                data:
+                  fileId: 6f1c2b34-0000-4000-8000-000000002008
+                  url: 'http://127.0.0.1:8080/files/6f1c2b34-0000-4000-8000-000000002008'
+                  size: 2048
+                  sha256: a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90
+        '400':
+          description: '101011（非 multipart / 缺 file part / 空文件）501011（缺 robotId query）101003（缺 Idempotency-Key）'
+        '401':
+          description: 501012
+        '403':
+          description: 501011
+        '413':
+          description: 101011 文件超上限（>50MiB）
+        '429':
+          description: 101004（60QPM 或当日 200MiB 磁盘配额满）
+        '500':
+          description: 101001
+  /files/{fileId}:
+    get:
+      tags: [compat-files]
+      operationId: getFile
+      summary: 上传文件取回（openapi_upload.go HandleFileGet；218 fileUrl 闭环取数面）
+      description: |
+        鉴权口径（登记）：能力 URL——fileId 为 128-bit 随机 UUID（不可枚举），不带
+        Bearer；设备端据此直接拉取。可选签名参数 ?exp=&sig=（hex HMAC-SHA256(
+        CallbackSecret, "files."+fileId+"."+expMillis)）**在场即强制校验**（缺一
+        400；过期/密钥未配置/校验失败 403 101031 fail-closed）。响应
+        Cache-Control: no-store。
+      parameters:
+        - name: fileId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: 6f1c2b34-0000-4000-8000-000000002008
+        - name: exp
+          in: query
+          required: false
+          description: 签名过期毫秒时间戳（与 sig 同场提供，在场即强制校验）
+          schema:
+            type: integer
+            format: int64
+            example: 1793617200000
+        - name: sig
+          in: query
+          required: false
+          description: 签名 hex（HMAC-SHA256(CallbackSecret, "files."+fileId+"."+exp)）
+          schema:
+            type: string
+            example: aaaa0000bbbb1111cccc2222dddd3333eeee4444ffff5555aaaa6666bbbb7777
+      responses:
+        '200':
+          description: 文件内容（Content-Disposition attachment；Content-Type 按扩展名推断，缺省 application/octet-stream）
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '400':
+          description: 101001 签名参数只携其一 / exp 非正整数
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 101001
+                message: 签名取回须同时携带 exp（毫秒时间戳）与 sig
+        '403':
+          description: 101031 签名已过期 / 密钥未配置（fail-closed）/ 校验失败
+        '404':
+          description: 101010 文件不存在或已缺失（元数据残留）
+        '405':
+          description: 101001 非 GET/HEAD
+    head:
+      tags: [compat-files]
+      operationId: headFile
+      summary: 文件元信息探测（同 GET handler，方法守卫 GET/HEAD）
+      parameters:
+        - name: fileId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: 6f1c2b34-0000-4000-8000-000000002008
+      responses:
+        '200':
+          description: 文件存在（响应头同 GET，无体）
+        '404':
+          description: 101010 文件不存在
+  /robot/clientLog/upload:
+    post:
+      tags: [compat-files]
+      operationId: uploadClientLog
+      summary: 设备日志 zip 上传（openapi_upload.go HandleClientLogUpload；510 契约端点，W-M6 W2）
+      description: |
+        设备凭据鉴权（非 OpenAPI 业务令牌）：Authorization: Bearer <deviceToken> +
+        X-Device-ID。multipart form 字段 robotId/clientVersion/deviceInfo + 文件
+        part（名 file，≤50MiB）。限流两层：per-IP 与 per-device（60QPM 形态）；
+        当日 per-robot 磁盘配额 200MiB（超限 429）。zip 落盘 fileDir/clientlogs/
+        （UUID 磁盘名），元数据+审计入库。
+      security:
+        - deviceToken: []
+      parameters:
+        - name: X-Device-ID
+          in: header
+          required: true
+          schema:
+            type: string
+          example: demo-device-01
+        - name: robotId
+          in: query
+          required: false
+          description: 可选；提供时须与设备 robot 绑定一致（否则 403）
+          schema:
+            type: string
+          example: robot-demo-01
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                robotId:
+                  type: string
+                  description: 表单字段（可选，与设备绑定一致性二次核对）
+                clientVersion:
+                  type: string
+                  description: 客户端版本（≤256 字节，入审计）
+                deviceInfo:
+                  type: string
+                  description: 设备信息（≤256 字节，入审计）
+                file:
+                  type: string
+                  format: binary
+                  description: 日志 zip 文件 part（名 file）
+            example:
+              clientVersion: demo-1.0.0
+              deviceInfo: demo-android
+              file: demo-clientlog.zip
+      responses:
+        '200':
+          description: 上传成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 0
+                message: success
+                data:
+                  fileId: 6f1c2b34-0000-4000-8000-000000003009
+                  size: 4096
+                  robotId: robot-demo-01
+                  clientVersion: demo-1.0.0
+                  deviceInfo: demo-android
+        '400':
+          description: 101011 非 multipart / 缺 file part / 空内容 / >50MiB
+        '401':
+          description: 101001 设备鉴权失败/凭据或绑定已变更（Bearer + X-Device-ID 必填）
+        '403':
+          description: 101001 设备无 robot 绑定 / robotId 绑定不一致
+        '429':
+          description: 101004 per-IP/per-device 限流或当日 200MiB 配额满
+        '500':
+          description: 101001
+  /robot/robotInfo/update:
+    post:
+      tags: [compat-files]
+      operationId: updateRobotMessageSettings
+      summary: 机器人消息回调配置（openapi_upload.go HandleRobotInfoUpdate；b2 §2.1 QA 面）
+      description: |
+        openCallback/replyAll/callbackUrl 三字段持久化（openapi_robot_settings）。
+        语义边界：本端点落配置事实；openCallback=1 时新消息推送的实际分发属网关/
+        事件车道（与回调组 type 5/6 同 dodDeferred 口径）。callbackUrl 提供时受
+        SR-09 loopback 纪律约束（AllowNonLoopbackCallbacks 显式放行例外）。
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: '#/components/parameters/RobotIdQuery'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RobotSettingsUpdate'
+            example:
+              openCallback: 1
+              replyAll: '0'
+              callbackUrl: 'http://127.0.0.1:9999/message-callback'
+      responses:
+        '200':
+          description: 配置已保存（data=null）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompatEnvelope'
+              example:
+                code: 0
+                message: success
+        '400':
+          description: '101011（openCallback 非 0/1、replyAll 空、callbackUrl 非法）101003 / 501011（缺 robotId）'
+        '401':
+          description: 501012
+        '403':
+          description: '501011 / 101005（callbackUrl 非 loopback 且未显式放行）'
+        '429':
+          description: 101004
+        '500':
+          description: 101001
+  /wework/sendRawMessage:
+    post:
+      tags: [compat-doc-shape]
+      operationId: sendRawMessageBatch
+      summary: apifox 文档原样批量提交（compat/router.go handleSendRawMessage；K1/K2，docs/15）
+      description: |
+        限流三层：per-IP 20QPS（认证前，连续超限封禁 60s 冷却，K6）→ Bearer 鉴权
+        （robotId 归属核对，安全底线不降级——文档无鉴权是旧面缺陷，不复刻）→
+        per-robot 60QPM。信封 {socketType:2（缺省容 2）, list[1..100]}；逐条预检：
+        注册表 101002 + 必填表 101011（422 errors[] 全量收集，HTTP 400→422）+ 入队
+        去重 101014（原子拒绝，任一不过整单不入队）。list 项 up:true 抬队列序键。
+        响应 data=首条 messageId（string，文档形态），detail 逐条对账（K2）。
+        响应信封为 compat 自持副本（{code,message,data,detail,errors}——与
+        /openapi/v1 信封同族，含 detail/errors 扩展字段）。
+      security:
+        - bearerToken: []
+      parameters:
+        - $ref: '#/components/parameters/RobotIdQueryRequired'
+        - $ref: '#/components/parameters/ApprovalIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendRawMessageRequest'
+            example:
+              socketType: 2
+              list:
+                - type: 203
+                  roomType: 1
+                  targetRoom: demo-group
+                  receivedContent: 你好，这是 sendRawMessage 合成示例
+                  at: []
+                  atList: []
+                  up: false
+      responses:
+        '200':
+          description: 整单已受理（data=首条 messageId，detail.list 逐条对账）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SendRawMessageResponse'
+              example:
+                code: 0
+                data: 6f1c2b34-0000-4000-8000-00000000400a
+                message: success
+                detail:
+                  count: 1
+                  list:
+                    - index: 0
+                      messageId: 6f1c2b34-0000-4000-8000-00000000400a
+                      commandId: 6f1c2b34-0000-4000-8000-00000000400a
+                      status: queued
+                      up: false
+        '202':
+          description: 101006 审批门（detail 携已入队条目与 failedIndex 对账）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SendRawMessageResponse'
+        '409':
+          description: 101019 设备被管理面暂停（S9 门：整单原子拒绝；与管理台/REST 面同语义）
+        '400':
+          description: '101011（信封/字段/socketType!=2/list 空/超 100）101002（未注册 type）101014（指令重复，detail.queuedCommandId）'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SendRawMessageResponse'
+              example:
+                code: 101014
+                message: 'list[0] 指令重复（101014）：同目标同 type 同载荷指令仍在队列中（上游入队去重语义）'
+                detail:
+                  index: 0
+                  queuedCommandId: 6f1c2b34-0000-4000-8000-00000000c003
+        '401':
+          description: 501012（Bearer 缺失/无效）
+        '403':
+          description: 501011（token 不属于该 robot）
+        '422':
+          description: 101011 必填预校验违例（errors[] 全量收集，整单拒绝零入队）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SendRawMessageResponse'
+              example:
+                code: 101011
+                message: list[0] 项缺必填字段 receivedContent（type=203，发送文本内容）（101011 数据格式错误，整单拒绝）
+                detail:
+                  index: 0
+                errors:
+                  - field: receivedContent
+                    code: 101011
+                    message: list[0] 项缺必填字段 receivedContent（type=203，发送文本内容）
+        '429':
+          description: 101004 per-IP 20QPS（或封禁冷却 60s）/ per-robot 60QPM
+        '503':
+          description: 101009 熔断开启
+  /webserver/wework/{robotId}:
+    get:
+      tags: [v1-compat-ws]
+      operationId: connectV1CompatRobot
+      summary: v1 兼容 WS（gateway/v1.go HandleV1；默认不挂载，Options.EnableV1Compat 显式 opt-in）
+      description: |
+        上游 v2.8.1 报文互通的 v1 兼容路径（spec.md §2/§3/§4；帧协议 Out of scope
+        于本文件）。H-2（安全审计 TOP5）：robotId 即身份的弱鉴权面**默认不挂载**
+        ——config.EnableV1Compat / flag -enable-v1-compat 显式 opt-in 才注册。
+        本契约（compat-openapi）默认路由清单不含本端点；一致性锁对其单独双向
+        校验（默认 mux 不得命中、opt-in mux 须命中）。
+      parameters:
+        - name: robotId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: robot-demo-01
+      responses:
+        '101':
+          description: 切换 WebSocket 协议（v1 帧信封 {socketType, list}；心跳 5s）
+        '400':
+          description: INVALID_ROBOT_ID（空/含路径分隔符；text/plain JSON 体）
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: '{"error":"INVALID_ROBOT_ID"}'
+        '500':
+          description: store error（text/plain）
+components:
+  securitySchemes:
+    bearerToken:
+      type: http
+      scheme: bearer
+      description: |
+        兼容面业务令牌（api_tokens 表，仅存 SHA-256 hash；IssueOpenAPIToken 签发）。
+        token 与寻址 robotId 须同时匹配（authenticate：501012 token 无效 / 501011
+        归属不符；admin/approver 保留名硬拒）。
+    deviceToken:
+      type: http
+      scheme: bearer
+      description: |
+        v2 设备凭据（配对/重协商签发；X-Device-ID 头同场必填）。仅
+        /robot/clientLog/upload 使用；OpenAPI 业务令牌不可代替设备身份。
+  parameters:
+    RobotIdPath:
+      name: robotId
+      in: path
+      required: true
+      description: 机器人 ID（token 归属核对）
+      schema:
+        type: string
+      example: robot-demo-01
+    RobotIdQuery:
+      name: robotId
+      in: query
+      required: true
+      description: 机器人 ID（b2 契约 query 寻址形态；缺省 400 501011）
+      schema:
+        type: string
+      example: robot-demo-01
+    RobotIdQueryRequired:
+      name: robotId
+      in: query
+      required: true
+      description: 机器人 ID（文档全部端点 robotId 必填，query 寻址形态；缺省 400 101011）
+      schema:
+        type: string
+      example: robot-demo-01
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: 幂等键（全部写操作端点强制，spec.md §5.6.1；缺省 400 101003）
+      schema:
+        type: string
+      example: idem-demo-0001
+    DryRunHeader:
+      name: X-WT-Dry-Run
+      in: header
+      required: false
+      description: 'true 时干跑（FR-54：沿同一状态机产出报告，绝不下发设备）'
+      schema:
+        type: string
+        enum: ['true', 'false']
+      example: 'true'
+    ApprovalIdHeader:
+      name: X-WT-Approval-Id
+      in: header
+      required: false
+      description: L2 指令/队列操作携审批提交（FR-53；首次未携回 202 携 approvalId）
+      schema:
+        type: string
+      example: 6f1c2b34-0000-4000-8000-00000000d004
+    Page:
+      name: page
+      in: query
+      required: false
+      description: 页码（默认 1）
+      schema:
+        type: integer
+        default: 1
+      example: 1
+    Size:
+      name: size
+      in: query
+      required: false
+      description: 页大小（默认 10，上限 100）
+      schema:
+        type: integer
+        default: 10
+        maximum: 100
+      example: 10
+    FilterMessageId:
+      name: messageId
+      in: query
+      required: false
+      description: 精确匹配 commandId（=messageId）
+      schema:
+        type: string
+      example: 6f1c2b34-0000-4000-8000-00000000c003
+    FilterType:
+      name: type
+      in: query
+      required: false
+      description: 指令 type 过滤（整数）
+      schema:
+        type: integer
+      example: 203
+    FilterStatus:
+      name: status
+      in: query
+      required: false
+      description: 指令状态过滤（queued/dispatched/acked/running/succeeded/failed/cancelled 状态机值）
+      schema:
+        type: string
+      example: succeeded
+    FilterStartTime:
+      name: startTime
+      in: query
+      required: false
+      description: 时间窗起（毫秒时间戳）
+      schema:
+        type: integer
+        format: int64
+      example: 1793577600000
+    FilterEndTime:
+      name: endTime
+      in: query
+      required: false
+      description: 时间窗止（毫秒时间戳）
+      schema:
+        type: integer
+        format: int64
+      example: 1793613600000
+  schemas:
+    CompatEnvelope:
+      type: object
+      description: 兼容面统一信封（openapi.go writeOpenAPIData/writeOpenAPIErr；code=0 成功）
+      required: [code, message]
+      properties:
+        code:
+          type: integer
+          description: 0=成功；服务端自分配段 101001~101010/101031；上游语义段 101011~101018/201xxx/501011~501013/501000 透传
+          example: 0
+        message:
+          type: string
+          example: success
+        data:
+          nullable: true
+          description: 业务数据（错误信封可为审批号等结构）
+    V2Error:
+      type: object
+      description: v2 控制面错误信封（api.go writeErr / gateway writeJSONError）
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          description: 机读码（INVALID_BODY / PAIRING_CODE_INVALID / RATE_LIMITED / RENEGOTIATION_REQUIRED 等）
+          example: INVALID_BODY
+        message:
+          type: string
+          example: 请求体解析失败
+    PairRequest:
+      type: object
+      description: 配对请求（镜像 protocol/schema/pair-request.schema.json；additionalProperties=false）
+      required: [pairingCode, deviceId, ed25519PublicKey, x25519EphemeralPublicKey]
+      properties:
+        pairingCode:
+          type: string
+          description: 6 位数字一次性配对码
+          pattern: '^\d{6}$'
+          example: '824193'
+        deviceId:
+          type: string
+          description: 设备 ID（同 Ed25519 公钥重配对按身份归并，响应既有 deviceId）
+          pattern: '^[A-Za-z0-9._-]{8,64}$'
+          example: demo-device-01
+        deviceName:
+          type: string
+          maxLength: 64
+          example: demo-device-01
+        ed25519PublicKey:
+          type: string
+          description: 设备 Ed25519 签名公钥（32 字节 hex，64 字符）
+          pattern: '^[0-9a-fA-F]{64}$'
+          example: 1111111111111111111111111111111111111111111111111111111111111111
+        x25519EphemeralPublicKey:
+          type: string
+          description: 设备 X25519 临时公钥（32 字节 hex，64 字符）
+          pattern: '^[0-9a-fA-F]{64}$'
+          example: 2222222222222222222222222222222222222222222222222222222222222222
+    PairResponse:
+      type: object
+      required: [deviceId, sessionId, deviceToken, tokenVersion, serverX25519PublicKey, heartbeatIntervalSeconds, sessionTimeoutSeconds, rotationIntervalDays, issuedAt, wsPath]
+      properties:
+        recoveryBinding:
+          nullable: true
+          description: 恢复绑定身份（X-WorkTool-Recovery-Binding=1 时携带）
+        deviceId:
+          type: string
+          example: demo-device-01
+        sessionId:
+          type: string
+          example: 6f1c2b34-0000-4000-8000-00000000a001
+        deviceToken:
+          type: string
+          description: 设备令牌（仅此一次返回；服务端仅存 SHA-256 hash）
+          example: demo-token-646362616665643362356664
+        tokenVersion:
+          type: integer
+          format: int64
+          example: 1
+        serverX25519PublicKey:
+          type: string
+          example: 3333333333333333333333333333333333333333333333333333333333333333
+        heartbeatIntervalSeconds:
+          type: integer
+          example: 15
+        sessionTimeoutSeconds:
+          type: integer
+          example: 45
+        rotationIntervalDays:
+          type: integer
+          example: 30
+        issuedAt:
+          type: integer
+          format: int64
+          description: 毫秒时间戳
+          example: 1793613600000
+        wsPath:
+          type: string
+          example: /api/v2/device-sessions/6f1c2b34-0000-4000-8000-00000000a001
+    CreateSessionRequest:
+      type: object
+      required: [deviceId]
+      properties:
+        deviceId:
+          type: string
+          example: demo-device-01
+        x25519EphemeralPublicKey:
+          type: string
+          description: 可选：设备轮换新临时公钥（默认沿用登记值）
+          example: 2222222222222222222222222222222222222222222222222222222222222222
+        renegotiate:
+          type: object
+          nullable: true
+          description: 凭据换发证明（服务端无活动凭据时必填；spec.md §5.5.1）
+          required: [ts, nonce, signature]
+          properties:
+            ts:
+              type: integer
+              format: int64
+              description: 毫秒时间戳（±30s 容差）
+              example: 1793613600000
+            nonce:
+              type: string
+              description: 单次有效（5 分钟去重窗）
+              example: demo-nonce-0001
+            signature:
+              type: string
+              description: hex Ed25519(UTF-8(deviceId|ts|nonce))
+              example: 5555555555555555555555555555555555555555555555555555555555555555
+    CreateSessionResponse:
+      type: object
+      required: [sessionId, wsPath, serverX25519PublicKey, heartbeatIntervalSeconds, sessionTimeoutSeconds]
+      properties:
+        sessionId:
+          type: string
+          example: 6f1c2b34-0000-4000-8000-00000000b002
+        wsPath:
+          type: string
+          example: /api/v2/device-sessions/6f1c2b34-0000-4000-8000-00000000b002
+        serverX25519PublicKey:
+          type: string
+          example: 4444444444444444444444444444444444444444444444444444444444444444
+        heartbeatIntervalSeconds:
+          type: integer
+          example: 15
+        sessionTimeoutSeconds:
+          type: integer
+          example: 45
+        recoveryBinding:
+          nullable: true
+        credentialRotated:
+          type: boolean
+          description: 凭据换发分支携带
+        deviceToken:
+          type: string
+          description: 新设备令牌（换发时仅此一次返回）
+        tokenVersion:
+          type: integer
+          format: int64
+    ReadyzBody:
+      type: object
+      required: [status, liveness, readiness, checks]
+      properties:
+        status:
+          type: string
+          enum: [ready, not_ready]
+        liveness:
+          type: string
+          enum: [alive, dead]
+        readiness:
+          type: string
+          enum: [ready, not_ready]
+        checks:
+          type: object
+          description: db + dispatch_pump/callback_worker/cron_loop 三循环探针快照
+          additionalProperties: true
+    WeworkMessageBean:
+      type: object
+      description: |
+        v1 指令报文单条（list[0] 原文；未知顶层字段宽容）。type 须在兼容面注册表
+        （openapi_registry.go）：201~214/218~230/233/234/236~240/244/303/304/
+        501~515。兼容面提交时必填预校验表（compat/prevalidate.go）：203
+        titleList+receivedContent；206 groupName+selectList；213 friend.phone；
+        220 groupName+friend.name；226 titleList+originalContent；234 friend.name。
+      required: [type]
+      properties:
+        type:
+          type: integer
+          description: 指令类型（云→端注册表内；上报/心跳/未定义类型拒绝 101002）
+          example: 203
+        up:
+          type: boolean
+          description: 仅 sendRawMessage list 项：true 时抬队列序键（docs/15 缺失清单第 9 条）
+          example: false
+      additionalProperties: true
+    CompatSubmitData:
+      type: object
+      description: submitCommand 成功信封
+      required: [code, message, data]
+      properties:
+        code:
+          type: integer
+          example: 0
+        message:
+          type: string
+          example: success
+        data:
+          type: object
+          required: [commandId, status, dryRun, replay]
+          properties:
+            commandId:
+              type: string
+              example: 6f1c2b34-0000-4000-8000-00000000c003
+            status:
+              type: string
+              description: 统一管线状态机值（queued/succeeded/...）
+              example: queued
+            dryRun:
+              type: boolean
+              example: false
+            replay:
+              type: boolean
+              description: 幂等键重放命中
+              example: false
+            dryRunReport:
+              type: object
+              nullable: true
+              description: 干跑报告（X-WT-Dry-Run:true 时随响应返回）
+    CompatResultData:
+      type: object
+      description: getCommandResult 成功信封（终态附 ExecCallbackBean 语义字段）
+      required: [code, message, data]
+      properties:
+        code:
+          type: integer
+          example: 0
+        message:
+          type: string
+          example: success
+        data:
+          type: object
+          required: [commandId, type, status, dryRun, riskClass, createdAt, terminal]
+          properties:
+            commandId:
+              type: string
+            type:
+              type: integer
+            status:
+              type: string
+            dryRun:
+              type: boolean
+            riskClass:
+              type: string
+              description: L0~L3 风险分级
+            createdAt:
+              type: integer
+              format: int64
+            terminal:
+              type: boolean
+            finalState:
+              type: string
+            errorCode:
+              type: integer
+              description: 终态回执业务码（含 101016~101018/201xxx 透传）
+            errorCodeName:
+              type: string
+              description: 业务码中文名注解（openapiCodeNames）
+            errorReason:
+              type: string
+            timeCost:
+              type: integer
+            successList:
+              type: array
+              items: {}
+            failList:
+              type: array
+              items: {}
+    CallbackBinding:
+      type: object
+      required: [type, callBackUrl]
+      properties:
+        type:
+          type: integer
+          enum: [0, 1, 5, 6, 11]
+          description: '0 群二维码 / 1 指令结果 / 5 上线 / 6 下线 / 11 消息（5/6 当前仅登记与查询，触发点在网关会话生命周期）'
+          example: 1
+        callBackUrl:
+          type: string
+          description: 合法 http(s) URL；默认仅 loopback（SR-09）；绑定前探测 200+JSON
+          example: 'http://127.0.0.1:9999/callback'
+    RobotSettingsUpdate:
+      type: object
+      required: [openCallback, replyAll]
+      properties:
+        openCallback:
+          type: integer
+          enum: [0, 1]
+          description: 0 关 / 1 开（消息回调开关）
+          example: 1
+        replyAll:
+          type: string
+          description: 回复策略（取值集上游未公布，非空即可）
+          example: '0'
+        callbackUrl:
+          type: string
+          description: 选填 QA 回调 URL（受 SR-09 loopback 纪律约束）
+          example: 'http://127.0.0.1:9999/message-callback'
+    SendRawMessageRequest:
+      type: object
+      required: [list]
+      properties:
+        socketType:
+          type: integer
+          enum: [2]
+          default: 2
+          description: 缺省容 2；非 2 拒绝（101011）
+          example: 2
+        list:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: 批量指令（api-147612959：单次最多合并 100 条）
+          items:
+            $ref: '#/components/schemas/WeworkMessageBean'
+    SendRawMessageResponse:
+      type: object
+      description: sendRawMessage 兼容信封（compat/router.go envelope：code/message/data/detail/errors）
+      required: [code, message]
+      properties:
+        code:
+          type: integer
+          example: 0
+        data:
+          type: string
+          nullable: true
+          description: 成功时=首条 messageId（文档 string 形态，K2）
+          example: 6f1c2b34-0000-4000-8000-00000000400a
+        message:
+          type: string
+          example: success
+        detail:
+          type: object
+          nullable: true
+          description: 逐条对账（成功 {count,list[]}；错误 {index,...} 或失败对账）
+          properties:
+            count:
+              type: integer
+            list:
+              type: array
+              items:
+                type: object
+                properties:
+                  index:
+                    type: integer
+                  messageId:
+                    type: string
+                  commandId:
+                    type: string
+                  status:
+                    type: string
+                  up:
+                    type: boolean
+                  error:
+                    type: string
+            index:
+              type: integer
+            queuedCommandId:
+              type: string
+        errors:
+          type: array
+          description: 422 必填预校验违例全量（FieldError {field,code,message}）
+          items:
+            type: object
+            required: [field, code, message]
+            properties:
+              field:
+                type: string
+                example: receivedContent
+              code:
+                type: integer
+                example: 101011
+              message:
+                type: string
+                example: 'list[0] 项缺必填字段 receivedContent（type=203，发送文本内容）'

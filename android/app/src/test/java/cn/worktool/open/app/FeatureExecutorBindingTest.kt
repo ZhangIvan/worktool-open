@@ -72,8 +72,89 @@ class FeatureExecutorBindingTest {
                 ActionIntent(commandType = MessageTypes.SEND_MESSAGE, content = "x", targetRoom = null),
             ),
         )
+        // D4：207/225 保持 fail-closed（ActionIntent 无变更/成员字段承载，见 bind 精确注释）
         assertNull(
-            FeatureExecutorBinding.mapIntent(ActionIntent(commandType = MessageTypes.INIT_GROUP, targetRoom = "g")),
+            FeatureExecutorBinding.mapIntent(ActionIntent(commandType = MessageTypes.UPDATE_GROUP, targetRoom = "g")),
+        )
+        assertNull(
+            FeatureExecutorBinding.mapIntent(ActionIntent(commandType = MessageTypes.MODIFY_GROUP_MEMBER_INFO, targetRoom = "g")),
+        )
+    }
+
+    // ---- D4（2026-11-10）扩面：206 + 501/502/509 查询面（每个新映射正例+缺字段反例） ----
+
+    @Test
+    fun `D4扩面 - 206建群正例与缺groupName反例`() {
+        // 正例：targetRoom → groupName（唯一必填承载）；不臆测 content→公告、at→拉人名单
+        assertEquals(
+            CommandIntent.InitGroup(groupName = "交付群"),
+            FeatureExecutorBinding.mapIntent(
+                ActionIntent(
+                    commandType = MessageTypes.INIT_GROUP,
+                    targetRoom = "交付群",
+                    content = "疑似公告",
+                    at = listOf("成员甲"),
+                ),
+            ),
+        )
+        // 缺字段反例：targetRoom 缺失/空白 = 必填 groupName 不可得 → null fail-closed
+        assertNull(FeatureExecutorBinding.mapIntent(ActionIntent(commandType = MessageTypes.INIT_GROUP)))
+        assertNull(FeatureExecutorBinding.mapIntent(ActionIntent(commandType = MessageTypes.INIT_GROUP, targetRoom = " ")))
+    }
+
+    @Test
+    fun `D4扩面 - 501按名单查询正例与空名单形态`() {
+        // 正例：单 targetRoom → 单元素名单（同 203 titleList 单元素语义）
+        assertEquals(
+            CommandIntent.GetGroupList(groupNames = listOf("交付群")),
+            FeatureExecutorBinding.mapIntent(ActionIntent(commandType = MessageTypes.GET_GROUP_INFO, targetRoom = "交付群")),
+        )
+        // 无 targetRoom = 空名单（IntentNormalizer 同型接受；执行器如实报「无枚举入口」）
+        assertEquals(
+            CommandIntent.GetGroupList(groupNames = emptyList()),
+            FeatureExecutorBinding.mapIntent(ActionIntent(commandType = MessageTypes.GET_GROUP_INFO)),
+        )
+        // 空白名单不进入查询（防全空白名单绕过）
+        assertEquals(
+            CommandIntent.GetGroupList(groupNames = emptyList()),
+            FeatureExecutorBinding.mapIntent(ActionIntent(commandType = MessageTypes.GET_GROUP_INFO, targetRoom = " ")),
+        )
+    }
+
+    @Test
+    fun `D4扩面 - 502好友列表与509上传文件正例`() {
+        // 502 无参查询：全默认映射（无缺字段面）
+        assertEquals(
+            CommandIntent.GetFriendList(),
+            FeatureExecutorBinding.mapIntent(ActionIntent(commandType = MessageTypes.GET_FRIEND_INFO)),
+        )
+        // 509：filePath 无承载 → null=默认当前日志；content 不臆测映射为路径
+        assertEquals(
+            CommandIntent.GetLocalFile(filePath = null),
+            FeatureExecutorBinding.mapIntent(
+                ActionIntent(commandType = MessageTypes.GET_LOCAL_FILE, content = "/sdcard/x.pdf"),
+            ),
+        )
+    }
+
+    @Test
+    fun `D4注释精确性 - 207零变更与225缺成员保持fail-closed`() {
+        // 207：即使 targetGroup 可映射，无任何变更字段承载 → null（IntentNormalizer
+        // 对同型零变更载荷判 Invalid「至少一项变更」，映射面不放宽）
+        assertNull(
+            FeatureExecutorBinding.mapIntent(
+                ActionIntent(commandType = MessageTypes.UPDATE_GROUP, targetRoom = "交付群", content = "c"),
+            ),
+        )
+        // 225：必填 memberName 无承载字段 → null
+        assertNull(
+            FeatureExecutorBinding.mapIntent(
+                ActionIntent(commandType = MessageTypes.MODIFY_GROUP_MEMBER_INFO, targetRoom = "交付群", content = "成员乙"),
+            ),
+        )
+        // 其余 defaultFullBatch 长尾（如 227 批量转发）无窄字段承载 → null
+        assertNull(
+            FeatureExecutorBinding.mapIntent(ActionIntent(commandType = MessageTypes.RELAY_MULTI_MESSAGE, targetRoom = "s")),
         )
     }
 
@@ -90,12 +171,13 @@ class FeatureExecutorBindingTest {
 
     @Test
     fun `RunnerActionExecutor - 未映射指令号在执行面前拦截（101010）`() {
+        // D4：206 已映射，未映射代表改用 207（ActionIntent 无变更字段承载 → fail-closed）
         val executor = FeatureExecutorBinding.RunnerActionExecutor(
             CommandRunner(StubDriver(), NeverPausedPauseManager()),
             ExecutorRegistry.defaultP0(),
-            MessageTypes.INIT_GROUP,
+            MessageTypes.UPDATE_GROUP,
         )
-        val outcome = executor.execute(ActionIntent(commandType = MessageTypes.INIT_GROUP, targetRoom = "g"))
+        val outcome = executor.execute(ActionIntent(commandType = MessageTypes.UPDATE_GROUP, targetRoom = "g"))
         assertFalse(outcome.success)
         assertEquals(101010, outcome.errorCode)
     }

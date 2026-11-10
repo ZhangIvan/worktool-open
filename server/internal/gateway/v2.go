@@ -304,6 +304,24 @@ func sha256Hex(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// notifySessionEvent 尽力通知会话生命周期事件（S1 type 5/6 触发点）。下线通知
+// 发生在 serveV2 返回路径——请求 ctx 多已随连接关闭而取消，统一脱钩为独立有界
+// ctx（上线路径同型，单一路径一致）；钩子失败仅日志，不影响会话生命周期与
+// 既有清理（CloseSession 等照旧）。
+func (h *Hub) notifySessionEvent(ctx context.Context, deviceID string, online bool) {
+	if h.SessionEventHook == nil {
+		return
+	}
+	nctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			h.Log.Printf("gateway: session event hook panicked; event not retried")
+		}
+	}()
+	h.SessionEventHook(nctx, deviceID, online)
+}
+
 // ---- WS /api/v2/device-sessions/{sessionId} ----
 
 // HandleDeviceSessionWS 处理 v2 会话 WebSocket。
@@ -408,16 +426,28 @@ func (h *Hub) serveV2(ctx context.Context, s *v2Session, conn *websocket.Conn) {
 	// 注册会话（一设备一活动会话：旧会话被顶替即关闭——501013 多端互踢语义在 v2
 	// 由会话唯一性承载，spec §3）
 
+	// announced（S1）：本会话是否已发出上线通知——hello_ack 前失败的会话从未
+	//「上线」，关闭时不补发下线（未建立的会话无生命周期事件）。
+	announced := false
 	defer func() {
+		unlock := h.lockSessionLifecycle(s.DeviceID)
 		h.mu.Lock()
+		current := h.v2ByDev[s.DeviceID] == s
 		if h.v2[s.ID] == s {
 			delete(h.v2, s.ID)
 		}
-		if h.v2ByDev[s.DeviceID] == s {
+		if current {
 			delete(h.v2ByDev, s.DeviceID)
 		}
 		h.mu.Unlock()
-		_ = h.DB.CloseSession(ctx, s.ID, h.Now().UTC())
+		// Losing ownership is permanent, even after a successor has disconnected.
+		if announced && current {
+			h.notifySessionEvent(ctx, s.DeviceID, false)
+		}
+		unlock()
+		cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancelCleanup()
+		_ = h.DB.CloseSession(cleanupCtx, s.ID, h.Now().UTC())
 	}()
 
 	clientVersion := ""
@@ -471,13 +501,18 @@ func (h *Hub) serveV2(ctx context.Context, s *v2Session, conn *websocket.Conn) {
 		s.mu.Unlock()
 	}
 
+	unlockLifecycle := h.lockSessionLifecycle(s.DeviceID)
 	h.mu.Lock()
-	if old := h.v2ByDev[s.DeviceID]; old != nil && old != s {
-		old.closeLocal()
-	}
+	old := h.v2ByDev[s.DeviceID]
 	h.v2[s.ID] = s
 	h.v2ByDev[s.DeviceID] = s
 	h.mu.Unlock()
+	if old != nil && old != s {
+		old.closeLocal()
+	}
+	announced = true
+	h.notifySessionEvent(ctx, s.DeviceID, true)
+	unlockLifecycle()
 
 	// 会话就绪：冲刷积压指令 + 恢复触发对账（UNKNOWN 任务入口之二：重连触发）
 	if _, err := s.flushQueued(ctx, h); err != nil {

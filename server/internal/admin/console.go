@@ -66,6 +66,7 @@ func (s *Server) ensureSchema() error {
 
 const (
 	settingsKeyGuard      = "guard_config"
+	settingsKeyBreaker    = "breaker_config"
 	settingsKeyEncryption = "comm_encryption_enabled"
 	// settingsKeyEventCallbacks 事件回调开关 KV 键（与 api/events.go 同一单一
 	// 事实源：api 包只读、管理面唯一写方；值 = {pushEventCallback, pushImage}
@@ -95,6 +96,8 @@ ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_ms=excluded.updated
 // ApplyPersistedSettings 把持久化设置重放至进程内服务（启动装配时调用一次；
 // 集成步骤见 admin/README「接线」）。失败即返回错误（fail-fast，不静默降级）。
 func (s *Server) ApplyPersistedSettings(ctx context.Context) error {
+	s.breakerSettingsMu.Lock()
+	defer s.breakerSettingsMu.Unlock()
 	if s.pipeline == nil {
 		return nil
 	}
@@ -111,6 +114,24 @@ func (s *Server) ApplyPersistedSettings(ctx context.Context) error {
 			s.pipeline.SetGuardConfig(g)
 		}
 	}
+	// S5：熔断参数持久化重放（损坏/越界值 fail-fast，不静默回落——与 PUT 校验同尺）
+	if raw, ok, err := s.settingGet(ctx, settingsKeyBreaker); err != nil {
+		return err
+	} else if ok {
+		var b scheduler.BreakerConfig
+		if err := json.Unmarshal([]byte(raw), &b); err != nil {
+			return fmt.Errorf("admin: breaker 配置持久化值损坏: %w", err)
+		}
+		if b.Window < 10*time.Second || b.Window > time.Hour ||
+			b.MinSamples < 1 || b.MinSamples > 1000 ||
+			b.Threshold <= 0 || b.Threshold > 1 ||
+			b.Cooldown < 5*time.Second || b.Cooldown > time.Hour ||
+			b.CloseSamples < 1 || b.CloseSamples > 100 {
+			return fmt.Errorf("admin: breaker 配置持久化值越界: %s", raw)
+		}
+		s.pipeline.Breaker().SetConfig(b)
+	}
+	s.breakerSettingsUncertain = false
 	return nil
 }
 
@@ -1313,6 +1334,12 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if s.requireAdmin(w, r) == nil {
 		return
 	}
+	s.breakerSettingsMu.Lock()
+	defer s.breakerSettingsMu.Unlock()
+	if s.breakerSettingsUncertain {
+		(&adminError{503, "BREAKER_SETTINGS_UNCERTAIN", "持久状态未能确认，请恢复配置后重试"}).write(w)
+		return
+	}
 	ctx := r.Context()
 	// guard：持久化管理面值（source=persisted）或管线默认（source=default）。
 	guard := map[string]any{
@@ -1332,15 +1359,18 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	def := scheduler.DefaultBreakerConfig()
+	// S5：参数为实时值读回（进程内持久经 admin_settings 重放，重启后恢复调整值）。
+	live := s.pipeline.Breaker().Config()
+	_, breakerPersisted, _ := s.settingGet(ctx, settingsKeyBreaker)
 	breaker := map[string]any{
 		"state":           string(s.pipeline.Breaker().State()),
-		"windowSeconds":   int(def.Window.Seconds()),
-		"minSamples":      def.MinSamples,
-		"threshold":       def.Threshold,
-		"cooldownSeconds": int(def.Cooldown.Seconds()),
-		"closeSamples":    def.CloseSamples,
-		"note":            "状态为进程内实时值（重启回 closed）；参数为默认值展示，scheduler 未导出参数读回/调整入口（dodDeferred）",
+		"windowSeconds":   int(live.Window.Seconds()),
+		"minSamples":      live.MinSamples,
+		"threshold":       live.Threshold,
+		"cooldownSeconds": int(live.Cooldown.Seconds()),
+		"closeSamples":    live.CloseSamples,
+		"source":          map[bool]string{true: "persisted", false: "default"}[breakerPersisted],
+		"note":            "状态为进程内实时值（重启回 closed）；参数实时读回，PUT settings/breaker 调整并持久化（启动重放）",
 	}
 	encEnabled := false
 	if raw, ok, err := s.settingGet(ctx, settingsKeyEncryption); err == nil && ok {
@@ -1404,6 +1434,77 @@ func (s *Server) handleGuardSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"applied": true, "guard": map[string]any{
 		"l1WindowSeconds": req.L1WindowSeconds, "l1MaxPerTx": req.L1MaxPerTx,
 		"whitelistDefaultDeny": req.WhitelistDefaultDeny, "source": "persisted",
+	}})
+}
+
+// handleBreakerSettings PUT /api/v1/admin/settings/breaker（S5：熔断参数调整——
+// 校验 → 实时 SetConfig + 持久化 admin_settings + 审计；启动重放见
+// ApplyPersistedSettings。参数为进程内实时值，状态机样本/状态不随调参重置）。
+func (s *Server) handleBreakerSettings(w http.ResponseWriter, r *http.Request) {
+	if s.requireAdmin(w, r) == nil {
+		return
+	}
+	var req struct {
+		WindowSeconds   int     `json:"windowSeconds"`
+		MinSamples      int     `json:"minSamples"`
+		Threshold       float64 `json:"threshold"`
+		CooldownSeconds int     `json:"cooldownSeconds"`
+		CloseSamples    int     `json:"closeSamples"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		(&adminError{http.StatusBadRequest, "BAD_JSON", err.Error()}).write(w)
+		return
+	}
+	// 校验（非法组合整体拒绝，不半应用）：窗口 10s~1h；样本 1~1000；
+	// 阈值 (0,1]；冷却 5s~1h；闭合样本 1~100。
+	if req.WindowSeconds < 10 || req.WindowSeconds > 3600 ||
+		req.MinSamples < 1 || req.MinSamples > 1000 ||
+		req.Threshold <= 0 || req.Threshold > 1 ||
+		req.CooldownSeconds < 5 || req.CooldownSeconds > 3600 ||
+		req.CloseSamples < 1 || req.CloseSamples > 100 {
+		(&adminError{http.StatusBadRequest, "BREAKER_INVALID",
+			"熔断参数越界（windowSeconds 10~3600 / minSamples 1~1000 / threshold (0,1] / cooldownSeconds 5~3600 / closeSamples 1~100）"}).write(w)
+		return
+	}
+	cfg := scheduler.BreakerConfig{
+		Window:       time.Duration(req.WindowSeconds) * time.Second,
+		MinSamples:   req.MinSamples,
+		Threshold:    req.Threshold,
+		Cooldown:     time.Duration(req.CooldownSeconds) * time.Second,
+		CloseSamples: req.CloseSamples,
+	}
+	s.breakerSettingsMu.Lock()
+	defer s.breakerSettingsMu.Unlock()
+	if s.breakerSettingsUncertain {
+		(&adminError{503, "BREAKER_SETTINGS_UNCERTAIN", "持久状态未能确认，请恢复配置后重试"}).write(w)
+		return
+	}
+	raw, _ := json.Marshal(cfg)
+	ctx := r.Context()
+	tx, err := s.db.Tx(ctx)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	defer tx.Rollback()
+	now := s.now().UTC()
+	if _, err = tx.ExecContext(ctx, `INSERT INTO admin_settings(key,value,updated_ms) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_ms=excluded.updated_ms`, settingsKeyBreaker, string(raw), now.UnixMilli()); err != nil {
+		s.storeError(w, err)
+		return
+	}
+	if err = s.db.InsertAudit(ctx, tx, "admin_settings_breaker", "", string(raw), now); err != nil {
+		s.storeError(w, err)
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		s.breakerSettingsUncertain = true
+		s.storeError(w, err)
+		return
+	}
+	s.pipeline.Breaker().SetConfig(cfg)
+	writeJSON(w, http.StatusOK, map[string]any{"applied": true, "breaker": map[string]any{
+		"windowSeconds": req.WindowSeconds, "minSamples": req.MinSamples, "threshold": req.Threshold,
+		"cooldownSeconds": req.CooldownSeconds, "closeSamples": req.CloseSamples, "source": "persisted",
 	}})
 }
 

@@ -64,6 +64,24 @@ type Breaker struct {
 	now func() time.Time
 }
 
+// Config 返回当前熔断参数快照（S5：管理面读回入口；锁内拷贝）。
+func (b *Breaker) Config() BreakerConfig {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.cfg
+}
+
+// SetConfig 原地更新熔断参数（S5：管理面调整入口；非法值由调用方校验——
+// 零值/负值在此回落默认，避免半配置态；状态与样本保留不重置）。
+func (b *Breaker) SetConfig(cfg BreakerConfig) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if cfg.Window <= 0 || cfg.MinSamples <= 0 || cfg.Threshold <= 0 || cfg.Cooldown <= 0 || cfg.CloseSamples <= 0 {
+		cfg = DefaultBreakerConfig()
+	}
+	b.cfg = cfg
+}
+
 // NewBreaker 创建熔断器（cfg 零值回落默认）。
 func NewBreaker(cfg BreakerConfig) *Breaker {
 	if cfg.Window <= 0 || cfg.MinSamples <= 0 || cfg.Threshold <= 0 || cfg.Cooldown <= 0 || cfg.CloseSamples <= 0 {

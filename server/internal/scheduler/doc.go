@@ -8,5 +8,5 @@
 //   - 审批（approver 分权）与熔断（FR-38/52/53）；
 //   - 状态机唯一权威 = protocol/state-transitions.csv（表驱动边集，禁止复述边表）。
 //
-// T1.3 骨架阶段为空实现占位。
+// 已全量实现（cron/队列幂等/审批/熔断/execution_unknown 对账等；骨架占位期早已结束）。
 package scheduler

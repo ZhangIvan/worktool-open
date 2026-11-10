@@ -98,6 +98,18 @@ func (s *Server) HandleOpenAPICommand(w http.ResponseWriter, r *http.Request) {
 		writeOpenAPIErr(w, ae.Status, openapiHTTPCode(ae), ae.Message)
 		return
 	}
+	// S9 设备暂停门（2026-11-10 语义统一）：与管理面 handleCommandSubmit 同语义——
+	// 向 paused 设备提交 → 409 DEVICE_PAUSED（此前仅管理面有门、兼容面静默入队靠
+	// 网关派发侧兜底，两套 API 行为分叉）。派发侧拦截保留为第二道兜底。
+	if dev, ok, derr := s.DB.GetDeviceByRobot(ctx, robotID); derr != nil {
+		writeOpenAPIErr(w, http.StatusInternalServerError, 101001, derr.Error())
+		return
+	} else if ok && dev.Status == "paused" {
+		writeOpenAPIErrData(w, http.StatusConflict, openapiCodeDevicePaused,
+			"设备已被管理面暂停（恢复后再提交；已排队指令在网关派发侧同步拦截）",
+			map[string]any{"deviceId": dev.DeviceID})
+		return
+	}
 	payload, _ := json.Marshal(probe) // 原文回写（键序规范化，语义不变）
 	// 入队去重（上游 101014 指令重复语义）：同目标同 type 同载荷仍有 queued 指令
 	// 时拒绝重复入队（防同内容双发坐队；幂等键重放不受影响——本键重放目标指令
