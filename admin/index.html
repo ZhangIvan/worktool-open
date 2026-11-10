@@ -1058,6 +1058,7 @@ var ROUTES = {
   "tasks-approvals": { ws: "tasks",   title: "审批",         render: renderApprovals },
   "tasks-cron":      { ws: "tasks",   title: "定时任务",     render: renderCronJobs },
   "obs-execlogs":    { ws: "obs",     title: "执行日志",     render: renderObsExecLogs },
+  "obs-messages":    { ws: "obs",     title: "消息观察",     render: renderMessageObservations },
   "int-deliveries":  { ws: "obs",     title: "回调记录",     render: renderCallbackLogs },
   "audit":           { ws: "obs",     title: "审计日志",     render: renderAuditLogs },
   "int-callbacks":   { ws: "config",  title: "回调配置",     render: renderCallbacks },
@@ -1121,7 +1122,7 @@ window.addEventListener("hashchange", route);
 function wsTabs(ws, active) {
   var TABS = {
     tasks: [["tasks-history", "任务中心"], ["tasks-send", "新建任务"], ["tasks-current", "任务轨迹"], ["tasks-queue", "指令队列"], ["tasks-approvals", "审批"], ["tasks-cron", "定时任务"]],
-    obs: [["obs-execlogs", "执行日志"], ["int-deliveries", "回调记录"], ["audit", "审计日志"]],
+    obs: [["obs-execlogs", "执行日志"], ["obs-messages", "消息观察"], ["int-deliveries", "回调记录"], ["audit", "审计日志"]],
     config: [["int-callbacks", "回调配置"], ["int-api", "OpenAPI 接入"], ["settings", "安全设置"]]
   };
   var list = TABS[ws] || [];
@@ -3127,6 +3128,69 @@ function renderMultiQueryResult(c, current) {
       .then(function() { if (live() && bodyGeneration === read) { bodyBusy = false; controls(); } });
   };
   load(0);
+}
+function messageObservationMetadataValid(row, target, offset) {
+  if (!row || row.target !== target || typeof row.enabled !== "boolean" || ["disabled","approval_required","ready"].indexOf(row.policyState) < 0 || row.snapshotSemantics !== "visible_incoming_text_not_new_message" || !Array.isArray(row.items) || row.items.length > 50) return false;
+  if ((!row.enabled && row.policyState !== "disabled") || (row.enabled && row.policyState === "disabled")) return false;
+  if (row.nextOffset !== null && (!Number.isSafeInteger(row.nextOffset) || row.nextOffset <= offset)) return false;
+  var seen = Object.create(null);
+  return row.items.every(function(item) {
+    if (!item || typeof item.eventId !== "string" || !item.eventId || item.eventId.length > 256 || seen[item.eventId] || item.deviceId !== target || !Number.isSafeInteger(item.messageCount) || item.messageCount < 1 || typeof item.bodyAvailable !== "boolean" || typeof item.dataState !== "string" || typeof item.deliveryState !== "string" || typeof item.profileId !== "string" || typeof item.appVersion !== "string") return false;
+    if (["body","titleList","messageList","subMessageList","targetRoom","room","nameList","text"].some(function(k) { return k in item; })) return false;
+    seen[item.eventId] = true; return true;
+  });
+}
+function renderMessageObservations() {
+  var host = $("view"), revision = AUTH_REVISION, hash = location.hash;
+  host.innerHTML = wsTabs("obs", "obs-messages") + pageHead({eyebrow:"MESSAGE OBSERVATIONS",title:"消息观察",sub:"查看已受控保存的页面观察；不会开启采集、绑定机器人或重发任务"}) +
+    "<section class='card' id='mo-panel'><div class='row'><label>设备 ID <input id='mo-target' maxlength='256' placeholder='输入 zcode 设备 ID'></label><button class='mini' id='mo-load'>查询记录</button></div>" +
+    "<p id='mo-status'>输入设备后查询。当前采集与审批状态尚未读取。</p><p class='note'>这些记录是当时可见的入站纯文本快照，不等于新消息、完整历史或语义去重后的消息。列表不展示会话名、发言人及正文。</p>" +
+    "<div id='mo-rows'></div><div class='row'><button class='mini' id='mo-prev' disabled>上一页记录</button><button class='mini' id='mo-next' disabled>下一页记录</button></div>" +
+    "<label>本页观察 <select id='mo-choice' disabled><option value=''>尚未选择</option></select></label><button class='mini' id='mo-body' disabled>主动查看所选正文</button><pre class='json' id='mo-content'></pre>" +
+    "<p><a href='#/robots'>查看机器人登记与绑定</a> · <a href='#/int-callbacks'>查看可信回调配置</a> · <a href='#/devices'>查看设备状态</a></p></section>";
+  var panel = $("mo-panel"), target = "", offset = 0, nextOffset = null, items = [], busy = false, bodyBusy = false, generation = 0, bodyGeneration = 0;
+  $("mo-target").value = String(ROUTE_Q.target || "").slice(0,256);
+  function live() { return AUTH_REVISION === revision && location.hash === hash && $("view") === host && $("mo-panel") === panel; }
+  function selected() { var value = $("mo-choice").value; return items.filter(function(x) { return x.eventId === value; })[0] || null; }
+  function controls() {
+    var item = selected(); $("mo-load").disabled = busy; $("mo-prev").disabled = busy || offset === 0; $("mo-next").disabled = busy || nextOffset === null;
+    $("mo-choice").disabled = busy || !items.length; $("mo-body").disabled = busy || bodyBusy || !item || !item.bodyAvailable;
+  }
+  function clearBody() { ++bodyGeneration; bodyBusy = false; $("mo-content").textContent = ""; }
+  function clearRows() { items = []; nextOffset = null; $("mo-rows").textContent = ""; $("mo-choice").innerHTML = "<option value=''>尚未选择</option>"; $("mo-choice").value = ""; clearBody(); }
+  function load(start) {
+    if (!live() || busy) return;
+    var requested = $("mo-target").value.trim();
+    if (!requested || requested.length > 256) { $("mo-status").textContent = "请填写有效设备 ID。"; return; }
+    target = requested; offset = start; var read = ++generation; busy = true; clearRows(); controls(); $("mo-status").textContent = "读取元数据中";
+    api("GET", "/api/v1/admin/message-observations?target=" + encodeURIComponent(target) + "&offset=" + offset + "&limit=50", undefined, undefined, live).then(function(row) {
+      if (!live() || read !== generation) return;
+      if (!messageObservationMetadataValid(row, requested, start)) throw new Error("Observation metadata mismatch");
+      items = row.items; nextOffset = row.nextOffset;
+      var policy = {disabled:"服务端采集保存未启用",approval_required:"尚缺本设备的有效校准与会话审批",ready:"服务端保存条件已具备；不代表手机端已校准或正在采集"};
+      $("mo-status").textContent = policy[row.policyState] + "；本页 " + items.length + " 条观察记录。";
+      $("mo-rows").innerHTML = items.length ? "<table><thead><tr><th>观察事件</th><th>设备观察时间</th><th>服务端接纳时间</th><th>条目数</th><th>数据状态</th><th>回调状态</th><th>到期时间</th></tr></thead><tbody>" + items.map(function(x) { return "<tr><td class='mono'>" + esc(x.eventId) + "</td><td>" + esc(fmtMs(x.observedAt)) + "</td><td>" + esc(fmtMs(x.receivedAt)) + "</td><td>" + x.messageCount + "</td><td>" + esc(queryRetentionState(x.dataState)) + "</td><td>" + esc(queryRetentionState(x.deliveryState)) + "</td><td>" + esc(fmtMs(x.bodyExpires)) + "</td></tr>"; }).join("") + "</tbody></table>" : "<p>没有可列出的受控记录，不能据此判断没有新消息。</p>";
+      $("mo-choice").innerHTML = "<option value=''>— 选择本页观察 —</option>" + items.map(function(x) { return "<option value='" + esc(x.eventId) + "'" + (x.bodyAvailable ? "" : " disabled") + ">" + esc(x.eventId) + (x.bodyAvailable ? "" : "（正文不可用）") + "</option>"; }).join("");
+      $("mo-choice").value = "";
+    }).catch(function() { if (live() && read === generation) { clearRows(); $("mo-status").textContent = "读取失败、无权限或候选接口不可用，采集状态未知；不会自动重试或下发任务。"; } })
+      .then(function() { if (live() && read === generation) { busy = false; controls(); } });
+  }
+  $("mo-target").oninput = function() { if (!live()) return; ++generation; busy = false; offset = 0; clearRows(); controls(); $("mo-status").textContent = "设备已更改，请重新查询；旧正文已清除。"; };
+  $("mo-load").onclick = function() { load(0); };
+  $("mo-prev").onclick = function() { if (offset > 0) load(Math.max(0,offset-50)); };
+  $("mo-next").onclick = function() { if (nextOffset !== null) load(nextOffset); };
+  $("mo-choice").onchange = function() { if (!live()) return; clearBody(); controls(); };
+  $("mo-body").onclick = function() {
+    if (!live() || busy || bodyBusy) return; var item = selected(); if (!item || !item.bodyAvailable) return;
+    var eventId = item.eventId, requested = target, read = ++bodyGeneration; bodyBusy = true; $("mo-content").textContent = "读取正文中"; controls();
+    api("GET", "/api/v1/admin/message-observations/" + encodeURIComponent(eventId) + "/body?target=" + encodeURIComponent(requested), undefined, undefined, live).then(function(row) {
+      if (!live() || read !== bodyGeneration) return;
+      if (!row || row.eventId !== eventId || row.deviceId !== requested) throw new Error("Observation body ownership mismatch");
+      $("mo-content").textContent = row.body && row.bodyAvailable === true ? prettyJSON(row.body) : "正文不可用：" + queryRetentionState(row.dataState);
+    }).catch(function() { if (live() && read === bodyGeneration) $("mo-content").textContent = "正文读取失败，旧正文已清除；不会重发或补投。"; })
+      .then(function() { if (live() && read === bodyGeneration) { bodyBusy = false; controls(); } });
+  };
+  controls();
 }
 function retainedLogBytes(body) {
   if (!body || body.type !== 514 || body.errorCode !== 0 || typeof body.log !== "string" || !body.log.length || body.log.length > 131072 || body.log.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(body.log)) throw new Error("Invalid compressed log");

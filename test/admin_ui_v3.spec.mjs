@@ -192,13 +192,13 @@ ok(!!WORKSPACES && Object.keys(WORKSPACES).length === 5 &&
    Object.values(WORKSPACES).join(",") === "工作台,设备,任务,观测,设置", "WORKSPACES 恰为五个工作区（工作台/设备/任务/观测/设置）", WORKSPACES);
 const navWs = [...html.matchAll(/data-ws="([a-z]+)"/g)].map(m => m[1]);
 ok(navWs.length === 5 && Object.keys(WORKSPACES).every(w => navWs.includes(w)), "nav 恰有 5 个工作区链接且与 WORKSPACES 对齐", navWs);
-ok(!!ROUTES && Object.keys(ROUTES).length === 17, "路由表 17 条（工作台1 + 设备4 + 任务6 + 观测3 + 设置3）", Object.keys(ROUTES || {}));
+ok(!!ROUTES && Object.keys(ROUTES).length === 18, "路由表 18 条（工作台1 + 设备4 + 任务6 + 观测4 + 设置3）", Object.keys(ROUTES || {}));
 ok(Object.keys(ROUTES).every(k => ROUTES[k].ws in WORKSPACES), "每条路由都归属一个工作区");
 const needLegacy = ["dashboard", "send", "commands", "queue", "approvals", "cron-jobs", "callbacks", "callback-logs", "logs-exec", "logs-audit"];
 ok(!!LEGACY && needLegacy.every(k => k in LEGACY && LEGACY[k] in ROUTES), "旧 URL 全部重定向到有效路由（history/executions/callbacks/logs 等）", LEGACY);
 const tasksKids = ["tasks-send", "tasks-current", "tasks-history", "tasks-queue", "tasks-approvals", "tasks-cron"];
 ok(tasksKids.every(k => ROUTES[k].ws === "tasks"), "任务工作区含发送/当前任务/任务中心/队列/审批/定时六子页");
-const obsKids = ["obs-execlogs", "int-deliveries", "audit"];
+const obsKids = ["obs-execlogs", "obs-messages", "int-deliveries", "audit"];
 ok(obsKids.every(k => ROUTES[k].ws === "obs"), "观测工作区含执行日志/回调记录/审计日志三子页");
 const configKids = ["int-callbacks", "int-api", "settings"];
 ok(configKids.every(k => ROUTES[k].ws === "config"), "设置工作区含回调配置/OpenAPI/安全设置三子页");
