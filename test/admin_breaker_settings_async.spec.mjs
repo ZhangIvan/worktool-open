@@ -70,6 +70,30 @@ for(const change of ['auth','route','rerender']) {
 }
 console.log('PASS production breaker editor: read/write API, validation, double-click, no reset, failure/identity/navigation fences; synthetic DOM only');
 
+// S5 收尾：可折叠容器契约 + GET/PUT source 回显 + 400 后端 message 原样回显（字符串/合成 DOM 断言）
+assert.ok(source.includes("<details class='adv' id='bk-editor'>"), 'breaker form ships in the page-standard collapsible details.adv container');
+assert.ok(/<summary>[^<]*熔断参数/.test(source), 'summary labels the collapsible breaker form');
+{
+ const h=harness();h.c.renderSettings();
+ breakerRequest(h).resolve({breaker:{...config,source:'default'}});await settle();
+ assert.match(h.get('bk-src').textContent,/default/,'GET backfill surfaces the live source');
+ h.get('bk-threshold').value='80';h.get('bk-save').onclick();
+ const put=h.requests.find(r=>r.method==='PUT');
+ assert.equal(JSON.parse(JSON.stringify(put.body)).threshold,0.8,'80% converts to the backend 0.8 decimal on the wire');
+ put.resolve({applied:true,breaker:{...config,threshold:0.8,source:'persisted'}});await settle();
+ assert.match(h.get('bk-src').textContent,/persisted/,'save success refreshes the source display from the PUT response');
+}
+{
+ const invalid=new Error('400');invalid.status=400;
+ invalid.serverMessage='熔断参数越界（windowSeconds 10~3600 / minSamples 1~1000 / threshold (0,1] / cooldownSeconds 5~3600 / closeSamples 1~100）';
+ const h=harness();h.c.renderSettings();breakerRequest(h).resolve({breaker:config});await settle();
+ h.get('bk-save').onclick();h.requests.find(r=>r.method==='PUT').reject(invalid);await settle();
+ assert.ok(h.get('bk-status').textContent.includes(invalid.serverMessage),'400 backend message shown verbatim');
+ assert.equal(h.get('bk-save').disabled,false,'400 keeps the known configuration editable for in-place correction');
+ const count=h.requests.length;await settle();assert.equal(h.requests.length,count,'no automatic retry after 400');
+}
+console.log('PASS breaker S5 form: collapsible contract, source=persisted echo, 400 verbatim message; synthetic only');
+
 const settings = {guard:{},breaker:config,encryption:{enabled:false,enforced:false,note:'synthetic'},eventCallbacks:{}};
 const settingsRequest = h => h.requests.filter(r=>r.url==='/api/v1/admin/settings').at(-1);
 {

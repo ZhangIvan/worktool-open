@@ -104,9 +104,12 @@ const canned = [
   [/^\/api\/v1\/admin\/callbacks$/, () => ({ callbacks: [{ robotId: "robot-x", type: 1, typeName: "指令结果回调", callbackUrl: "http://127.0.0.1:9999/cb", enabled: true }], count: 1 })],
   [/^\/api\/v1\/admin\/tokens$/, () => ({ tokens: [{ hashPrefix8: "abcd1234", robotId: "robot-x", scope: "robot:robot-x", tenant: "default", status: "active", createdMs: NOW }], count: 1 })],
   [/^\/api\/v1\/admin\/overview$/, () => ({ devicesOnline: 1, devicesTotal: 3, todayCommands: 24, todaySucceeded: 18, todayFailed: 2, todayErrorRate: 0.1, pendingApprovals: 1, queuedCommands: 1, pendingCallbacks: 0, recentCallbacks: [] })],
+  // S5 熔断参数表单提交路径：PUT settings/breaker 应答（服务端 handleBreakerSettings 形态：
+  // applied + 应用后的五字段 + source=persisted）
+  [/^\/api\/v1\/admin\/settings\/breaker$/, () => ({ applied: true, breaker: { windowSeconds: 60, minSamples: 5, threshold: 0.25, cooldownSeconds: 120, closeSamples: 3, source: "persisted" } })],
   [/^\/api\/v1\/admin\/settings$/, () => ({
     guard: { l1WindowSeconds: 60, l1MaxPerTx: 10, whitelistDefaultDeny: false, source: "default" },
-    breaker: { state: "closed", windowSeconds: 60, minSamples: 5, threshold: 0.5, cooldownSeconds: 120, closeSamples: 3 },
+    breaker: { state: "closed", windowSeconds: 60, minSamples: 5, threshold: 0.5, cooldownSeconds: 120, closeSamples: 3, source: "default" },
     encryption: { enabled: false, note: "当前版本仅保存配置意图" },
     eventCallbacks: { pushEventCallback: true, pushImage: false, source: "default" },
     counts: { activeTokens: 2, whitelistEntries: 1 },
@@ -129,14 +132,22 @@ function makeEl(id) {
   };
 }
 const els = {};
+// S5 熔断表单：记录 api() 发出的方法/路径/请求体（提交路径断言）；PUT settings/breaker 可切 400 错误路径
+const fetchLog = [];
+let breakerPutStatus = 200;
+const BREAKER_INVALID_MSG = "熔断参数越界（windowSeconds 10~3600 / minSamples 1~1000 / threshold (0,1] / cooldownSeconds 5~3600 / closeSamples 1~100）";
 const sandbox = {
   console: { log() {}, error() {}, warn() {} },
   localStorage: (() => { const s = {}; return { getItem: k => (k in s ? s[k] : null), setItem: (k, v) => { s[k] = String(v); }, removeItem: k => { delete s[k]; } }; })(),
   location: { hash: "#/home", pathname: "/", search: "" },
   history: { replaceState() {}, pushState() {} },
   navigator: {},
-  fetch(p) {
+  fetch(p, opt) {
+    fetchLog.push({ path: String(p), method: (opt && opt.method) || "GET", body: opt && opt.body });
     if (fetchMode === "fail") return Promise.reject(new Error("offline-test"));
+    if (String(p) === "/api/v1/admin/settings/breaker" && (opt && opt.method) === "PUT" && breakerPutStatus === 400) {
+      return Promise.resolve({ status: 400, ok: false, statusText: "synthetic", json: async () => ({ error: "BREAKER_INVALID", message: BREAKER_INVALID_MSG }) });
+    }
     for (const [re, fn] of canned) {
       if (re.test(String(p))) { const body = fn(); return Promise.resolve({ status: 200, ok: true, json: async () => body }); }
     }
@@ -686,6 +697,61 @@ section("I. 第二批专用表单（204/205/218/227/228/229/230/238，规格 §1
     sandbox.updateGate();
     ok(els["send-gate"].innerHTML.includes("≥2"), "238 仅 1 条文本 → 提交门拦截并给原因", els["send-gate"].innerHTML);
   }
+}
+
+/* ---------- S5. 熔断参数调整表单（settings/breaker：可折叠 + 提交路径 + 400 错误路径） ----------
+ * 契约（server console.go handleBreakerSettings）：PUT 五字段（threshold 为 (0,1] 小数）；
+ * 400 BREAKER_INVALID 越界文本原样回显；GET settings.breaker 带实时值 + source。 */
+section("S5. 熔断参数调整表单（可折叠/提交/400 回显）");
+{
+  sandbox.location.hash = "#/settings";
+  sandbox.route();
+  await settle();
+  // S5.0 选择器存在性（模板字符串断言）：可折叠容器 + 五字段 + 按钮/状态/来源行
+  ok(/<details class='adv' id='bk-editor'>/.test(view.innerHTML), "熔断参数表单为可折叠 details.adv 容器（复用页面既有折叠样式）");
+  ok(/<summary>[^<]*熔断参数/.test(view.innerHTML), "summary 标题含「熔断参数」（折叠入口可发现）");
+  for (const id of ["bk-window", "bk-min", "bk-threshold", "bk-cooldown", "bk-close", "bk-save", "bk-reload", "bk-status", "bk-src"]) {
+    ok(view.innerHTML.includes("id='" + id + "'"), "选择器在位：#" + id);
+  }
+  ok(view.innerHTML.includes("失败率阈值（%）") && /id='bk-threshold' type='number' min='0' max='100'/.test(view.innerHTML),
+    "阈值输入按百分比展示（label 带（%），min 0 / max 100；后端 0.5 小数在边界互转）");
+  // S5.1 加载回填：GET 实时值 → 表单（0.5 → 50 互转）+ source 回显
+  ok(els["bk-threshold"].value === 50 && els["bk-window"].value === 60 && els["bk-close"].value === 3,
+    "GET 实时值回填五字段（threshold 0.5 显示为 50）", { t: els["bk-threshold"].value, w: els["bk-window"].value });
+  ok(String(els["bk-src"].textContent).includes("default"), "加载即回显配置来源（fixture source=default）", els["bk-src"].textContent);
+  ok(els["bk-save"].disabled === false, "读取成功后表单可编辑（未知状态禁止保存的门保留）");
+  // S5.2 提交路径：25% → 0.25 上行 + 成功回显 source=persisted（取 PUT 应答权威值）
+  {
+    els["bk-threshold"].value = "25";
+    const before = fetchLog.length;
+    els["bk-save"].onclick();
+    await settle();
+    const put = fetchLog.slice(before).find(c => c.method === "PUT" && c.path === "/api/v1/admin/settings/breaker");
+    ok(!!put, "点「保存熔断参数」→ PUT /api/v1/admin/settings/breaker");
+    if (put) {
+      const body = JSON.parse(put.body);
+      ok(body.threshold === 0.25 && body.windowSeconds === 60 && body.minSamples === 5 &&
+         body.cooldownSeconds === 120 && body.closeSamples === 3,
+        "PUT 体五字段齐整；阈值 25% → 0.25 小数上行（后端原值契约不变）", body);
+    }
+    ok(els["bk-status"].textContent.includes("已保存并应用"), "成功状态文案（已保存并应用；不复位状态）", els["bk-status"].textContent);
+    ok(String(els["bk-src"].textContent).includes("persisted"), "保存成功后刷新回显 source=persisted", els["bk-src"].textContent);
+    ok(els["bk-threshold"].value === 25 && els["bk-save"].disabled === false, "保存后回填应用值且表单可继续编辑");
+  }
+  // S5.3 错误路径：400 BREAKER_INVALID → 后端 message 原样展示、表单保持可改、不自动重发
+  {
+    breakerPutStatus = 400;
+    els["bk-window"].value = "600";
+    const before = fetchLog.length;
+    els["bk-save"].onclick();
+    await settle();
+    const puts = fetchLog.slice(before).filter(c => c.method === "PUT" && c.path === "/api/v1/admin/settings/breaker");
+    ok(puts.length === 1, "400 路径仅一次 PUT（不自动重试）", puts.length);
+    ok(els["bk-status"].textContent.includes(BREAKER_INVALID_MSG), "400 时后端 message 原样展示（逐字节含越界范围文本）", els["bk-status"].textContent);
+    ok(els["bk-save"].disabled === false, "400 整体拒绝后表单保持可编辑（服务端未应用任何字段，就地修正）");
+    breakerPutStatus = 200;
+  }
+  sandbox.location.hash = "#/home";
 }
 
 console.log(`\n结果：${passed} 过 / ${failed} 败`);

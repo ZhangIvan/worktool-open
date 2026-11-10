@@ -524,6 +524,8 @@ function api(method, path, body, tok, presentationCurrent) {
         var head = r.status === 403 ? "无权限（403）" : "请求失败（" + r.status + "）";
         if (canPresent()) banner(head + " " + (j.error || "") + "：" + (j.message || r.statusText));
         var e2 = new Error(String(r.status)); e2.status = r.status;
+        // 表单级原样回显用（如熔断 400 BREAKER_INVALID 越界文本）；不改 e2.message，全局 errName 展示不受影响
+        e2.serverCode = j.error || ""; e2.serverMessage = j.message || "";
       // Only an allowlisted registry code crosses into binding presentation.
       if (/^(ROBOT_REGISTRY_DISABLED|ROBOT_BINDING_BLOCKED|ROBOT_BINDING_CONFLICT|ROBOT_ALREADY_REGISTERED|ROBOT_NOT_REGISTERED|DEVICE_NOT_FOUND|INVALID_ROBOT_REGISTRY_INPUT|ROBOT_REGISTRY_UNAVAILABLE)$/.test(j.error || "")) e2.code = j.error;
       throw e2;
@@ -4904,13 +4906,14 @@ function renderSettings() {
     "<h3>操作审批与全局熔断 <span class='hint'>高风险操作设置审批流程，降低误操作与越权风险</span></h3>" +
     "<div id='sv-l2' class='dim'>指令目录加载中…</div>" +
     "<div class='kvrow' style='margin-top:8px'><span class='k'>全局熔断器 <span class='hint'>状态只读展示；人工复位为独立操作</span></span><span class='v' id='bk-info'>加载中…</span></div>" +
-    "<div id='bk-editor'><p class='note'>调整失败率窗口与冷却参数。保存不清空样本，也不复位当前熔断状态；重启沿用已保存配置。</p>" +
+    "<details class='adv' id='bk-editor'><summary>熔断参数调整（统计窗口/最少样本/失败率阈值/冷却/闭合样本——保存即持久化并应用，不重置样本与熔断状态）</summary>" +
+    "<p class='note'>调整失败率窗口与冷却参数。失败率阈值按百分比填写（输入 50 即后端 0.5）。保存不清空样本，也不复位当前熔断状态；重启沿用已保存配置。</p>" +
     "<div class='row'><label>统计窗口（秒） <input id='bk-window' type='number' min='10' max='3600' disabled></label>" +
     "<label>最少样本 <input id='bk-min' type='number' min='1' max='1000' disabled></label>" +
     "<label>失败率阈值（%） <input id='bk-threshold' type='number' min='0' max='100' step='any' disabled></label>" +
     "<label>冷却（秒） <input id='bk-cooldown' type='number' min='5' max='3600' disabled></label>" +
     "<label>闭合所需连续成功次数 <input id='bk-close' type='number' min='1' max='100' disabled></label></div>" +
-    "<div class='row'><button id='bk-save' class='primary mini' disabled>保存熔断参数</button><button id='bk-reload' class='mini'>重新读取</button><span id='bk-status' role='status'>读取中</span></div></div>" +
+    "<div class='row'><button id='bk-save' class='primary mini' disabled>保存熔断参数</button><button id='bk-reload' class='mini'>重新读取</button><span id='bk-status' role='status'>读取中</span><span class='dim' id='bk-src'></span></div></details>" +
     "<div class='row'><button id='bk-reset' class='warn mini'>人工复位为 closed</button>" +
     "<span class='dim'>复位后放行请求重新计入失败率窗口；若故障源未消除将再次熔断。此操作落审计。熔断冷却不等于将执行成功。</span></div>" +
     "</div></div></section>" +
@@ -4977,7 +4980,12 @@ function renderSettings() {
     if (!validBreaker(c)) throw new Error("invalid breaker response");
     $("bk-window").value = c.windowSeconds; $("bk-min").value = c.minSamples;
     $("bk-threshold").value = c.threshold * 100; $("bk-cooldown").value = c.cooldownSeconds;
-    $("bk-close").value = c.closeSamples; breakerControls(true, false);
+    $("bk-close").value = c.closeSamples;
+    // 配置来源回显（GET 实时值与 PUT 应答同字段）：persisted=已持久化；default=内置默认
+    $("bk-src").textContent = "配置来源：" + (c.source === "persisted" ? "persisted（已持久化，重启沿用）"
+      : c.source === "default" ? "default（内置默认，未持久化调整）"
+      : (c.source ? String(c.source) : "未上报"));
+    breakerControls(true, false);
   }
   function reloadBreaker() {
     if (!breakerCurrent() || breakerBusy) return;
@@ -5001,8 +5009,13 @@ function renderSettings() {
       if (!breakerCurrent() || request !== breakerRequest) return;
       if (!j || j.applied !== true) throw new Error("unconfirmed settings");
       showBreaker(j.breaker); $("bk-status").textContent = "参数已保存并应用；未复位熔断状态";
-    }).catch(function() { if (breakerCurrent() && request === breakerRequest) {
-      breakerControls(false, false); $("bk-status").textContent = "保存结果未确认，请重新读取后核对，不自动重发";
+    }).catch(function(e) { if (breakerCurrent() && request === breakerRequest) {
+      if (e && e.status === 400 && e.serverMessage) {
+        // 400 = 服务端整体拒绝（未应用任何字段）：已知配置仍有效，保留可编辑就地修正，后端 message 原样展示
+        breakerControls(true, false); $("bk-status").textContent = "服务器拒绝（400）：" + e.serverMessage;
+      } else {
+        breakerControls(false, false); $("bk-status").textContent = "保存结果未确认，请重新读取后核对，不自动重发";
+      }
     }});
   };
   reloadBreaker();
