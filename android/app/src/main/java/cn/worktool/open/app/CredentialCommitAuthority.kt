@@ -19,6 +19,18 @@ internal object CredentialCommitAuthority {
     fun <T> commit(action: () -> T): T = synchronized(lock) {
         try { action() } finally { revision.incrementAndGet() }
     }
+    /** User-confirmed removal only for the exact identity and endpoint the UI loaded. Worker only. */
+    fun clearOwnedEndpoint(store: DeviceCredentialStore, expected: DeviceCredentials, expectedRevision: Long,
+        expectedEndpoint: String?, readEndpoint: () -> String?, writeEndpoint: () -> Unit): Long = synchronized(lock) {
+        check(revision.get() == expectedRevision && sameCredentialIdentity(store.load(), expected) &&
+            readEndpoint() == expectedEndpoint) { "Identity or endpoint changed; reload required" }
+        try {
+            store.clear()
+            check(store.load() == null) { "Credential removal unconfirmed" }
+            writeEndpoint()
+        } finally { revision.incrementAndGet() }
+        revision.get()
+    }
     fun clearIfMatches(store: DeviceCredentialStore, expected: DeviceCredentials): Long? = synchronized(lock) {
         if (!sameCredentialIdentity(store.load(), expected)) return@synchronized null
         store.clear()

@@ -45,7 +45,7 @@ class MainActivityStartupThreadingTest {
         )
         assertTrue(
             "后台线程内须执行 credentialStore.load()（Keystore 解密移后台）",
-            backgroundBlock.contains("credentialStore.load()"),
+            backgroundBlock.contains("CredentialCommitAuthority.snapshot(credentialStore)"),
         )
         // 结果回主线程（Handler.post），非后台线程直接触 UI
         assertTrue(backgroundBlock.contains("mainHandler.post"))

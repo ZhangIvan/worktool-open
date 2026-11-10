@@ -65,6 +65,10 @@ class MainActivity : Activity() {
     /** D1 启动加载状态机（onStart 后台解密在途去重 + 路由判定的单测锚点）。 */
     private val startupLoad = StartupLoadCoordinator()
     private val startupOwner = Any()
+    private var loadedIdentity: DeviceCredentials? = null
+    private var loadedIdentityRevision: Long = -1
+    private var loadedEndpoint: String? = null
+    private var credentialChangeBusy = false
 
     private val tick = object : Runnable {
         override fun run() {
@@ -171,7 +175,7 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        if (::runtime.isInitialized.not()) return // 未配对路由已 finish
+        if (credentialChangeBusy || ::runtime.isInitialized.not()) return // 未配对路由已 finish
         // D1（2026-11-10）：credentialStore.load()（AndroidKeystore AES-GCM 解密，硬件
         // keystore 往返）与 PackageManager 企微版本查询移后台 Thread——onStart 每次回
         // 前台都会执行，两项阻塞调用落主线程构成 ANR 风险（范式同 PairingActivity
@@ -185,7 +189,7 @@ class MainActivity : Activity() {
         Thread {
             // 阻塞面集中在后台线程（与 UI 无关）：Keystore 解密 + binder 查询。
             val loaded = runCatching {
-                credentialStore.load() to WecomCompatCheck.readInstalledResult(packageManager)
+                CredentialCommitAuthority.snapshot(credentialStore) to WecomCompatCheck.readInstalledResult(packageManager)
             }
             mainHandler.post {
                 if (!startupLoad.markApplied(ticket, settings.serverAddress)) return@post
@@ -196,7 +200,10 @@ class MainActivity : Activity() {
                     return@post // unreadable storage is not "unpaired"; never clear/re-pair implicitly
                 }
                 wecomResult = data.second
-                applyStartupData(data.first, ticket.serverAddress)
+                loadedIdentity = data.first.first
+                loadedIdentityRevision = data.first.second
+                loadedEndpoint = ticket.serverAddress
+                applyStartupData(data.first.first, ticket.serverAddress)
             }
         }.start()
     }
@@ -315,7 +322,7 @@ class MainActivity : Activity() {
         // 不弹模态框，状态卡文案承载）。
         val start = findViewById<Button>(R.id.main_btn_start_session)
         val stop = findViewById<Button>(R.id.main_btn_stop_session)
-        start.isEnabled = !runtime.isStartingOrRunning()
+        start.isEnabled = !credentialChangeBusy && !runtime.isStartingOrRunning()
         stop.isEnabled = runtime.isStartingOrRunning()
         val attempts = runtime.reconnectAttempts()
         if (runtime.isStarting()) {
@@ -863,11 +870,7 @@ class MainActivity : Activity() {
                     Toast.makeText(this, R.string.pair_addr_error_security_generic, Toast.LENGTH_LONG).show()
                     return@setPositiveButton
                 }
-                startupLoad.invalidate(suppressAutoStart = true)
-                runtime.stop()
-                settings.serverAddress = normalized
-                credentialStore.clear()
-                goPairing()
+                removeCurrentCredentials(normalized)
             }
             .setNegativeButton(R.string.main_dialog_cancel, null)
             .show()
@@ -879,14 +882,52 @@ class MainActivity : Activity() {
             .setTitle(R.string.settings_unpair_title)
             .setMessage(R.string.settings_unpair_message)
             .setPositiveButton(R.string.settings_unpair_confirm) { _, _ ->
-                startupLoad.invalidate(suppressAutoStart = true)
-                runtime.stop()
-                credentialStore.clear()
-                settings.serverAddress = null
-                goPairing()
+                removeCurrentCredentials(null)
             }
             .setNegativeButton(R.string.main_dialog_cancel, null)
             .show()
+    }
+
+    private fun removeCurrentCredentials(nextEndpoint: String?) {
+        if (credentialChangeBusy) return
+        val expected = loadedIdentity
+        if (expected == null) {
+            Toast.makeText(this, "设备身份尚未读取，请返回后重新读取", Toast.LENGTH_LONG).show()
+            return
+        }
+        val revision = loadedIdentityRevision
+        val endpoint = loadedEndpoint
+        credentialChangeBusy = true
+        startupLoad.invalidate(suppressAutoStart = true)
+        runtime.stop()
+        findViewById<Button>(R.id.main_btn_change_server).isEnabled = false
+        findViewById<Button>(R.id.main_btn_unpair).isEnabled = false
+        sessionDetail.text = "正在确认并清理原配对凭据，请勿重复操作"
+        renderStatusCard()
+        Thread {
+            val result = runCatching {
+                CredentialCommitAuthority.clearOwnedEndpoint(credentialStore, expected, revision, endpoint,
+                    readEndpoint = { settings.serverAddress }, writeEndpoint = {
+                        settings.serverAddress = nextEndpoint
+                        check(settings.serverAddress == nextEndpoint)
+                    })
+            }
+            mainHandler.post {
+                credentialChangeBusy = false
+                if (isFinishing || isDestroyed) return@post
+                findViewById<Button>(R.id.main_btn_change_server).isEnabled = true
+                findViewById<Button>(R.id.main_btn_unpair).isEnabled = true
+                val committed = result.getOrNull()
+                loadedIdentity = null // require fresh load before any later removal
+                if (committed != null && CredentialCommitAuthority.revision() == committed) {
+                    goPairing()
+                } else {
+                    sessionDetail.text = "配对清理未确认或身份已变化，未进入配对；请返回后重新读取状态"
+                    Toast.makeText(this, "操作未确认，未自动重试", Toast.LENGTH_LONG).show()
+                }
+                renderStatusCard()
+            }
+        }.start()
     }
 
     private fun goPairing() {

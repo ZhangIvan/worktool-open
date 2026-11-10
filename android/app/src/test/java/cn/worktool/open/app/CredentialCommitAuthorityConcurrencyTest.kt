@@ -59,4 +59,36 @@ class CredentialCommitAuthorityConcurrencyTest {
             assertEquals(credentials(), snapshot.first)
         }
     }
+    @Test fun userRemovalRejectsChangedIdentityAndEndpoint() {
+        val store = InMemoryDeviceCredentialStore()
+        persistPairedCredentials(store, credentials())
+        val revision = CredentialCommitAuthority.snapshot(store).second
+        var endpoint: String? = "old"
+        persistPairedCredentials(store, credentials().copy(sessionId="new"))
+        try {
+            CredentialCommitAuthority.clearOwnedEndpoint(store, credentials(), revision, "old", { endpoint }, { endpoint=null })
+            fail()
+        } catch (_: IllegalStateException) { }
+        assertEquals("new", store.load()!!.sessionId)
+        assertEquals("old", endpoint)
+        val current = CredentialCommitAuthority.snapshot(store)
+        endpoint="changed"
+        try {
+            CredentialCommitAuthority.clearOwnedEndpoint(store, current.first!!, current.second, "old", { endpoint }, { endpoint=null })
+            fail()
+        } catch (_: IllegalStateException) { }
+        assertNotNull(store.load())
+        assertEquals("changed", endpoint)
+    }
+    @Test fun userRemovalConfirmsBothCredentialAbsenceAndEndpoint() {
+        val store = InMemoryDeviceCredentialStore()
+        persistPairedCredentials(store, credentials())
+        val snapshot = CredentialCommitAuthority.snapshot(store)
+        var endpoint: String? = "old"
+        val committed = CredentialCommitAuthority.clearOwnedEndpoint(store, snapshot.first!!, snapshot.second,
+            "old", { endpoint }, { endpoint="new" })
+        assertNull(store.load())
+        assertEquals("new", endpoint)
+        assertEquals(committed, CredentialCommitAuthority.revision())
+    }
 }
