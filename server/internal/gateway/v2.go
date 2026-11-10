@@ -637,6 +637,20 @@ func (h *Hub) handleV2Frame(ctx context.Context, s *v2Session, conn *websocket.C
 	if h.handleQuery503DurableFrame(ctx, s, env, meta, listJSON, digest, now) {
 		return false
 	}
+	if env.SocketType == wire.SocketMessageList && h.OrdinaryPassiveAdmission != nil {
+		handled, _, conflict, admitErr := h.OrdinaryPassiveAdmission(ctx, s.DeviceID, meta.CommandID, meta.EventID, digest, listJSON)
+		if handled {
+			if conflict {
+				h.rejectV2(s, conn, &wire.FrameError{Code: wire.CloseSeqOrEventID, Msg: "passive event identity conflict"})
+				return true
+			}
+			if admitErr != nil {
+				h.rejectV2(s, conn, &wire.FrameError{Code: wire.CloseFrameInvalid, Msg: "passive event admission unavailable"})
+				return true
+			}
+			return false
+		}
+	}
 	dup, conflict, err := h.DB.RememberInboundEvent(ctx, s.DeviceID, meta.EventID, digest, "", now)
 	if err != nil {
 		h.Log.Printf("gateway: eventId 记录失败: %v", err)

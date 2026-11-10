@@ -236,7 +236,7 @@ func (w *OutboxWorker) DeliverDue(ctx context.Context) error {
 			// claim）。E7「未配置=仅回执不推送」按行终态化承接。
 			it.Status = "skipped"
 			it.LastError = "no_receiver: 该 kind 对应回调类型未配置且全局 URL 空"
-			if it.Kind == outboxKindSessionEvent {
+			if it.Kind == outboxKindSessionEvent || passiveCallbackKind(it.Kind) {
 				it.LastError = "frozen_route_unavailable: 冻结归属或接收器失效、未配置，禁止改投"
 			}
 			it.UpdatedAt = now
@@ -307,6 +307,9 @@ func (w *OutboxWorker) hasRobotCallbacks(ctx context.Context) (bool, error) {
 //     行保持 pending；E7 未配置=仅回执不推送的双轨语义；S1/S3 无全局回落的
 //     kind 空目标转 skipped 终态）。
 func (w *OutboxWorker) callbackURLFor(ctx context.Context, it sqlite.OutboxItem) (string, error) {
+	if passiveCallbackKind(it.Kind) && !w.db.ImmutableRobotOwnershipEnabled() {
+		return w.passiveURL(ctx, it)
+	}
 	if w.db.ImmutableRobotOwnershipEnabled() {
 		var robot string
 		var err error
@@ -506,6 +509,13 @@ func (w *OutboxWorker) deliverOne(ctx context.Context, it sqlite.OutboxItem, now
 	// （存量表零迁移；HandleOpenAPIResult 回填逻辑读原字段不受影响）。
 	// HMAC 签名作用于别名后 body（接收器按文档验内容）。
 	body := []byte(it.Payload)
+	if passiveCallbackKind(it.Kind) {
+		var err error
+		body, err = passiveWireBody(it.Payload)
+		if err != nil {
+			return err
+		}
+	}
 	if it.Kind == outboxKindSessionEvent {
 		var err error
 		body, err = sessionEventWireBody(it.Payload)
@@ -676,6 +686,11 @@ const replyBehalfMaxResponse = 64 << 10
 // 放弃；放弃落审计 reply_on_behalf_dropped，不留悬挂重试）。会话定向字段以
 // 本行分发 body 的 groupName/receivedName 为准（无群名走私聊 receivedName）。
 func (w *OutboxWorker) maybeReplyOnBehalf(ctx context.Context, it sqlite.OutboxItem, sentBody []byte, resp *http.Response) {
+	// Ordinary passive admission authorizes only the frozen callback delivery.
+	// It does not authorize creating a new command via a mutable robot lookup.
+	if passiveCallbackKind(it.Kind) && !w.db.ImmutableRobotOwnershipEnabled() {
+		return
+	}
 	if resp == nil || resp.Body == nil {
 		return
 	}

@@ -151,11 +151,7 @@ func TestQuery503SignedDurableBodyResultAndReconnectProbe(t *testing.T) {
 		t.Fatal(e)
 	}
 	c.send(c.buildFrame(3, json.RawMessage(`[{"type":503,"errorCode":0,"timeCost":947}]`), id, nil))
-	c.send(c.buildFrame(2, json.RawMessage(`[{"type":101,"list":[]}]`), "", nil))
-	waitFor(t, 3*time.Second, func() (bool, string) {
-		r, e := a.db.QueryDump(ctx, `SELECT count(*) FROM outbox WHERE kind='report'`)
-		return e == nil && r[0][0] == "1", ""
-	})
+	awaitSignedHeartbeat(t, a, c)
 	cmd, _, e = a.db.GetCommand(ctx, id)
 	if e != nil || cmd.State != "running" {
 		t.Fatal("result committed before receipt", cmd.State, e)
@@ -196,11 +192,7 @@ func TestQuery503SignedDurableBodyResultAndReconnectProbe(t *testing.T) {
 	}
 	changedBody := strings.Replace(signed503Body, "local-fixture", "different-fixture", 1)
 	c.send(c.buildFrame(2, json.RawMessage(changedBody), id, nil))
-	c.send(c.buildFrame(2, json.RawMessage(`[{"type":101,"list":[]}]`), "", nil))
-	waitFor(t, 3*time.Second, func() (bool, string) {
-		r, e := a.db.QueryDump(ctx, `SELECT count(*) FROM outbox WHERE kind='report'`)
-		return e == nil && r[0][0] == "2", ""
-	})
+	awaitSignedHeartbeat(t, a, c)
 	rows, e = a.db.QueryDump(ctx, `SELECT data_state,delivery_state FROM query_retention_v1 WHERE command_id=?`, id)
 	if e != nil || rows[0][0] != "conflict" || rows[0][1] != "suppressed" {
 		t.Fatal("actual conflicting body did not suppress", rows, e)
@@ -234,11 +226,7 @@ func TestQuery503SignedRejectsPartialCommitAndJournalSuccess(t *testing.T) {
 	// A success result without a committed body is not evidence of success.
 	c.send(c.buildFrame(3, json.RawMessage(`[{"type":503,"errorCode":0,"timeCost":55}]`), id, nil))
 	c.send(c.buildFrame(2, json.RawMessage(`[{"type":904,"entries":[{"commandId":"`+id+`","outcome":"success"}]}]`), "", nil))
-	c.send(c.buildFrame(2, json.RawMessage(`[{"type":101,"list":[]}]`), "", nil))
-	waitFor(t, 3*time.Second, func() (bool, string) {
-		r, e := a.db.QueryDump(ctx, `SELECT count(*) FROM outbox WHERE kind='report'`)
-		return e == nil && r[0][0] == "1", ""
-	})
+	awaitSignedHeartbeat(t, a, c)
 	cmd, _, e := a.db.GetCommand(ctx, id)
 	if e != nil || cmd.State != "running" {
 		t.Fatal("fabricated result", cmd.State, e)
@@ -247,11 +235,7 @@ func TestQuery503SignedRejectsPartialCommitAndJournalSuccess(t *testing.T) {
 		t.Fatal(e)
 	}
 	c.send(c.buildFrame(2, json.RawMessage(signed503Body), id, nil))
-	c.send(c.buildFrame(2, json.RawMessage(`[{"type":101,"list":[]}]`), "", nil))
-	waitFor(t, 3*time.Second, func() (bool, string) {
-		r, e := a.db.QueryDump(ctx, `SELECT count(*) FROM outbox WHERE kind='report'`)
-		return e == nil && r[0][0] == "2", ""
-	})
+	awaitSignedHeartbeat(t, a, c)
 	rows, e := a.db.QueryDump(ctx, `SELECT count(*) FROM query_retention_v1`)
 	if e != nil || rows[0][0] != "0" {
 		t.Fatal("partial body", rows, e)
