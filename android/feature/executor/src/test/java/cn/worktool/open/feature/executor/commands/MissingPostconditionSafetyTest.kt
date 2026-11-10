@@ -28,8 +28,14 @@ class MissingPostconditionSafetyTest {
             assertTrue(step.action(driver(list, false)) is StepOutcome.Failure)
         }
     }
-    @Test fun existingUniqueListScopeKeepsBoundedPositivePath() {
-        checks().forEach { (step, list) -> assertEquals(StepOutcome.Success, step.action(driver(list))) }
+    @Test fun emptyShellLoadingAndOtherPageNeverProveTargetDeletion() {
+        checks().forEach { (step, list) ->
+            assertTrue(step.action(driver(list)) is StepOutcome.Failure)
+            (list as FakeExecutorNode).add(fakeNode(text="加载中"))
+            assertTrue(step.action(driver(list)) is StepOutcome.Failure)
+            list.add(fakeNode(text="unrelated-other-page-person"))
+            assertTrue(step.action(driver(list)) is StepOutcome.Failure)
+        }
     }
     @Test fun missingRequestRootFailsBothReadingAndFinalVerification() {
         val p=PassFriendExecutor().buildPlan(CommandIntent.PassFriend())
@@ -38,7 +44,7 @@ class MissingPostconditionSafetyTest {
         assertTrue(p.steps.last().action(driver(fakeNode())) is StepOutcome.Failure)
     }
     @Test fun batchSelectionNeverPublishesSuccessBeforePostcondition() {
-        for (verified in listOf(false,true)) {
+        for (state in listOf("missing", "empty", "loading", "other-page")) {
             val sink=RecordingBatchSink()
             val plan=DeleteSingleDirectionalContactExecutor(sink).buildPlan(CommandIntent.DeleteSingleDirectionalContact(listOf("target")))
             val selectable=fakeNode(text="target",clickable=true)
@@ -46,11 +52,13 @@ class MissingPostconditionSafetyTest {
             plan.steps.first{it.id=="select-target"}.action(selectDriver)
             plan.steps.first{it.id=="record-target"}.action(selectDriver)
             assertTrue(sink.batches.isEmpty())
-            val root=if(verified) fakeNode(resId="com.tencent.wework:id/my_customers_container",cls="android.view.ViewGroup") else null
+            val root=if(state != "missing") fakeNode(resId="com.tencent.wework:id/my_customers_container",cls="android.view.ViewGroup") else null
+            if (state == "loading") root!!.add(fakeNode(text="加载中"))
+            if (state == "other-page") root!!.add(fakeNode(text="unrelated-person"))
             plan.steps.first{it.id=="verify-batch-deleted"}.action(driver(root))
             val outcome=plan.steps.last().action(driver(root))
-            assertEquals(verified,sink.batches.single().second.single().succeeded)
-            assertEquals(verified,outcome is StepOutcome.Success)
+            assertFalse(sink.batches.single().second.single().succeeded)
+            assertTrue(outcome is StepOutcome.Failure)
         }
     }
 }

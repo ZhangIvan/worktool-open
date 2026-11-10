@@ -113,7 +113,7 @@ class DeleteContactExecutor(
             if (stillThere != null) {
                 StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "删除后通讯录仍可见「${intent.contactName}」")
             } else {
-                StepOutcome.Success
+                StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "联系人未显示不等于已删除；缺少绑定目标的已校准后验")
             }
         }
 }
@@ -155,6 +155,7 @@ class DeleteSingleDirectionalContactExecutor(
                         if (selected[name] != true) flow.failTarget(ExecutorErrorCodes.ACTION_REJECTED, "客户未成功选中")
                         else if (lists.size != 1 || rules.findByText(lists.single(), name) != null)
                             flow.failTarget(ExecutorErrorCodes.VERIFY_FAILED, "删除后客户列表未验证目标已移除")
+                        else flow.failTarget(ExecutorErrorCodes.VERIFY_FAILED, "客户未显示不等于已删除；缺少绑定目标的已校准后验")
                         flow.finishTarget()
                     }
                     StepOutcome.Success
