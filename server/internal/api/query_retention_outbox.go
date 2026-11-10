@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cn.worktool.open/server/internal/store/sqlite"
 	"context"
 	"database/sql"
 	"errors"
@@ -52,30 +53,52 @@ func (w *OutboxWorker) deliverRetainedQueries(ctx context.Context, now time.Time
 		if !ok {
 			continue
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, permit.RecipientURL, bytes.NewReader(permit.Body))
-		status := 0
-		if err == nil {
-			ts := w.now().UnixMilli()
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("X-WT-Timestamp", strconv.FormatInt(ts, 10))
-			req.Header.Set("X-WT-Signature", Sign(w.cfg.CallbackSecret, ts, permit.Body))
-			req.Header.Set("X-WT-Delivery-Attempt", strconv.FormatInt(permit.Sequence, 10))
-			var resp *http.Response
-			resp, err = w.client.Do(req)
-			if resp != nil {
-				status = resp.StatusCode
-				resp.Body.Close()
-			}
-		}
-		done := w.now().UTC()
-		retry := (err != nil || status < 200 || status >= 300) && permit.Sequence <= int64(len(w.cfg.RetryDelays))
-		next := done
-		if retry {
-			next = done.Add(w.cfg.RetryDelays[permit.Sequence-1])
-		}
-		if e := w.QueryRetention.CompletePermitScheduled(ctx, permit, status, retry, done, next); e != nil {
+		if e := w.deliverQueryPermit(ctx, permit); e != nil {
 			return e
 		}
+	}
+	keys, e := w.QueryRetention.PendingMultiItems(ctx, w.now().UTC(), 32)
+	if e != nil {
+		return e
+	}
+	for _, key := range keys {
+		permit, ok, e := w.QueryRetention.AcquireMultiPermit(ctx, key, w.now().UTC())
+		if e != nil {
+			return e
+		}
+		if ok {
+			if e = w.deliverQueryPermit(ctx, permit); e != nil {
+				return e
+			}
+		}
+	}
+	return nil
+}
+
+func (w *OutboxWorker) deliverQueryPermit(ctx context.Context, permit sqlite.QuerySendPermit) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, permit.RecipientURL, bytes.NewReader(permit.Body))
+	status := 0
+	if err == nil {
+		ts := w.now().UnixMilli()
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-WT-Timestamp", strconv.FormatInt(ts, 10))
+		req.Header.Set("X-WT-Signature", Sign(w.cfg.CallbackSecret, ts, permit.Body))
+		req.Header.Set("X-WT-Delivery-Attempt", strconv.FormatInt(permit.Sequence, 10))
+		var resp *http.Response
+		resp, err = w.client.Do(req)
+		if resp != nil {
+			status = resp.StatusCode
+			resp.Body.Close()
+		}
+	}
+	done := w.now().UTC()
+	retry := (err != nil || status < 200 || status >= 300) && permit.Sequence <= int64(len(w.cfg.RetryDelays))
+	next := done
+	if retry {
+		next = done.Add(w.cfg.RetryDelays[permit.Sequence-1])
+	}
+	if e := w.QueryRetention.CompletePermitScheduled(ctx, permit, status, retry, done, next); e != nil {
+		return e
 	}
 	return nil
 }

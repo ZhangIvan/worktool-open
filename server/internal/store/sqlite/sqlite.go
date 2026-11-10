@@ -954,7 +954,7 @@ func (db *DB) CleanupClosedSessions(ctx context.Context, now time.Time, retain t
 
 // InsertCommand 新建指令（E01 enqueue 或 E02 reject 前的载体落库）。
 func (db *DB) InsertCommand(ctx context.Context, tx *sql.Tx, c Command) error {
-	if db.queryRetention != nil && (c.CommandType == 239 || c.CommandType == 503 || c.CommandType == 505 || c.CommandType == 506 || c.CommandType == 507) && tx == nil {
+	if db.queryRetention != nil && (c.CommandType == 508 || c.CommandType == 514 || c.CommandType == 239 || c.CommandType == 503 || c.CommandType == 505 || c.CommandType == 506 || c.CommandType == 507) && tx == nil {
 		return db.queryRetention.transaction(ctx, func(tx *sql.Tx) error { return db.InsertCommand(ctx, tx, c) })
 	}
 	exec := db.exec(ctx, tx)
@@ -965,7 +965,7 @@ VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 	if err != nil {
 		return err
 	}
-	if db.queryRetention != nil && (c.CommandType == 239 || c.CommandType == 503 || c.CommandType == 505 || c.CommandType == 506 || c.CommandType == 507) {
+	if db.queryRetention != nil && (c.CommandType == 508 || c.CommandType == 514 || c.CommandType == 239 || c.CommandType == 503 || c.CommandType == 505 || c.CommandType == 506 || c.CommandType == 507) {
 		return db.queryRetention.enrollNewCommandTx(ctx, tx, c)
 	}
 	return nil
@@ -973,10 +973,10 @@ VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 
 // UpdateCommandState 更新指令状态（迁移落库）。
 func (db *DB) UpdateCommandState(ctx context.Context, tx *sql.Tx, c Command) error {
-	if db.queryRetention != nil && (c.CommandType == 239 || c.CommandType == 503 || c.CommandType == 505 || c.CommandType == 506 || c.CommandType == 507) && tx == nil {
+	if db.queryRetention != nil && (c.CommandType == 508 || c.CommandType == 514 || c.CommandType == 239 || c.CommandType == 503 || c.CommandType == 505 || c.CommandType == 506 || c.CommandType == 507) && tx == nil {
 		return db.queryRetention.transaction(ctx, func(tx *sql.Tx) error { return db.UpdateCommandState(ctx, tx, c) })
 	}
-	if db.queryRetention != nil && (c.CommandType == 239 || c.CommandType == 503 || c.CommandType == 505 || c.CommandType == 506 || c.CommandType == 507) {
+	if db.queryRetention != nil && (c.CommandType == 508 || c.CommandType == 514 || c.CommandType == 239 || c.CommandType == 503 || c.CommandType == 505 || c.CommandType == 506 || c.CommandType == 507) {
 		if err := db.queryRetention.anchorTerminalTx(ctx, tx, c); err != nil {
 			return err
 		}
@@ -1042,6 +1042,21 @@ func (db *DB) QueuedForTargetSince(ctx context.Context, target string, limit int
 	if db.Query239Enabled() {
 		eligibility = ` AND (command_type !=239 OR EXISTS(SELECT 1 FROM query_retention_enrollment_v1 e JOIN d2_query239_route_v1 r ON r.command_id=e.command_id JOIN openapi_callbacks c ON c.robot_id=e.owner_robot AND c.type=0 AND c.id=r.callback_id AND c.updated_ms=r.callback_version AND c.callback_url=r.recipient WHERE e.command_id=commands.command_id AND e.type=239)) `
 	}
+	extended := ` AND command_type NOT IN(508,514) `
+	if db.ExtendedQueryEnabled(508) || db.ExtendedQueryEnabled(514) {
+		types := ""
+		if db.ExtendedQueryEnabled(508) {
+			types = "508"
+		}
+		if db.ExtendedQueryEnabled(514) {
+			if types != "" {
+				types += ","
+			}
+			types += "514"
+		}
+		extended = ` AND (command_type NOT IN(508,514) OR (command_type IN (` + types + `) AND EXISTS(SELECT 1 FROM query_retention_enrollment_v1 e JOIN d2_extended_results_route_v1 r ON r.command_id=e.command_id JOIN openapi_callbacks c ON c.robot_id=e.owner_robot AND c.type=r.callback_type AND c.id=r.callback_id AND c.updated_ms=r.callback_version AND c.callback_url=r.recipient WHERE e.command_id=commands.command_id))) `
+	}
+	eligibility += extended
 	rows, err := db.sql.QueryContext(ctx, `
 SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state
 FROM commands WHERE target = ? AND state = 'queued' AND dry_run = 0 AND command_type NOT IN (215,216,217,231,232,241,242) AND created_at >= ? `+eligibility+` ORDER BY created_at, rowid LIMIT ?`, target, oldest.UnixMilli(), limit)

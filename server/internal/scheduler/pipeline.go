@@ -142,6 +142,9 @@ func (s *Service) submit(ctx context.Context, req SubmitRequest, admission *cron
 		return SubmitResult{}, ge
 	}
 	now := s.Now().UTC()
+	if (req.CommandType == 514 || req.CommandType == 508) && !s.db.ExtendedQueryEnabled(req.CommandType) {
+		return reject(now, "QUERY_RESULTS_UNAVAILABLE: controlled result retention must be explicitly enabled")
+	}
 	if req.CommandType == 239 && !s.db.Query239Enabled() {
 		return reject(now, "QUERY239_UNAVAILABLE: attached QR retention must be explicitly enabled")
 	}
@@ -657,6 +660,12 @@ func (s *Service) handleResultTxMode(ctx context.Context, tx *sql.Tx, commandID 
 			return "", e
 		}
 		if enrolled {
+			if cmd.CommandType == 508 && ctx.Value(multi508ResultContextKey{}) != true {
+				return "", errors.New("508 requires controlled actual receipt")
+			}
+			if cmd.CommandType == 514 && ctx.Value(log514ResultContextKey{}) != true {
+				return "", errors.New("514 requires controlled actual receipt")
+			}
 			durable, e := s.QueryRetention.UsesQuery503ReceiptsTx(ctx, tx, commandID)
 			if e != nil {
 				return "", e
@@ -717,7 +726,7 @@ func (s *Service) handleResultTxMode(ctx context.Context, tx *sql.Tx, commandID 
 	}
 	// For enrolled query commands, reconciliation's successful/failed server
 	// terminal time is the receipt transaction time, not the earlier UNKNOWN time.
-	if s.QueryRetention != nil && cmd.State == "execution_unknown" && (cmd.CommandType == 239 || cmd.CommandType == 503 || cmd.CommandType == 505 || cmd.CommandType == 506 || cmd.CommandType == 507) {
+	if s.QueryRetention != nil && cmd.State == "execution_unknown" && (cmd.CommandType == 514 || cmd.CommandType == 508 || cmd.CommandType == 239 || cmd.CommandType == 503 || cmd.CommandType == 505 || cmd.CommandType == 506 || cmd.CommandType == 507) {
 		cmd.TerminalAt = sql.NullTime{Time: now, Valid: true}
 	}
 	cmd.TerminalState = sql.NullString{String: edge.To, Valid: true}
@@ -752,6 +761,15 @@ func (s *Service) handleResultTxMode(ctx context.Context, tx *sql.Tx, commandID 
 // 仅元数据，不 echo 消息正文，docs/02 §6.1）。
 func outboxEffect(db *sqlite.DB, cmd *sqlite.Command, r *wire.ExecResult, edge statemachine.Edge, now time.Time) func(*sql.Tx) error {
 	return func(tx *sql.Tx) error {
+		if cmd.CommandType == 514 && r.ErrorCode == 0 {
+			enrolled, e := db.IsExtendedEnrolledTx(context.Background(), tx, cmd.CommandID, 514)
+			if e != nil {
+				return e
+			}
+			if enrolled {
+				return nil
+			}
+		}
 		payload := map[string]any{
 			"type":        "exec_result",
 			"commandId":   cmd.CommandID,
@@ -822,7 +840,7 @@ func (s *Service) reconcileOne(ctx context.Context, ent JournalEntry) error {
 		}
 		// Journal summaries lack both actual result fields/timeCost and the query
 		// body. They cannot fabricate a 503 terminal result or its confirmation.
-		if cmd.CommandType == 239 && ent.Outcome != "" && s.QueryRetention != nil {
+		if (cmd.CommandType == 239 || cmd.CommandType == 514 || cmd.CommandType == 508) && ent.Outcome != "" && s.QueryRetention != nil {
 			enrolled, e := s.QueryRetention.IsEnrolledTx(ctx, tx, ent.CommandID)
 			if e != nil {
 				return e

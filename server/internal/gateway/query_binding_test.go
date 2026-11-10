@@ -150,6 +150,18 @@ func TestReliableQuerySourceBinding(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// hello-ready precedes the automatic queued flush. Explicitly finish
+			// dispatch and consume its signed command before expecting a close;
+			// otherwise a legitimate queued frame can be mistaken for no close.
+			if _, err = a.hub.DispatchQueued(ctx, m.deviceID); err != nil {
+				t.Fatal(err)
+			}
+			sent := c.readFrame()
+			_ = c.verifyServerFrame(sent, sid)
+			sentMeta, err := sent.V2Meta()
+			if err != nil || sentMeta.CommandID != res.CommandID {
+				t.Fatal("unexpected queued dispatch", err)
+			}
 			typ, mid, id := 512, "request-mid", res.CommandID
 			if which == "wrong-type" {
 				typ = 515

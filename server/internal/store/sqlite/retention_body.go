@@ -32,6 +32,17 @@ func ValidateRetentionBody(item json.RawMessage) error {
 	allowed := map[string]bool{"type": true, "messageId": true}
 	fields := []string{}
 	switch typ {
+	case 508:
+		var marker struct {
+			Type    int `json:"type"`
+			Version int `json:"queryResultVersion"`
+		}
+		if json.Unmarshal(item, &marker) != nil || marker.Type != 508 || marker.Version != 1 || len(m) != 2 {
+			return errors.New("invalid multi-query parent marker")
+		}
+		return nil
+	case 514:
+		return ValidateLog514Body(item)
 	case 504:
 		fields = []string{"groupName", "qrcode", "extraText"}
 	case 503:

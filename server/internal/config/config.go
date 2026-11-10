@@ -41,6 +41,8 @@ const (
 type Config struct {
 	EnableQueryRetention bool
 	EnableQuery239       bool
+	EnableQuery514       bool
+	EnableQuery508       bool
 	Query503GlobalDevice string
 
 	// ControlledQueryRetentionSynthetic is ephemeral acceptance only, never production.
@@ -169,6 +171,8 @@ func Load(argv []string, environ []string) (Config, error) {
 	}
 	fs := flag.NewFlagSet("server", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	fs.BoolVar(&cfg.EnableQuery514, "enable-query-514", false, "enable controlled signed514 log receipts")
+	fs.BoolVar(&cfg.EnableQuery508, "enable-query-508", false, "enable versioned multi-item508 results")
 	fs.BoolVar(&cfg.EnableQuery239, "enable-query-239", false, "opt in new 239 attached QR retention and schema extension")
 	fs.BoolVar(&cfg.EnableQueryRetention, "enable-query-retention", false, "enable persistent D2 query retention in ordinary runtime")
 	fs.StringVar(&cfg.Query503GlobalDevice, "query-503-global-device", "", "explicit Lab device allowed to deliver new 503 results to the configured trusted global callback")
@@ -231,8 +235,8 @@ func Load(argv []string, environ []string) (Config, error) {
 // DBPath 为空在 Load 阶段兜底为默认值（Default 非空，env/flag 空值回落），
 // 故此处不重复判空。
 func (c Config) Validate() error {
-	if c.EnableQuery239 && !c.EnableQueryRetention {
-		return fmt.Errorf("query239 requires query retention")
+	if (c.EnableQuery239 || c.EnableQuery514 || c.EnableQuery508) && !c.EnableQueryRetention {
+		return fmt.Errorf("query239/query508/query514 requires query retention")
 	}
 	if c.Query503GlobalDevice != "" && (!c.EnableQueryRetention || c.Query503GlobalDevice != "lab-5e2abbae427894be" || c.CallbackURL == "") {
 		return fmt.Errorf("config: 503 global callback requires query retention, the authorized Lab device and an explicit callback URL")

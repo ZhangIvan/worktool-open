@@ -15,6 +15,8 @@ import (
 
 type QueryRetentionOptions struct {
 	Enable239                     bool
+	Enable514                     bool
+	Enable508                     bool
 	Digest                        func([]byte) (string, error)
 	MaxRows, MaxDeviceRows        int
 	MaxBytes, MaxDeviceBytes      int64
@@ -30,6 +32,8 @@ type QueryRetention struct {
 	poisoned atomic.Bool
 }
 type QueryRetentionConfig struct {
+	Query514Enabled     bool   `json:"query514Enabled"`
+	Query508Enabled     bool   `json:"query508Enabled"`
 	Query239Enabled     bool   `json:"query239Enabled"`
 	Mode                string `json:"mode"`
 	Version             int64  `json:"version"`
@@ -56,6 +60,7 @@ type QueryRetentionRecord struct {
 	permit        int64
 }
 type QuerySendPermit struct {
+	ItemIndex             *int
 	CommandID, Target     string
 	RobotID, RecipientURL string
 	Body                  json.RawMessage
@@ -107,6 +112,9 @@ func (db *DB) openQueryRetention(ctx context.Context, o QueryRetentionOptions) (
 			return e
 		}
 		if e := prepareQuery239Schema(ctx, tx, o.Enable239, o.CohortStart); e != nil {
+			return e
+		}
+		if e := prepareExtendedResultsSchema(ctx, tx, o.Enable514, o.Enable508); e != nil {
 			return e
 		}
 		if e := validateQueryRetentionSchema(ctx, tx); e != nil {
@@ -195,6 +203,8 @@ func (q *QueryRetention) lock(ctx context.Context, tx *sql.Tx) error {
 }
 func (q *QueryRetention) configTx(ctx context.Context, tx *sql.Tx) (c QueryRetentionConfig, e error) {
 	c.Query239Enabled = q.options.Enable239
+	c.Query514Enabled = q.options.Enable514
+	c.Query508Enabled = q.options.Enable508
 	e = q.db.query(ctx, tx)(`SELECT mode,version,enabled,last_disabled_version FROM query_retention_config_v1 WHERE id=1`).Scan(&c.Mode, &c.Version, &c.Enabled, &c.LastDisabledVersion)
 	return
 }
@@ -286,7 +296,7 @@ func (q *QueryRetention) admitTx(ctx context.Context, tx *sql.Tx, target, id str
 		}
 	}
 
-	if cmd.CommandType != 239 && cmd.CommandType != 503 && cmd.CommandType != 505 && cmd.CommandType != 506 && cmd.CommandType != 507 {
+	if cmd.CommandType != 508 && cmd.CommandType != 514 && cmd.CommandType != 239 && cmd.CommandType != 503 && cmd.CommandType != 505 && cmd.CommandType != 506 && cmd.CommandType != 507 {
 		return zero, errors.New("query type outside single-body cohort")
 	}
 	if cmd.CommandType == 239 && !q.options.Enable239 {
@@ -299,6 +309,15 @@ func (q *QueryRetention) admitTx(ctx context.Context, tx *sql.Tx, target, id str
 		}
 		if url == "" {
 			return zero, errors.New("239 frozen recipient unavailable")
+		}
+	}
+	if cmd.CommandType == 514 || cmd.CommandType == 508 {
+		url, _, e := q.ExtendedResultsRecipientTx(ctx, tx, id)
+		if e != nil {
+			return zero, e
+		}
+		if url == "" {
+			return zero, errors.New("514 frozen receiver unavailable")
 		}
 	}
 	var normalized map[string]any
@@ -396,7 +415,7 @@ func (q *QueryRetention) admitTx(ctx context.Context, tx *sql.Tx, target, id str
 			state = "suppressed"
 		}
 	}
-	if cmd.CommandType == 239 && state == "rejected-terminal" {
+	if (cmd.CommandType == 239 || cmd.CommandType == 514 || cmd.CommandType == 508) && state == "rejected-terminal" {
 		body = ""
 	}
 	expiry := first.Add(ttl).UnixMilli()
@@ -409,6 +428,14 @@ func (q *QueryRetention) admitTx(ctx context.Context, tx *sql.Tx, target, id str
 	var total, deviceBytes int64
 	if e = tx.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(length(CAST(body AS BLOB))+length(CAST(digest AS BLOB))+length(CAST(command_id AS BLOB))+length(CAST(target AS BLOB))+256),0),COALESCE(sum(CASE WHEN target=? THEN 1 ELSE 0 END),0),COALESCE(sum(CASE WHEN target=? THEN length(CAST(body AS BLOB))+length(CAST(digest AS BLOB))+length(CAST(command_id AS BLOB))+length(CAST(target AS BLOB))+256 ELSE 0 END),0) FROM query_retention_v1`, target, target).Scan(&rows, &total, &deviceRows, &deviceBytes); e != nil {
 		return zero, e
+	}
+	if er, eb, edr, edb, err := q.multiBudgetTx(ctx, tx, target); err != nil {
+		return zero, err
+	} else {
+		rows += er
+		total += eb
+		deviceRows += edr
+		deviceBytes += edb
 	}
 	// Logical retained-byte budget includes identifiers and a conservative fixed
 	// allowance for scalar/status metadata. SQLite pages/WAL are separate.
@@ -450,6 +477,15 @@ func (q *QueryRetention) ReleaseTx(ctx context.Context, tx *sql.Tx, id string, n
 	bindingOK := bindingErr == nil && cmd.Target == r.Target && cmd.CommandType == r.Type && !cmd.DryRun
 	if errors.Is(bindingErr, ErrQueryTerminalConflict) {
 		r.DataState = "terminal_conflict"
+	}
+	if r.Type == 514 {
+		url, _, routeErr := q.ExtendedResultsRecipientTx(ctx, tx, id)
+		if routeErr != nil && !errors.Is(routeErr, ErrQueryOwnerChanged) {
+			return routeErr
+		}
+		if url == "" && (r.DeliveryState == "waiting" || r.DeliveryState == "pending" || r.DeliveryState == "retry") {
+			r.DeliveryState = "suppressed"
+		}
 	}
 	// Lost/deleted ownership must block delivery, not prevent expiry of retained
 	// online copies. Do not use a mutable replacement command to confirm a body.
@@ -508,7 +544,10 @@ func (q *QueryRetention) ReleaseTx(ctx context.Context, tx *sql.Tx, id string, n
 			}
 		}
 	}
-	if r.Type == 239 && (r.DataState == "rejected-terminal" || r.DataState == "terminal_conflict") {
+	if (r.Type == 514 || r.Type == 508) && r.DataState == "conflict" {
+		r.Body = nil
+	}
+	if (r.Type == 239 || r.Type == 514 || r.Type == 508) && (r.DataState == "rejected-terminal" || r.DataState == "terminal_conflict") {
 		r.Body = nil
 	}
 	if r.TerminalAt > 0 && r.DedupExpires > 0 && now.UnixMilli() >= r.DedupExpires {
@@ -520,6 +559,11 @@ func (q *QueryRetention) ReleaseTx(ctx context.Context, tx *sql.Tx, id string, n
 	_, e = tx.ExecContext(ctx, `UPDATE query_retention_v1 SET body=?,body_expires=?,data_state=?,delivery_state=?,terminal_at=?,dedup_expires=?,digest=? WHERE command_id=?`, string(r.Body), r.BodyExpires, r.DataState, r.DeliveryState, r.TerminalAt, r.DedupExpires, r.digest, id)
 	if e != nil {
 		return e
+	}
+	if r.Type == 508 {
+		if e = q.syncMultiItemsTx(ctx, tx, id, r, now); e != nil {
+			return e
+		}
 	}
 	if now.UnixMilli() >= r.BodyExpires {
 		return retireExpiredRetentionInboxTx(ctx, tx, id, now)
@@ -659,7 +703,15 @@ func (q *QueryRetention) AcquireRecipientPermit(ctx context.Context, id string, 
 		}
 
 		recipient := ""
-		if r.Type == 239 {
+		if r.Type == 514 {
+			recipient, _, err = q.ExtendedResultsRecipientTx(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			if recipient == "" {
+				return nil
+			}
+		} else if r.Type == 239 {
 			var handled bool
 			recipient, handled, err = q.Query239RecipientTx(ctx, tx, id)
 			if err != nil {
@@ -678,6 +730,9 @@ func (q *QueryRetention) AcquireRecipientPermit(ctx context.Context, id string, 
 			}
 		}
 
+		if r.Type == 508 {
+			return nil
+		} // Per-item permits only; never send the parent marker.
 		res, err := tx.ExecContext(ctx, `UPDATE query_retention_v1 SET delivery_state='inflight',permit=permit+1,permit_version=? WHERE command_id=? AND delivery_state IN ('pending','retry')`, c.Version, id)
 		if err = reliableOne(res, err); err != nil {
 			return err
@@ -685,6 +740,17 @@ func (q *QueryRetention) AcquireRecipientPermit(ctx context.Context, id string, 
 		wireBody := r.Body
 		if r.Type == 239 {
 			wireBody, err = Query239WireBody(id, r.Body)
+			if err != nil {
+				return err
+			}
+		}
+		if r.Type == 514 {
+			var v map[string]json.RawMessage
+			if err = json.Unmarshal(r.Body, &v); err != nil {
+				return err
+			}
+			v["messageId"], _ = json.Marshal(id)
+			wireBody, err = json.Marshal(v)
 			if err != nil {
 				return err
 			}
@@ -707,6 +773,9 @@ func (q *QueryRetention) CompletePermit(ctx context.Context, p QuerySendPermit, 
 
 // CompletePermitScheduled consumes the real sender's bounded retry schedule.
 func (q *QueryRetention) CompletePermitScheduled(ctx context.Context, p QuerySendPermit, httpStatus int, retry bool, now, next time.Time) error {
+	if p.ItemIndex != nil {
+		return q.completeMultiPermit(ctx, p, httpStatus, retry, now, next)
+	}
 	if retry && next.Before(now) {
 		return errors.New("invalid retry schedule")
 	}
@@ -758,6 +827,11 @@ func (q *QueryRetention) RecoverInflight(ctx context.Context, now time.Time) err
 		if _, e := tx.ExecContext(ctx, `UPDATE query_retention_v1 SET delivery_state='delivery_unknown' WHERE delivery_state='inflight'`); e != nil {
 			return e
 		}
+		if q.options.Enable508 || q.options.Enable514 {
+			if _, e := tx.ExecContext(ctx, `UPDATE d2_extended_results_items_v1 SET delivery_state='delivery_unknown' WHERE delivery_state='inflight'`); e != nil {
+				return e
+			}
+		}
 		return q.SweepTx(ctx, tx, now)
 	})
 }
@@ -772,7 +846,7 @@ func (q *QueryRetention) Due(ctx context.Context, now time.Time, limit int) (out
 		if err := q.SweepTx(ctx, tx, now); err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT command_id FROM query_retention_v1 WHERE delivery_state IN ('pending','retry') AND next_attempt<=? ORDER BY first_admit,command_id LIMIT ?`, now.UnixMilli(), limit)
+		rows, err := tx.QueryContext(ctx, `SELECT command_id FROM query_retention_v1 WHERE type<>508 AND delivery_state IN ('pending','retry') AND next_attempt<=? ORDER BY first_admit,command_id LIMIT ?`, now.UnixMilli(), limit)
 		if err != nil {
 			return err
 		}
@@ -874,8 +948,13 @@ func validateQueryRetentionSchema(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 		want, ok := expected[name]
-		if name == "query_retention_v1" && normalize(ddl) == normalize(strings.Replace(want, "(503,505,506,507)", "(239,503,505,506,507)", 1)) {
-			want = ddl
+		if name == "query_retention_v1" {
+			for _, check := range supportedQueryTypeChecks {
+				if normalize(ddl) == normalize(strings.Replace(want, "(503,505,506,507)", check, 1)) {
+					want = ddl
+					break
+				}
+			}
 		}
 		if !ok || normalize(ddl) != normalize(want) {
 			return errors.New("unsupported query retention schema shape")

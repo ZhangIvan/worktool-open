@@ -40,7 +40,7 @@ func prepareQuery239Schema(ctx context.Context, tx *sql.Tx, enabled bool, _ time
 		if e := tx.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE name='query_retention_v1'`).Scan(&ddl); e != nil {
 			return e
 		}
-		if !strings.Contains(ddl, "(239,503,505,506,507)") {
+		if !strings.HasPrefix(queryTypeCheck(ddl), "(239,") {
 			return errors.New("query239 schema marker mismatch")
 		}
 		var start int64
@@ -66,7 +66,7 @@ func prepareQuery239Schema(ctx context.Context, tx *sql.Tx, enabled bool, _ time
 	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return e
 	}
-	if strings.Contains(ddl, "(239,503,505,506,507)") {
+	if queryTypeCheck(ddl) != "" && strings.HasPrefix(queryTypeCheck(ddl), "(239,") {
 		return errors.New("query239 metadata missing")
 	}
 	if !enabled {
@@ -132,7 +132,12 @@ func prepareQuery239Schema(ctx context.Context, tx *sql.Tx, enabled bool, _ time
 	if _, e = tx.ExecContext(ctx, `DROP TABLE query_retention_v1`); e != nil {
 		return e
 	}
-	if _, e = tx.ExecContext(ctx, strings.Replace(querySchema, "(503,505,506,507)", "(239,503,505,506,507)", 1)); e != nil {
+	check := queryTypeCheck(ddl)
+	if check == "" {
+		check = "(503,505,506,507)"
+	}
+	check = strings.Replace(check, "(", "(239,", 1)
+	if _, e = tx.ExecContext(ctx, strings.Replace(querySchema, "(503,505,506,507)", check, 1)); e != nil {
 		return e
 	}
 	if _, e = tx.ExecContext(ctx, `INSERT INTO query_retention_v1 SELECT * FROM query239_copy`); e != nil {

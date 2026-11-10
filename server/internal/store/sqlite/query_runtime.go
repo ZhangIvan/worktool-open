@@ -20,6 +20,9 @@ const d2GrantSchema = `CREATE TABLE d2_runtime_503_grants_v1(command_id TEXT PRI
 // Neither the secret nor a digest of private query bodies is logged or exported.
 // Existing candidate data without its original metadata cannot be adopted.
 func (db *DB) OpenRuntimeQueryRetention(ctx context.Context, enabled bool, globalDevice, globalURL string, enable239 ...bool) (*QueryRetention, error) {
+	if len(enable239) > 3 {
+		return nil, errors.New("unknown query feature arguments")
+	}
 	var count int
 	if err := db.sql.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name='d2_runtime_v1'`).Scan(&count); err != nil {
 		return nil, err
@@ -74,7 +77,7 @@ func (db *DB) OpenRuntimeQueryRetention(ctx context.Context, enabled bool, globa
 	if err != nil {
 		return nil, err
 	}
-	q, err := db.openQueryRetention(ctx, QueryRetentionOptions{Enable239: len(enable239) == 1 && enable239[0], CohortStart: time.UnixMilli(cohort), durable503Receipts: true, global503Device: globalDevice, global503URL: globalURL, Digest: func(body []byte) (string, error) {
+	q, err := db.openQueryRetention(ctx, QueryRetentionOptions{Enable239: len(enable239) >= 1 && enable239[0], Enable514: len(enable239) >= 2 && enable239[1], Enable508: len(enable239) >= 3 && enable239[2], CohortStart: time.UnixMilli(cohort), durable503Receipts: true, global503Device: globalDevice, global503URL: globalURL, Digest: func(body []byte) (string, error) {
 		mac := hmac.New(sha256.New, key)
 		_, _ = mac.Write(body)
 		return hex.EncodeToString(mac.Sum(nil)), nil

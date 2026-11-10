@@ -131,6 +131,11 @@ func (s *Server) eventCallbackSettings(ctx context.Context) EventCallbackConfig 
 // CommandID=管线目标键，路由见 callbackURLFor）；false=非事件族/开关关/事件
 // 不合法（后者落审计 kind=event_callback_invalid，不撕裂调用方管线）。
 func (s *Server) HandleDeviceEvent(ctx context.Context, target string, item json.RawMessage) (bool, error) {
+	var shape map[string]json.RawMessage
+	_ = json.Unmarshal(item, &shape)
+	if _, nested := shape["subMessageList"]; nested {
+		return false, fmt.Errorf("CONTINUOUS_MESSAGE_BODY_UNSUPPORTED: no approved retention policy")
+	}
 	var raw struct {
 		Type        *int     `json:"type"`
 		EventType   *int     `json:"eventType"` // 任务书面向别名
@@ -570,6 +575,14 @@ func (s *Server) HandleEventFrameItems(ctx context.Context, target, commandID st
 	enqueued := 0
 	for _, item := range items {
 		switch wire.ListItemType(item) {
+		case 501:
+			if s.QueryRetention != nil {
+				if e := s.QueryRetention.AdmitMultiItem(ctx, target, commandID, item, s.Now().UTC()); e == nil {
+					enqueued++
+				} else {
+					s.Log.Printf("api/events: controlled508 item rejected")
+				}
+			}
 		case EventRobotAddedToGroup, EventGroupNameUpdated, EventGroupDismissed, EventRobotKickedGroup, EventFriendAccepted:
 			ok, err := s.HandleDeviceEvent(ctx, target, item)
 			if err != nil {

@@ -161,6 +161,9 @@ func (h *Hub) validateReliable(ctx context.Context, tx *sql.Tx, e *wire.Reliable
 			Extra string `json:"extraText"`
 		}
 		_ = json.Unmarshal(item, &alias)
+		if alias.Type == 501 || alias.Type == 508 || alias.Type == 514 {
+			return errors.New("extended queries require ordinary controlled ingress")
+		}
 		if alias.Type == 504 && alias.Extra == "239" {
 			return errors.New("239 attached body requires ordinary retained ingress")
 		}

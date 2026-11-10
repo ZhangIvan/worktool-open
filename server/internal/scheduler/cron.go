@@ -109,6 +109,9 @@ func (s *Service) prepareCronJob(in CronJobInput, clock func() time.Time) (sqlit
 	if err != nil {
 		return sqlite.CronJob{}, &CronInputError{Err: err}
 	}
+	if (in.CommandType == 508 || in.CommandType == 514) && !s.db.ExtendedQueryEnabled(in.CommandType) {
+		return sqlite.CronJob{}, &CronInputError{Err: fmt.Errorf("QUERY_RESULTS_UNAVAILABLE")}
+	}
 	if in.CommandType == 239 && !s.db.Query239Enabled() {
 		return sqlite.CronJob{}, &CronInputError{Err: fmt.Errorf("QUERY239_UNAVAILABLE: attached QR retention must be explicitly enabled")}
 	}

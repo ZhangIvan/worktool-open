@@ -158,6 +158,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	amux.HandleFunc("GET /api/v1/admin/settings/query-retention", s.handleQueryRetentionSettings)
 	amux.HandleFunc("PUT /api/v1/admin/settings/query-retention", s.handleQueryRetentionSettings)
 	amux.HandleFunc("GET /api/v1/admin/commands/{commandId}/query-result", s.handleQueryRetentionRecord)
+	amux.HandleFunc("GET /api/v1/admin/commands/{commandId}/query-items", s.handleMultiQueryItems)
+	amux.HandleFunc("GET /api/v1/admin/commands/{commandId}/query-items/{itemIndex}", s.handleMultiQueryItems)
 	amux.HandleFunc("GET /api/v1/admin/commands/{commandId}/query-result/body", s.handleQueryRetentionRecord)
 	amux.HandleFunc("PUT /api/v1/admin/settings/guard", s.handleGuardSettings)
 	amux.HandleFunc("PUT /api/v1/admin/settings/encryption", s.handleEncryptionSettings)

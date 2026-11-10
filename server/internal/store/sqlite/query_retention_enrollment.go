@@ -12,10 +12,13 @@ import (
 // transaction. Updating/reordering an old row cannot enroll it. It is command
 // provenance, not permission to retain query dedup evidence indefinitely.
 func (q *QueryRetention) enrollNewCommandTx(ctx context.Context, tx *sql.Tx, c Command) error {
-	if c.CommandType != 239 && c.CommandType != 503 && c.CommandType != 505 && c.CommandType != 506 && c.CommandType != 507 {
+	if c.CommandType != 508 && c.CommandType != 514 && c.CommandType != 239 && c.CommandType != 503 && c.CommandType != 505 && c.CommandType != 506 && c.CommandType != 507 {
 		return nil
 	}
 	if c.CommandType == 239 && !q.options.Enable239 {
+		return nil
+	}
+	if (c.CommandType == 508 || c.CommandType == 514) && !q.db.ExtendedQueryEnabled(c.CommandType) {
 		return nil
 	}
 	if c.DryRun || c.CreatedAt.Before(q.options.CohortStart) {
@@ -42,11 +45,11 @@ func (q *QueryRetention) enrollNewCommandTx(ctx context.Context, tx *sql.Tx, c C
 	}
 	var n, dn int
 	var bytes, deviceBytes int64
-	if err := tx.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(length(CAST(command_id AS BLOB))+length(CAST(target AS BLOB))+length(CAST(message_id AS BLOB))+length(CAST(owner_realm AS BLOB))+length(CAST(owner_incarnation AS BLOB))+length(CAST(owner_robot AS BLOB))+128+CASE WHEN type=239 THEN 4096 ELSE 0 END),0),COALESCE(sum(CASE WHEN target=? THEN 1 ELSE 0 END),0),COALESCE(sum(CASE WHEN target=? THEN length(CAST(command_id AS BLOB))+length(CAST(target AS BLOB))+length(CAST(message_id AS BLOB))+length(CAST(owner_realm AS BLOB))+length(CAST(owner_incarnation AS BLOB))+length(CAST(owner_robot AS BLOB))+128+CASE WHEN type=239 THEN 4096 ELSE 0 END ELSE 0 END),0) FROM query_retention_enrollment_v1`, c.Target, c.Target).Scan(&n, &bytes, &dn, &deviceBytes); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(length(CAST(command_id AS BLOB))+length(CAST(target AS BLOB))+length(CAST(message_id AS BLOB))+length(CAST(owner_realm AS BLOB))+length(CAST(owner_incarnation AS BLOB))+length(CAST(owner_robot AS BLOB))+128+CASE WHEN type IN(239,508,514) THEN 4096 ELSE 0 END),0),COALESCE(sum(CASE WHEN target=? THEN 1 ELSE 0 END),0),COALESCE(sum(CASE WHEN target=? THEN length(CAST(command_id AS BLOB))+length(CAST(target AS BLOB))+length(CAST(message_id AS BLOB))+length(CAST(owner_realm AS BLOB))+length(CAST(owner_incarnation AS BLOB))+length(CAST(owner_robot AS BLOB))+128+CASE WHEN type IN(239,508,514) THEN 4096 ELSE 0 END ELSE 0 END),0) FROM query_retention_enrollment_v1`, c.Target, c.Target).Scan(&n, &bytes, &dn, &deviceBytes); err != nil {
 		return err
 	}
 	size := int64(len(c.CommandID) + len(c.Target) + len(submitted.MessageID) + len(owner.Realm) + len(owner.Incarnation) + len(owner.RobotID) + 128)
-	if c.CommandType == 239 {
+	if c.CommandType == 239 || c.CommandType == 508 || c.CommandType == 514 {
 		size += 4096
 	}
 	if n >= q.options.MaxRows || dn >= q.options.MaxDeviceRows || bytes+size > q.options.MaxBytes || deviceBytes+size > q.options.MaxDeviceBytes {
@@ -61,6 +64,11 @@ func (q *QueryRetention) enrollNewCommandTx(ctx context.Context, tx *sql.Tx, c C
 	_, err = tx.ExecContext(ctx, `INSERT INTO query_retention_enrollment_v1(command_id,target,type,message_id,mode,owner_realm,owner_incarnation,owner_robot,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, c.CommandID, c.Target, c.CommandType, submitted.MessageID, cfg.Mode, owner.Realm, owner.Incarnation, owner.RobotID, c.CreatedAt.UnixMilli())
 	if err != nil {
 		return err
+	}
+	if c.CommandType == 508 || c.CommandType == 514 {
+		if err = q.freezeExtendedResultsRouteTx(ctx, tx, c, owner); err != nil {
+			return err
+		}
 	}
 	if c.CommandType == 239 {
 		if err = q.freezeQuery239RouteTx(ctx, tx, c, owner); err != nil {
@@ -188,8 +196,17 @@ func (q *QueryRetention) MarkTerminalConflictTx(ctx context.Context, tx *sql.Tx,
 	if err != nil || n == 0 {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE query_retention_v1 SET data_state='terminal_conflict',body=CASE WHEN type=239 THEN '' ELSE body END,delivery_state=CASE WHEN delivery_state IN ('waiting','pending','retry') THEN 'suppressed' ELSE delivery_state END WHERE command_id=?`, id); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE query_retention_v1 SET data_state='terminal_conflict',body=CASE WHEN type IN(239,514,508) THEN '' ELSE body END,delivery_state=CASE WHEN delivery_state IN ('waiting','pending','retry') THEN 'suppressed' ELSE delivery_state END WHERE command_id=?`, id); err != nil {
 		return err
+	}
+	var typ int
+	if err = tx.QueryRowContext(ctx, `SELECT type FROM query_retention_enrollment_v1 WHERE command_id=?`, id).Scan(&typ); err != nil {
+		return err
+	}
+	if typ == 508 {
+		if _, err = tx.ExecContext(ctx, `UPDATE d2_extended_results_items_v1 SET data_state='terminal_conflict',body='',delivery_state=CASE WHEN delivery_state='delivered' THEN delivery_state ELSE 'suppressed' END WHERE command_id=?`, id); err != nil {
+			return err
+		}
 	}
 	return q.db.InsertAudit(ctx, tx, "query_terminal_conflict", id, `{"release":"suppressed","executionStateChanged":false}`, now)
 }
@@ -274,7 +291,7 @@ func (q *QueryRetention) ValidateDispatchOwner(ctx context.Context, id, target s
 		if !found {
 			return errors.New("dispatch command missing")
 		}
-		if c.CommandType != 239 && c.CommandType != 503 && c.CommandType != 505 && c.CommandType != 506 && c.CommandType != 507 {
+		if c.CommandType != 508 && c.CommandType != 514 && c.CommandType != 239 && c.CommandType != 503 && c.CommandType != 505 && c.CommandType != 506 && c.CommandType != 507 {
 			return nil
 		}
 		if c.CommandType == 239 {
@@ -284,6 +301,15 @@ func (q *QueryRetention) ValidateDispatchOwner(ctx context.Context, id, target s
 			}
 			if url == "" {
 				return errors.New("239 dispatch grant revoked or receiver unavailable")
+			}
+		}
+		if c.CommandType == 514 || c.CommandType == 508 {
+			url, _, e := q.ExtendedResultsRecipientTx(ctx, tx, id)
+			if e != nil {
+				return e
+			}
+			if url == "" {
+				return errors.New("extended query dispatch grant unavailable")
 			}
 		}
 		return q.ValidateEventOwnerTx(ctx, tx, target, id)

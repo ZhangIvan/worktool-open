@@ -62,6 +62,13 @@ func (s *Server) HandleOrdinaryPassiveFrame(ctx context.Context, target, command
 	passive := 0
 	for _, item := range items {
 		typ := passiveItemType(item)
+		if typ == 101 {
+			var shape map[string]json.RawMessage
+			_ = json.Unmarshal(item, &shape)
+			if _, nested := shape["subMessageList"]; nested {
+				return true, false, false, errors.New("CONTINUOUS_MESSAGE_BODY_UNSUPPORTED: no approved retention policy")
+			}
+		}
 		if typ >= 101 && typ <= 105 {
 			passive++
 		}
@@ -106,15 +113,10 @@ func (s *Server) HandleOrdinaryPassiveFrame(ctx context.Context, target, command
 	scoped := context.WithValue(ctx, passiveAdmissionKey{}, &passiveAdmission{tx: tx, route: route, config: cfg})
 	now := s.Now().UTC()
 	for _, item := range items {
-		// Existing event signature/field contract only. Ordinary App101 has nested
-		// subMessageList, not spoken/receivedName: preserve metadata report, never invent text mapping.
-		var shape map[string]json.RawMessage
-		_ = json.Unmarshal(item, &shape)
-		_, nestedMessage := shape["subMessageList"]
-		if wire.ListItemType(item) != 101 || !nestedMessage {
-			if _, e = s.HandleDeviceEvent(scoped, target, item); e != nil {
-				return true, false, false, e
-			}
+		// Nested message bodies were explicitly refused before opening this transaction.
+		// Only the existing event fields and bodyless 101 report metadata are admitted.
+		if _, e = s.HandleDeviceEvent(scoped, target, item); e != nil {
+			return true, false, false, e
 		}
 		if wire.ListItemType(item) == 101 && cfg.PushEventCallback {
 			body := map[string]any{"kind": "report", "deviceId": target, "reportType": 101, "at": now.UnixMilli()}

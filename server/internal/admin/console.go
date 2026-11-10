@@ -177,6 +177,11 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 	}
 	commands := buildCommandCatalog()
 	for _, item := range commands {
+		if item["type"] == 514 || item["type"] == 508 {
+			typ := item["type"].(int)
+			item["runtimeAvailable"] = s.db.ExtendedQueryEnabled(typ)
+			item["runtimeReason"] = "需要显式开启受控结果留存、原归属及已登记回调；仅新任务可用"
+		}
 		if item["type"] == 239 {
 			item["runtimeAvailable"] = s.db.Query239Enabled()
 			item["runtimeReason"] = "239附504需显式开启保留扩展，并具备原归属及type0回调；仅新任务可用"

@@ -131,13 +131,14 @@ func TestOrdinaryPassiveMissingOwnerMixedAndMessageMetadata(t *testing.T) {
 	if passiveCount(t, db, "inbound_events") != "0" {
 		t.Fatal("refused remembered")
 	}
-	if _, _, _, e := s.HandleOrdinaryPassiveFrame(ctx, "passive-device", "", "message", "digest", json.RawMessage(`[{"type":101,"roomType":1,"subMessageList":[{"private":"never-on-wire"}]}]`)); e != nil {
-		t.Fatal(e)
+	if _, _, _, e := s.HandleOrdinaryPassiveFrame(ctx, "passive-device", "", "message", "digest", json.RawMessage(`[{"type":101,"roomType":1,"subMessageList":[{"private":"never-on-wire"}]}]`)); e == nil || !strings.Contains(e.Error(), "CONTINUOUS_MESSAGE_BODY_UNSUPPORTED") {
+		t.Fatal("unsupported private body must be explicit", e)
 	}
 	deliverAll(t, w)
-	if r.attempts() != 1 || strings.Contains(r.gotBodies[0], "never-on-wire") {
-		t.Fatal("mapping invented")
+	if r.attempts() != 0 || passiveCount(t, db, "inbound_events") != "0" || passiveCount(t, db, "outbox") != "0" {
+		t.Fatal("unsupported body admitted or published")
 	}
+
 }
 func TestOrdinaryPassiveRetryRestartAndConflict(t *testing.T) {
 	s, db, ctx, r, w := passiveFixture(t)
