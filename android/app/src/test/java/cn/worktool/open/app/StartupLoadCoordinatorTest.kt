@@ -31,21 +31,50 @@ class StartupLoadCoordinatorTest {
     fun `在途加载去重-LOADING中不重复派发`() {
         val coordinator = StartupLoadCoordinator()
         assertEquals(StartupLoadCoordinator.Phase.IDLE, coordinator.phase())
-        assertTrue("首次 onStart 应派发后台加载", coordinator.beginLoad())
+        assertTrue("首次 onStart 应派发后台加载", coordinator.beginLoad("https://example.com") != null)
         assertEquals(StartupLoadCoordinator.Phase.LOADING, coordinator.phase())
-        assertFalse("在途未回填时重复 onStart 不得重复派发", coordinator.beginLoad())
-        assertFalse(coordinator.beginLoad())
+        assertTrue("在途未回填时重复 onStart 不得重复派发", coordinator.beginLoad("https://example.com") == null)
+        assertTrue(coordinator.beginLoad("https://example.com") == null)
         assertEquals(StartupLoadCoordinator.Phase.LOADING, coordinator.phase())
     }
 
     @Test
     fun `回填后恢复派发-凭据可能在后台被清除不能缓存判定`() {
         val coordinator = StartupLoadCoordinator()
-        coordinator.beginLoad()
-        coordinator.markApplied()
+        val ticket = coordinator.beginLoad("https://example.com")!!
+        assertTrue(coordinator.markApplied(ticket, "https://example.com"))
         assertEquals(StartupLoadCoordinator.Phase.APPLIED, coordinator.phase())
-        assertTrue("回填后的下一次 onStart 应重新加载", coordinator.beginLoad())
+        assertTrue("回填后的下一次 onStart 应重新加载", coordinator.beginLoad("https://example.com") != null)
         assertEquals(StartupLoadCoordinator.Phase.LOADING, coordinator.phase())
+    }
+
+    @Test fun lateLoadCannotUndoExplicitStop() {
+        val c = StartupLoadCoordinator()
+        val old = c.beginLoad("https://old.example")!!
+        c.invalidate(suppressAutoStart = true)
+        assertFalse(c.markApplied(old, "https://old.example"))
+        val fresh = c.beginLoad("https://old.example")!!
+        assertTrue(c.markApplied(fresh, "https://old.example"))
+        assertFalse(c.mayAutoStart())
+    }
+
+    @Test fun stoppedOwnerCannotApplyOrConsumeNewOwnersResult() {
+        val c = StartupLoadCoordinator()
+        val old = c.beginLoad("https://a.example")!!
+        c.invalidate()
+        val fresh = c.beginLoad("https://a.example")!!
+        assertFalse(c.markApplied(old, "https://a.example"))
+        assertEquals(StartupLoadCoordinator.Phase.LOADING, c.phase())
+        assertTrue(c.markApplied(fresh, "https://a.example"))
+        assertFalse(c.markApplied(fresh, "https://a.example"))
+    }
+
+    @Test fun endpointChangeRejectsCapturedCredentials() {
+        val c = StartupLoadCoordinator()
+        val old = c.beginLoad("https://a.example")!!
+        assertFalse(c.markApplied(old, "https://b.example"))
+        assertEquals(StartupLoadCoordinator.Phase.IDLE, c.phase())
+        assertTrue(c.beginLoad("https://b.example") != null)
     }
 
     @Test

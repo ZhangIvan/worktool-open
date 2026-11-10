@@ -6,22 +6,10 @@ package cn.worktool.open.app
 import cn.worktool.open.core.protocol.DeviceCredentials
 
 /**
- * D1 主线程 Keystore 解密移后台：MainActivity onStart 启动加载的纯 JVM 状态机。
- *
- * 背景：onStart 每次回前台都会执行 `credentialStore.load()`（AndroidKeystore
- * AES-GCM 解密，硬件 keystore 往返）+ `WecomCompatCheck.readInstalledResult`
- * （PackageManager binder 查询）——两项阻塞调用原先落在主线程，构成 ANR 风险。
- * 修复 = 后台 Thread 执行、结果 post 回主线程应用（范式同 PairingActivity 测试连接）。
- *
- * 本类承担其中可单测的两件事：
- * 1. **在途加载去重**：加载未回填前重复 onStart 不重复派发（[beginLoad] 返回
- *    false），回填后（[markApplied]）再次 onStart 正常重查（凭据可能在后台被
- *    撤销/清除，不能缓存判定）；
- * 2. **启动路由判定**：[decide] 与旧 onStart 同序（凭据缺失 → 配对流；server
- *    地址缺失 → 配对流；双备 → 主界面自启会话）。
- *
- * 凭据就绪前的 UI 如实显示「加载中/未启动」，不阻塞主线程（行为等价性由
- * MainActivityStartupThreadingTest 按 WecomDetectionStateTest 的源码形态断言锁住）。
+ * Background onStart loading with generation-scoped UI application.
+ * Late results cannot revive a stopped session or attach ticks to a stopped Activity.
+ * This does not move onCreate routing or SessionRuntime.start off the main thread;
+ * cold-start latency and Android ANR acceptance remain separate work.
  */
 class StartupLoadCoordinator {
 
@@ -33,23 +21,38 @@ class StartupLoadCoordinator {
     @Volatile
     private var phase: Phase = Phase.IDLE
 
-    /** 当前轮次状态（测试/诊断观测）。 */
+    data class Ticket internal constructor(val generation: Long, val serverAddress: String?)
+    private var generation = 0L
+    private var autoStartAllowed = true
+
     fun phase(): Phase = phase
 
-    /**
-     * onStart 进入时调用：true = 应派发新一轮后台加载；false = 在途加载尚未回填，
-     * 不重复派发（其结果回来时会自然应用最新状态）。
-     */
-    fun beginLoad(): Boolean = synchronized(lock) {
-        if (phase == Phase.LOADING) return false
+    /** One visible Activity lifetime and endpoint snapshot own each result. */
+    fun beginLoad(serverAddress: String?): Ticket? = synchronized(lock) {
+        if (phase == Phase.LOADING) return null
         phase = Phase.LOADING
+        Ticket(++generation, serverAddress)
+    }
+
+    fun markApplied(ticket: Ticket, currentAddress: String?): Boolean = synchronized(lock) {
+        if (phase != Phase.LOADING || ticket.generation != generation) return false
+        if (ticket.serverAddress != currentAddress) {
+            phase = Phase.IDLE
+            generation++
+            return false
+        }
+        phase = Phase.APPLIED
         true
     }
 
-    /** 后台结果回填主线程时调用：解锁下一次 onStart 再加载。 */
-    fun markApplied() {
-        synchronized(lock) { phase = Phase.APPLIED }
+    /** Stop invalidates late UI work; explicit stop also suppresses this owner's autostart. */
+    fun invalidate(suppressAutoStart: Boolean = false) = synchronized(lock) {
+        generation++
+        phase = Phase.IDLE
+        if (suppressAutoStart) autoStartAllowed = false
     }
+
+    fun mayAutoStart(): Boolean = synchronized(lock) { autoStartAllowed }
 
     /** 启动路由判定（与旧 onStart 逐序等价：先凭据后 server 地址，任一缺失进配对流）。 */
     sealed interface Decision {

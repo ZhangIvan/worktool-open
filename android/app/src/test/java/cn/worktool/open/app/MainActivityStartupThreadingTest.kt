@@ -46,10 +46,10 @@ class MainActivityStartupThreadingTest {
     fun `onStart在途去重与回填解锁成对出现`() {
         val src = source()
         val start = src.substringAfter("override fun onStart()").substringBefore("override fun onResume()")
-        assertTrue("onStart 须先经 beginLoad 去重再派发", start.contains("startupLoad.beginLoad()"))
+        assertTrue("onStart 须先经 beginLoad 去重再派发", start.contains("startupLoad.beginLoad(settings.serverAddress)"))
         assertTrue(
             "回填主线程时须 markApplied 解锁下一轮 onStart",
-            start.contains("startupLoad.markApplied()"),
+            start.contains("startupLoad.markApplied(ticket, settings.serverAddress)"),
         )
     }
 
@@ -63,10 +63,10 @@ class MainActivityStartupThreadingTest {
     }
 
     @Test
-    fun `应用段与旧onStart逐序等价-路由-自启-渲染仍在`() {
+    fun `有效代次应用段保留路由自启判定与渲染`() {
         val src = source()
         val apply = src.substringAfter("private fun applyStartupData(").substringBefore("override fun onResume()")
-        assertTrue(apply.contains("StartupLoadCoordinator.decide(creds, settings.serverAddress)"))
+        assertTrue(apply.contains("StartupLoadCoordinator.decide(creds, loadedAddress)"))
         assertTrue(apply.contains("SessionAutoStart.decide(runtime.isRunning(), creds, baseUrl)"))
         assertTrue(apply.contains("runtime.start(creds, baseUrl)"))
         assertTrue(apply.contains("renderSessionDetail(creds.deviceId, creds.sessionId)"))

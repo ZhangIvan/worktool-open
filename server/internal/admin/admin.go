@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"cn.worktool.open/server/internal/httpx"
@@ -67,6 +68,8 @@ type Deps struct {
 
 // Server 为管理端服务（v0.1 最小面 + W-P0 完整管理后台数据面 console.go）。
 type Server struct {
+	breakerSettingsMu         sync.Mutex
+	breakerSettingsUncertain  bool
 	queryRetention            *sqlite.QueryRetention
 	db                        *sqlite.DB
 	pipeline                  *scheduler.Service

@@ -61,9 +61,9 @@ func (s *Server) HandleSessionEvent(ctx context.Context, deviceID string, online
 		"type":      typ,
 		"timestamp": now.UnixMilli(),
 	}
-	// CommandID=管线目标键（deviceId）——callbackURLFor 经 robotIDForTarget 反查
-	// robot 后按 payload.type 取 type=5/6 绑定（outbox.go）。
-	enqueued, err := s.enqueueEventCallback(ctx, outboxKindSessionEvent, deviceID, deviceID, body)
+	// CommandID=设备目标键；与当前服务端归属和接收器一起冻结入库。
+	// 投递复核冻结关系，失配或历史未冻结行禁止改投。
+	enqueued, err := s.enqueueFrozenSessionEvent(ctx, deviceID, dev.RobotID, typ, body)
 	if err != nil {
 		s.Log.Printf("api/session-events: 上线/下线事件 enqueue 失败 deviceID=%s online=%v: %v", shortDeviceKey(deviceID), online, err)
 		return
@@ -75,7 +75,7 @@ func (s *Server) HandleSessionEvent(ctx context.Context, deviceID string, online
 }
 
 // robotHasCallbackBinding 报告 robot 是否登记了指定 type 的回调绑定
-//（openapi_callbacks；表未建=确定未注册，非错误）。
+// （openapi_callbacks；表未建=确定未注册，非错误）。
 func (s *Server) robotHasCallbackBinding(ctx context.Context, robotID string, callbackType int) (bool, error) {
 	rows, err := s.DB.QueryDump(ctx,
 		`SELECT COUNT(*) FROM openapi_callbacks WHERE robot_id = ? AND type = ?`, robotID, callbackType)

@@ -172,6 +172,7 @@ class MainActivity : Activity() {
             // 902 凭据撤销（服务端强制重配对）：停会话（连带停前台服务）→ 清凭据 → 引导流。
             // post 到主线程执行（回调发生在回路线程内，避免 stop() 重入自身线程）。
             mainHandler.post {
+                startupLoad.invalidate(suppressAutoStart = true)
                 runtime.stop()
                 credentialStore.clear()
                 Toast.makeText(this, R.string.main_credential_revoked, Toast.LENGTH_LONG).show()
@@ -198,9 +199,9 @@ class MainActivity : Activity() {
         // keystore 往返）与 PackageManager 企微版本查询移后台 Thread——onStart 每次回
         // 前台都会执行，两项阻塞调用落主线程构成 ANR 风险（范式同 PairingActivity
         // onProbeConnection 的 Thread+post）。凭据就绪前界面如实显示「加载中」不阻塞；
-        // 结果 post 回主线程后与旧 onStart 逐序等价（同判定/同自启/同渲染，见
+        // 结果 post 回主线程后仅应用当前有效代次（保留路由及渲染，见
         // applyStartupData）。在途加载未回填时重复 onStart 不重复派发。
-        if (!startupLoad.beginLoad()) return
+        val ticket = startupLoad.beginLoad(settings.serverAddress) ?: return
         if (::sessionDetail.isInitialized) {
             sessionDetail.text = getString(R.string.main_session_detail_loading)
         }
@@ -209,21 +210,21 @@ class MainActivity : Activity() {
             val creds = credentialStore.load()
             val wecom = WecomCompatCheck.readInstalledResult(packageManager)
             mainHandler.post {
-                startupLoad.markApplied()
+                if (!startupLoad.markApplied(ticket, settings.serverAddress)) return@post
                 if (isFinishing || isDestroyed) return@post // 已 finish/销毁：丢弃本轮结果
                 wecomResult = wecom
-                applyStartupData(creds)
+                applyStartupData(creds, ticket.serverAddress)
             }
         }.start()
     }
 
     /**
-     * 后台启动加载结果回主线程应用（与旧 onStart 逐序等价）：
+     * 当前有效代次的后台启动加载结果回主线程应用：
      * 路由判定（凭据/server 任一缺失 → 配对流）→ 四门设置同步 → 悬浮窗 →
      * SessionAutoStart 幂等自启 → 通知权限一次性请求 → 会话信息/事件渲染 → tick。
      */
-    private fun applyStartupData(creds: DeviceCredentials?) {
-        val decision = StartupLoadCoordinator.decide(creds, settings.serverAddress)
+    private fun applyStartupData(creds: DeviceCredentials?, loadedAddress: String?) {
+        val decision = StartupLoadCoordinator.decide(creds, loadedAddress)
         if (decision !is StartupLoadCoordinator.Decision.StartSession) {
             startActivity(Intent(this, PairingActivity::class.java))
             finish()
@@ -244,7 +245,7 @@ class MainActivity : Activity() {
         // 在跑不重启，避免每次 onStart 重拨 WS 抖动）；重配对的新会话由 PairingActivity
         // 成功回调显式 stop-then-start。前台服务随 start/stop 由 SessionRuntime.foreground 钩子联动。
         when (SessionAutoStart.decide(runtime.isRunning(), creds, baseUrl)) {
-            SessionAutoStart.Decision.START -> runtime.start(creds, baseUrl)
+            SessionAutoStart.Decision.START -> if (startupLoad.mayAutoStart()) runtime.start(creds, baseUrl)
             else -> Unit // KEEP_RUNNING / SKIP_*：路由层已保证主界面只在已配对时可达
         }
         // CR Q4：主界面路径补 POST_NOTIFICATIONS 一次性请求——引导页只在「无障碍未授权」
@@ -266,6 +267,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        startupLoad.invalidate()
         super.onStop()
         mainHandler.removeCallbacks(tick)
     }
@@ -813,6 +815,7 @@ class MainActivity : Activity() {
             .setTitle(R.string.settings_stop_session)
             .setMessage(getString(R.string.session_stopped_toast))
             .setPositiveButton(R.string.settings_stop_session) { _, _ ->
+                startupLoad.invalidate(suppressAutoStart = true)
                 runtime.stop()
                 Toast.makeText(this, R.string.session_stopped_toast, Toast.LENGTH_LONG).show()
             }
@@ -842,6 +845,7 @@ class MainActivity : Activity() {
                     Toast.makeText(this, R.string.pair_addr_error_security_generic, Toast.LENGTH_LONG).show()
                     return@setPositiveButton
                 }
+                startupLoad.invalidate(suppressAutoStart = true)
                 settings.serverAddress = normalized
                 credentialStore.clear()
                 runtime.stop()
@@ -857,6 +861,7 @@ class MainActivity : Activity() {
             .setTitle(R.string.settings_unpair_title)
             .setMessage(R.string.settings_unpair_message)
             .setPositiveButton(R.string.settings_unpair_confirm) { _, _ ->
+                startupLoad.invalidate(suppressAutoStart = true)
                 runtime.stop()
                 credentialStore.clear()
                 settings.serverAddress = null

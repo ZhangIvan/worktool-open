@@ -236,6 +236,9 @@ func (w *OutboxWorker) DeliverDue(ctx context.Context) error {
 			// claim）。E7「未配置=仅回执不推送」按行终态化承接。
 			it.Status = "skipped"
 			it.LastError = "no_receiver: 该 kind 对应回调类型未配置且全局 URL 空"
+			if it.Kind == outboxKindSessionEvent {
+				it.LastError = "frozen_route_unavailable: 冻结归属或接收器失效、未配置，禁止改投"
+			}
 			it.UpdatedAt = now
 			if err := w.db.UpdateOutbox(ctx, it); err != nil {
 				return err
@@ -383,22 +386,7 @@ func (w *OutboxWorker) callbackURLFor(ctx context.Context, it sqlite.OutboxItem)
 		}
 		return w.cfg.CallbackURL, nil
 	case outboxKindSessionEvent:
-		// S1（type 5/6）：CommandID=管线目标键（deviceId）→ robot → 按 payload.type
-		//（5 上线/6 下线）取对应绑定。**不回落全局 URL**——生命周期事件按注册面
-		// 定向（未注册该 type 的机器人不外推其在线状态；enqueue 侧同规则前置，
-		// 此处为绑定删改后的兜底；空目标行转 skipped 终态，不积压）。
-		robotID, err := w.robotIDForTarget(ctx, it.CommandID)
-		if err != nil {
-			return "", err
-		}
-		callbackType := openapiCallbackTypeOffline
-		var probe struct {
-			Type int `json:"type"`
-		}
-		if json.Unmarshal([]byte(it.Payload), &probe) == nil && probe.Type == openapiCallbackTypeOnline {
-			callbackType = openapiCallbackTypeOnline
-		}
-		return w.robotCallbackURL(ctx, robotID, callbackType)
+		return w.frozenSessionURL(ctx, it)
 	case outboxKindGroupQRCode:
 		// S2（type=0 群二维码）：commandID 反查 robot（query_result 同型）→
 		// type=0 绑定；未命中回落全局 URL（查询推送族既有语义）。
@@ -510,7 +498,7 @@ func (w *OutboxWorker) deliverOne(ctx context.Context, it sqlite.OutboxItem, now
 		return terr // 解析链失败：保持 pending（调用方 DeliverDue 已记日志路径）
 	}
 	if target == "" {
-		return nil // 本行无投递目标（确定无绑定且全局未配置）：保持 pending（DeliverDue 层已 skipped 化）
+		return nil // 本行无可用投递目标（包括冻结归属失效，禁止改投）：保持 pending（DeliverDue 层已 skipped 化）
 	}
 	ts := now.UnixMilli()
 	// K3（T3.6）：exec_result 行分发 body 注入文档 ExecCallbackBean 双名别名
@@ -518,6 +506,13 @@ func (w *OutboxWorker) deliverOne(ctx context.Context, it sqlite.OutboxItem, now
 	// （存量表零迁移；HandleOpenAPIResult 回填逻辑读原字段不受影响）。
 	// HMAC 签名作用于别名后 body（接收器按文档验内容）。
 	body := []byte(it.Payload)
+	if it.Kind == outboxKindSessionEvent {
+		var err error
+		body, err = sessionEventWireBody(it.Payload)
+		if err != nil {
+			return err
+		}
+	}
 	if w.compatAliasesOn() && it.Kind == "exec_result" {
 		body = w.compatExecResultBody(ctx, it)
 	}
@@ -596,11 +591,11 @@ func (w *OutboxWorker) deliverOne(ctx context.Context, it sqlite.OutboxItem, now
 // 键）、type（int 指令类型；原 "exec_result" 字符串字段改存别名 kind——存量
 // 消费者迁移注记）、runTime（=终态时间 at，毫秒）、rawMsg（指令原文，commands
 // payload 回查——零 schema 变更）；groupName/qrCode 仅载荷携带时透传。S2 闭环
-//（2026-11-10）：type=0 群二维码回调**不经本行**——端侧二维码走独立 504 结构化
+// （2026-11-10）：type=0 群二维码回调**不经本行**——端侧二维码走独立 504 结构化
 // 推送帧（socketType=2，{groupName, qrcode}，不入 exec_result rawMsg），由
 // events.go HandleQueryResult 消费为 outboxKindGroupQRCode 专用行投递（body 含
 // groupName/qrCode，路由 type=0 绑定）；本处字段位保留原「载荷携带才透传」语义
-//（exec_result 载荷现不携带、未来携带亦兼容）。解析失败防御性回落
+// （exec_result 载荷现不携带、未来携带亦兼容）。解析失败防御性回落
 // 原始 payload（不因别名层失败丢投递）。
 func (w *OutboxWorker) compatExecResultBody(ctx context.Context, it sqlite.OutboxItem) []byte {
 	var payload map[string]any

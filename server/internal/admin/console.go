@@ -96,6 +96,8 @@ ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_ms=excluded.updated
 // ApplyPersistedSettings 把持久化设置重放至进程内服务（启动装配时调用一次；
 // 集成步骤见 admin/README「接线」）。失败即返回错误（fail-fast，不静默降级）。
 func (s *Server) ApplyPersistedSettings(ctx context.Context) error {
+	s.breakerSettingsMu.Lock()
+	defer s.breakerSettingsMu.Unlock()
 	if s.pipeline == nil {
 		return nil
 	}
@@ -129,6 +131,7 @@ func (s *Server) ApplyPersistedSettings(ctx context.Context) error {
 		}
 		s.pipeline.Breaker().SetConfig(b)
 	}
+	s.breakerSettingsUncertain = false
 	return nil
 }
 
@@ -1331,6 +1334,12 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if s.requireAdmin(w, r) == nil {
 		return
 	}
+	s.breakerSettingsMu.Lock()
+	defer s.breakerSettingsMu.Unlock()
+	if s.breakerSettingsUncertain {
+		(&adminError{503, "BREAKER_SETTINGS_UNCERTAIN", "持久状态未能确认，请恢复配置后重试"}).write(w)
+		return
+	}
 	ctx := r.Context()
 	// guard：持久化管理面值（source=persisted）或管线默认（source=default）。
 	guard := map[string]any{
@@ -1464,14 +1473,35 @@ func (s *Server) handleBreakerSettings(w http.ResponseWriter, r *http.Request) {
 		Cooldown:     time.Duration(req.CooldownSeconds) * time.Second,
 		CloseSamples: req.CloseSamples,
 	}
-	s.pipeline.Breaker().SetConfig(cfg)
+	s.breakerSettingsMu.Lock()
+	defer s.breakerSettingsMu.Unlock()
+	if s.breakerSettingsUncertain {
+		(&adminError{503, "BREAKER_SETTINGS_UNCERTAIN", "持久状态未能确认，请恢复配置后重试"}).write(w)
+		return
+	}
 	raw, _ := json.Marshal(cfg)
 	ctx := r.Context()
-	if err := s.settingPut(ctx, settingsKeyBreaker, string(raw)); err != nil {
+	tx, err := s.db.Tx(ctx)
+	if err != nil {
 		s.storeError(w, err)
 		return
 	}
-	_ = s.db.InsertAudit(ctx, nil, "admin_settings_breaker", "", string(raw), s.now().UTC())
+	defer tx.Rollback()
+	now := s.now().UTC()
+	if _, err = tx.ExecContext(ctx, `INSERT INTO admin_settings(key,value,updated_ms) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_ms=excluded.updated_ms`, settingsKeyBreaker, string(raw), now.UnixMilli()); err != nil {
+		s.storeError(w, err)
+		return
+	}
+	if err = s.db.InsertAudit(ctx, tx, "admin_settings_breaker", "", string(raw), now); err != nil {
+		s.storeError(w, err)
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		s.breakerSettingsUncertain = true
+		s.storeError(w, err)
+		return
+	}
+	s.pipeline.Breaker().SetConfig(cfg)
 	writeJSON(w, http.StatusOK, map[string]any{"applied": true, "breaker": map[string]any{
 		"windowSeconds": req.WindowSeconds, "minSamples": req.MinSamples, "threshold": req.Threshold,
 		"cooldownSeconds": req.CooldownSeconds, "closeSamples": req.CloseSamples, "source": "persisted",

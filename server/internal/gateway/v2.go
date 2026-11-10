@@ -314,6 +314,11 @@ func (h *Hub) notifySessionEvent(ctx context.Context, deviceID string, online bo
 	}
 	nctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			h.Log.Printf("gateway: session event hook panicked; event not retried")
+		}
+	}()
 	h.SessionEventHook(nctx, deviceID, online)
 }
 
@@ -425,24 +430,24 @@ func (h *Hub) serveV2(ctx context.Context, s *v2Session, conn *websocket.Conn) {
 	//「上线」，关闭时不补发下线（未建立的会话无生命周期事件）。
 	announced := false
 	defer func() {
+		unlock := h.lockSessionLifecycle(s.DeviceID)
 		h.mu.Lock()
+		current := h.v2ByDev[s.DeviceID] == s
 		if h.v2[s.ID] == s {
 			delete(h.v2, s.ID)
 		}
-		if h.v2ByDev[s.DeviceID] == s {
+		if current {
 			delete(h.v2ByDev, s.DeviceID)
 		}
-		// S1：顶替判定与注销同一临界区——新会话注册（含 closeLocal 顶替）完成后
-		// 本 defer 才能拿到锁，此处 v2ByDev 已指向新会话即「设备并未下线」。
-		superseded := h.v2ByDev[s.DeviceID] != nil
-		// F-2 修复（独审）：顶替判定与下线入队同一临界区——判定后到入队前的
-		// 窄窗口内新会话注册会使 offline 晚于新 online 入队（错序）。持锁入队
-		// （outbox 写为快速本地 SQLite 插入），锁内完成后才放行注册表。
-		if announced && !superseded {
+		h.mu.Unlock()
+		// Losing ownership is permanent, even after a successor has disconnected.
+		if announced && current {
 			h.notifySessionEvent(ctx, s.DeviceID, false)
 		}
-		h.mu.Unlock()
-		_ = h.DB.CloseSession(ctx, s.ID, h.Now().UTC())
+		unlock()
+		cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancelCleanup()
+		_ = h.DB.CloseSession(cleanupCtx, s.ID, h.Now().UTC())
 	}()
 
 	clientVersion := ""
@@ -496,13 +501,18 @@ func (h *Hub) serveV2(ctx context.Context, s *v2Session, conn *websocket.Conn) {
 		s.mu.Unlock()
 	}
 
+	unlockLifecycle := h.lockSessionLifecycle(s.DeviceID)
 	h.mu.Lock()
-	if old := h.v2ByDev[s.DeviceID]; old != nil && old != s {
-		old.closeLocal()
-	}
+	old := h.v2ByDev[s.DeviceID]
 	h.v2[s.ID] = s
 	h.v2ByDev[s.DeviceID] = s
 	h.mu.Unlock()
+	if old != nil && old != s {
+		old.closeLocal()
+	}
+	announced = true
+	h.notifySessionEvent(ctx, s.DeviceID, true)
+	unlockLifecycle()
 
 	// 会话就绪：冲刷积压指令 + 恢复触发对账（UNKNOWN 任务入口之二：重连触发）
 	if _, err := s.flushQueued(ctx, h); err != nil {
@@ -514,14 +524,6 @@ func (h *Hub) serveV2(ctx context.Context, s *v2Session, conn *websocket.Conn) {
 			h.Log.Printf("gateway: journal request: %v", err)
 		}
 	}
-
-	// S1：会话建立成功单一点（hello/hello_ack 完成 + 活动注册表登记）→ 上线
-	// 通知。serveV2 单次执行路径保证每会话恰一次；重连=新会话=新上线事件为
-	// 正确语义（同一会话内多次断连重连不存在——重连即新会话）。置于积压冲刷
-	// 之后：通知为 best-effort 附带动作，不推迟首帧指令下发（对既有 flushQueued
-	// 与提交侧的竞态窗口零时序增量）。
-	announced = true
-	h.notifySessionEvent(ctx, s.DeviceID, true)
 
 	for {
 		_ = conn.SetReadDeadline(h.Now().Add(sessionTimeout))

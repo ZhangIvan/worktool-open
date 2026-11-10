@@ -43,11 +43,12 @@ type Hub struct {
 	Now            func() time.Time
 	Log            Logger
 
-	mu      sync.Mutex
-	creds   map[string]*LiveCred  // deviceID → 活动凭据（原始 token 仅内存）
-	v2      map[string]*v2Session // sessionID → 会话
-	v2ByDev map[string]*v2Session // deviceID → 当前活动会话（一设备一会话）
-	v1      map[string]*v1Conn    // robotId → v1 兼容连接
+	mu             sync.Mutex
+	lifecycleLocks map[string]*sessionLifecycleLock
+	creds          map[string]*LiveCred  // deviceID → 活动凭据（原始 token 仅内存）
+	v2             map[string]*v2Session // sessionID → 会话
+	v2ByDev        map[string]*v2Session // deviceID → 当前活动会话（一设备一会话）
+	v1             map[string]*v1Conn    // robotId → v1 兼容连接
 
 	// renegMu/renegNonce 为凭据重协商 nonce 单次化表（M-2，安全审计 TOP5：
 	// Hub 级 5 分钟内存去重窗——重协商发生在会话建立前，无 v2Session 可挂，
