@@ -205,6 +205,9 @@ class GetAllGroupInfoExecutor(
             if(!driver.goBack())return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.ACTION_REJECTED,"单次返回未被接纳；停止且不追加Back")
             if(observe(driver)?.signature != original.signature)return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,"返回后列表签名漂移；已读取内容不代表导航完整")
         }
+        // The last detail has already received its single Back and return verification.
+        // No next-page action is authorized after exhausting the observation budget.
+        if(state.nextIndex>=MAX_OBSERVED_ITEMS)return@PlanStep observationBudgetFailure()
         state.seenNames.addAll(original.names)
         val current=observe(driver) ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,"翻页前列表不可读")
         if(current.signature != original.signature)return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,"翻页前列表已变化")

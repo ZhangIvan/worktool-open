@@ -103,7 +103,7 @@ class QueryWindowExecutionTest {
         }
     }
 
-    private fun pagedGroups(pages:List<List<String>>, drift:Boolean=false, returnMode:String="normal", bindDetails:Boolean=true):Pair<cn.worktool.open.feature.executor.runtime.ExecutionReport,RecordingStructuredSink> {
+    private fun pagedGroups(pages:List<List<String>>, drift:Boolean=false, returnMode:String="normal", bindDetails:Boolean=true, expectedForwardScrolls:Int?=null):Pair<cn.worktool.open.feature.executor.runtime.ExecutionReport,RecordingStructuredSink> {
         val home=HomeFixture(listOf("synthetic-home"))
         val contacts=ContactsFixture(withNewFriendsEntry=false,withGroupChatEntry=true)
         val list=GroupListFixture(listOf(pages.first()),itemClickable=true)
@@ -137,12 +137,15 @@ class QueryWindowExecutionTest {
         val sink=RecordingStructuredSink()
         val report=CommandRunner(observed,FakePauseGate()).execute(CommandIntent.GetAllGroupInfo(1),ExecutorRegistry.defaultFullBatch(testBindings(structured=sink)))
         assertTrue("no hidden Back retry",fake.actionLog.count { it=="back" } <= sink.results.count { it.second["succeeded"] == null })
+        expectedForwardScrolls?.let { expected ->
+            assertEquals(expected,fake.actionLog.count { it.startsWith("scroll(") && it.endsWith("FORWARD)") })
+        }
         return report to sink
     }
     @Test fun groupTotalObservationBudgetStopsDistinctAndRepeatedTwentyFirstPageWithoutIllegalIndex() {
         val firstTwenty=(0 until 20).map { page -> List(500){"duplicate-page-$page"} }
         for(pages in listOf(firstTwenty,firstTwenty+listOf(List(500){"duplicate-page-20"}),firstTwenty+listOf(firstTwenty.last()))) {
-            val (report,sink)=pagedGroups(pages,bindDetails=false)
+            val (report,sink)=pagedGroups(pages,bindDetails=false,expectedForwardScrolls=19)
             assertEquals(ExecutionStatus.FAILED,report.status)
             assertEquals(ExecutorErrorCodes.VERIFY_FAILED,report.errorCode)
             assertEquals(10000,sink.results.size)
