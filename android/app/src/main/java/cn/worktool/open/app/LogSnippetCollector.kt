@@ -17,7 +17,7 @@ internal class LogSnippetCollector(private val directory: File) {
     private val stampFormat = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss").withResolverStyle(java.time.format.ResolverStyle.STRICT)
     fun byMessage(id: String): LogSnippet? {
         require(id.isNotBlank())
-        return collect(null, null) { _, text -> text.contains(id) }
+        return collect(null, null, id.takeIf { UUID.matches(it) }) { _, text -> text.contains(id) }
     }
     fun byRange(start: String, end: String): LogSnippet? {
         val from = LocalDateTime.parse(start, stampFormat)
@@ -29,7 +29,7 @@ internal class LogSnippetCollector(private val directory: File) {
             stamp != null && stamp.toLocalDate() == date && !stamp.isBefore(from) && !stamp.isAfter(to)
         }
     }
-    private fun collect(from: LocalDate?, to: LocalDate?, matches: (LocalDate, String) -> Boolean): LogSnippet? {
+    private fun collect(from: LocalDate?, to: LocalDate?, approvedCorrelationId: String? = null, matches: (LocalDate, String) -> Boolean): LogSnippet? {
         val files = directory.listFiles()?.mapNotNull { f ->
             val match = filePattern.matchEntire(f.name) ?: return@mapNotNull null
             val date = runCatching { LocalDate.of(match.groupValues[1].toInt(), match.groupValues[2].toInt(), match.groupValues[3].toInt()) }.getOrNull() ?: return@mapNotNull null
@@ -46,8 +46,12 @@ internal class LogSnippetCollector(private val directory: File) {
             file.bufferedReader(Charsets.UTF_8).useLines { lines ->
                 for (line in lines) if (matches(date, line)) {
                     // Conservative export boundary: redact the entire matching line, never just a key/Bearer prefix.
-                    if (SENSITIVE_FIELD.containsMatchIn(line)) { excludedSensitiveLines++; continue }
-                    val bytes = (LogRedactor.sanitize(line) + "\n").toByteArray(Charsets.UTF_8)
+                    val checked = approvedCorrelationId?.let { line.replace(it, CORRELATION_MARKER) } ?: line
+                    if (SENSITIVE_FIELD.containsMatchIn(checked)) { excludedSensitiveLines++; continue }
+                    val sanitized = LogRedactor.sanitize(checked).let { value ->
+                        approvedCorrelationId?.let { value.replace(CORRELATION_MARKER, it) } ?: value
+                    }
+                    val bytes = (sanitized + "\n").toByteArray(Charsets.UTF_8)
                     if (body.size() + bytes.size > MAX_RAW_BYTES) return truncated()
                     body.write(bytes)
                 }
@@ -62,6 +66,8 @@ internal class LogSnippetCollector(private val directory: File) {
     }
     private fun truncated() = LogSnippet("", true, emptyMap())
     companion object {
+        private const val CORRELATION_MARKER = "[ZCODE-CORRELATION-ID]"
+        private val UUID = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
         private val SENSITIVE_FIELD = Regex("""(?i)token|password|passwd|pwd|secret|authorization|bearer|cookie|credential|api[\s_-]?key|private[\s_-]?key|session[\s_-]?key|密码|密钥|口令|[A-Za-z0-9+/_=-]{32,}""")
         const val MAX_RAW_BYTES = 128 * 1024; const val MAX_BASE64_BYTES = 80 * 1024 }
 }

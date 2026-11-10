@@ -11,6 +11,16 @@ import java.util.zip.GZIPInputStream
 class LogSnippetCollectorTest {
     @get:Rule val temporary = TemporaryFolder()
     private fun decode(value: String) = GZIPInputStream(Base64.getDecoder().decode(value).inputStream()).bufferedReader().readText()
+    @Test fun explicitlyRequestedUuidRemainsUsableButOtherOpaqueCredentialsAreExcluded() {
+        val id="123e4567-e89b-12d3-a456-426614174000"
+        val secret="opaqueCredentialValue012345678901234567890"
+        val dir=temporary.newFolder()
+        java.io.File(dir,"worktool_(2026_01_01).log").writeText("commandId=$id state=finished\ncommandId=$id payload=$secret\n")
+        val result=LogSnippetCollector(dir).byMessage(id)!!
+        val body=decode(result.payloadBase64)
+        assertTrue(body.contains(id));assertTrue(body.contains("state=finished"));assertFalse(body.contains(secret))
+        assertEquals("1",result.meta["excludedSensitiveLines"])
+    }
     @Test fun credentialsInJsonHeadersAndAssignmentsCannotSurviveGzipExport() {
         val dir=temporary.newFolder()
         java.io.File(dir,"worktool_(2026_01_01).log").writeText(
@@ -40,7 +50,7 @@ class LogSnippetCollectorTest {
     }
     @Test fun excessiveRawTextFailsClosedWithoutBody() {
         val dir=temporary.newFolder()
-        java.io.File(dir,"worktool_(2026_01_01).log").writeText("match "+"x".repeat(LogSnippetCollector.MAX_RAW_BYTES))
+        java.io.File(dir,"worktool_(2026_01_01).log").writeText("match x ".repeat(LogSnippetCollector.MAX_RAW_BYTES / 8 + 1))
         val result=LogSnippetCollector(dir).byMessage("match")!!
         assertTrue(result.truncated);assertEquals("",result.payloadBase64)
     }
