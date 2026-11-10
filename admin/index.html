@@ -1062,6 +1062,7 @@ var ROUTES = {
   "int-deliveries":  { ws: "obs",     title: "回调记录",     render: renderCallbackLogs },
   "audit":           { ws: "obs",     title: "审计日志",     render: renderAuditLogs },
   "int-callbacks":   { ws: "config",  title: "回调配置",     render: renderCallbacks },
+  "capture-approvals": { ws: "config", title: "采集范围审批", render: renderCaptureApprovals },
   "int-api":         { ws: "config",  title: "OpenAPI 接入", render: renderApi },
   "settings":        { ws: "config",  title: "安全设置",     render: renderSettings }
 };
@@ -1123,7 +1124,7 @@ function wsTabs(ws, active) {
   var TABS = {
     tasks: [["tasks-history", "任务中心"], ["tasks-send", "新建任务"], ["tasks-current", "任务轨迹"], ["tasks-queue", "指令队列"], ["tasks-approvals", "审批"], ["tasks-cron", "定时任务"]],
     obs: [["obs-execlogs", "执行日志"], ["obs-messages", "消息观察"], ["int-deliveries", "回调记录"], ["audit", "审计日志"]],
-    config: [["int-callbacks", "回调配置"], ["int-api", "OpenAPI 接入"], ["settings", "安全设置"]]
+    config: [["int-callbacks", "回调配置"], ["capture-approvals", "采集范围审批"], ["int-api", "OpenAPI 接入"], ["settings", "安全设置"]]
   };
   var list = TABS[ws] || [];
   if (!list.length) return "";
@@ -3148,7 +3149,7 @@ function renderMessageObservations() {
     "<p class='note'>观察正文最多保存 24 小时；授权到期或撤销会提前清除。查询结果的保留模式不改变这里的期限。</p>" +
     "<div id='mo-rows'></div><div class='row'><button class='mini' id='mo-prev' disabled>上一页记录</button><button class='mini' id='mo-next' disabled>下一页记录</button></div>" +
     "<label>本页观察 <select id='mo-choice' disabled><option value=''>尚未选择</option></select></label><button class='mini' id='mo-body' disabled>主动查看所选正文</button><pre class='json' id='mo-content'></pre>" +
-    "<p><a href='#/robots'>查看机器人登记与绑定</a> · <a href='#/int-callbacks'>查看可信回调配置</a> · <a href='#/devices'>查看设备状态</a></p></section>";
+    "<p><a href='#/capture-approvals'>管理采集范围审批</a> · <a href='#/robots'>查看机器人登记与绑定</a> · <a href='#/int-callbacks'>查看可信回调配置</a> · <a href='#/devices'>查看设备状态</a></p></section>";
   var panel = $("mo-panel"), target = "", offset = 0, nextOffset = null, items = [], busy = false, bodyBusy = false, generation = 0, bodyGeneration = 0;
   $("mo-target").value = String(ROUTE_Q.target || "").slice(0,256);
   function live() { return AUTH_REVISION === revision && location.hash === hash && $("view") === host && $("mo-panel") === panel; }
@@ -3190,6 +3191,89 @@ function renderMessageObservations() {
       $("mo-content").textContent = row.body && row.bodyAvailable === true ? prettyJSON(row.body) : "正文不可用：" + queryRetentionState(row.dataState);
     }).catch(function() { if (live() && read === bodyGeneration) $("mo-content").textContent = "正文读取失败，旧正文已清除；不会重发或补投。"; })
       .then(function() { if (live() && read === bodyGeneration) { bodyBusy = false; controls(); } });
+  };
+  controls();
+}
+function captureApprovalPayload(values, context) {
+  var policy = "incoming-text-snapshot-24h-v1", tokenPattern = /^[A-Za-z0-9_.:-]{1,128}$/;
+  function bytes(x) { return new TextEncoder().encode(x).length; }
+  if (!context || context.enabled !== true || context.policy !== policy || context.target !== values.target || !Number.isSafeInteger(context.maxValidUntil) || context.maxValidUntil < 86400000) throw new Error("请先读取有效的设备归属和回调条件。");
+  var owner = context.expectedOwner, callback = context.expectedCallback;
+  if (!owner || [owner.realm,owner.incarnation,owner.robotId].some(function(x) { return typeof x !== "string" || !x; }) || !callback || !Number.isSafeInteger(callback.id) || callback.id <= 0 || !Number.isSafeInteger(callback.version) || callback.version <= 0) throw new Error("设备业务归属或可信回调尚未齐备。");
+  if (!tokenPattern.test(values.profileId) || !/^[a-f0-9]{64}$/.test(values.profileHash) || !values.appVersion || bytes(values.appVersion) > 128 || !values.title.trim() || bytes(values.title) > 1024 || !tokenPattern.test(values.approvalRef) || [1,2,3,4].indexOf(values.roomType) < 0 || [15,30,60,120].indexOf(values.minutes) < 0) throw new Error("请填写已审核校准包中的规则、版本和会话范围，检查审批引用与有效期。");
+  if (values.visible !== true || values.sameTitle !== true) throw new Error("需明确接受可见旧快照和同显示标题的一类会话范围。");
+  return {target:values.target,policy:policy,scopeKind:"display_title_class",allowVisibleSnapshots:true,allowSameTitleRooms:true,approvalRef:values.approvalRef,validUntil:context.maxValidUntil-86400000+values.minutes*60000,expectedOwner:{realm:owner.realm,incarnation:owner.incarnation,robotId:owner.robotId},expectedCallback:{id:callback.id,version:callback.version},profileId:values.profileId,profileHash:values.profileHash,appVersion:values.appVersion,roomType:values.roomType,title:values.title};
+}
+var CAPTURE_GRANT_ATTEMPTS = Object.create(null); // Metadata only; never store title/body/credentials here.
+function renderCaptureApprovals() {
+  var host=$("view"), revision=AUTH_REVISION, hash=location.hash;
+  host.innerHTML=wsTabs("config","capture-approvals")+pageHead({eyebrow:"CAPTURE CONSENT",title:"采集范围审批",sub:"服务端接纳范围与手机本地同意分别管理；本页不会绑定机器人或开启手机采集"})+
+    "<section class='card' id='ca-panel'><div class='row'><label>设备 ID <input id='ca-target' maxlength='256'></label><button class='mini' id='ca-load'>读取条件与审批记录</button></div><p id='ca-status'>输入设备后读取；不自动创建任何授权。</p><div id='ca-context'></div><div id='ca-rows'></div>"+
+    "<label>已有审批 <select id='ca-choice'><option value=''>尚未选择</option></select></label><button class='mini' id='ca-revoke' disabled>撤销所选审批</button></section>"+
+    "<section class='card'><h3>新建服务端接纳范围</h3><p class='note'>只使用已审核校准包的信息。审批后手机仍须具备对应校准，并由使用者在手机上明确同意。未校准、离线或授权过期时不应采集。</p>"+
+    "<div class='row'><label>校准规则标识 <input id='ca-profile' maxlength='128'></label><label>规则文件 SHA256 <input id='ca-profile-hash' maxlength='64'></label><label>企微版本 <input id='ca-version' placeholder='校准记录中的版本名称(版本号)'></label></div>"+
+    "<div class='row'><label>会话类型 <select id='ca-room'><option value=''>请选择</option><option value='1'>外部群</option><option value='2'>外部联系人</option><option value='3'>内部群</option><option value='4'>内部联系人</option></select></label><label>精确显示标题 <input id='ca-title'></label><label>审批引用（非密钥） <input id='ca-ref' maxlength='128'></label><label>有效时长 <select id='ca-minutes'><option value='15'>15 分钟</option><option value='30'>30 分钟</option><option value='60'>1 小时</option><option value='120'>2 小时</option></select></label></div>"+
+    "<p><label><input type='checkbox' id='ca-visible'> 接受可见入站文本快照，可能包含旧消息与重复内容，不视为新消息或完整历史。</label></p><p><label><input type='checkbox' id='ca-same'> 接受相同显示标题的一类会话，包括现在及之后的同名会话；标题不是唯一会话身份。</label></p>"+
+    "<button class='mini' id='ca-preview' disabled>核对范围后创建审批</button><p class='note'>结果不明时先按原审批引用查询，不自动重试。撤销会清除受控正文并停止未发回调；已发送的数据无法收回。</p><a href='#/obs-messages'>查看消息观察</a> · <a href='#/robots'>管理机器人绑定</a></section>";
+  var panel=$("ca-panel"), generation=0, context=null, contextAt=0, target="", rows=[], loaded=false, loading=false, mutating=false;
+  $("ca-target").value=String(ROUTE_Q.target||"").slice(0,256);
+  function live(){return AUTH_REVISION===revision && location.hash===hash && $("view")===host && $("ca-panel")===panel;}
+  function values(){return {target:$("ca-target").value.trim(),profileId:$("ca-profile").value.trim(),profileHash:$("ca-profile-hash").value.trim(),appVersion:$("ca-version").value,title:$("ca-title").value,approvalRef:$("ca-ref").value.trim(),roomType:Number($("ca-room").value),minutes:Number($("ca-minutes").value),visible:$("ca-visible").checked,sameTitle:$("ca-same").checked};}
+  function key(ref){return target+"\u0000"+ref;}
+  function chosen(){return rows.filter(function(x){return x.grantId===$("ca-choice").value;})[0]||null;}
+  function readyPayload(){
+    if(!loaded || target!==values().target || !context || performance.now()<contextAt || performance.now()-contextAt>30000)throw new Error("读取条件已过期或目标已变化，请重新读取。");
+    var body=captureApprovalPayload(values(),context);
+    if(CAPTURE_GRANT_ATTEMPTS[key(body.approvalRef)] || rows.some(function(x){return x.approvalRef===body.approvalRef;}))throw new Error("此审批引用已有记录或提交结果待查；请查原记录，不重发。");
+    return body;
+  }
+  function controls(){["ca-target","ca-profile","ca-profile-hash","ca-version","ca-title","ca-ref","ca-room","ca-minutes","ca-visible","ca-same"].forEach(function(id){$(id).disabled=mutating;});var ready=false;try{readyPayload();ready=true;}catch(_){} var row=chosen();$("ca-load").disabled=loading||mutating;$("ca-preview").disabled=!ready||loading||mutating;$("ca-choice").disabled=loading||mutating||!rows.length;$("ca-revoke").disabled=loading||mutating||!row||row.revoked||!!CAPTURE_GRANT_ATTEMPTS[key("revoke:"+row.grantId)];}
+  function clear(){context=null;loaded=false;rows=[];$("ca-context").textContent="";$("ca-rows").textContent="";$("ca-choice").innerHTML="<option value=''>尚未选择</option>";$("ca-choice").value="";}
+  function load(){
+    if(!live()||loading||mutating)return;target=values().target;if(!target||target.length>256){$("ca-status").textContent="请填写设备 ID。";return;}
+    var read=++generation, requested=target, requestedAt=performance.now();loading=true;clear();controls();$("ca-status").textContent="读取中";
+    var base="/api/v1/admin/message-observations/grants";
+    Promise.allSettled([api("GET",base+"/context?target="+encodeURIComponent(requested),undefined,undefined,live),api("GET",base+"?target="+encodeURIComponent(requested),undefined,undefined,live)]).then(function(results){
+      if(!live()||read!==generation)return;
+      var list=results[1].status==="fulfilled"?results[1].value:null;
+      if(!list||list.target!==requested||!Array.isArray(list.items)||list.items.length>1000)throw new Error("Invalid approval list");
+      var seen=Object.create(null);
+      if(!list.items.every(function(x){if(!x||x.target!==requested||!/^[a-f0-9]{32}$/.test(x.grantId)||seen[x.grantId]||typeof x.revoked!=="boolean"||typeof x.approvalRef!=="string"||!Number.isSafeInteger(x.validUntil)||["title","body","messageList","receiverURL"].some(function(k){return k in x;}))return false;seen[x.grantId]=true;return true;}))throw new Error("Invalid approval scope");
+      rows=list.items;loaded=true;
+      var cfg=results[0].status==="fulfilled"?results[0].value:null;
+      if(cfg&&cfg.target===requested){context=cfg;contextAt=requestedAt;}
+      $("ca-context").textContent=context&&context.enabled===true&&context.expectedOwner ? "当前机器人："+context.expectedOwner.robotId+"；回调记录："+(context.expectedCallback?context.expectedCallback.id:"未知") : "接纳条件未齐备或未启用；不能创建新审批，已有记录仍可核查与撤销。";
+      $("ca-rows").innerHTML=rows.length?"<table><thead><tr><th>审批 ID</th><th>引用</th><th>校准规则</th><th>企微版本</th><th>到期</th><th>状态</th></tr></thead><tbody>"+rows.map(function(x){return "<tr><td>"+esc(x.grantId)+"</td><td>"+esc(x.approvalRef)+"</td><td>"+esc(x.profileId)+"</td><td>"+esc(x.appVersion)+"</td><td>"+esc(fmtMs(x.validUntil))+"</td><td>"+(x.revoked?"已撤销/失效":"记录未标记撤销；当前有效性及手机同意另行核对")+"</td></tr>";}).join("")+"</tbody></table>":"<p>暂无审批记录；未创建授权。</p>";
+      $("ca-choice").innerHTML="<option value=''>— 选择已有审批 —</option>"+rows.map(function(x){return "<option value='"+x.grantId+"'"+(x.revoked?" disabled":"")+">"+esc(x.approvalRef)+" · "+x.grantId+"</option>";}).join("");$("ca-choice").value="";
+      rows.forEach(function(x){if(CAPTURE_GRANT_ATTEMPTS[key(x.approvalRef)])CAPTURE_GRANT_ATTEMPTS[key(x.approvalRef)]="recorded";});
+      $("ca-status").textContent="已读取记录。新审批只允许在当前条件请求发起后 30 秒内确认；不自动开启手机采集。";
+    }).catch(function(){if(live()&&read===generation){clear();$("ca-status").textContent="读取失败或范围不符，状态未知；不会自动重试或创建审批。";}}).then(function(){if(live()&&read===generation){loading=false;controls();}});
+  }
+  $("ca-load").onclick=load;
+  $("ca-target").oninput=function(){if(!live())return;++generation;loading=false;clear();controls();$("ca-status").textContent="设备已变更，请重新读取；原请求不会用于新目标。";};
+  ["ca-profile","ca-profile-hash","ca-version","ca-title","ca-ref","ca-room","ca-minutes","ca-visible","ca-same"].forEach(function(id){$(id).oninput=controls;$(id).onchange=controls;});$("ca-choice").onchange=controls;
+  $("ca-preview").onclick=function(){
+    if(!live()||loading||mutating)return;var body;try{body=readyPayload();}catch(error){$("ca-status").textContent=error.message;controls();return;}
+    var read=generation, frozen=JSON.stringify(body), oldContext=context;
+    confirmBox("确认服务端接纳范围","<p>设备："+esc(body.target)+"；机器人："+esc(body.expectedOwner.robotId)+"</p><p>会话显示标题："+esc(body.title)+"（同名类范围，非唯一身份）；类型 "+body.roomType+"</p><p>校准："+esc(body.profileId)+"；企微版本："+esc(body.appVersion)+"；到期："+esc(fmtMs(body.validUntil))+"</p><p>可能包含旧消息与重复可见内容。手机仍需独立校准及本地同意，账号和机器人绑定不会改变。</p>","创建此范围",function(){
+      if(!live()||read!==generation||oldContext!==context||mutating)return;
+      try{if(JSON.stringify(readyPayload())!==frozen)throw new Error("范围已变更，请重新核对。");}catch(error){$("ca-status").textContent=error.message;controls();return;}
+      var attempt=key(body.approvalRef);CAPTURE_GRANT_ATTEMPTS[attempt]="unknown";mutating=true;controls();$("ca-status").textContent="提交一次，等待确认";
+      api("POST","/api/v1/admin/message-observations/grants",body,undefined,live).then(function(result){
+        if(!live()||read!==generation)return;
+        if(!result||result.target!==body.target||!/^[a-f0-9]{32}$/.test(result.grantId)||result.validUntil!==body.validUntil||result.policy!==body.policy||result.scopeKind!==body.scopeKind||result.allowSameTitleRooms!==true||result.allowVisibleSnapshots!==true)throw new Error("Approval response mismatch");
+        CAPTURE_GRANT_ATTEMPTS[attempt]="created";$("ca-status").textContent="服务端审批已创建："+result.grantId+"。手机尚未因此获得采集许可；请读取记录核对原审批引用。";
+      }).catch(function(){if(live()&&read===generation)$("ca-status").textContent="提交结果不明或被拒绝。先按原审批引用读取记录，不自动重发；不要更换引用盲目重试。";}).then(function(){if(live()){mutating=false;context=null;controls();}});
+    });
+  };
+  $("ca-revoke").onclick=function(){
+    var row=chosen();if(!live()||loading||mutating||!row||row.revoked||CAPTURE_GRANT_ATTEMPTS[key("revoke:"+row.grantId)])return;
+    var read=generation,id=row.grantId,requestTarget=target;
+    confirmBox("撤销此范围审批","<p>设备："+esc(requestTarget)+"；审批："+esc(id)+"；引用："+esc(row.approvalRef)+"</p><p>清除受控正文并停止未发回调。已发送的数据不能收回；手机读取资格须随同步租约失效，不能把服务端响应当成手机已停止证明。</p>","撤销此审批",function(){
+      if(!live()||read!==generation||target!==requestTarget||mutating||!chosen()||chosen().grantId!==id)return;
+      var attempt=key("revoke:"+id);if(CAPTURE_GRANT_ATTEMPTS[attempt])return;CAPTURE_GRANT_ATTEMPTS[attempt]="unknown";mutating=true;controls();
+      api("DELETE","/api/v1/admin/message-observations/grants/"+encodeURIComponent(id),undefined,undefined,live).then(function(result){if(!live()||read!==generation)return;if(!result||result.grantId!==id||result.revoked!==true)throw new Error("Revocation response mismatch");row.revoked=true;CAPTURE_GRANT_ATTEMPTS[attempt]="revoked";$("ca-status").textContent="服务端撤销已确认；请重新读取记录。手机状态仍需核对，不重发任务。";}).catch(function(){if(live()&&read===generation)$("ca-status").textContent="撤销结果不明，先读取原审批记录，不自动重试。";}).then(function(){if(live()){mutating=false;context=null;controls();}});
+    });
   };
   controls();
 }
