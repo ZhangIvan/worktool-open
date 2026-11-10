@@ -693,6 +693,7 @@ class MainActivity : Activity() {
             runtime.logEnabled = checked
         }
 
+        findViewById<Button>(R.id.main_btn_capture_consent).setOnClickListener { showCaptureConsent() }
         bindRuntimeWindowSettings()
         bindFloatWindowSwitch()
         bindSkipExpiredSettings()
@@ -704,6 +705,46 @@ class MainActivity : Activity() {
             renderStatusCard()
         }
         findViewById<Button>(R.id.main_btn_stop_session).setOnClickListener { confirmStopSession() }
+    }
+
+    private fun showCaptureConsent() {
+        val rows=runtime.captureRows()
+        val layout=android.widget.LinearLayout(this).apply {
+            orientation=android.widget.LinearLayout.VERTICAL;setPadding(32,16,32,16)
+            addView(TextView(this@MainActivity).apply { text=runtime.captureStatus()+
+                "\n本机同意仅当前会话有效，断线、停止或重启后需重新同意。服务器范围不等于本机授权。" })
+            if(rows.isEmpty())addView(TextView(this@MainActivity).apply { text="\n暂无有效范围；缺少真实校准记录时无法启用。" })
+            rows.forEach { row ->
+                addView(Button(this@MainActivity).apply {
+                    text=row.title+if(row.approved)" · 已同意" else if(row.available)" · 待同意" else " · 未校准，不可同意"
+                    setOnClickListener { showCaptureScope(row) }
+                })
+            }
+        }
+        val scroll=android.widget.ScrollView(this).apply { addView(layout) }
+        AlertDialog.Builder(this).setTitle(R.string.capture_consent_title).setView(scroll)
+            .setPositiveButton("刷新范围（一次）") { _,_->
+                runtime.refreshCaptureScopes()
+                Toast.makeText(this,"已请求一次同步。稍后重新打开查看；失败不会自动重试。",Toast.LENGTH_LONG).show()
+            }.setNeutralButton("全部撤销") { _,_->runtime.revokeCaptureConsent();showCaptureConsent() }
+            .setNegativeButton("关闭",null).show()
+    }
+    private fun showCaptureScope(row:CaptureConsentRow) {
+        val expires=java.text.DateFormat.getDateTimeInstance().format(java.util.Date(row.expiresAt))
+        val builder=AlertDialog.Builder(this).setTitle(row.title)
+            .setMessage("范围：所有当前或未来显示此标题的会话，可能包含同名会话；只读可见收到的纯文本快照，首批可能是旧消息。\n有效至：$expires\n版本：${row.appVersion}\n校准档案：${row.profileId}\n授权记录：${row.id}\n"+
+                if(row.available)"同意不会持久保存，断线或停止即清除。" else "缺少匹配的已审校准资产/版本及范围记录，当前不能同意。")
+            .setNegativeButton("拒绝 / 撤销") { _,_->runtime.decideCaptureScope(row.id,false);showCaptureConsent() }
+            .setNeutralButton("返回") { _,_->showCaptureConsent() }
+        if(row.available)builder.setPositiveButton("明确同意此范围") { _,_->
+            runtime.decideCaptureScope(row.id,true) { ok -> mainHandler.post {
+                if(!isFinishing && !isDestroyed) {
+                    Toast.makeText(this,if(ok && runtime.captureRows().any { it.id==row.id && it.approved })"已同意当前范围" else "范围、校准或租约已失效，未启用",Toast.LENGTH_LONG).show()
+                    showCaptureConsent()
+                }
+            } }
+        }
+        builder.show()
     }
 
     /** U1 运行时段设置区：总开关 + 双 TimePicker（默认 8:00–22:00，跨零点支持）。 */

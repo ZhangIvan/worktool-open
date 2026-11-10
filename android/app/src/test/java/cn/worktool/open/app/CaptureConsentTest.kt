@@ -1,0 +1,72 @@
+package cn.worktool.open.app
+
+import kotlinx.serialization.json.*
+import org.junit.Assert.*
+import org.junit.Test
+
+class CaptureConsentTest {
+    private var time=1793664000000L;private var mono=1000L;private var seq=0
+    private val id="a".repeat(32);private val review="b".repeat(64)
+    private fun scope(grant:String=id,end:Long=time+60000)=buildJsonObject {
+        put("grantId",grant);put("profileId","synthetic-profile");put("profileHash","c".repeat(64))
+        put("appVersion","synthetic(1)");put("title","synthetic-room");put("roomType",1)
+        put("scopeKind","display_title_class");put("allowVisibleSnapshots",true);put("allowSameTitleRooms",true)
+        put("approvedAt",time-1000);put("expiresAt",end)
+    }
+    private fun consent(known:Boolean=true)=CaptureConsent("synthetic-device-pair-endpoint",{if(known)review else null},
+        {time},{mono},{(++seq).toString(16).padStart(32,'0')})
+    private fun reply(nonce:String,scopes:List<JsonObject> = listOf(scope()),status:String="ok")=buildJsonObject {
+        put("type",904);put("request","capture_scope_v1");put("nonce",nonce);put("status",status)
+        put("serverTime",time);put("leaseExpiresAt",if(status=="ok")time+10000 else time)
+        put("scopes",JsonArray(scopes))
+    }
+    private fun sync(c:CaptureConsent):Pair<Long,String> = c.begin(1)!!.also { c.receive(1,reply(it.second)) }
+    @Test fun serverScopeNeverImpliesLocalConsentAndUnknownCalibrationCannotBeApproved() {
+        val c=consent();assertNull(c.tick(1));assertTrue(c.rows(1).isEmpty())
+        sync(c);assertFalse(c.rows(1).single().approved)
+        assertTrue(c.decide(1,id,true));assertTrue(c.rows(1).single().approved)
+        c.decide(1,id,false);assertFalse(c.rows(1).single().approved)
+        val unknown=consent(false);sync(unknown);assertFalse(unknown.rows(1).single().available)
+        assertFalse(unknown.decide(1,id,true))
+    }
+    @Test fun leaseIsAnchoredToRequestNotLateResponseAndTimeoutNeverAutoRetries() {
+        val c=consent();val n=c.begin(1)!!.second;mono+=9000;c.receive(1,reply(n))
+        assertTrue(c.decide(1,id,true));mono+=1000
+        assertTrue(c.rows(1).isEmpty());assertNull(c.tick(1));assertFalse(c.isActive())
+        mono+=100000;assertNull(c.tick(2));assertTrue(c.rows(2).isEmpty())
+    }
+    @Test fun renewalAllReplacementPreservesOnlyExactImmutableScopeFingerprint() {
+        val c=consent();val original=scope();val n=c.begin(1)!!.second;c.receive(1,reply(n,listOf(original)))
+        assertTrue(c.decide(1,id,true));mono+=5000
+        val renewal=c.tick(1)!!;c.receive(1,reply(renewal.second,listOf(original)))
+        assertTrue(c.rows(1).single().approved)
+        mono+=5000;val next=c.tick(1)!!
+        c.receive(1,reply(next.second,listOf(scope(end=time+120000))))
+        assertFalse(c.rows(1).single().approved)
+    }
+    @Test fun emptySnapshotDisconnectStopAndNewInstanceNeverRestoreLocalApproval() {
+        val c=consent();sync(c);c.decide(1,id,true);mono+=5000
+        c.receive(1,reply(c.tick(1)!!.second,emptyList()));assertFalse(c.isActive())
+        sync(c);assertFalse(c.rows(1).single().approved);c.decide(1,id,true)
+        assertNull(c.tick(2));assertTrue(c.rows(2).isEmpty());assertFalse(c.isActive())
+        sync(c);c.decide(1,id,true);c.stop();sync(c);assertFalse(c.rows(1).single().approved)
+        val replacement=consent();sync(replacement);assertFalse(replacement.rows(1).single().approved)
+    }
+    @Test fun wrongNonceDuplicateGenerationShapeSkewOrInvalidScopeStopsWithoutRetry() {
+        val changes=listOf<(JsonObject)->JsonObject>(
+            {JsonObject(it+mapOf("nonce" to JsonPrimitive("f".repeat(32))))},
+            {JsonObject(it+mapOf("unexpected" to JsonPrimitive(true)))},
+            {JsonObject(it+mapOf("serverTime" to JsonPrimitive(time+31000)))},
+            {JsonObject(it+mapOf("scopes" to JsonArray(List(17){scope()})))},
+            {JsonObject(it+mapOf("scopes" to JsonArray(listOf(JsonObject(scope()+mapOf("roomType" to JsonPrimitive(99)))))))})
+        for(change in changes) { val c=consent();val n=c.begin(1)!!.second;c.receive(1,change(reply(n)));assertFalse(c.isActive());assertNull(c.tick(1)) }
+        val c=consent();val n=sync(c).second;c.decide(1,id,true);c.receive(1,reply(n));assertFalse(c.isActive())
+        val other=consent();val req=other.begin(1)!!;other.receive(2,reply(req.second));assertFalse(other.isActive())
+    }
+    @Test fun revokedOrChangedReviewCannotBeApprovedAndShortGrantEndsBeforeLease() {
+        val c=consent();val n=c.begin(1)!!.second;c.receive(1,reply(n,listOf(scope(end=time+1000))))
+        assertFalse(c.decide(1,id,true){null});assertTrue(c.decide(1,id,true))
+        mono+=1000;assertTrue(c.rows(1).isEmpty())
+        c.revokeAll();assertFalse(c.isActive());assertNull(c.tick(1))
+    }
+}

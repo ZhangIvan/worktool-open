@@ -99,22 +99,37 @@ internal class MessageCollectionProfiles(private val approved:List<ApprovedMessa
             .digest(bytes).joinToString("") { "%02x".format(it) }
         private val ACTIVITIES=setOf("ExternalGroupMessageListActivity","ExternalWechatUserMessageListActivity","MessageListActivity")
         private val PRODUCTION_APPROVALS=emptyList<ApprovedMessageTextProfile>()
-        fun production(context:Context,capture:()->UiNode?):VerifiedMessageExtractor? {
-            if(PRODUCTION_APPROVALS.isEmpty())return null // no package query or tree capture while closed
+        private fun reviewedProductionProfile(context:Context):Pair<ApprovedMessageTextProfile,ByteArray>? {
+            if(PRODUCTION_APPROVALS.isEmpty())return null // no package/files/tree reads while uncalibrated
             return runCatching {
-            val installed=context.packageManager.getPackageInfo("com.tencent.wework",0)
-            val candidate=PRODUCTION_APPROVALS.singleOrNull { it.identity.versionName==installed.versionName && it.identity.versionCode==installed.versionCode.toLong() } ?: return null
-            val descriptor=context.assets.open("message-text-original-profile.json").use { it.readBytes() }
-            val actualHash=java.security.MessageDigest.getInstance("SHA-256").digest(descriptor).joinToString("") { "%02x".format(it) }
-            val actualIdentity=candidate.identity.copy(assetSha256=actualHash)
-            // Separate reviewed-record bytes are not the parser descriptor or proof of live acceptance.
-            val review=context.assets.open("message-capture-review-${candidate.approval.profileId}.json").use { it.readBytes() }
-            MessageCollectionProfiles(PRODUCTION_APPROVALS).create(actualIdentity,review) {
+                val installed=context.packageManager.getPackageInfo("com.tencent.wework",0)
+                val candidate=PRODUCTION_APPROVALS.singleOrNull { it.identity.versionName==installed.versionName && it.identity.versionCode==installed.versionCode.toLong() } ?: return null
+                val descriptor=context.assets.open("message-text-original-profile.json").use { it.readBytes() }
+                check(sha256(descriptor)==candidate.identity.assetSha256)
+                val review=context.assets.open("message-capture-review-${candidate.approval.profileId}.json").use { it.readBytes() }
+                check(MessageCollectionProfiles(listOf(candidate)).create(candidate.identity,review) { null }!=null)
+                candidate to review
+            }.getOrNull()
+        }
+        /** Prepared off the UI thread. A server profile hash cannot create a reviewed entry. */
+        fun productionReviewResolver(context:Context):(CaptureScope)->String? {
+            val reviewed=reviewedProductionProfile(context)?.first
+            return { scope -> reviewed?.takeIf { p->
+                p.approval.validFrom<=System.currentTimeMillis() && System.currentTimeMillis()<p.approval.expiresAt &&
+                p.approval.scopeKind=="display_title_class" && p.approval.allowSameTitleRooms && p.approval.allowVisibleSnapshots &&
+                p.approval.profileId==scope.string("profileId") && p.identity.assetSha256==scope.string("profileHash") &&
+                "${p.identity.versionName}(${p.identity.versionCode})"==scope.string("appVersion") &&
+                p.approval.title==scope.title && p.approval.roomType==scope.roomType
+            }?.approval?.reviewRecordSha256 }
+        }
+        fun production(context:Context, authorization:(MessageCaptureApproval,MessageCalibrationIdentity)->Boolean={_,_->false},capture:()->UiNode?):VerifiedMessageExtractor? {
+            val (candidate,review)=reviewedProductionProfile(context) ?: return null
+            val scoped=candidate.copy(authorizationCurrent={authorization(candidate.approval,candidate.identity)})
+            return MessageCollectionProfiles(listOf(scoped)).create(scoped.identity,review) {
                 val now=context.packageManager.getPackageInfo("com.tencent.wework",0)
                 check(now.versionName==candidate.identity.versionName && now.versionCode.toLong()==candidate.identity.versionCode)
                 capture()
             }
-            }.getOrNull()
         }
     }
 }

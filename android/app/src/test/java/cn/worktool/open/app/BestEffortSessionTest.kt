@@ -168,12 +168,12 @@ class BestEffortSessionTest {
     }
     private fun bean()=WeworkMessageBean(203,roomType=1,extras=mapOf("targetRoom" to JsonPrimitive("synthetic room"),"receivedContent" to JsonPrimitive("synthetic message"),"epoch" to JsonPrimitive(1),"ts" to JsonPrimitive(now),"originalCreatedAt" to JsonPrimitive(now)))
     private data class Running(val loop: DeviceSessionLoop,val wire: FakeTransport,val builder: FrameBuilder,val scheduler: ImmediateScheduler)
-    private fun running(store: Store,effects: AtomicInteger,pause: PauseManager=NeverPausedPauseManager(), registry: ExecutorRegistry=ExecutorRegistry.of(CountingSendTextExecutor(effects)), trusted: TrustedTextConfiguration? = null, ui: UiDriver = StubDriver(), experimental: BestEffortTextConfiguration? = null): Running {
+    private fun running(store: Store,effects: AtomicInteger,pause: PauseManager=NeverPausedPauseManager(), registry: ExecutorRegistry=ExecutorRegistry.of(CountingSendTextExecutor(effects)), trusted: TrustedTextConfiguration? = null, ui: UiDriver = StubDriver(), experimental: BestEffortTextConfiguration? = null, captureResponse:((Long,JsonObject?)->Unit)?=null): Running {
         val wire=FakeTransport();val mode=ReliableMode(store);val scheduler=ImmediateScheduler()
         val loop=DeviceSessionLoop(DeviceCredentials(scope.deviceId,tokenHex,1,wsPath="/synthetic"),"https://example.invalid",crypto,
             InMemoryJournalStore(),scheduler,{now},registry,{ui},pause,
             transportFactory=FakeTransport.Factory(wire),reliableMode=mode,retryCountProvider={5},trustedText=trusted,bestEffortText=experimental,
-            executionQueueFactory={DirectCommandExecutionQueue()})
+            executionQueueFactory={DirectCommandExecutionQueue()},onCaptureScopeResponse=captureResponse)
         loop.start();wire.serverMessage(hello())
         val builder=FrameBuilder(codec,{token},{1},crypto,{now},SendSequencer().apply { next() })
         val helloId=(codec.decode(wire.sent.first()) as WireMessage.Control).control.meta.eventId
@@ -195,6 +195,50 @@ class BestEffortSessionTest {
         r.loop.stop()
         assertFalse(r.loop.admitObservedMessage(generation,bean))
         assertEquals(size,store.outgoing.size)
+    }
+
+    @Test fun explicitCaptureLeaseUsesActualEncrypted904WithoutJournalAndGatesActualProducer101() {
+        val store=Store(scope);var controller:RuntimeCaptureConsent?=null
+        val r=running(store,AtomicInteger(),registry=ExecutorRegistry.of(),captureResponse={g,b->controller?.receive(g,b)})
+        var monotonic=100L
+        val consent=CaptureConsent("synthetic-bound-pair",{"b".repeat(64)},{now},{monotonic},{"d".repeat(32)})
+        val control=RuntimeCaptureConsent(consent,r.loop,r.scheduler) { {"b".repeat(64)} }
+        controller=control
+        val sentBefore=r.wire.sent.size;val journalBefore=store.outgoing.size
+        r.scheduler.tick(1000);assertEquals(sentBefore,r.wire.sent.size) // no automatic probe
+        control.begin();r.scheduler.tick(0)
+        val request=(codec.decode(r.wire.sent.last()) as WireMessage.V2).frame
+        assertEquals(2,request.socketType);assertEquals(2,request.encryptType);assertEquals("",request.meta.commandId)
+        val item=crypto.decryptList(request.encryptedList!!,request.meta.seq,request.meta.eventId,request.meta.ts).jsonArray.single().jsonObject
+        assertEquals(setOf("type","request","nonce"),item.keys)
+        assertEquals(JsonPrimitive("capture_scope_v1"),item["request"])
+        val file=java.io.File("build/contract-fixtures/capture-scope-actual-request.json")
+        file.parentFile.mkdirs();file.writeText(item.toString(),Charsets.UTF_8)
+        assertEquals(journalBefore,store.outgoing.size);assertTrue(store.incoming.isEmpty())
+        val grant=buildJsonObject {
+            put("grantId","e".repeat(32));put("profileId","synthetic-profile");put("profileHash","a".repeat(64))
+            put("appVersion","synthetic(1)");put("title","synthetic-room");put("roomType",1)
+            put("scopeKind","display_title_class");put("allowVisibleSnapshots",true);put("allowSameTitleRooms",true)
+            put("approvedAt",now-1000);put("expiresAt",now+60000)
+        }
+        val reply=WeworkMessageBean(904,extras=buildJsonObject {
+            put("request","capture_scope_v1");put("nonce","d".repeat(32));put("status","ok")
+            put("serverTime",now);put("leaseExpiresAt",now+10000);put("scopes",JsonArray(listOf(grant)))
+        })
+        r.wire.serverMessage(r.builder.build(2,commandId="",apiSend=0,list=listOf(reply),encrypt=true).text)
+        assertEquals(1,control.rows().size);assertFalse(control.rows().single().approved)
+        val bean=OriginalApkTextTreeProfileTest().actualProducerBean()
+        val generation=r.loop.captureScopeGeneration()!!
+        assertFalse(control.admit(generation,bean))
+        var approved=false;control.decide("e".repeat(32),true){approved=it};r.scheduler.tick(0);assertTrue(approved)
+        assertTrue(control.admit(generation,bean))
+        val observation=(codec.decode(r.wire.sent.last()) as WireMessage.V2).frame
+        assertEquals(2,observation.socketType);assertEquals(2,observation.encryptType)
+        assertEquals(codec.listElement(listOf(bean)),crypto.decryptList(observation.encryptedList!!,observation.meta.seq,observation.meta.eventId,observation.meta.ts))
+        assertEquals(journalBefore,store.outgoing.size) // no durable replay of old private observations
+        control.revoke();assertFalse(control.admit(generation,bean))
+        val last=r.wire.sent.size;monotonic+=20000;r.scheduler.tick(1000);assertEquals(last,r.wire.sent.size)
+        control.stop();r.loop.stop()
     }
 
     private fun deliver(r: Running,id: String="33333333-3333-4333-8333-333333333333",beans: List<WeworkMessageBean> = listOf(bean())) {

@@ -1,0 +1,134 @@
+package cn.worktool.open.app
+
+import cn.worktool.open.core.protocol.WeworkMessageBean
+import kotlinx.serialization.json.*
+
+/** Explicit zcode extension. A title class is NOT a stable conversation identity. */
+internal data class CaptureScope(val raw:JsonObject) {
+    val id get()=raw.getValue("grantId").jsonPrimitive.content
+    val title get()=raw.getValue("title").jsonPrimitive.content
+    val roomType get()=raw.getValue("roomType").jsonPrimitive.int
+    val expiresAt get()=raw.getValue("expiresAt").jsonPrimitive.long
+    fun string(key:String)=raw.getValue(key).jsonPrimitive.content
+    fun fingerprint(identity:String,review:String)=MessageCollectionProfiles.sha256(
+        (identity+"\n"+review+"\n"+JsonObject(raw.toSortedMap()).toString()).toByteArray(Charsets.UTF_8))
+    companion object {
+        private val fields=setOf("grantId","profileId","profileHash","appVersion","title","roomType","scopeKind",
+            "allowVisibleSnapshots","allowSameTitleRooms","approvedAt","expiresAt")
+        fun parse(value:JsonElement,serverTime:Long):CaptureScope {
+            val o=value.jsonObject;check(o.keys==fields)
+            fun str(k:String):String { val p=o.getValue(k).jsonPrimitive;check(p.isString);return p.content }
+            check(Regex("[0-9a-f]{32}").matches(str("grantId")))
+            check(Regex("[A-Za-z0-9_.:-]{1,128}").matches(str("profileId")))
+            check(Regex("[0-9a-f]{64}").matches(str("profileHash")))
+            check(str("appVersion").isNotBlank() && str("appVersion").toByteArray(Charsets.UTF_8).size<=128)
+            check(str("title").isNotBlank() && str("title").toByteArray(Charsets.UTF_8).size<=1024)
+            check(str("scopeKind")=="display_title_class")
+            for(k in listOf("allowVisibleSnapshots","allowSameTitleRooms"))check(o[k]==JsonPrimitive(true))
+            for(k in listOf("roomType","approvedAt","expiresAt"))check(!o.getValue(k).jsonPrimitive.isString)
+            check(o.getValue("roomType").jsonPrimitive.int in 1..4)
+            val start=o.getValue("approvedAt").jsonPrimitive.long;val end=o.getValue("expiresAt").jsonPrimitive.long
+            check(start>0 && start<=serverTime && end>serverTime && end-start<=86400000L)
+            return CaptureScope(o)
+        }
+    }
+}
+internal data class CaptureConsentRow(val id:String,val title:String,val expiresAt:Long,val available:Boolean,val approved:Boolean,val profileId:String,val appVersion:String)
+
+/** Memory-only local consent. No network or disk work under this lock.
+ * Lease expiration is anchored to request monotonic time, not response arrival. */
+internal class CaptureConsent(
+    private val identity:String,
+    private val reviewFor:(CaptureScope)->String?,private val wall:()->Long,
+    private val monotonic:()->Long,private val nonce:()->String={java.util.UUID.randomUUID().toString().replace("-","")},
+) {
+    private val approvals=mutableMapOf<String,Long>()
+    private var scopes=emptyList<CaptureScope>()
+    private var active=false;private var generation:Long?=null;private var leaseEnd=0L
+    private var pending:String?=null;private var requestAt=0L;private var nextAt=0L
+    private var status="未同步：请明确刷新服务器范围；不会自动探测"
+    @Synchronized fun stop(reason:String="已停止；需要明确重新刷新") {
+        approvals.clear();active=false;generation=null;leaseEnd=0;pending=null;scopes=emptyList();status=reason
+    }
+    @Synchronized fun isActive()=active
+    @Synchronized fun begin(current:Long?):Pair<Long,String>? {
+        stop()
+        if(current==null){status="不可同步：需要已确认的加密会话";return null}
+        active=true;generation=current;return request(current)
+    }
+    private fun request(current:Long):Pair<Long,String> {
+        val n=nonce();check(Regex("[0-9a-f]{32}").matches(n));pending=n;requestAt=monotonic();nextAt=requestAt+5000
+        status="等待签名范围响应";return current to n
+    }
+    @Synchronized fun tick(current:Long?):Pair<Long,String>? {
+        if(!active)return null
+        if(current==null || current!=generation){stop("会话已断开或切换，范围已关闭");return null}
+        val now=monotonic()
+        if((pending!=null && now-requestAt>=10000) || (leaseEnd!=0L && now>=leaseEnd)) {
+            stop("授权同步超时或短租约过期；请重新刷新");return null
+        }
+        return if(pending==null && now>=nextAt)request(current) else null
+    }
+    @Synchronized fun receive(current:Long,body:JsonObject?) {
+        if(!active)return
+        try {
+            check(current==generation && pending!=null && monotonic()-requestAt in 0 until 10000)
+            val b=body ?: error("Invalid frame")
+            check(b.keys==setOf("type","request","nonce","status","serverTime","leaseExpiresAt","scopes"))
+            check(b["type"]==JsonPrimitive(904) && b["request"]==JsonPrimitive("capture_scope_v1") && b["nonce"]==JsonPrimitive(pending))
+            pending=null // every matching response is single-use; failure below closes the whole lease
+            val time=b.getValue("serverTime").jsonPrimitive;val end=b.getValue("leaseExpiresAt").jsonPrimitive
+            check(!time.isString && !end.isString)
+            val server=time.long;val expires=end.long
+            check(server>0 && server in (wall()-30000)..(wall()+30000))
+            val list=b.getValue("scopes").jsonArray;check(list.size<=16)
+            if(b["status"]!=JsonPrimitive("ok")) {
+                check(b["status"] in listOf(JsonPrimitive("disabled"),JsonPrimitive("unavailable")) && expires==server && list.isEmpty())
+                approvals.clear();stop("服务器未开放此能力，已关闭本地范围");return
+            }
+            check(expires-server==10000L)
+            val incoming=list.map { CaptureScope.parse(it,server) };check(incoming.map { it.id }.distinct().size==incoming.size)
+            if(incoming.isEmpty()){approvals.clear();stop("服务器范围为空，已撤销本地读取资格");return}
+            scopes=incoming
+            val validFingerprints=incoming.mapNotNull { scope->reviewFor(scope)?.let { scope.fingerprint(identity,it) } }.toSet()
+            approvals.keys.retainAll(validFingerprints)
+            leaseEnd=requestAt+minOf(10000L,incoming.minOf { it.expiresAt-server })
+            check(monotonic()<leaseEnd)
+            status="范围已同步；仍需本机明确同意，显示标题类包含同名会话"
+        } catch(_:Exception) { stop("范围响应无效或过期；已停止同步与采集") }
+    }
+    private fun live(current:Long?):Boolean=active && generation==current && current!=null && monotonic()<leaseEnd
+    @Synchronized fun diagnostic(current:Long?):String {
+        if(active && (current!=generation || (leaseEnd!=0L && monotonic()>=leaseEnd)))stop("会话或租约失效，采集关闭")
+        return status
+    }
+    @Synchronized fun rows(current:Long?):List<CaptureConsentRow> {
+        if(!live(current))return emptyList()
+        return scopes.map { s->val r=reviewFor(s);CaptureConsentRow(s.id,s.title,s.expiresAt,r!=null,
+            r!=null && approvals[s.fingerprint(identity,r)]==s.expiresAt,s.string("profileId"),s.string("appVersion")) }
+    }
+    /** Explicit local action; never persisted or carried across disconnect/stop/restart. */
+    @Synchronized fun decide(current:Long?,id:String,allow:Boolean,freshReview:(CaptureScope)->String?=reviewFor):Boolean {
+        val scope=scopes.singleOrNull { it.id==id } ?: return false
+        val review=reviewFor(scope) ?: return !allow
+        val fp=scope.fingerprint(identity,review)
+        if(allow) { if(!live(current) || freshReview(scope)!=review)return false;approvals[fp]=scope.expiresAt }
+        else approvals.remove(fp)
+        return true
+    }
+    @Synchronized fun revokeAll() { approvals.clear();stop("本机已撤销所有采集同意") }
+    @Synchronized fun allowed(current:Long?,a:MessageCaptureApproval,i:MessageCalibrationIdentity):Boolean {
+        if(!live(current))return false
+        val matches=scopes.filter { it.string("profileId")==a.profileId && it.string("profileHash")==i.assetSha256 &&
+            it.string("appVersion")=="${i.versionName}(${i.versionCode})" && it.title==a.title && it.roomType==a.roomType }
+        return matches.singleOrNull()?.let { s->reviewFor(s)?.let { r->r==a.reviewRecordSha256 && approvals[s.fingerprint(identity,r)]==s.expiresAt } }==true
+    }
+    @Synchronized fun allowsBean(current:Long?,bean:WeworkMessageBean):Boolean {
+        if(!live(current))return false
+        val c=bean.extras["capture"] as? JsonObject ?: return false
+        val title=(bean.extras["titleList"] as? JsonArray)?.singleOrNull()?.jsonPrimitive?.content ?: return false
+        return scopes.singleOrNull { it.title==title && it.roomType==bean.roomType &&
+            it.raw["profileId"]==c["profileId"] && it.raw["profileHash"]==c["profileHash"] && it.raw["appVersion"]==c["appVersion"] }
+            ?.let { s->reviewFor(s)?.let { approvals[s.fingerprint(identity,it)]==s.expiresAt } }==true
+    }
+}

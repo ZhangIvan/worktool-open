@@ -225,6 +225,16 @@ class SessionRuntime(
 
     /** 会话是否在跑（主界面状态卡 not_started 判定）。 */
     private var messageCollection: MessageCollectionSubscription? = null
+    private var captureConsent:RuntimeCaptureConsent?=null
+    internal fun captureRows()=synchronized(lock){captureConsent?.rows().orEmpty()}
+    internal fun captureStatus()=synchronized(lock){captureConsent?.diagnostic() ?: "尚无运行会话；采集关闭"}
+    internal fun refreshCaptureScopes() { synchronized(lock){captureConsent?.begin()} }
+    internal fun decideCaptureScope(id:String,allow:Boolean,result:(Boolean)->Unit={}) {
+        val current=synchronized(lock){captureConsent}
+        if(current==null)result(false) else current.decide(id,allow,result)
+    }
+    internal fun revokeCaptureConsent() { synchronized(lock){captureConsent?.revoke()} }
+
     private val messageCollectionWorker = java.util.concurrent.ThreadPoolExecutor(1,1,30L,
         java.util.concurrent.TimeUnit.SECONDS,java.util.concurrent.SynchronousQueue<Runnable>(),
         { runnable -> Thread(runnable,"worktool-calibrated-message").apply { isDaemon=true } },
@@ -331,7 +341,7 @@ class SessionRuntime(
     private fun handleCredentialRevocation(ticket: Long, identity: SessionSigningIdentity) {
         // DeviceSessionLoop has already stopped its transport/queue before this callback.
         val revokedGeneration = startGate.retire(ticket) {
-            synchronized(lock) { messageCollection?.stop(); messageCollection=null; loop = null; activeSigningIdentity = null }
+            synchronized(lock) { captureConsent?.stop();captureConsent=null; messageCollection?.stop(); messageCollection=null; loop = null; activeSigningIdentity = null }
             statusTracker.onSessionStopped()
             windowScheduler.stop()
             foreground?.stopRequested()
@@ -419,6 +429,7 @@ class SessionRuntime(
             structured: cn.worktool.open.feature.executor.ports.StructuredResultSink) =
             executorRegistries.create(bindings.withQueryOutputs(querySink, structured))
         val registry = executorRegistries.create(bindings)
+        var consentController:RuntimeCaptureConsent?=null
         val l = DeviceSessionLoop(
             credentials = credentials,
             baseUrl = baseUrl,
@@ -445,7 +456,8 @@ class SessionRuntime(
             persistRenewedCredentials = signingIdentity.rotationCommitter(
                 cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore(appContext),
             ),
-            onCredentialRotated = { _, _, _ -> RecoveryReadOnlyRuntimeHolder.invalidate() },
+            onCredentialRotated = { _, _, _ -> consentController?.stop();RecoveryReadOnlyRuntimeHolder.invalidate() },
+            onCaptureScopeResponse = { generation, body -> consentController?.receive(generation,body) },
             onCredentialRevoked = { handleCredentialRevocation(ticket, signingIdentity) },
             onEvent = { line -> appendEvent(line) },
             onLocalExecResult = { _, commandType, errorCode, success, deviceDryRun, localTextSent ->
@@ -485,18 +497,25 @@ class SessionRuntime(
             renegotiationSigner = signer,
         )
         portHub.attach(l) // 端口解环：回路构造完成即挂（structured/report 经此转发）
-        val calibratedExtractor = MessageCollectionProfiles.production(appContext) {
+        val consentIdentity=MessageCollectionProfiles.sha256((baseUrl+"\n"+credentials.deviceId+"\n"+
+            credentials.pairedSigningPublicKeyHex+"\n"+credentials.tokenVersion+"\n"+credentials.deviceTokenHex).toByteArray(Charsets.UTF_8))
+        val captureState=CaptureConsent(consentIdentity,MessageCollectionProfiles.productionReviewResolver(appContext),
+            clock,{android.os.SystemClock.elapsedRealtime()})
+        val controller=RuntimeCaptureConsent(captureState,l,Scheduler.shared()) { MessageCollectionProfiles.productionReviewResolver(appContext) }
+        consentController=controller
+        val calibratedExtractor = MessageCollectionProfiles.production(appContext, authorization=controller::allowed) {
             cn.worktool.open.core.accessibility.WorkToolAccessibilityService.instance?.rootNode()
         }
         l.prepareStart() // SQLite and key/package preparation stay off the UI/lifecycle lock.
         val activated = try { CredentialCommitAuthority.withRevision(identityRevision) { startGate.activate(ticket) {
             synchronized(lock) {
                 loop = l; activeSigningIdentity = signingIdentity
+                captureConsent?.stop();captureConsent=controller
                 messageCollection?.stop()
                 messageCollection = MessageCollectionSubscription {
                     ContinuousMessageCollection(extractor = calibratedExtractor,
                         generation = { if (startGate.valid(ticket) && cn.worktool.open.core.accessibility.WorkToolAccessibilityService.instance != null) l.observationGeneration() else null },
-                        admit = { generation, bean -> l.admitObservedMessage(generation, bean) },
+                        admit = { generation, bean -> controller.admit(generation, bean) },
                         execute = { action -> messageCollectionWorker.execute { action() } })
                 }.also { it.start() }
             }
@@ -510,6 +529,7 @@ class SessionRuntime(
             throw error
         }
         if (!activated) {
+            controller.stop()
             signingIdentity.invalidate()
             l.stop()
             return false
@@ -562,7 +582,7 @@ class SessionRuntime(
         startGate.cancel {
             startupFailure = null
             synchronized(lock) {
-                messageCollection?.stop(); messageCollection=null
+                captureConsent?.stop();captureConsent=null; messageCollection?.stop(); messageCollection=null
                 detached = loop; loop = null
                 identity = activeSigningIdentity; activeSigningIdentity = null
             }

@@ -392,6 +392,25 @@ object ProtocolClient {
             Durable503Send(built.eventId, built.payloadDigest, wireAccepted = accepted)
         }
 
+        /** Explicit zcode capture-scope lease probe: never journaled, queued or replayed. */
+        fun captureScopeGeneration(): Long? = synchronized(reliableLock) {
+            queryConnectionGeneration.takeIf { activeCrypto!=null && canPublishQueryOutput(it) }
+        }
+        fun sendCaptureScopeProbe(generation:Long,nonce:String):Boolean = synchronized(reliableLock) {
+            if(activeCrypto==null || !canPublishQueryOutput(generation) || !Regex("[0-9a-f]{32}").matches(nonce))return@synchronized false
+            val built=builder.build(socketType=MessageTypes.SOCKET_MESSAGE_LIST,apiSend=0,commandId="",
+                list=listOf(WeworkMessageBean(904,extras=buildJsonObject { put("request","capture_scope_v1");put("nonce",nonce) })),encrypt=true)
+            try { ws.send(built.text) } catch(_:Exception) { false }
+        }
+        fun sendCapturedObservation(generation:Long,bean:WeworkMessageBean,authorized:()->Boolean):Boolean = synchronized(reliableLock) {
+            if(activeCrypto==null || !canPublishQueryOutput(generation) || !authorized())false
+            else {
+                // Visible observations are never added to an outbox or replayed after lease loss.
+                val built=builder.build(socketType=MessageTypes.SOCKET_MESSAGE_LIST,apiSend=0,commandId="",list=listOf(bean),encrypt=true)
+                try { ws.send(built.text) } catch(_:Exception) { false }
+            }
+        }
+
         /**
          * 503 receipt probe（socketType=2 单项 {type:904, request:'query503_receipt_v1',
          * eventId:原事件ID, phase, payloadDigest}；probe 自身 meta.commandId=原指令、

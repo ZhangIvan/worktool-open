@@ -94,6 +94,7 @@ class DeviceSessionLoop(
     private val persistRenewedCredentials: ((DeviceCredentials, DeviceCredentials) -> Unit)? = null,
     /** 回路事件观察口（审计/日志面；不参与控制流）。 */
     private val onEvent: ((String) -> Unit)? = null,
+    private val onCaptureScopeResponse: ((Long,JsonObject?)->Unit)? = null,
     /**
      * 执行回执结构化观察口（产品冲刺 A 车道：主界面指令列表「上次执行状态」数据源）。
      * 与 onEvent 的行文本解耦（文本面向日志，本回调面向 UI 状态机）；不参与控制流。
@@ -389,6 +390,14 @@ class DeviceSessionLoop(
         } catch (e: Exception) {
             onEvent?.invoke("载荷解析失败: ${e.message}")
             return
+        }
+        if(beans.any { it.type==904 && it.extraString("request")=="capture_scope_v1" }) {
+            val generation=session.captureScopeGeneration() ?: return
+            val only=beans.singleOrNull()
+            val body=if(!duplicateReAck && frame.socketType==2 && frame.encryptType==2 && frame.meta.commandId.isEmpty() && only!=null)
+                codec.listElement(listOf(only))[0] as? JsonObject else null
+            onCaptureScopeResponse?.invoke(generation,body)
+            return // never journal replay, command admission, result or 503 receipt
         }
         if(reliableMode != null && beans.any { it.type !in MessageTypes.V2_CONTROL_RANGE }) {
             if(beans.size != 1 || frame.socketType != MessageTypes.SOCKET_MESSAGE_LIST || frame.encryptType != 2) {
@@ -1290,6 +1299,11 @@ class DeviceSessionLoop(
      */
     fun sendReportBeans(beans: List<WeworkMessageBean>): Boolean =
         if(reliableMode != null) session.sendReport(*beans.toTypedArray()) else beans.fold(true) { acc, bean -> session.sendReport(bean) && acc }
+
+    internal fun captureScopeGeneration():Long? = if(loopStopped)null else session.captureScopeGeneration()
+    internal fun requestCaptureScope(generation:Long,nonce:String)=!loopStopped && session.sendCaptureScopeProbe(generation,nonce)
+    internal fun admitLeasedObservation(generation:Long,bean:WeworkMessageBean,authorized:()->Boolean)=
+        !loopStopped && bean.type==101 && session.sendCapturedObservation(generation,bean,authorized)
 
     internal fun observationGeneration(): Long? {
         val generation = session.queryOutputGeneration()

@@ -29,7 +29,7 @@ class ContinuousMessageCollectionTest {
         val runtime=java.io.File("src/main/java/cn/worktool/open/app/SessionRuntime.kt").readText()
         assertTrue(runtime.contains("messageCollection = MessageCollectionSubscription"))
         assertTrue(runtime.contains("ContinuousMessageCollection(extractor = calibratedExtractor"))
-        assertTrue(runtime.contains("MessageCollectionProfiles.production(appContext)"))
+        assertTrue(runtime.contains("MessageCollectionProfiles.production(appContext, authorization=controller::allowed)"))
         val profiles=java.io.File("src/main/java/cn/worktool/open/app/MessageCollectionProfiles.kt").readText()
         assertTrue(profiles.contains("PRODUCTION_APPROVALS=emptyList<ApprovedMessageTextProfile>()"))
         assertTrue(runtime.contains("messageCollection?.stop()"))

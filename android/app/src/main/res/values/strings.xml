@@ -227,4 +227,5 @@
     <string name="main_show_events">查看诊断事件</string>
     <string name="main_hide_events">收起诊断事件（仅本次运行）</string>
     <string name="main_status_handshaking">通道已打开，正在确认设备身份…</string>
+    <string name="capture_consent_title">消息采集范围与本机同意</string>
 </resources>
