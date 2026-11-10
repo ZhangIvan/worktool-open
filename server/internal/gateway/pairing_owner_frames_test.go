@@ -131,9 +131,21 @@ func insertPairingTestQuery(t *testing.T, a *testApp, device, id, state string) 
 
 func sendPairingTestQuery(t *testing.T, a *testApp, c *deviceClient, id string) {
 	t.Helper()
-	c.send(c.buildFrame(wire.SocketMessageList, json.RawMessage(`[{"type":506,"corpList":[],"messageId":"synthetic-request"},{"type":101,"list":[]}]`), id, nil))
+	// Query owner rejection is observed through a subsequent authenticated heartbeat,
+	// not by mixing an unrelated passive report into the query frame.
+	c.send(c.buildFrame(wire.SocketMessageList, json.RawMessage(`[{"type":506,"corpList":[],"messageId":"synthetic-request"}]`), id, nil))
+	heartbeat := c.buildFrame(wire.SocketHeartbeat, nil, "", nil)
+	env, err := wire.DecodeEnvelope(heartbeat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := env.V2Meta()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.send(heartbeat)
 	waitFor(t, 3*time.Second, func() (bool, string) {
-		return reliableCount(t, a, `SELECT count(*) FROM outbox WHERE kind='report'`) == "1", ""
+		return reliableCount(t, a, `SELECT count(*) FROM inbound_events WHERE event_id=?`, meta.EventID) == "1", ""
 	})
 }
 
@@ -373,11 +385,12 @@ func TestPairingOwnerLegacyNoEnrollmentAndMissingSessionOwner(t *testing.T) {
 			if got := reliableCount(t, a, `SELECT count(*) FROM commands WHERE command_id=?`, id); got != "0" {
 				t.Fatal("failed legacy D2 creation left a command", got)
 			}
-			// The rejected D2 request must not disable ordinary legacy traffic.
+			// Legacy communication remains possible, but passive collection needs explicit owner provenance.
 			c.send(c.buildFrame(wire.SocketMessageList, json.RawMessage(`[{"type":101,"list":[]}]`), "", nil))
-			waitFor(t, 3*time.Second, func() (bool, string) {
-				return reliableCount(t, a, `SELECT count(*) FROM outbox WHERE kind='report'`) == "1", ""
-			})
+			c.expectClose(wire.CloseFrameInvalid)
+			if reliableCount(t, a, `SELECT count(*) FROM outbox WHERE kind='report'`) != "0" {
+				t.Fatal("ownerless report admitted")
+			}
 			if got := reliableCount(t, a, `SELECT count(*) FROM query_retention_enrollment_v1 WHERE command_id=?`, id); got != "0" {
 				t.Fatal("legacy command silently enrolled", got)
 			}

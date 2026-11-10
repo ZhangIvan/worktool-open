@@ -40,11 +40,7 @@ func TestRecent505SignedEncryptedOrdinaryBoundaries(t *testing.T) {
 			m := a.pairDevice(t)
 			c, sid := openV2Session(t, a, m, 2, 0, 0, 1)
 			// A standalone marker is a processing barrier, not an ACK inference.
-			c.send(c.buildFrame(wire.SocketMessageList, json.RawMessage(`[{"type":101,"list":[]}]`), "", nil))
-			waitFor(t, 3*time.Second, func() (bool, string) {
-				rows, e := a.db.QueryDump(ctx, `SELECT count(*) FROM outbox WHERE kind='report'`)
-				return e == nil && rows[0][0] == "1", ""
-			})
+			awaitSignedHeartbeat(t, a, c)
 			id := wire.NewUUID()
 			typ := 505
 			if tc.name == "wrong-type" {
@@ -87,11 +83,7 @@ func TestRecent505SignedEncryptedOrdinaryBoundaries(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.send(frame)
-			c.send(c.buildFrame(wire.SocketMessageList, json.RawMessage(`[{"type":101,"list":[]}]`), "", nil))
-			waitFor(t, 3*time.Second, func() (bool, string) {
-				rows, e := a.db.QueryDump(ctx, `SELECT count(*) FROM outbox WHERE kind='report'`)
-				return e == nil && rows[0][0] == "2", ""
-			})
+			awaitSignedHeartbeat(t, a, c)
 			rows, err := a.db.QueryDump(ctx, `SELECT body FROM query_retention_v1 WHERE command_id=?`, id)
 			if err != nil || ((len(rows) == 1) != tc.body) {
 				t.Fatal("D2 body", rows, err)

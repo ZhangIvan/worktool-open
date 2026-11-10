@@ -147,7 +147,9 @@ func TestEventCallbackDispatchPerType(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ok, err := s.HandleDeviceEvent(context.Background(), "v1:robot-a", json.RawMessage(tc.item))
+			ctx := queryPairFixture(t, db, "signed-event-device", "robot-a", time.Now().UTC())
+			bindRobotCallback(t, db, "robot-a", 11, rcv.srv.URL+"/callback")
+			ok, err := s.HandleDeviceEvent(ctx, "signed-event-device", json.RawMessage(tc.item))
 			if err != nil || !ok {
 				t.Fatalf("分发应 enqueue: ok=%v err=%v", ok, err)
 			}
@@ -404,7 +406,9 @@ func TestImageCallbackBodyContractAndHMAC(t *testing.T) {
 	setEventSwitches(t, db, true, true)
 	// atMe 布尔入向归一（契约：勿按布尔解析——出向恒字符串）。
 	msg := DeviceImageMessage{ReceivedName: "李四", GroupName: "技术交流群", GroupRemark: "R", RoomType: 3, AtMe: "true", TextType: 2, FileBase64: "aGVsbG8="}
-	if ok, err := s.HandleImageMessage(context.Background(), "v1:robot-a", msg); err != nil || !ok {
+	ctx := queryPairFixture(t, db, "signed-image-device", "robot-a", time.Now().UTC())
+	bindRobotCallback(t, db, "robot-a", 11, rcv.srv.URL+"/callback")
+	if ok, err := s.HandleImageMessage(ctx, "signed-image-device", msg); err != nil || !ok {
 		t.Fatalf("应分发: ok=%v err=%v", ok, err)
 	}
 	deliverAll(t, w)
@@ -472,7 +476,8 @@ func TestEventCallbackRouting(t *testing.T) {
 	rcvGlobal := newReceiver(t, secret, 0)
 	bindRobotCallback(t, db, "robot-r1", 11, rcv11.srv.URL+"/callback")
 	bindRobotCallback(t, db, "robot-other", 11, rcvGlobal.srv.URL+"/callback") // 他 robot 绑定不得串投
-	if ok, err := s.HandleDeviceEvent(ctx, "v1:robot-r1", item); err != nil || !ok {
+	signedCtx := queryPairFixture(t, db, "signed-route-device", "robot-r1", time.Now().UTC())
+	if ok, err := s.HandleDeviceEvent(signedCtx, "signed-route-device", item); err != nil || !ok {
 		t.Fatal("应 enqueue")
 	}
 	w11, err := NewOutboxWorker(db, OutboxConfig{CallbackURL: rcvGlobal.srv.URL + "/callback", CallbackSecret: secret}, testLogger{t})
@@ -480,9 +485,9 @@ func TestEventCallbackRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	deliverAll(t, w11)
-	// 两行（(a) pending 的 + (b) 新 enqueue 的）均属 robot-r1 → 全走 type=11 绑定；
+	// 历史无快照的 (a) 禁止补投；仅 (b) 新认证快照可投。
 	// 全局 URL 与他 robot 绑定不串投（绑定优先级 > 全局回退）。
-	if rcv11.attempts() != 2 || rcvGlobal.attempts() != 0 {
+	if rcv11.attempts() != 1 || rcvGlobal.attempts() != 0 {
 		t.Fatalf("type=11 绑定应优先且不串投: r11=%d global=%d", rcv11.attempts(), rcvGlobal.attempts())
 	}
 
@@ -496,7 +501,7 @@ func TestEventCallbackRouting(t *testing.T) {
 		t.Fatal("查询推送应 enqueue")
 	}
 	deliverAll(t, w11)
-	if rcv11.attempts() != 3 { // 2 事件行 + 1 查询行，同一 robot 同一绑定
+	if rcv11.attempts() != 2 { // 1 新事件行 + 1 查询行
 		t.Fatalf("查询推送应走同 robot type=11 绑定: %d", rcv11.attempts())
 	}
 }

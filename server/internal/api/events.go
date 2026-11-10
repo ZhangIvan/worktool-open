@@ -97,6 +97,9 @@ var MaxImageCallbackPayloadBytes = 16 << 20
 // eventCallbackSettings: a missing key keeps the historical default; unreadable
 // storage (including a missing management table) or corrupt data must not enable callbacks.
 func (s *Server) eventCallbackSettings(ctx context.Context) EventCallbackConfig {
+	if batch, ok := ctx.Value(passiveAdmissionKey{}).(*passiveAdmission); ok {
+		return batch.config
+	}
 	def := DefaultEventCallbackConfig()
 	rows, err := s.DB.QueryDump(ctx,
 		`SELECT value FROM admin_settings WHERE key = ?`, settingsKeyEventCallbacks)
@@ -594,6 +597,12 @@ func (s *Server) HandleEventFrameItems(ctx context.Context, target, commandID st
 // 全部由 OutboxWorker 承担）+ 审计留痕。CommandID 语义：query_result 行=提交侧
 // 指令号（commands.target 反查路由）；事件/图片行=管线目标键（路由直读）。
 func (s *Server) enqueueEventCallback(ctx context.Context, kind, target, commandID string, body map[string]any) (bool, error) {
+	if batch, ok := ctx.Value(passiveAdmissionKey{}).(*passiveAdmission); ok {
+		if target != batch.route.Owner.DeviceID || !passiveCallbackKind(kind) {
+			return false, errPassiveAdmission
+		}
+		return s.enqueuePassiveTx(ctx, batch.tx, kind, target, body, batch.route, s.Now().UTC())
+	}
 	if s.DB.ImmutableRobotOwnershipEnabled() {
 		batch, ok := ctx.Value(eventCallbackBatchKey{}).(*eventCallbackBatch)
 		if !ok || kind != outboxKindEventCallback || target != batch.deviceID {
@@ -605,6 +614,21 @@ func (s *Server) enqueueEventCallback(ctx context.Context, kind, target, command
 		}
 		batch.callbacks = append(batch.callbacks, sqlite.EventCallbackCandidate{Kind: kind, Payload: payload})
 		return true, nil
+	}
+	if _, authenticated := sqlite.PairingOwnerFromContext(ctx); authenticated && passiveCallbackKind(kind) {
+		tx, err := s.DB.Tx(ctx)
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback()
+		route, err := s.passiveRouteTx(ctx, tx, target)
+		if err != nil {
+			return false, err
+		}
+		if _, err = s.enqueuePassiveTx(ctx, tx, kind, target, body, route, s.Now().UTC()); err != nil {
+			return false, err
+		}
+		return true, tx.Commit()
 	}
 	now := s.Now().UTC()
 	payload, err := json.Marshal(body)
@@ -631,6 +655,9 @@ func (s *Server) enqueueEventCallback(ctx context.Context, kind, target, command
 // auditInvalidEvent 事件不合法跳过分发（留审计不撕裂管线；开关关闭为正常配置
 // 形态，不审计）。
 func (s *Server) auditInvalidEvent(ctx context.Context, target string, evType int, reason string) error {
+	if _, ok := ctx.Value(passiveAdmissionKey{}).(*passiveAdmission); ok {
+		return errPassiveAdmission
+	}
 	if s.DB.ImmutableRobotOwnershipEnabled() {
 		return fmt.Errorf("invalid candidate event: %s", reason)
 	}

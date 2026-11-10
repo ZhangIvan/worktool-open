@@ -254,7 +254,7 @@ func (s *Server) eventCallbackSettingsTx(ctx context.Context, tx *sql.Tx) (Event
 		return EventCallbackConfig{}, err
 	}
 	if tables == 0 {
-		return DefaultEventCallbackConfig(), nil
+		return EventCallbackConfig{}, errors.New("callback policy unavailable")
 	}
 	var raw string
 	err := tx.QueryRowContext(ctx, `SELECT value FROM admin_settings WHERE key=?`, settingsKeyEventCallbacks).Scan(&raw)

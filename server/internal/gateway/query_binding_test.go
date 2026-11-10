@@ -65,12 +65,9 @@ func TestQueryCommandBindingSignedFrame(t *testing.T) {
 				id = ""
 			}
 			item := map[string]any{"type": tc.typ, "groupName": "synthetic-group", "memberList": []string{}, "messageId": tc.mid, "commandId": res.CommandID, "deviceId": owner, "target": owner}
-			payload, _ := json.Marshal([]any{item, map[string]any{"type": 101, "list": []any{}}})
+			payload, _ := json.Marshal([]any{item})
 			c.send(c.buildFrame(wire.SocketMessageList, payload, id, nil))
-			waitFor(t, 3*time.Second, func() (bool, string) {
-				rows, e := a.db.QueryDump(context.Background(), `SELECT count(*) FROM outbox WHERE kind='report'`)
-				return e == nil && len(rows) == 1 && rows[0][0] == "1", ""
-			})
+			awaitSignedHeartbeat(t, a, c)
 			rows, err := a.db.QueryDump(context.Background(), `SELECT command_id,payload FROM outbox WHERE kind='query_result'`)
 			if err != nil {
 				t.Fatal(err)
@@ -135,11 +132,9 @@ func TestQueryOpenAPICorrelationDispatch(t *testing.T) {
 	if meta.CommandID != result.Data || !strings.Contains(string(payload), `"messageId":"caller-correlation"`) {
 		t.Fatalf("dispatch correlation %s %s", meta.CommandID, payload)
 	}
-	report := json.RawMessage(`[{"type":512,"groupName":"synthetic-group","messageId":"caller-correlation"},{"type":101,"list":[]}]`)
+	report := json.RawMessage(`[{"type":512,"groupName":"synthetic-group","messageId":"caller-correlation"}]`)
 	c.send(c.buildFrame(2, report, result.Data, nil))
-	waitFor(t, 3*time.Second, func() (bool, string) {
-		return reliableCount(t, a, `SELECT count(*) FROM outbox WHERE kind='report'`) == "1", ""
-	})
+	awaitSignedHeartbeat(t, a, c)
 	rows, err := a.db.QueryDump(ctx, `SELECT command_id,payload FROM outbox WHERE kind='query_result'`)
 	if err != nil || len(rows) != 1 || rows[0][0] != result.Data || !strings.Contains(rows[0][1], `"messageId":"caller-correlation"`) {
 		t.Fatalf("correlation mapping failed %v %v", rows, err)

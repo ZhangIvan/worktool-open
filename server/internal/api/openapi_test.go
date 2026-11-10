@@ -5,10 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +40,10 @@ func newOpenAPIFixture(t *testing.T) *openapiFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	// Match production admin schema before callback workers run.
+	if _, err := db.Exec(context.Background(), `CREATE TABLE admin_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_ms INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
 	base := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
 	now := &base
 	machine := statemachine.Default()
