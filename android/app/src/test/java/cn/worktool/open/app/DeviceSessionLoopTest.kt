@@ -204,6 +204,32 @@ class DeviceSessionLoopTest {
         return loop
     }
 
+    @Test
+    fun `stopped prepared loop cannot connect or execute`() {
+        val transport = FakeTransport()
+        val loop = newLoop(transport, InMemoryJournalStore(), AtomicInteger())
+        loop.prepareStart()
+        loop.stop()
+        org.junit.Assert.assertFalse(loop.startPrepared())
+        org.junit.Assert.assertFalse(transport.open)
+        assertTrue(transport.sent.isEmpty())
+        loop.start()
+        org.junit.Assert.assertFalse(transport.open)
+    }
+    @Test
+    fun `prepared activation emits hello once and leaves command authority behind ack`() {
+        val transport = FakeTransport()
+        val clicks = AtomicInteger()
+        val loop = newLoop(transport, InMemoryJournalStore(), clicks)
+        loop.prepareStart()
+        assertTrue(loop.startPrepared())
+        val sent = transport.sent.size
+        org.junit.Assert.assertFalse(loop.startPrepared())
+        assertEquals(sent, transport.sent.size)
+        assertEquals(0, clicks.get())
+        loop.stop()
+    }
+
     // ---- ① 全链：hello_ack → 指令(epoch) → 执行 → AtLeastOnce → RAW_CONFIRM ----
 
     @Test

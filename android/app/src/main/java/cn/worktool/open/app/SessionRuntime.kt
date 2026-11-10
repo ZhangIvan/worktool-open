@@ -227,19 +227,66 @@ class SessionRuntime(
     fun isRunning(): Boolean = synchronized(lock) { loop != null }
 
     /**
-     * 按已存凭据启动会话（幂等：已在跑 = 先停再起，凭据/地址以参数为准）。
-     * @return false = 装配失败（如凭据缺 wsPath 且 sessionId 空——URL 不可构造）。
+     * Startup identity is per-attempt; preparation never shares the active signing lock.
      */
-    private val signingIdentity = SessionSigningIdentity()
+    private var activeSigningIdentity: SessionSigningIdentity? = null
+    private val startGate = SessionStartGate()
+    // A blocked Keystore operation must not accumulate an unbounded queue of retired UI requests.
+    private val startupWorker = java.util.concurrent.ThreadPoolExecutor(
+        1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+        java.util.concurrent.ArrayBlockingQueue<Runnable>(1),
+        java.util.concurrent.ThreadFactory { r -> Thread(r, "wt-session-start").apply { isDaemon = true } },
+        java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy(),
+    )
 
-    fun start(credentials: DeviceCredentials, baseUrl: String): Boolean {
+    fun cancelPendingStart(owner: Any) = startGate.cancelPending(owner)
+
+    fun isStartingOrRunning(): Boolean = startGate.pending() || isRunning()
+
+    /** Accepted for preparation, not a claim of connection/hello_ack success. */
+    fun start(credentials: DeviceCredentials, baseUrl: String, owner: Any? = null): Boolean {
+        if (isRunning()) stop()
+        val ticket = startGate.request(owner = owner) ?: return false
+        enqueueStart(ticket) { credentials to baseUrl }
+        return true
+    }
+
+    /** Boot/service recovery shares the same cancellation generation as explicit stop. */
+    fun restoreStoredSession(onNotStarted: () -> Unit = {}) {
+        if (isRunning()) return
+        val ticket = startGate.request(restore = true) ?: return
+        enqueueStart(ticket, onNotStarted) {
+            val address = AppSettings(appContext).serverAddress
+            val credentials = cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore(appContext).load()
+            if (credentials == null || address == null || address != AppSettings(appContext).serverAddress) null
+            else credentials to address
+        }
+    }
+
+    private fun enqueueStart(ticket: Long, onNotStarted: () -> Unit = {}, load: () -> Pair<DeviceCredentials, String>?) {
+        startupWorker.execute {
+            try {
+                if (!startGate.current(ticket)) return@execute
+                val loaded = load() ?: return@execute
+                if (!startGate.current(ticket)) return@execute
+                assembleStart(loaded.first, loaded.second, ticket)
+            } catch (error: Exception) {
+                appendEvent("会话启动失败 error=${error.javaClass.simpleName}")
+            } finally {
+                if (startGate.current(ticket) && !isRunning()) onNotStarted()
+                startGate.finish(ticket)
+            }
+        }
+    }
+
+    private fun assembleStart(credentials: DeviceCredentials, baseUrl: String, ticket: Long): Boolean {
         RecoveryReadOnlyRuntimeHolder.invalidate()
         val wsPath = credentials.wsPath
         if (wsPath.isNullOrBlank() && credentials.sessionId.isNullOrBlank()) {
             appendEvent("凭据缺 wsPath/sessionId，会话不可启动（请重新配对）")
             return false
         }
-        stop()
+        val signingIdentity = SessionSigningIdentity()
         val signer = signingIdentity.capture(credentials,
             loadSeed = { SigningSeedStore(appContext).loadSeedHex() },
             currentCredentials = {
@@ -313,16 +360,19 @@ class SessionRuntime(
                 delegate = OkHttpWsTransport.Factory(OkHttpWsTransport.defaultClient()),
                 tracker = statusTracker,
                 clock = clock,
+                observe = { update -> startGate.observe(ticket, update) },
             ),
-            onHandshakeAccepted = statusTracker::onHelloAccepted,
+            onHandshakeAccepted = { startGate.observe(ticket) { statusTracker.onHelloAccepted() } },
             persistRenewedCredentials = signingIdentity.rotationCommitter(
                 cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore(appContext),
             ),
             onCredentialRotated = { _, _, _ -> RecoveryReadOnlyRuntimeHolder.invalidate() },
             onCredentialRevoked = {
-                RecoveryReadOnlyRuntimeHolder.invalidate()
-                statusTracker.onSessionStopped()
-                onCredentialRevoked?.invoke()
+                if (startGate.valid(ticket)) {
+                    RecoveryReadOnlyRuntimeHolder.invalidate()
+                    statusTracker.onSessionStopped()
+                    onCredentialRevoked?.invoke()
+                }
             },
             onEvent = { line -> appendEvent(line) },
             onLocalExecResult = { _, commandType, errorCode, success, deviceDryRun, localTextSent ->
@@ -362,14 +412,26 @@ class SessionRuntime(
             renegotiationSigner = signer,
         )
         portHub.attach(l) // 端口解环：回路构造完成即挂（structured/report 经此转发）
-        statusTracker.onSessionStarted()
-        l.start()
-        synchronized(lock) { loop = l }
-        foreground?.startRequested() // SP-2：会话起来 → 前台服务常驻（熄屏/后台不被杀）
-        heartbeatIntervalMillis = credentials.heartbeatIntervalSeconds * 1000L
-        windowScheduler.startWith(clock()) // U1：运行时段分钟 tick（出窗休眠/入窗恢复）
+        l.prepareStart() // SQLite and key/package preparation stay off the UI/lifecycle lock.
+        val activated = try { startGate.activate(ticket) {
+            synchronized(lock) { loop = l; activeSigningIdentity = signingIdentity }
+            statusTracker.onSessionStarted()
+            check(l.startPrepared())
+            foreground?.startRequested()
+            heartbeatIntervalMillis = credentials.heartbeatIntervalSeconds * 1000L
+            windowScheduler.startWith(clock())
+        } } catch (error: Exception) {
+            if (synchronized(lock) { loop === l }) stop()
+            throw error
+        }
+        if (!activated) {
+            signingIdentity.invalidate()
+            l.stop()
+            return false
+        }
         appendEvent("会话启动 tokenVersion=${credentials.tokenVersion} deviceId=${credentials.deviceId} → $baseUrl")
-        sendEnvSnapshot301(portHub) // FR-49 ③：WS onOpen 环境快照（经 journal 队列，连接建立即投递）
+        // Stop invalidates the session's publication authority; this uses the existing journal path.
+        if (synchronized(lock) { loop === l }) sendEnvSnapshot301(portHub)
         return true
     }
 
@@ -410,20 +472,29 @@ class SessionRuntime(
     fun stop() {
         homeNavigationGeneration.incrementAndGet()
         RecoveryReadOnlyRuntimeHolder.invalidate()
-        signingIdentity.invalidate()
-        val l = synchronized(lock) { loop ?: return }
-        // FR-49 ③：正常停止落 marker（下次启动 301 previousExitReason 数据源）
-        runCatching {
-            appContext.getSharedPreferences("wt_runtime", android.content.Context.MODE_PRIVATE)
-                .edit().putString("prev_exit", "user_stop").apply()
+        var detached: DeviceSessionLoop? = null
+        var identity: SessionSigningIdentity? = null
+        startGate.cancel {
+            synchronized(lock) {
+                detached = loop; loop = null
+                identity = activeSigningIdentity; activeSigningIdentity = null
+            }
         }
-        persistSecurityGates() // 安卓恢复链：停止时四门再落盘一次（幂等；防装载前变更未持久化的窗口）
-        synchronized(lock) { loop = null }
-        windowScheduler.stop() // U1：随会话停（无会话即无休眠语义）
-        foreground?.stopRequested() // SP-2：无会话 → 无前台服务/常驻通知
-        runCatching { l.stop() }
-        statusTracker.onSessionStopped()
-        appendEvent("会话停止")
+        try {
+            identity?.invalidate()
+            val l = detached ?: return
+            // FR-49 ③：正常停止落 marker（下次启动 301 previousExitReason 数据源）
+            runCatching {
+                appContext.getSharedPreferences("wt_runtime", android.content.Context.MODE_PRIVATE)
+                    .edit().putString("prev_exit", "user_stop").apply()
+            }
+            persistSecurityGates() // 安卓恢复链：停止时四门再落盘一次（幂等；防装载前变更未持久化的窗口）
+            windowScheduler.stop() // U1：随会话停（无会话即无休眠语义）
+            foreground?.stopRequested() // SP-2：无会话 → 无前台服务/常驻通知
+            runCatching { l.stop() }
+            statusTracker.onSessionStopped()
+            appendEvent("会话停止")
+        } finally { startGate.endStop() }
     }
 
     /** 指令列表「上次执行状态」快照（type → 最近回执）。 */
@@ -448,6 +519,14 @@ class SessionRuntime(
     /** 事件环形缓冲快照（最新在末尾）。 */
     fun events(): List<String> = synchronized(lock) { eventBuffer.toList() }
 
+    private val droppedLogLines = java.util.concurrent.atomic.AtomicLong()
+    private val logWriter = java.util.concurrent.ThreadPoolExecutor(
+        1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+        java.util.concurrent.ArrayBlockingQueue<Runnable>(256),
+        java.util.concurrent.ThreadFactory { r -> Thread(r, "wt-event-log").apply { isDaemon = true } },
+        java.util.concurrent.RejectedExecutionHandler { _, _ -> droppedLogLines.incrementAndGet() },
+    )
+
     private fun appendEvent(line: String) {
         // S9（线程安全 review）：SimpleDateFormat 非线程安全，回调来自 WS/调度器
         // 多线程——format 与环形缓冲写同锁串行化。
@@ -455,7 +534,11 @@ class SessionRuntime(
             "[${timeFmt.format(Date(clock()))}] $line".also {
                 eventBuffer.addLast(it)
                 while (eventBuffer.size > EVENT_BUFFER_MAX) eventBuffer.removeFirst()
-                if (logEnabled) LogStoreWriter.appendLine(logsDir, clock, it)
+                if (logEnabled) logWriter.execute { runCatching {
+                        val dropped = droppedLogLines.getAndSet(0)
+                        if (dropped > 0) LogStoreWriter.appendLine(logsDir, clock, "Event log overflow: dropped=$dropped")
+                        LogStoreWriter.appendLine(logsDir, clock, it)
+                    } }
             }
         }
         onEventLine?.invoke(stamped)
@@ -488,6 +571,7 @@ class StatusTrackingTransportFactory(
     private val delegate: WsTransport.Factory,
     private val tracker: SessionStatusTracker,
     private val clock: () -> Long,
+    private val observe: (() -> Unit) -> Unit = { it() },
 ) : WsTransport.Factory {
 
     override fun create(): WsTransport = TrackingTransport(delegate.create())
@@ -499,32 +583,32 @@ class StatusTrackingTransportFactory(
                 url,
                 object : TransportListener {
                     override fun onOpen() {
-                        tracker.onConnected(clock())
+                        observe { tracker.onConnected(clock()) }
                         listener.onOpen()
                     }
 
                     override fun onMessage(text: String) {
-                        tracker.onFrameReceived(clock())
+                        observe { tracker.onFrameReceived(clock()) }
                         listener.onMessage(text)
                     }
 
                     override fun onFailure(t: Throwable?) {
-                        tracker.onDisconnected(clock())
+                        observe { tracker.onDisconnected(clock()) }
                         listener.onFailure(t)
                     }
 
                     override fun onClosed(code: Int, reason: String) {
-                        tracker.onDisconnected(clock())
+                        observe { tracker.onDisconnected(clock()) }
                         listener.onClosed(code, reason)
                     }
                 },
             )
 
         override fun send(text: String): Boolean =
-            inner.send(text).also { ok -> if (ok) tracker.onFrameSent(clock()) }
+            inner.send(text).also { ok -> if (ok) observe { tracker.onFrameSent(clock()) } }
 
         override fun close(code: Int, reason: String) {
-            tracker.onDisconnected(clock())
+            observe { tracker.onDisconnected(clock()) }
             inner.close(code, reason)
         }
     }
