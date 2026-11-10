@@ -55,6 +55,21 @@ class QueryWindowGuardTest {
         }
     }
 
+    @Test fun paced508RechecksWindowAfterDelayWithoutSecondActionOrBackRetry() {
+        val w=World();w.driver.prepareMinimumActionSpacing()
+        assertTrue(w.driver.click(w.driver.currentRoot()))
+        w.onSleep={ w.trusted=false }
+        rejected { w.driver.goBack() }
+        assertEquals(1,w.root.actions);assertEquals(0,w.backs)
+    }
+    @Test fun paced508RefusedBackIsSingleAttemptAndNextActionStillWaits() {
+        val w=World();w.driver.prepareMinimumActionSpacing();w.backEffect={false}
+        assertFalse(w.driver.goBack());assertEquals(1,w.backs)
+        val before=w.timing.nowMillis()
+        assertTrue(w.driver.click(w.driver.currentRoot()))
+        assertTrue(w.timing.nowMillis()-before>=800L);assertEquals(1,w.backs)
+    }
+
     @Test fun readAndEveryActionRejectAfterForegroundLossAndLatch() {
         for (action in 0..4) {
             val w = World(); val n = w.driver.currentRoot(); w.trusted = false

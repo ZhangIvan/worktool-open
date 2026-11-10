@@ -173,6 +173,9 @@ class CommandRunner(
         if (plan.commandType == cn.worktool.open.core.protocol.MessageTypes.GET_MY_INFO) {
             queryDriver?.prepareProfileNavigation()
         }
+        if (intent.commandType == cn.worktool.open.core.protocol.MessageTypes.GET_ALL_GROUP_INFO) {
+            queryDriver?.prepareMinimumActionSpacing()
+        }
         queryDriver?.bindExecutionValidity(executionValid)
         val executionDriver = queryDriver ?: driver
         val validBeforeForeground = executionValid()

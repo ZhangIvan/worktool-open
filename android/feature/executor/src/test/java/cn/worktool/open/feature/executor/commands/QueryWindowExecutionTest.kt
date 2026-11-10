@@ -102,6 +102,18 @@ class QueryWindowExecutionTest {
         }
     }
 
+    @Test fun group508ProductionRunnerSpacesEveryActionIncludingScrollAndBack() {
+        val (fake,intent)=world(508)
+        val actionTimes=mutableListOf<Long>()
+        fake.onAfterAction={ actionTimes+=fake.nowMillis() }
+        val report=CommandRunner(Observed(fake),FakePauseGate()).execute(intent,
+            ExecutorRegistry.defaultFullBatch(testBindings(structured=RecordingStructuredSink())))
+        assertEquals(ExecutionStatus.SUCCEEDED,report.status)
+        assertTrue(actionTimes.size>=6)
+        assertTrue(actionTimes.zipWithNext().all { (before,after)->after-before>=800L })
+        assertEquals(2,fake.actionLog.count { it=="back" }) // exactly one Back per read group
+    }
+
     @Test fun allSixActualExecutorsCompleteThroughWindowGuard() {
         for (type in listOf(502, 503, 506, 507, 508, 511)) {
             val (fake, intent) = world(type); val observed = Observed(fake)

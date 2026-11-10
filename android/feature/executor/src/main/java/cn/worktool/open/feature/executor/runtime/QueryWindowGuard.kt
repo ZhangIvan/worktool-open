@@ -37,6 +37,23 @@ class QueryWindowGuard(
     private var stageWindow: Int? = null
     private var lastRoot: GuardedNode? = null
     private var profileNavigation = false
+    private var minimumActionSpacing = false
+    private var attemptedAction = false
+
+    /** 508 only: delay between actual attempts, independent of wall-clock jumps or polling time. */
+    internal fun prepareMinimumActionSpacing(): QueryWindowGuard {
+        check(!closed && !rejected && stageWindow == null && lastRoot == null)
+        minimumActionSpacing = true
+        return this
+    }
+    private fun beforeAction() {
+        if (!minimumActionSpacing) return
+        if (Thread.currentThread().isInterrupted) reject(QueryWindowRejection.NAVIGATION_INTERRUPTED)
+        if (attemptedAction) safely(QueryWindowRejection.NAVIGATION_WAIT_FAILED) { timing.sleep(800L) }
+        if (Thread.currentThread().isInterrupted) reject(QueryWindowRejection.NAVIGATION_INTERRUPTED)
+        // Callers reacquire the window and node after this delay, before any actual action.
+        attemptedAction = true
+    }
     private var executionValid: () -> Boolean = { true }
 
     internal fun bindExecutionValidity(valid: () -> Boolean) { executionValid = valid }
@@ -151,6 +168,7 @@ class QueryWindowGuard(
     private fun act(node: UiNode, action: Int, text: String? = null): Boolean = safely {
         val guarded = node as? GuardedNode ?: reject(QueryWindowRejection.NODE_FOREIGN)
         if (guarded.owner !== this) reject(QueryWindowRejection.NODE_FOREIGN)
+        beforeAction()
         val current = guarded.fresh()
         if (current.isVisibleToUser != true || current.isEnabled != true) reject(QueryWindowRejection.NODE_NOT_ACTIONABLE)
         val navigation = action == NodeAction.CLICK
@@ -176,6 +194,7 @@ class QueryWindowGuard(
         if (direction == ScrollDirection.FORWARD) NodeAction.SCROLL_FORWARD else NodeAction.SCROLL_BACKWARD)
 
     override fun goBack(): Boolean {
+        beforeAction()
         // If a plan inspected a page, do not apply back to a different page observed in its place.
         lastRoot?.fresh() ?: observation()
         if (profileNavigation && Thread.currentThread().isInterrupted) reject(QueryWindowRejection.NAVIGATION_INTERRUPTED)
