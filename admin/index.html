@@ -4605,7 +4605,7 @@ function renderApi() {
 function renderSettings() {
   $("view").innerHTML = wsTabs("config", "settings") +
     pageHead({ eyebrow: "SYSTEM SECURITY SETTINGS", title: "系统安全设置", sub: "为 Android 设备管理定义安全边界 · 限流/接收对象/执行控制/通讯保护 · 保存即持久化并应用至管线；重启恢复经装配处 ApplyPersistedSettings 重放（见 admin/README）",
-      actions: btnPrimary("sv-save-all", "保存安全草稿", "check") }) +
+      actions: btnPrimary("sv-save-all", "保存安全草稿", "check") + "<button id='sv-reload' class='mini'>重新读取设置</button>" }) +
     "<div class='warnband'>" + ico("warn") + "<span><b>限流/白名单与事件回调开关保存即生效；通讯加密可要求业务帧使用 v2 AES-GCM</b>；开启后不兼容客户端将被拒绝。</span></div>" +
     "<div class='grid-main-side'>" +
     "<div>" +
@@ -4658,7 +4658,7 @@ function renderSettings() {
     "</div></div></section>" +
     "</div>" +
     "<div class='wizside'>" +
-    "<section class='card'><h3>" + ico("shield", 16) + " 安全配置预览 <span class='headlink pill' id='sv-applied'>已应用（保存即生效）</span></h3>" +
+    "<section class='card'><h3>" + ico("shield", 16) + " 安全配置预览 <span class='headlink pill' id='sv-applied'>状态未读取</span></h3>" +
     "<div style='text-align:center;padding:6px 0 10px;color:#93b8f2'>" + ico("shield", 64) + "</div>" +
     "<div class='kvrow'><span class='k'>认证配置</span><span class='v' id='sv-auth'>—</span></div>" +
     "<div class='kvrow'><span class='k'>访问策略</span><span class='v' id='sv-policy'>—</span></div>" +
@@ -4765,57 +4765,100 @@ function renderSettings() {
     }).catch(function () { if (retentionCurrent()) loadRetention(); });
   };
   loadRetention();
-  var settingsRead = 0;
+  var settingsRead = 0, guardReady = false, eventReady = false, settingsBusy = false;
+  function validGuard(g) {
+    return !!g && Number.isInteger(g.l1WindowSeconds) && g.l1WindowSeconds >= 1 && g.l1WindowSeconds <= 3600 &&
+      Number.isInteger(g.l1MaxPerTx) && g.l1MaxPerTx >= 1 && g.l1MaxPerTx <= 1000 && typeof g.whitelistDefaultDeny === "boolean";
+  }
+  function validEvents(e) {
+    return !!e && e.source !== "unavailable" && typeof e.pushEventCallback === "boolean" && typeof e.pushImage === "boolean";
+  }
+  function settingsControls() {
+    var busy = settingsBusy || encBusy;
+    ["g-window", "g-max", "g-deny", "g-save"].forEach(function (id) { $(id).disabled = busy || !guardReady; });
+    ["ev-push", "ev-img", "ev-save"].forEach(function (id) { $(id).disabled = busy || !eventReady; });
+    $("sv-save-all").disabled = busy || !guardReady || !eventReady;
+    $("sv-reload").disabled = !!busy;
+    $("enc-toggle").disabled = busy || !encReady;
+  }
   function loadSettings() {
+    if (!breakerCurrent() || settingsBusy || encBusy) return;
     var read = ++settingsRead;
-    encReady = false; $("enc-toggle").disabled = true;
+    guardReady = eventReady = encReady = false; settingsControls();
+    $("sv-applied").textContent = "读取中";
     api("GET", "/api/v1/admin/settings", undefined, undefined, breakerCurrent).then(function (j) {
       if (!breakerCurrent() || read !== settingsRead) return;
-      $("g-window").value = j.guard.l1WindowSeconds;
-      $("g-max").value = j.guard.l1MaxPerTx;
-      $("g-deny").checked = !!j.guard.whitelistDefaultDeny;
-      $("g-src").textContent = "当前来源：" + j.guard.source + "（default=管线默认 / persisted=管理面持久化值）";
-      $("bk-info").innerHTML = "<span class='pill st-" + esc(j.breaker.state) + "'>" + esc(j.breaker.state) + "</span> · 窗口 " + j.breaker.windowSeconds + "s / 最少样本 " + j.breaker.minSamples + " / 失败率阈值 " + (j.breaker.threshold * 100) + "% / 冷却 " + j.breaker.cooldownSeconds + "s / 试探闭合 " + j.breaker.closeSamples + " 连成";
+      if (!j) throw new Error("Missing settings");
+      guardReady = validGuard(j.guard); eventReady = validEvents(j.eventCallbacks);
+      if (guardReady) {
+        $("g-window").value = j.guard.l1WindowSeconds; $("g-max").value = j.guard.l1MaxPerTx;
+        $("g-deny").checked = j.guard.whitelistDefaultDeny;
+      }
+      $("g-src").textContent = guardReady ? "已读取服务端限流设置" : "限流状态未知，禁止保存";
+      $("sv-policy").textContent = guardReady ? "白名单默认" + (j.guard.whitelistDefaultDeny ? "拒收" : "放行") : "白名单状态未知";
+      if (j.breaker) $("bk-info").textContent = "熔断状态：" + (j.breaker.state || "未知");
       setEncState(j.encryption);
-      $("enc-note").textContent = j.encryption.note;
-      $("ev-push").checked = !!j.eventCallbacks.pushEventCallback;
-      $("ev-img").checked = !!j.eventCallbacks.pushImage;
-      $("ev-src").textContent = "当前来源：" + j.eventCallbacks.source + "（default=上游缺省：总门开、图片关）";
-      $("sv-policy").innerHTML = "白名单默认" + (j.guard.whitelistDefaultDeny ? "<span class='pill st-paused'>拒收</span>" : "<span class='pill on'>放行</span>") + " · 来源 " + esc(j.guard.source);
+      $("enc-note").textContent = (j.encryption && j.encryption.note) || "";
+      if (eventReady) {
+        $("ev-push").checked = j.eventCallbacks.pushEventCallback; $("ev-img").checked = j.eventCallbacks.pushImage;
+      }
+      $("ev-src").textContent = eventReady ? "已读取服务端回调开关" : "回调状态未知，禁止保存";
+      $("sv-applied").textContent = guardReady && eventReady ? "已读取；编辑后需保存" : "部分设置未知";
       $("sv-approval").textContent = "L2 动作须独立审批（决议令牌）";
       var c = j.counts || {};
       $("st-counts").textContent = "活跃令牌 " + (c.activeTokens != null ? c.activeTokens : "—") +
         " 枚 · 白名单条目 " + (c.whitelistEntries != null ? c.whitelistEntries : "—") + " 条";
-      setAuthPill();
+      settingsControls(); setAuthPill();
     }).catch(function () {
       if (!breakerCurrent() || read !== settingsRead) return;
-      encReady = false; $("enc-toggle").disabled = true;
+      guardReady = eventReady = encReady = false; settingsControls();
+      $("sv-applied").textContent = "读取失败，状态未知";
       $("enc-state").textContent = "状态未知，请重新读取";
-      $("bk-info").textContent = "设置加载失败（含熔断状态）——可刷新重试";
-      $("st-counts").textContent = "设置加载失败——可刷新重试（不显示伪零值）";
+      $("bk-info").textContent = "设置加载失败（含熔断状态）";
+      $("st-counts").textContent = "设置加载失败（不显示伪零值）";
     });
   }
-  function saveGuard() {
-    return api("PUT", "/api/v1/admin/settings/guard", {
-      l1WindowSeconds: parseInt($("g-window").value, 10) || 60,
-      l1MaxPerTx: parseInt($("g-max").value, 10) || 10,
-      whitelistDefaultDeny: $("g-deny").checked
+  function saveSettings(scope) {
+    if (!breakerCurrent() || settingsBusy || encBusy || (scope !== "events" && !guardReady) || (scope !== "guard" && !eventReady)) return;
+    var guard = {l1WindowSeconds: Number($("g-window").value), l1MaxPerTx: Number($("g-max").value), whitelistDefaultDeny: $("g-deny").checked};
+    var events = {pushEventCallback: $("ev-push").checked, pushImage: $("ev-img").checked};
+    if (scope !== "events" && !validGuard(guard)) { banner("限速窗口须为 1–3600 的整数，窗口内条数须为 1–1000 的整数。"); return; }
+    settingsBusy = true; ++settingsRead; settingsControls();
+    $("sv-applied").textContent = "保存中";
+    var confirmed = [];
+    var chain = Promise.resolve();
+    if (scope !== "events") chain = chain.then(function () {
+      if (!breakerCurrent()) throw new Error("Stale view");
+      return api("PUT", "/api/v1/admin/settings/guard", guard, undefined, breakerCurrent).then(function (j) {
+        if (!breakerCurrent()) throw new Error("Stale view");
+        if (!j || j.applied !== true || !validGuard(j.guard) || Object.keys(guard).some(function (k) { return j.guard[k] !== guard[k]; })) throw new Error("Guard not confirmed");
+        confirmed.push("限流/白名单");
+      });
+    });
+    if (scope !== "guard") chain = chain.then(function () {
+      if (!breakerCurrent()) throw new Error("Stale view");
+      return api("PUT", "/api/v1/admin/settings/event-callbacks", events, undefined, breakerCurrent).then(function (j) {
+        if (!breakerCurrent()) throw new Error("Stale view");
+        if (!validEvents(j) || Object.keys(events).some(function (k) { return j[k] !== events[k]; })) throw new Error("Events not confirmed");
+        confirmed.push("事件回调");
+      });
+    });
+    chain.then(function () {
+      if (!breakerCurrent()) return;
+      settingsBusy = false; settingsControls();
+      $("sv-applied").textContent = confirmed.join("、") + "已确认保存";
+      okmsg($("sv-applied").textContent);
+      if (scope !== "guard" && retentionCurrent()) loadRetention();
+    }).catch(function () {
+      if (!breakerCurrent()) return;
+      settingsBusy = false; guardReady = eventReady = false; settingsControls();
+      $("sv-applied").textContent = (confirmed.length ? confirmed.join("、") + "已确认保存；其余" : "保存") + "结果未确认，请重新读取；不会自动重试";
+      banner($("sv-applied").textContent);
     });
   }
-  function saveEv() {
-    return api("PUT", "/api/v1/admin/settings/event-callbacks", {
-      pushEventCallback: $("ev-push").checked,
-      pushImage: $("ev-img").checked
-    }).then(function (j) { if (retentionCurrent()) loadRetention(); return j; });
-  }
-  $("sv-save-all").onclick = function () {
-    saveGuard().then(function () { return saveEv(); })
-      .then(function () { okmsg("安全设置已保存并应用（限流/白名单 + 事件回调开关）"); loadSettings(); })
-      .catch(function () {});
-  };
-  $("g-save").onclick = function () {
-    saveGuard().then(function () { okmsg("限流/白名单策略已保存并应用至管线"); loadSettings(); }).catch(function () {});
-  };
+  $("sv-reload").onclick = loadSettings;
+  $("sv-save-all").onclick = function () { saveSettings("all"); };
+  $("g-save").onclick = function () { saveSettings("guard"); };
   $("bk-reset").onclick = function () {
     confirmBox("人工复位全局熔断器",
       "<p>确认将全局熔断器复位为 <span class='mono'>closed</span>？</p>" +
@@ -4824,9 +4867,7 @@ function renderSettings() {
         api("POST", "/api/v1/admin/breaker/reset", {}).then(function (j) { okmsg("熔断已复位（changed=" + j.changed + "）"); loadSettings(); }).catch(function () {});
       });
   };
-  $("ev-save").onclick = function () {
-    saveEv().then(function () { okmsg("事件回调开关已保存（分发内核逐事件读取，改即生效）"); loadSettings(); }).catch(function () {});
-  };
+  $("ev-save").onclick = function () { saveSettings("events"); };
   $("rk-go").onclick = function () {
     var t = $("rk-type").value.trim();
     if (!t) return;
@@ -4838,12 +4879,12 @@ function renderSettings() {
   function setEncState(state) {
     encReady = !!state && typeof state.enabled === "boolean" && typeof state.enforced === "boolean" && state.enabled === state.enforced;
     encOn = encReady && state.enabled;
-    $("enc-toggle").disabled = !encReady || encBusy;
+    $("enc-toggle").disabled = !encReady || encBusy || settingsBusy;
     $("enc-state").textContent = !encReady ? "执行能力未确认，暂不可修改" : (encOn ? "要求加密业务帧" : "按客户端能力协商");
   }
   $("enc-toggle").onclick = function () {
-    if (!breakerCurrent() || !encReady || encBusy) return;
-    encBusy = true; $("enc-toggle").disabled = true;
+    if (!breakerCurrent() || !encReady || encBusy || settingsBusy) return;
+    encBusy = true; ++settingsRead; settingsControls();
     api("PUT", "/api/v1/admin/settings/encryption", { enabled: !encOn }, undefined, breakerCurrent)
       .then(function () {
         if (!breakerCurrent()) return;
@@ -4852,7 +4893,7 @@ function renderSettings() {
         if (!breakerCurrent()) return;
         encBusy = false; encReady = false;
         $("enc-state").textContent = "保存结果未确认，请刷新读取；不会自动重试";
-        $("enc-toggle").disabled = true;
+        settingsControls();
       });
   };
   var wlTarget = "";

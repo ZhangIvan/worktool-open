@@ -94,3 +94,38 @@ for(const change of ['auth','route','rerender']) {
  old.resolve(settings);await settle();assert.equal(h.get('enc-toggle').disabled,true,'stale encryption response fenced: '+change);
 }
 console.log('PASS encryption UI: authoritative contract, unknown-state gate, single pending write, no retry, stale response fences');
+
+const known = {...settings, guard:{l1WindowSeconds:60,l1MaxPerTx:10,whitelistDefaultDeny:false},eventCallbacks:{pushEventCallback:true,pushImage:false}};
+const puts = h => h.requests.filter(r=>r.method==='PUT');
+async function readySettings() { const h=harness(); h.c.renderSettings(); settingsRequest(h).resolve(known); await settle(); return h; }
+{
+ const h=harness();h.c.renderSettings();h.get('sv-save-all').onclick();await settle();assert.equal(puts(h).length,0);
+ settingsRequest(h).reject(new Error('offline'));await settle();h.get('g-save').onclick();assert.equal(puts(h).length,0);
+ assert.equal(h.get('ev-save').disabled,true);
+}
+for(const value of ['', '0', '10.5', 'abc', '3601']) {
+ const h=await readySettings();h.get('g-window').value=value;h.get('sv-save-all').onclick();await settle();assert.equal(puts(h).length,0,'no silent default for '+value);
+}
+{
+ const h=await readySettings();h.get('sv-save-all').onclick();h.get('sv-save-all').onclick();h.get('enc-toggle').onclick();await settle();
+ assert.equal(puts(h).length,1);assert.equal(h.get('ev-save').disabled,true);
+ puts(h)[0].resolve({applied:true,guard:known.guard});await settle();assert.equal(puts(h).length,2);
+ puts(h)[1].reject(new Error('timeout'));await settle();
+ assert.match(h.get('sv-applied').textContent,/限流.*已确认保存.*其余.*未确认/);
+ assert.equal(h.get('g-save').disabled,true);const count=h.requests.length;await settle();assert.equal(h.requests.length,count);
+ h.get('sv-reload').onclick();settingsRequest(h).resolve(known);await settle();assert.equal(h.get('g-save').disabled,false);
+}
+for(const change of ['auth','route','rerender']) {
+ const h=await readySettings();h.get('sv-save-all').onclick();await settle();const first=puts(h)[0];
+ if(change==='auth')h.c.AUTH_REVISION++;else if(change==='route')h.c.location.hash='#/devices';else h.c.renderSettings();
+ first.resolve({applied:true,guard:known.guard});await settle();assert.equal(puts(h).length,1,'never write second setting under new view/identity: '+change);
+}
+{
+ const h=await readySettings();h.get('g-save').onclick();await settle();puts(h)[0].resolve({applied:true,guard:{...known.guard,l1MaxPerTx:11}});await settle();
+ assert.match(h.get('sv-applied').textContent,/未确认/);assert.equal(h.get('sv-save-all').disabled,true);
+}
+{
+ const h=await readySettings();h.get('ev-save').onclick();await settle();puts(h)[0].resolve(known.eventCallbacks);await settle();
+ assert.match(h.get('sv-applied').textContent,/事件回调已确认保存/);assert.equal(h.get('g-save').disabled,false);
+}
+console.log('PASS actual guard/event controls: read gate, strict validation, pending lock, partial commit, identity/route fences, ack comparison and explicit reconciliation; synthetic only');
