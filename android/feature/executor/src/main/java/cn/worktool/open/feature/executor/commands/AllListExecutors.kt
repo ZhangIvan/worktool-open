@@ -130,6 +130,7 @@ class GetAllGroupInfoExecutor(
             ) + (1..DEFAULT_MAX_PAGES).map { page -> readPageStep(state, page) } + listOf(
                 PlanStep("verify-group-pages", "Verify bounded observation stopped; completeness remains unverified") {
                     when {
+                        state.nextIndex>=MAX_OBSERVED_ITEMS -> observationBudgetFailure()
                         !state.stopped -> StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "群列表达到50页预算；未证明停止或完整")
                         state.nextIndex == 0 -> StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "群列表没有可读观察项；不证明真实末页")
                         state.failed > 0 -> StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "部分群观察无法确认身份或详情；名单范围未验证")
@@ -167,11 +168,15 @@ class GetAllGroupInfoExecutor(
         val original=observe(driver) ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,"群列表观察不可读或不唯一")
         if(original.names.isEmpty()) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,"空列表区域可能仍在加载；无法证明停止或名单为空")
         if(!state.pages.add(original.signature)) {
-            original.names.forEach { name -> pushGroupResult(state.nextIndex++,name,false,"页面未证明前进；观察项不作为稳定群身份");state.failed++ }
+            for(name in original.names) {
+                if(state.nextIndex>=MAX_OBSERVED_ITEMS)return@PlanStep observationBudgetFailure()
+                pushGroupResult(state.nextIndex++,name,false,"页面未证明前进；观察项不作为稳定群身份");state.failed++
+            }
             return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,"滚动后页面签名重复；停止且不认定真实末页")
         }
         val counts=original.names.groupingBy { it }.eachCount()
         for(group in original.names) {
+            if(state.nextIndex>=MAX_OBSERVED_ITEMS)return@PlanStep observationBudgetFailure()
             val index=state.nextIndex++
             if(counts[group] != 1 || group in state.seenNames) {
                 state.failed++;pushGroupResult(index,group,false,"同名或重复观察无法证明群身份；不按名称选择目标")
@@ -210,6 +215,10 @@ class GetAllGroupInfoExecutor(
         StepOutcome.Success
     }
 
+    private fun observationBudgetFailure()=StepOutcome.Failure(
+        ExecutorErrorCodes.VERIFY_FAILED,"群观察达到10000项预算；停止读取且名单范围与完整性未验证",
+    )
+
     private fun pushGroupResult(index: Int, group: String, succeeded: Boolean, reason: String) {
         structured.onStructuredResult(
             MessageTypes.GET_GROUP_INFO,
@@ -225,5 +234,6 @@ class GetAllGroupInfoExecutor(
 
     private companion object {
         const val DEFAULT_MAX_PAGES = 50
+        const val MAX_OBSERVED_ITEMS = 10000
     }
 }

@@ -103,12 +103,13 @@ class QueryWindowExecutionTest {
         }
     }
 
-    private fun pagedGroups(pages:List<List<String>>, drift:Boolean=false, returnMode:String="normal"):Pair<cn.worktool.open.feature.executor.runtime.ExecutionReport,RecordingStructuredSink> {
+    private fun pagedGroups(pages:List<List<String>>, drift:Boolean=false, returnMode:String="normal", bindDetails:Boolean=true):Pair<cn.worktool.open.feature.executor.runtime.ExecutionReport,RecordingStructuredSink> {
         val home=HomeFixture(listOf("synthetic-home"))
         val contacts=ContactsFixture(withNewFriendsEntry=false,withGroupChatEntry=true)
         val list=GroupListFixture(listOf(pages.first()),itemClickable=true)
         val fake=FakeUiDriver();var page=0
-        fun bindPage() { list.listContainer.children.forEach { item ->
+        fun bindPage() { if(!bindDetails)return
+            list.listContainer.children.forEach { item ->
             val detail=GroupDetailFixture(groupName=item.text!!,owner="owner-page-$page")
             fake.onClick(list.screen,item) { push(detail.screen) }
         } }
@@ -137,6 +138,17 @@ class QueryWindowExecutionTest {
         val report=CommandRunner(observed,FakePauseGate()).execute(CommandIntent.GetAllGroupInfo(1),ExecutorRegistry.defaultFullBatch(testBindings(structured=sink)))
         assertTrue("no hidden Back retry",fake.actionLog.count { it=="back" } <= sink.results.count { it.second["succeeded"] == null })
         return report to sink
+    }
+    @Test fun groupTotalObservationBudgetStopsDistinctAndRepeatedTwentyFirstPageWithoutIllegalIndex() {
+        val firstTwenty=(0 until 20).map { page -> List(500){"duplicate-page-$page"} }
+        for(pages in listOf(firstTwenty,firstTwenty+listOf(List(500){"duplicate-page-20"}),firstTwenty+listOf(firstTwenty.last()))) {
+            val (report,sink)=pagedGroups(pages,bindDetails=false)
+            assertEquals(ExecutionStatus.FAILED,report.status)
+            assertEquals(ExecutorErrorCodes.VERIFY_FAILED,report.errorCode)
+            assertEquals(10000,sink.results.size)
+            assertEquals((0 until 10000).toList(),sink.results.map { it.second["resultItemIndex"].toString().toInt() })
+            assertTrue(sink.results.all { it.second["succeeded"].toString()=="false" })
+        }
     }
     @Test fun groupReturnCloneObjectsWithSameObservablePageAreAcceptedWithoutIdentityClaim() {
         val (report,sink)=pagedGroups(listOf(listOf("first","second")),returnMode="clone")
