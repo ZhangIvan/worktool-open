@@ -112,13 +112,20 @@ func (s *Server) ApplyPersistedSettings(ctx context.Context) error {
 			s.pipeline.SetGuardConfig(g)
 		}
 	}
-	// S5：熔断参数持久化重放（损坏值 fail-fast，不静默回落）
+	// S5：熔断参数持久化重放（损坏/越界值 fail-fast，不静默回落——与 PUT 校验同尺）
 	if raw, ok, err := s.settingGet(ctx, settingsKeyBreaker); err != nil {
 		return err
 	} else if ok {
 		var b scheduler.BreakerConfig
 		if err := json.Unmarshal([]byte(raw), &b); err != nil {
 			return fmt.Errorf("admin: breaker 配置持久化值损坏: %w", err)
+		}
+		if b.Window < 10*time.Second || b.Window > time.Hour ||
+			b.MinSamples < 1 || b.MinSamples > 1000 ||
+			b.Threshold <= 0 || b.Threshold > 1 ||
+			b.Cooldown < 5*time.Second || b.Cooldown > time.Hour ||
+			b.CloseSamples < 1 || b.CloseSamples > 100 {
+			return fmt.Errorf("admin: breaker 配置持久化值越界: %s", raw)
 		}
 		s.pipeline.Breaker().SetConfig(b)
 	}

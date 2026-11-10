@@ -435,13 +435,14 @@ func (h *Hub) serveV2(ctx context.Context, s *v2Session, conn *websocket.Conn) {
 		// S1：顶替判定与注销同一临界区——新会话注册（含 closeLocal 顶替）完成后
 		// 本 defer 才能拿到锁，此处 v2ByDev 已指向新会话即「设备并未下线」。
 		superseded := h.v2ByDev[s.DeviceID] != nil
-		h.mu.Unlock()
-		_ = h.DB.CloseSession(ctx, s.ID, h.Now().UTC())
-		// S1：会话真正关闭（曾上线且未被顶替）→ 下线通知恰一次；顶替关闭不出
-		// 下线（设备仍在线——重连/顶替不刷屏、不产生 off/on 错序翻转）。
+		// F-2 修复（独审）：顶替判定与下线入队同一临界区——判定后到入队前的
+		// 窄窗口内新会话注册会使 offline 晚于新 online 入队（错序）。持锁入队
+		// （outbox 写为快速本地 SQLite 插入），锁内完成后才放行注册表。
 		if announced && !superseded {
 			h.notifySessionEvent(ctx, s.DeviceID, false)
 		}
+		h.mu.Unlock()
+		_ = h.DB.CloseSession(ctx, s.ID, h.Now().UTC())
 	}()
 
 	clientVersion := ""

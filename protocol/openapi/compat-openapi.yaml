@@ -378,7 +378,7 @@ paths:
         '403':
           description: '501011（token 不属于该 robot，含 admin/approver 保留名硬拒）101005（非白名单）101008（风险冻结）'
         '409':
-          description: 101007 同幂等键变参（IDEMPOTENCY_CONFLICT）
+          description: '101007 同幂等键变参（IDEMPOTENCY_CONFLICT）；101019 设备被管理面暂停（S9 门：与管理台同语义，恢复后再提交）'
         '429':
           description: 101004 请求超出限流（60QPM）
         '500':
@@ -1501,6 +1501,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SendRawMessageResponse'
+        '409':
+          description: 101019 设备被管理面暂停（S9 门：整单原子拒绝；与管理台/REST 面同语义）
         '400':
           description: '101011（信封/字段/socketType!=2/list 空/超 100）101002（未注册 type）101014（指令重复，detail.queuedCommandId）'
           content:
