@@ -90,7 +90,7 @@ class DeviceOpsExecutorsTest {
 
         assertEquals(ExecutionStatus.SUCCEEDED, report.status)
         val (_, payload) = structured.results.single()
-        assertTrue(payload["fileBase64"].toString().contains("H4sIA"))
+        assertTrue(payload["log"].toString().contains("H4sIA"))
         // B3-514 收口回归：metaJson=JSON 对象（logFilePath/startLine/endLine 键），
         // 非旧 k=v 逗号串。
         val meta = payload["metaJson"]

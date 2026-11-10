@@ -169,7 +169,7 @@ class QueryStopDiagnosticsTest {
     }
     @Test fun unrelated506508511DoNotAttachPaginationDiagnostics() {
         val registry=ExecutorRegistry.defaultFullBatch(testBindings())
-        for(intent in listOf(CommandIntent.GetCorpList(),CommandIntent.GetAllGroupInfo(),CommandIntent.GetMeetingInfo("2026-11-05"))) {
+        for(intent in listOf(CommandIntent.GetCorpList(),CommandIntent.GetAllGroupInfo(queryResultVersion = 1),CommandIntent.GetMeetingInfo("2026-11-05"))) {
             assertNull(registry.executorFor(intent.commandType)!!.buildPlan(intent).queryStopDiagnostics)
         }
     }

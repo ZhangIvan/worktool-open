@@ -129,7 +129,7 @@ class QueryRegionIsolationTest {
             onClick(groups.screen,groups.listContainer.children.single()) {push(detail.screen)}
         }
         val sink=RecordingStructuredSink()
-        val report=CommandRunner(driver,FakePauseGate()).execute(CommandIntent.GetAllGroupInfo(),ExecutorRegistry.of(GetAllGroupInfoExecutor(sink,timeouts=timeouts)))
+        val report=CommandRunner(driver,FakePauseGate()).execute(CommandIntent.GetAllGroupInfo(queryResultVersion = 1),ExecutorRegistry.of(GetAllGroupInfoExecutor(sink,timeouts=timeouts)))
         assertEquals(ExecutionStatus.SUCCEEDED,report.status);assertEquals(1,sink.results.size)
         assertEquals("\"allowed\"",sink.results.single().second["groupName"].toString())
         assertFalse(driver.actionLog.any { it.contains("outside") })

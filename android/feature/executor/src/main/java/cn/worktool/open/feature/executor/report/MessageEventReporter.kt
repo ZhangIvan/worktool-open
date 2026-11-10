@@ -56,6 +56,7 @@ class MessageEventReporter(
     }
 
     /** 上报单个事件；false = 本轮不可投递（已入暂存）。 */
+    @Synchronized
     fun report(event: MessageEvent): Boolean {
         val hash = event.eventHash()
         if (isDuplicate(hash)) {
@@ -65,10 +66,10 @@ class MessageEventReporter(
         // 保序：有暂存时先重投（仍不可投递则新事件随暂存，不乱序）
         if (pending.isNotEmpty()) flushPending()
         val bean = event.toReportBean()
-        val delivered = sink.sendReport(listOf(bean))
-        if (delivered) {
+        val locallyAccepted = pending.isEmpty() && sink.sendReport(listOf(bean))
+        if (locallyAccepted) {
             markReported(hash)
-            log("report-ok ${SensitiveRedactor.eventLogLine("101", event.targetRoom, event.content, event.senderNames.size)}")
+            log("report-local-admitted ${SensitiveRedactor.eventLogLine("101", event.targetRoom, event.content, event.senderNames.size)}")
             return true
         }
         pending.addLast(Pending(bean, event))
@@ -80,7 +81,8 @@ class MessageEventReporter(
         return false
     }
 
-    /** 重投全部暂存（恢复连接后调用）；返回本轮送达条数。 */
+    /** 重投全部暂存（恢复连接后调用）；返回本轮本地通道接纳条数（非服务端持久接收）。 */
+    @Synchronized
     fun flushPending(): Int {
         var delivered = 0
         while (pending.isNotEmpty()) {
@@ -89,7 +91,7 @@ class MessageEventReporter(
             pending.removeFirst()
             markReported(head.event.eventHash())
             delivered++
-            log("report-flush-ok ${SensitiveRedactor.eventLogLine("101", head.event.targetRoom, head.event.content, head.event.senderNames.size)}")
+            log("report-flush-local-admitted ${SensitiveRedactor.eventLogLine("101", head.event.targetRoom, head.event.content, head.event.senderNames.size)}")
         }
         return delivered
     }

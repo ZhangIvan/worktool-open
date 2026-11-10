@@ -416,9 +416,9 @@ sealed interface CommandIntent {
     }
 
     /** 508 获取全部群信息（群聊列表全量 + 逐群详情，每群一条结构化推送）。 */
-    class GetAllGroupInfo : CommandIntent {
+    class GetAllGroupInfo(val queryResultVersion: Int? = null) : CommandIntent {
         override val commandType: Int get() = MessageTypes.GET_ALL_GROUP_INFO
-        override val targetDescription: String get() = "通讯录「群聊」全量列表 + 逐群详情"
+        override val targetDescription: String get() = "通讯录「群聊」观察列表 + 逐项详情（范围未验证）"
     }
 
     // ---- B3 批（docs/10 §B B3 行：群运营·效率·运维 30 条） ----

@@ -6,6 +6,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class QueryOutputScopeTest {
+    @Test fun logBodyIsBufferedUntilSuccessfulCommitAndDiscardedOnFailure() {
+        var sent=0
+        val failed=QueryOutputScope(514,{true},{_,_->},{_,_->sent++})
+        failed.onStructuredResult(514,buildJsonObject { put("log","synthetic") })
+        assertEquals(0,sent);failed.close();failed.discard();assertEquals(0,sent)
+        val success=QueryOutputScope(514,{true},{_,_->},{_,_->sent++})
+        success.onStructuredResult(514,buildJsonObject { put("log","synthetic") })
+        success.close();success.commit();assertEquals(1,sent)
+    }
+
     @Test fun ownershipOldSameTypeScopeCannotBorrowNewScope() {
         val sent = mutableListOf<String>()
         val old = QueryOutputScope(507, { true }, { _, _ -> }, { _, _ -> sent.add("old") })
@@ -40,11 +50,11 @@ class QueryOutputScopeTest {
     @Test fun ownershipKeeps508MultipleEmptyAnd239AliasOutputs() {
         val types=mutableListOf<Int>()
         val multi=QueryOutputScope(508,{true},{_,_->},{type,_->types.add(type)})
-        repeat(3) { multi.onStructuredResult(508,buildJsonObject { put("groupName", "synthetic") }) }
+        repeat(3) { multi.onStructuredResult(501,buildJsonObject { put("groupName", "synthetic") }) }
         multi.close();multi.commit()
         val alias=QueryOutputScope(239,{true},{_,_->},{type,_->types.add(type)})
         alias.onStructuredResult(504,buildJsonObject {});alias.close();alias.commit()
-        assertEquals(listOf(508,508,508,504),types)
+        assertEquals(listOf(501,501,501,504),types)
     }
     @Test fun ownershipRevocationPreventsBufferedCommit() {
         var valid=true;var sent=0

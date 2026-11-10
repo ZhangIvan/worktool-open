@@ -78,7 +78,7 @@ class QueryWindowExecutionTest {
                     val detail = GroupDetailFixture(groupName = name, owner = "synthetic-owner", announcement = "synthetic", members = listOf("synthetic-member"))
                     d.onClick(list.screen, list.listContainer.children.first { it.text == name }) { push(detail.screen) }
                 }
-                return d to CommandIntent.GetAllGroupInfo()
+                return d to CommandIntent.GetAllGroupInfo(queryResultVersion = 1)
             }
             511 -> {
                 val workbench = WorkbenchFixture(withCalendar = true)

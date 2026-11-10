@@ -91,8 +91,8 @@ class GetAllFriendInfoExecutor(
 
 /**
  * 指令 508 GET_ALL_GROUP_INFO 获取全部群信息（docs/10 B2，L0）：
- * 两段式——①「群聊」列表全量分页采集群名；②逐群进入详情读取
- * （群名/群主/公告/成员列表）→ **每群独立一条结构化推送**（非打包一条）。
+ * 两段式——①「群聊」列表有界分页观察；②逐项进入详情读取
+ * （群名/群主/公告/已见成员）→ 原 APK type501 字段。queryResultVersion/resultItemIndex 为 zcode 扩展，非稳定身份或完整性证明。
  *
  * 段②的群集合运行期才可得 → 单步内循环逐群读取（只读零副作用；暂停门粒度=
  * 步边界，副作用面为零符合 FR-52 语义）。逐群进房失败 → 该群记 failList 推送
@@ -109,11 +109,18 @@ class GetAllGroupInfoExecutor(
     override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L0
 
     override fun buildTypedPlan(intent: CommandIntent.GetAllGroupInfo): ExecutionPlan {
+        if (intent.queryResultVersion != 1) return ExecutionPlan(
+            commandType, riskLevel(intent), intent.targetDescription, "queryResultVersion=unsupported",
+            listOf(PlanStep("require-result-version", "Require explicit zcode query result version") {
+                StepOutcome.Failure(ExecutorErrorCodes.COMMAND_UNSUPPORTED, "508 requires queryResultVersion=1; legacy output disabled")
+            }),
+        )
         val reader = PaginatedListReader(
             rules = rules,
             containerSelector = WeworkSelectorIds.GROUP_LIST_CONTAINER,
             itemSelector = WeworkSelectorIds.GROUP_LIST_ITEM,
             what = "群聊列表",
+            preserveRepeatedNames = true,
         )
         return ExecutionPlan(
             commandType = commandType,
@@ -149,13 +156,18 @@ class GetAllGroupInfoExecutor(
     ) { driver ->
         val groups = reader.collected.toList()
         var failed = 0
-        for (group in groups) {
+        for ((index, group) in groups.withIndex()) {
+            if (groups.count { it == group } > 1) {
+                failed++
+                pushGroupResult(index, group, succeeded = false, reason = "重复显示名无法证明群身份；保留观察项但不选择目标")
+                continue
+            }
             val node = driver.currentRoot()?.let { root ->
                 findUniqueListItem(root, rules, WeworkSelectorIds.GROUP_LIST_CONTAINER, WeworkSelectorIds.GROUP_LIST_ITEM, group)
             }
             if (node == null || !driver.click(node)) {
                 failed++
-                pushGroupResult(group, succeeded = false, reason = "未能进入群详情（已退出或不可搜索）")
+                pushGroupResult(index, group, succeeded = false, reason = "未能进入群详情（已退出或不可搜索）")
                 continue
             }
             val root = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "群详情页") {
@@ -163,7 +175,7 @@ class GetAllGroupInfoExecutor(
             }
             if (root == null) {
                 failed++
-                pushGroupResult(group, succeeded = false, reason = "群详情页未就绪")
+                pushGroupResult(index, group, succeeded = false, reason = "群详情页未就绪")
                 driver.goBack()
                 continue
             }
@@ -173,13 +185,14 @@ class GetAllGroupInfoExecutor(
                 .mapNotNull { it.text?.trim() }
                 .filter { it.isNotEmpty() }
             structured.onStructuredResult(
-                commandType,
+                MessageTypes.GET_GROUP_INFO,
                 buildJsonObject {
+                    put("queryResultVersion", 1)
+                    put("resultItemIndex", index)
                     put("groupName", group)
                     put("groupOwner", owner)
                     put("groupAnnouncement", announcement)
-                    put("memberList", kotlinx.serialization.json.JsonArray(members.map { JsonPrimitive(it) }))
-                    put("memberCount", members.size)
+                    put("nameList", kotlinx.serialization.json.JsonArray(members.map { JsonPrimitive(it) }))
                 },
             )
             driver.goBack()
@@ -193,10 +206,12 @@ class GetAllGroupInfoExecutor(
         }
     }
 
-    private fun pushGroupResult(group: String, succeeded: Boolean, reason: String) {
+    private fun pushGroupResult(index: Int, group: String, succeeded: Boolean, reason: String) {
         structured.onStructuredResult(
-            commandType,
+            MessageTypes.GET_GROUP_INFO,
             buildJsonObject {
+                put("queryResultVersion", 1)
+                put("resultItemIndex", index)
                 put("groupName", group)
                 put("succeeded", succeeded)
                 put("reason", reason)

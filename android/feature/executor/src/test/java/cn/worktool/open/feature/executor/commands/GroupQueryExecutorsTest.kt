@@ -3,6 +3,7 @@
  */
 package cn.worktool.open.feature.executor.commands
 
+import cn.worktool.open.core.protocol.MessageTypes
 import cn.worktool.open.feature.executor.exec.ExecutorErrorCodes
 import cn.worktool.open.feature.executor.exec.ExecutorRegistry
 import cn.worktool.open.feature.executor.fake.FakeClock
@@ -51,6 +52,31 @@ class GroupQueryExecutorsTest {
             onClick(chat.screen, chat.titleNode) { push(settings.screen) }
             qr.qrEntry?.let { entry -> onClick(settings.screen, entry) { push(qr.qrScreen) } }
         }
+    }
+
+    @Test fun duplicateGroupNamesRemainTwoFailedObservationsWithoutChoosingTarget() {
+        val home=HomeFixture(conversations=listOf("synthetic"))
+        val contacts=ContactsFixture(withNewFriendsEntry=false,withGroupChatEntry=true)
+        val groups=cn.worktool.open.feature.executor.fixture.GroupListFixture(pages=listOf(listOf("same","same")),itemClickable=true)
+        val driver=FakeUiDriver(clock).apply {
+            show(home.screen)
+            onClick(home.screen,home.contactsTab!!) { push(contacts.screen) }
+            onClick(contacts.screen,contacts.groupChatEntry!!) { push(groups.screen) }
+            onScrollResult(groups.screen,groups.listContainer) { groups.appendNextPage() }
+        }
+        val report=CommandRunner(driver,gate).execute(CommandIntent.GetAllGroupInfo(1),ExecutorRegistry.of(GetAllGroupInfoExecutor(structured,timeouts=timeouts)))
+        assertEquals(ExecutionStatus.FAILED,report.status)
+        assertEquals(2,structured.results.size)
+        assertEquals(listOf("0","1"),structured.results.map { it.second["resultItemIndex"].toString() })
+        assertTrue(structured.results.all { it.first==501 && it.second["succeeded"].toString()=="false" })
+    }
+
+    @Test fun legacy508DoesNotNavigateOrPublish() {
+        val driver = customersWorld(listOf(listOf("synthetic")))
+        val report = CommandRunner(driver, gate).execute(CommandIntent.GetAllGroupInfo(), ExecutorRegistry.of(GetAllGroupInfoExecutor(structured)))
+        assertEquals(ExecutorErrorCodes.COMMAND_UNSUPPORTED, report.errorCode)
+        assertTrue(driver.actionLog.isEmpty())
+        assertTrue(structured.results.isEmpty())
     }
 
     @Test
@@ -160,7 +186,7 @@ class GroupQueryExecutorsTest {
             }
         }
         val registry = ExecutorRegistry.of(GetAllGroupInfoExecutor(structured, timeouts = timeouts))
-        val report = CommandRunner(driver, gate).execute(CommandIntent.GetAllGroupInfo(), registry)
+        val report = CommandRunner(driver, gate).execute(CommandIntent.GetAllGroupInfo(queryResultVersion = 1), registry)
 
         assertEquals(
             "errorStep=${report.errorStepId} reason=${report.errorReason} pushed=${structured.results.map { it.second["groupName"] }}",
@@ -170,7 +196,11 @@ class GroupQueryExecutorsTest {
         assertEquals("每群独立一条推送", 2, structured.results.size)
         val first = structured.results.first().second
         assertEquals("交付群", first["groupName"]!!.toString().trim('"'))
-        assertTrue("payload=$first", first["memberCount"].toString().contains("2"))
+        assertEquals(MessageTypes.GET_GROUP_INFO, structured.results.first().first)
+        assertEquals(0, first["resultItemIndex"]!!.toString().toInt())
+        assertEquals(1, structured.results.last().second["resultItemIndex"]!!.toString().toInt())
+        assertEquals(2, (first["nameList"] as kotlinx.serialization.json.JsonArray).size)
+        assertTrue("unknown total cannot be invented", first["groupNumber"] == null)
     }
 
     @Test
@@ -194,7 +224,7 @@ class GroupQueryExecutorsTest {
             onClick(contacts.screen, contacts.groupChatEntry!!) { push(groupList.screen) }
         }
         val registry = ExecutorRegistry.of(GetAllGroupInfoExecutor(structured, timeouts = timeouts))
-        val report = CommandRunner(driver, gate).execute(CommandIntent.GetAllGroupInfo(), registry)
+        val report = CommandRunner(driver, gate).execute(CommandIntent.GetAllGroupInfo(queryResultVersion = 1), registry)
         assertEquals(ExecutionStatus.FAILED, report.status)
         assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
         assertEquals(0, structured.results.size)
@@ -204,7 +234,7 @@ class GroupQueryExecutorsTest {
     fun `508干跑-零动作零推送`() {
         val driver = customersWorld(listOf(listOf("客户A")))
         val registry = ExecutorRegistry.of(GetAllGroupInfoExecutor(structured, timeouts = timeouts))
-        val dry = CommandRunner(driver, gate).dryRun(CommandIntent.GetAllGroupInfo(), registry)
+        val dry = CommandRunner(driver, gate).dryRun(CommandIntent.GetAllGroupInfo(queryResultVersion = 1), registry)
         assertEquals(0, driver.actionLog.size)
         assertEquals(0, structured.results.size)
         assertTrue(dry.plannedSteps.size > 3)

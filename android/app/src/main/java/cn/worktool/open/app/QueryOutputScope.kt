@@ -21,7 +21,7 @@ internal class QueryOutputScope(
     private val pending = mutableListOf<JsonObject>()
 
     private fun checkOwner(type: Int) {
-        check(ownerThread === Thread.currentThread() && open && valid() && type == (if (commandType == 239) 504 else commandType)) {
+        check(ownerThread === Thread.currentThread() && open && valid() && type == (when(commandType) { 239 -> 504; 508 -> 501; else -> commandType })) {
             "Query output has no active matching execution owner"
         }
     }
@@ -42,7 +42,7 @@ internal class QueryOutputScope(
         checkOwner(commandType)
         // JsonObject may wrap a mutable map. Freeze at the source, before any later publication.
         val frozen = Json.parseToJsonElement(payload.toString()).jsonObject
-        if (commandType in setOf(503, 506, 507)) {
+        if (commandType in setOf(503, 506, 507, 514)) {
             check(pending.isEmpty()) { "Duplicate query output" }
             pending.add(frozen)
         }

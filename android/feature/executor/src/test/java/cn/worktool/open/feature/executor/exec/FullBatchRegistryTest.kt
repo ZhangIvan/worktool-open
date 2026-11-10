@@ -144,7 +144,7 @@ class FullBatchRegistryTest {
             MessageTypes.GET_CORP_LIST to CommandIntent.GetCorpList(),
             MessageTypes.GET_GROUP_QRCODE to CommandIntent.GetGroupQrCode("群"),
             MessageTypes.GET_ALL_FRIEND_INFO to CommandIntent.GetAllFriendInfo(),
-            MessageTypes.GET_ALL_GROUP_INFO to CommandIntent.GetAllGroupInfo(),
+            MessageTypes.GET_ALL_GROUP_INFO to CommandIntent.GetAllGroupInfo(queryResultVersion = 1),
             MessageTypes.ADD_NEED_DEAL to CommandIntent.AddNeedDeal(listOf("张三"), "待办"),
             MessageTypes.CLOCK_IN to CommandIntent.ClockIn(),
             MessageTypes.SCAN_QR_CODE to CommandIntent.ScanQrCode(),

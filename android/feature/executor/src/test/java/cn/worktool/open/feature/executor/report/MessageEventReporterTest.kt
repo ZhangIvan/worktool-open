@@ -59,6 +59,23 @@ class MessageEventReporterTest {
 
     // ---- ① 通知栏通道：事件 → 规范化 → type=101 上报（结构对照 101 夹具） ----
 
+    @Test fun blockedPendingHeadPreventsNewMessageOvertaking() {
+        val attempts=mutableListOf<String>()
+        var allowed=false
+        val r=MessageEventReporter(MessageReportSink { beans ->
+            attempts += beans.single().subMessageList!!.single().itemMessageList!!.single().text!!
+            allowed
+        })
+        fun event(text:String)=MessageEvent(MessageOrigin.NOTIFICATION,targetRoom="synthetic",content=text,eventTimeMillis=1)
+        assertFalse(r.report(event("first")))
+        assertFalse(r.report(event("second")))
+        assertEquals(listOf("first","first"),attempts)
+        assertEquals(2,r.pendingCount())
+        allowed=true
+        assertEquals(2,r.flushPending())
+        assertEquals(listOf("first","first","first","second"),attempts)
+    }
+
     @Test
     fun `通知事件-规范化上报101载荷形态对齐夹具`() {
         val sink = FakeReportSink()

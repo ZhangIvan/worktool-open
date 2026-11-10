@@ -72,6 +72,7 @@ class WorkToolAccessibilityService : AccessibilityService() {
         instance = this
         android.util.Log.i("WTSvc", "onServiceConnected instance=$this flags=${serviceInfo?.flags}")
         registerPermissionGrantWatcher()
+        connectionListeners.forEach { it(this) }
     }
 
     /**
@@ -121,7 +122,10 @@ class WorkToolAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
-        if (instance === this) instance = null
+        if (instance === this) {
+            instance = null
+            connectionListeners.forEach { it(null) }
+        }
         permissionGrantWatcher = null
         eventSinks.clear()
     }
@@ -154,6 +158,14 @@ class WorkToolAccessibilityService : AccessibilityService() {
     companion object {
         /** FR-57 watcher 审计日志 tag（SR-06：内容由 watcher 保证只含结果码）。 */
         private const val PERMISSION_GRANT_LOG_TAG = "PermGrantWatch"
+        private val connectionListeners = CopyOnWriteArrayList<(WorkToolAccessibilityService?) -> Unit>()
+        fun addConnectionListener(listener: (WorkToolAccessibilityService?) -> Unit) {
+            connectionListeners.add(listener)
+            listener(instance)
+        }
+        fun removeConnectionListener(listener: (WorkToolAccessibilityService?) -> Unit) {
+            connectionListeners.remove(listener)
+        }
 
         /** 已连接服务实例；未启用/已销毁为 null。@Volatile 供跨线程读（调试页主线程读）。 */
         @Volatile

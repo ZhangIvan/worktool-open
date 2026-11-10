@@ -324,6 +324,7 @@ class MainActivity : Activity() {
         val stop = findViewById<Button>(R.id.main_btn_stop_session)
         start.isEnabled = !credentialChangeBusy && !runtime.isStartingOrRunning()
         stop.isEnabled = runtime.isStartingOrRunning()
+        findViewById<TextView>(R.id.main_collection_status).text = runtime.messageCollectionDiagnostic()
         val attempts = runtime.reconnectAttempts()
         if (runtime.isStarting()) {
             statusText.setText(R.string.main_status_starting)

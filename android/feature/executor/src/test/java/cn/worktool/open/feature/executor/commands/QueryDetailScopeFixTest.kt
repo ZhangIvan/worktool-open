@@ -45,7 +45,7 @@ class QueryDetailScopeFixTest {
             list = groups.screen; container = groups.listContainer
             d.onClick(home.screen, home.contactsTab!!) { push(contacts.screen) }
             d.onClick(contacts.screen, contacts.groupChatEntry!!) { push(list) }
-            intent = CommandIntent.GetAllGroupInfo()
+            intent = CommandIntent.GetAllGroupInfo(queryResultVersion = 1)
         } else {
             val workbench = WorkbenchFixture(withCalendar = true)
             home.screen.root.children.last().add(workbench.workbenchTab)
@@ -120,6 +120,14 @@ class QueryDetailScopeFixTest {
         ) else ExecutorRegistry.defaultFullBatch(testBindings(structured = sink), if (mode == "rules-registry" || mode == "rules-custom") injected else null)
         val report = CommandRunner(Observed(d, mode), FakePauseGate()).execute(intent, registry)
         println("AUDIT type=$type mode=$mode status=${report.status} code=${report.errorCode} step=${report.errorStepId} outputs=${sink.results} current=${d.current?.name} actions=${d.actionLog}")
+        if (type == 508 && mode == "append") {
+            assertEquals(ExecutionStatus.FAILED, report.status)
+            assertEquals(3, sink.results.size) // page1 A, page2 A+B are observations, not stable identities
+            assertEquals(listOf("0","1","2"), sink.results.map { it.second["resultItemIndex"].toString() })
+            assertTrue(sink.results.take(2).all { it.second["succeeded"] == JsonPrimitive(false) })
+            assertEquals(JsonPrimitive("second-owner"), sink.results.last().second["groupOwner"])
+            return
+        }
         if (mode == "back-false") {
             // Characterization of existing contract, not endorsement or a new error requirement.
             assertEquals(ExecutionStatus.SUCCEEDED, report.status)
@@ -138,9 +146,9 @@ class QueryDetailScopeFixTest {
                 assertEquals(ExecutionStatus.FAILED, report.status)
                 assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
                 assertEquals("read-each-group", report.errorStepId)
-                assertEquals(if (mode in listOf("back-cross", "true-stuck")) 2 else 1, sink.results.size)
+                assertEquals(if (mode in listOf("back-cross", "true-stuck", "duplicate")) 2 else 1, sink.results.size)
                 assertEquals(JsonPrimitive(false), sink.results.last().second["succeeded"])
-                if (sink.results.size == 2) assertEquals(JsonPrimitive("intended-owner"), sink.results.first().second["groupOwner"])
+                if (mode in listOf("back-cross", "true-stuck")) assertEquals(JsonPrimitive("intended-owner"), sink.results.first().second["groupOwner"])
             } else {
                 assertEquals(ExecutionStatus.FAILED, report.status)
                 assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)

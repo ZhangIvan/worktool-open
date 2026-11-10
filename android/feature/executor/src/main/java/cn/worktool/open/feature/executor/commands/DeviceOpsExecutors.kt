@@ -145,8 +145,8 @@ class GetLogSnippetExecutor(
                     structured.onStructuredResult(
                         commandType,
                         buildJsonObject {
-                            put("fileBase64", snippet.payloadBase64)
-                            // B3-514 收口：metaJson=JSON 对象（原 k=v 逗号串与契约不符）
+                            put("log", snippet.payloadBase64)
+                            // Internal metadata; actual socket3 projection encodes this object as metaJson string.
                             put(
                                 "metaJson",
                                 buildJsonObject {

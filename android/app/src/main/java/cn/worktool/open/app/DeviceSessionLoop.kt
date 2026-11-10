@@ -899,10 +899,13 @@ class DeviceSessionLoop(
         val generation = reliableResumeGeneration.get()
         val connection = executionConnection.get() ?: session.queryOutputGeneration()
         val attemptValid = { !loopStopped && reliableResumeGeneration.get() == generation && session.canPublishQueryOutput(connection) }
+        if (intent is cn.worktool.open.feature.executor.intent.CommandIntent.GetAllGroupInfo && intent.queryResultVersion == 1) {
+            synchronized(capturedQueryResults) { capturedQueryResults[commandId] = CapturedQueryOutput(connection) }
+        }
         val scope = QueryOutputScope(type,
             valid = attemptValid,
             query = { t, value -> captureQueryResult(connection, commandId, t, value) },
-            publish = { t, value -> publishStructuredReport(connection, commandId, t, value, durable503) })
+            publish = { t, value -> publishStructuredReport(connection, commandId, t, value, durable503, type) })
         var report = try {
             val bound = if (bindQueries && type in QUERY_OUTPUT_TYPES) queryRegistryFactory?.invoke(scope, scope) ?: fallback else fallback
             CommandRunner(driver = driver, pauseManager = pauseManager, executionValid = attemptValid).execute(intent, bound)
@@ -918,7 +921,7 @@ class DeviceSessionLoop(
                     errorReason = "Query output publication failed or was not admitted", errorStepId = "query-output")
             }
         }
-        if (report.status != ExecutionStatus.SUCCEEDED) { scope.discard(); takeQueryResults(commandId) }
+        if (report.status != ExecutionStatus.SUCCEEDED) { scope.discard(); if (type != 508) takeQueryResults(commandId) }
         // The status is final for this attempt (including output-scope commit failure).
         // Existing onEvent routing may persist/upload logs; keep this message content-free.
         if ((type == 502 || type == 507) && attemptValid()) report.queryStopDiagnostics?.let { diagnostic ->
@@ -1061,7 +1064,7 @@ class DeviceSessionLoop(
         // 查询类结果 → rawMsg（JSON；名单数据本体，契约字段）。干跑无结果不入。
         val captured = takeQueryResults(commandId)
         val queryResults = captured?.payloads.orEmpty()
-        val rawMsgJson: String? = if (queryResults.isNotEmpty()) {
+        val rawMsgJson: String? = if (commandType !in setOf(508, 514) && queryResults.isNotEmpty()) {
             buildJsonArray {
                 queryResults.forEach { (_, payload) ->
                     add(buildJsonObject {
@@ -1092,6 +1095,11 @@ class DeviceSessionLoop(
             extras = mapOf("epoch" to JsonPrimitive(maxOf(if(reliableMode == null) journal.appliedEpoch() else 0L, epoch))),
             metaJson = buildJsonObject {
                 put("dispatchId", commandId)
+                if (commandType == 508 && captured != null) put("query508", buildJsonObject {
+                    put("version", 1)
+                    put("emittedItemCount", queryResults.size)
+                    put("coverage", "unverified")
+                })
                 if (localTextSent) {
                     put("executionEvidence", "LOCAL_SENT")
                     put("recipientDelivery", "UNKNOWN")
@@ -1100,9 +1108,10 @@ class DeviceSessionLoop(
                 if (skippedExpired) put("skipped", "expired") // U4 过期跳过审计标记
             }.toString(),
         )
+        val logProjectedBean = LogSnippetReceipt.attach(legacyBean, queryResults.map { it.second })
         val bean = if (terminalDetailsEnabled) try {
-            cn.worktool.open.core.protocol.TerminalDetailsProjection.attach(legacyBean, terminalDetails)
-        } catch (_: Throwable) { legacyBean } else legacyBean
+            cn.worktool.open.core.protocol.TerminalDetailsProjection.attach(logProjectedBean, terminalDetails)
+        } catch (_: Throwable) { logProjectedBean } else logProjectedBean
         // 新协议 503（车道 B）：真实回执走专用持久确认通道——确认身份（eventId/
         // payloadDigest，取实际签名帧）先落盘后上网；**上网接纳 ≠ 服务端持久接纳**，
         // 完成只能由匹配的服务端确认帧推进。真实 timeCost 原样保留在回执帧内。
@@ -1221,7 +1230,17 @@ class DeviceSessionLoop(
     @Suppress("UNUSED_PARAMETER")
     fun sendStructuredReport(commandType: Int, payload: JsonObject): Boolean = false
 
-    private fun publishStructuredReport(connection: Long, commandId: String, commandType: Int, payload: JsonObject, durable503: Boolean) {
+    private fun publishStructuredReport(connection: Long, commandId: String, commandType: Int, payload: JsonObject, durable503: Boolean, requestType: Int) {
+        if (commandType == 514) {
+            LogSnippetReceipt.attach(WeworkMessageBean(type=514, errorCode=0, metaJson="{}"),
+                listOf(WeworkMessageBean(type=514, extras=payload))) // validate before scope commit can claim success
+            synchronized(capturedQueryResults) {
+                val captured = capturedQueryResults.getOrPut(commandId) { CapturedQueryOutput(connection) }
+                check(captured.connection == connection && captured.payloads.isEmpty())
+                captured.payloads.add(commandType to WeworkMessageBean(type = commandType, extras = payload))
+            }
+            return // 514 belongs only to this attempt's final socket3 receipt, never socket2.
+        }
         // 新协议 503（车道 B）：正文走专用持久确认通道——确认身份（实际签名帧的
         // eventId/payloadDigest）先落盘后上网；ws.send(true) 只算本地出向接纳，
         // 完成只能由服务端匹配确认帧推进（断连/重启/确认丢失 = 未确认，非成功）。
@@ -1254,6 +1273,11 @@ class DeviceSessionLoop(
             return
         }
         val accepted = session.sendQueryReport(connection, commandId, WeworkMessageBean(type = commandType, extras = payload))
+        if (accepted && requestType == 508) synchronized(capturedQueryResults) {
+            val captured = capturedQueryResults.getOrPut(commandId) { CapturedQueryOutput(connection) }
+            check(captured.connection == connection)
+            captured.payloads.add(commandType to WeworkMessageBean(type = commandType, extras = payload))
+        }
         if (!accepted) {
             reliableMode?.hold("structured_report_backpressure")
             error("Structured report not admitted to local queue")
@@ -1266,6 +1290,13 @@ class DeviceSessionLoop(
      */
     fun sendReportBeans(beans: List<WeworkMessageBean>): Boolean =
         if(reliableMode != null) session.sendReport(*beans.toTypedArray()) else beans.fold(true) { acc, bean -> session.sendReport(bean) && acc }
+
+    internal fun observationGeneration(): Long? {
+        val generation = session.queryOutputGeneration()
+        return generation.takeIf { !loopStopped && session.canPublishQueryOutput(it) }
+    }
+    internal fun admitObservedMessage(generation: Long, bean: WeworkMessageBean): Boolean =
+        !loopStopped && bean.type == 101 && session.sendQueryReport(generation, "", bean)
 
     /** 当前重连序号（采纳项「重连中(第N次)」文案；状态卡观测面透出）。 */
     fun reconnectAttempts(): Int = session.reconnectAttempts()

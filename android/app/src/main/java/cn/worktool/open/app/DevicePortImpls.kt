@@ -110,47 +110,10 @@ object DevicePortImpls {
             LogStoreWriter.dayZip(logsDir(), logDate)
 
         override fun findSnippetByMessageId(targetMessageId: String): LogSnippet? =
-            snippet(linesWithIndex()) { it.contains(targetMessageId) }
+            LogSnippetCollector(logsDir()).byMessage(targetMessageId)
 
         override fun findSnippetByRange(startTime: String, endTime: String): LogSnippet? =
-            snippet(linesWithIndex()) { line ->
-                stampOf(line)?.let { it >= startTime && it <= endTime } == true
-            }
-
-        /** 行内时间戳（写入器行首 `[MM-dd HH:mm:ss.SSS]`；年份补当前年——跨年边界近似，登记）。 */
-        private fun stampOf(line: String): String? {
-            val m = Regex("^(\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})").find(line.trimStart('[')) ?: return null
-            val year = SimpleDateFormat("yyyy", Locale.US).format(Date())
-            return "$year-" + m.groupValues[1]
-        }
-
-        private fun linesWithIndex(): List<Pair<Int, String>> {
-            val f = LogStoreWriter.latestFile(logsDir()) ?: return emptyList()
-            return runCatching { f.readLines().withIndex().map { it.index to it.value } }.getOrDefault(emptyList())
-        }
-
-        private fun snippet(lines: List<Pair<Int, String>>, match: (String) -> Boolean): LogSnippet? {
-            val hits = lines.filter { match(it.second) }
-            if (hits.isEmpty()) return null
-            val first = hits.first().first
-            val last = hits.last().first
-            val body = lines.subList(first, last + 1).joinToString("\n") { it.second }
-            val gzipB64 = java.io.ByteArrayOutputStream().use { bos ->
-                java.util.zip.GZIPOutputStream(bos).use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                android.util.Base64.encodeToString(bos.toByteArray(), android.util.Base64.NO_WRAP)
-            }
-            val f = LogStoreWriter.latestFile(logsDir())
-            return LogSnippet(
-                payloadBase64 = gzipB64,
-                truncated = false,
-                meta = mapOf(
-                    "logFilePath" to (f?.absolutePath ?: ""),
-                    "startLine" to (first + 1).toString(),
-                    "endLine" to (last + 1).toString(),
-                    "matchedCount" to hits.size.toString(),
-                ),
-            )
-        }
+            LogSnippetCollector(logsDir()).byRange(startTime, endTime)
 
         private fun tailText(f: File?, maxChars: Int): String = runCatching {
             f ?: return ""

@@ -224,6 +224,11 @@ class SessionRuntime(
     var heartbeatIntervalMillis: Long = 15_000
 
     /** 会话是否在跑（主界面状态卡 not_started 判定）。 */
+    private var messageCollection: MessageCollectionSubscription? = null
+    fun messageCollectionDiagnostic(): String = synchronized(lock) {
+        messageCollection?.diagnostic() ?: "未就绪：持续消息采集未启动"
+    }
+
     fun isRunning(): Boolean = synchronized(lock) { loop != null }
 
     /**
@@ -322,7 +327,7 @@ class SessionRuntime(
     private fun handleCredentialRevocation(ticket: Long, identity: SessionSigningIdentity) {
         // DeviceSessionLoop has already stopped its transport/queue before this callback.
         val revokedGeneration = startGate.retire(ticket) {
-            synchronized(lock) { loop = null; activeSigningIdentity = null }
+            synchronized(lock) { messageCollection?.stop(); messageCollection=null; loop = null; activeSigningIdentity = null }
             statusTracker.onSessionStopped()
             windowScheduler.stop()
             foreground?.stopRequested()
@@ -478,7 +483,15 @@ class SessionRuntime(
         portHub.attach(l) // 端口解环：回路构造完成即挂（structured/report 经此转发）
         l.prepareStart() // SQLite and key/package preparation stay off the UI/lifecycle lock.
         val activated = try { CredentialCommitAuthority.withRevision(identityRevision) { startGate.activate(ticket) {
-            synchronized(lock) { loop = l; activeSigningIdentity = signingIdentity }
+            synchronized(lock) {
+                loop = l; activeSigningIdentity = signingIdentity
+                messageCollection?.stop()
+                messageCollection = MessageCollectionSubscription {
+                    ContinuousMessageCollection(extractor = null,
+                        generation = { if (startGate.valid(ticket) && cn.worktool.open.core.accessibility.WorkToolAccessibilityService.instance != null) l.observationGeneration() else null },
+                        admit = { generation, bean -> l.admitObservedMessage(generation, bean) })
+                }.also { it.start() }
+            }
             statusTracker.onSessionStarted()
             check(l.startPrepared())
             foreground?.startRequested()
@@ -541,6 +554,7 @@ class SessionRuntime(
         startGate.cancel {
             startupFailure = null
             synchronized(lock) {
+                messageCollection?.stop(); messageCollection=null
                 detached = loop; loop = null
                 identity = activeSigningIdentity; activeSigningIdentity = null
             }

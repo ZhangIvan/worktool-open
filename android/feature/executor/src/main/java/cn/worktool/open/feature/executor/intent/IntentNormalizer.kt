@@ -69,7 +69,7 @@ class IntentNormalizer(
         MessageTypes.GET_CORP_LIST -> NormalizedIntent.Valid(CommandIntent.GetCorpList())
         MessageTypes.GET_GROUP_QRCODE -> normalizeGroupNameOnly(bean) { CommandIntent.GetGroupQrCode(it) }
         MessageTypes.GET_ALL_FRIEND_INFO -> NormalizedIntent.Valid(CommandIntent.GetAllFriendInfo())
-        MessageTypes.GET_ALL_GROUP_INFO -> NormalizedIntent.Valid(CommandIntent.GetAllGroupInfo())
+        MessageTypes.GET_ALL_GROUP_INFO -> NormalizedIntent.Valid(CommandIntent.GetAllGroupInfo(bean.extras["queryResultVersion"]?.toString()?.toIntOrNull()))
 
         // ---- B3 批（docs/10 §B B3 行） ----
         MessageTypes.DISMISS_GROUP -> normalizeGroupNameOnly(bean) { CommandIntent.DismissGroup(it) }
