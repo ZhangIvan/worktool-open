@@ -2,7 +2,7 @@
 
 v0.1 管理端（W-M4 最小面 → **W-P0 完整管理后台**）：Go 直接伺服的单页 HTML + 原生 JS，**零 npm、零构建链**（无 React/TS，docs/09 §C 登记项按本形态交付；FR-40 最小面升级为日常运维工具，FR-41/42 与 RBAC 五角色归 v0.2+/W-M5）。
 
-UI：单文件 SPA（`index.html`），Hash 路由多视图 + 左侧导航（图标+文字）+ 顶部面包屑；深色主题（`#1e1e2e`）；JSON/日志等宽字体展示；CSS 全内嵌，**零外部资源**（无 CDN/字体/图片/统计，G3/G4）。
+UI：单文件 SPA（`index.html`），Hash 路由多视图 + 左侧导航（图标+文字）+ 顶部面包屑；浅色科技风（`#f7f9fc` 冰白底、`#2563eb` 钴蓝操作色）；JSON/日志等宽字体展示；CSS 全内嵌，**零外部资源**（无 CDN/字体/图片/统计，G3/G4）。
 
 ## 视图总览（17 路由视图；`admin/index.html` ROUTES 表为单一事实源）
 
@@ -58,7 +58,7 @@ UI：单文件 SPA（`index.html`），Hash 路由多视图 + 左侧导航（图
 | GET | `/api/v1/admin/logs/audit?kind=` | 系统审计日志 |
 | GET | `/api/v1/admin/settings` | guard/熔断/加密开关/计数汇总 |
 | PUT | `/api/v1/admin/settings/guard` | L1 限速/白名单默认策略（即时 `SetGuardConfig` + 持久化 `admin_settings` 表） |
-| PUT | `/api/v1/admin/settings/encryption` | FR-43 通讯加密开关（默认关；持久化 + 审计） |
+| PUT | `/api/v1/admin/settings/encryption` | FR-43 业务帧加密要求（默认关；配置与审计原子持久化，网关实际强制） |
 | POST | `/api/v1/admin/breaker/reset` | 熔断人工复位（复位留审计） |
 | GET | `/api/v1/admin/risk/{type}` | 实时分级查询（单一事实源 `scheduler.ClassifyRisk`；未登记 L2 fail-closed） |
 | GET/POST/DELETE | `/api/v1/admin/whitelist` | L1 接收人白名单 CRUD（scheduler 导出面直通，配置即强制） |
@@ -123,3 +123,14 @@ _ = adm.ApplyPersistedSettings(ctx)              // 启动重放 guard/加密开
 - RBAC 五角色（owner/admin/operator/approver/auditor，docs/02 §4）→ v0.2+（W-M5）。
 - 概览聚合端点归 Lane 1（服务端聚合）联动口径：本包 `overview` 为管理面自持聚合（QueryDump 只读投影，不落第二事实源）；若 Lane 1 另立聚合端点，CR 合并时以单一事实源对齐。
 - 网关车道接线点：连接层设备 paused 强制 / FR-43 加密协商强制 / Hub 在线快照注入。
+
+
+## 2026-11-10 独立整合候选的实际边界
+
+此目录是随源码版本交付的静态文件，普通管理台需服务启动参数 `-admin-ui` 指向它；不是服务二进制内嵌的完整管理台。熔断参数表单使用 `PUT /api/v1/admin/settings/breaker`，保存不复位现有熔断状态；结果未知时先重新读取，不自动重复写入。时间按浏览器本地时区显示并带偏移，存储与传输继续使用 UTC。
+
+通讯加密开关开启后，服务拒绝 v1、低能力客户端和明文业务帧；关闭仍保留 TLS/HMAC 与能力协商。当前 App 只对当次成功配对持有的临时材料接通加密，冷启动没有该私钥，不能满足强制加密要求。不得擅自打开开关并声称所有客户端已保护。界面只在服务返回一致的 enabled/enforced 状态后允许修改。
+
+215–217（防骚扰规则）、231/232（语音/视频通话）缺少具体契约，241/242 业务未知；七项不可调用，也不能干跑假成功。是否纳入首发待用户确认。243 的不可用门仅阻止未校准流程写相册，不代表扫码入群已实现。
+
+候选不是完整系统验收通过。最终源码/产物/矩阵/原始日志由配套交付索引绑定；模拟 DOM 通过不代表真实后台业务通过。持续采集、多个指令后验与附件/正文消费者仍存在发布阻断。旧任务不重发、不补投；203关闭；机器人不自动绑定；新增实机任务需具体授权。
