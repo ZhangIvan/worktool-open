@@ -29,12 +29,12 @@ class PassFriendExecutorTest {
     // ---- ① 成功 ----
 
     @Test
-    fun `成功-逐个接受全部好友请求至清空`() {
+    fun `已点击接受但缺少校准清空后验应失败`() {
         val world = PassFriendWorld(requesters = listOf("新好友甲", "新好友乙"))
         val report = runner(world).execute(CommandIntent.PassFriend(), registry)
 
-        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
-        assertEquals(0, report.errorCode)
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
         assertEquals(RiskLevel.L0, report.riskLevel)
         // CR-t31-R2：每个「接受」一步（accept-request-1..limit，已清空则空过）+ 收尾校验
         val ids = report.executedSteps.map { it.id }

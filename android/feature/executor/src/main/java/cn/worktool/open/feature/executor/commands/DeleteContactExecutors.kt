@@ -5,6 +5,7 @@ package cn.worktool.open.feature.executor.commands
 
 import cn.worktool.open.core.protocol.MessageTypes
 import cn.worktool.open.feature.executor.exec.ExecutorErrorCodes
+import cn.worktool.open.feature.executor.exec.PlanStep
 import cn.worktool.open.feature.executor.exec.ExecutionPlan
 import cn.worktool.open.feature.executor.exec.StepOutcome
 import cn.worktool.open.feature.executor.exec.TypedCommandExecutor
@@ -104,9 +105,11 @@ class DeleteContactExecutor(
             id = "verify-removed",
             description = "返回通讯录校验「${intent.contactName}」已移除",
         ) { driver ->
-            driver.goBack()
-            val stillThere = driver.currentRoot()
-                ?.let { rules.findByText(it, intent.contactName) }
+            if (!driver.goBack()) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "返回通讯录失败，不能确认删除")
+            val root = driver.currentRoot() ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "通讯录不可读，不能确认删除")
+            val lists = rules.findAll(root, WeworkSelectorIds.CONTACTS_LIST_CONTAINER)
+            if (lists.size != 1) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "通讯录范围不明确，不能确认删除")
+            val stillThere = rules.findByText(lists.single(), intent.contactName)
             if (stillThere != null) {
                 StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "删除后通讯录仍可见「${intent.contactName}」")
             } else {
@@ -131,6 +134,7 @@ class DeleteSingleDirectionalContactExecutor(
     override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L2
 
     override fun buildTypedPlan(intent: CommandIntent.DeleteSingleDirectionalContact): ExecutionPlan {
+        val selected = linkedMapOf<String, Boolean>()
         val flow = TargetFlow(commandType, sink)
         return ExecutionPlan(
             commandType = commandType,
@@ -140,9 +144,21 @@ class DeleteSingleDirectionalContactExecutor(
             steps = listOf(
                 CommonSteps.openContactsTab(rules),
                 openMyCustomersStep(),
-            ) + intent.names.flatMap { name -> stepsPerName(flow, name) } + listOf(
+            ) + intent.names.flatMap { name -> stepsPerName(flow, name, selected) } + listOf(
                 clickBatchDeleteStep(),
                 confirmBatchDeleteStep(),
+                PlanStep("verify-batch-deleted", "仅在确认后的客户列表核对删除结果") { driver ->
+                    val root = driver.currentRoot()
+                    val lists = root?.let { rules.findAll(it, WeworkSelectorIds.MY_CUSTOMERS_LIST_CONTAINER) }.orEmpty()
+                    for (name in intent.names) {
+                        flow.beginTarget(name)
+                        if (selected[name] != true) flow.failTarget(ExecutorErrorCodes.ACTION_REJECTED, "客户未成功选中")
+                        else if (lists.size != 1 || rules.findByText(lists.single(), name) != null)
+                            flow.failTarget(ExecutorErrorCodes.VERIFY_FAILED, "删除后客户列表未验证目标已移除")
+                        flow.finishTarget()
+                    }
+                    StepOutcome.Success
+                },
                 flow.emitStep(),
             ),
         )
@@ -163,7 +179,7 @@ class DeleteSingleDirectionalContactExecutor(
         }
 
     /** 逐名两步：勾选 + 记格（未匹配=格失败，不中断批量；记格步不加守卫）。 */
-    private fun stepsPerName(flow: TargetFlow, name: String) = listOf(
+    private fun stepsPerName(flow: TargetFlow, name: String, selected: MutableMap<String, Boolean>) = listOf(
         cn.worktool.open.feature.executor.exec.PlanStep(
             id = "select-$name",
             description = "在单向微信客户列表勾选「$name」",
@@ -181,7 +197,7 @@ class DeleteSingleDirectionalContactExecutor(
             id = "record-$name",
             description = "记录「$name」勾选结果",
         ) { _ ->
-            flow.finishTarget()
+            selected[name] = !flow.failed
             StepOutcome.Success
         },
     )

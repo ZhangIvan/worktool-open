@@ -77,12 +77,12 @@ class DeleteContactExecutorsTest {
     private val deleteIntent = CommandIntent.DeleteContact(contactName = "小白")
 
     @Test
-    fun `234成功-删除并校验移除`() {
+    fun `234目标消失但返回错误页不能宣称完成`() {
         val driver = deleteWorld()
         val registry = ExecutorRegistry.of(DeleteContactExecutor(timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(deleteIntent, registry)
 
-        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(ExecutionStatus.FAILED, report.status)
         assertEquals(RiskLevel.L2, report.riskLevel)
         assertEquals("verify-removed", report.executedSteps.last().id)
     }
@@ -161,7 +161,7 @@ class DeleteContactExecutorsTest {
     }
 
     @Test
-    fun `236成功-批量删除全命中`() {
+    fun `236选中并点击确认但没有删除后验不得成功`() {
         val (driver, _, _) = singleDirectionalWorld(listOf("Dory", "麻球哇"))
         val registry = ExecutorRegistry.of(DeleteSingleDirectionalContactExecutor(sink, timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(
@@ -169,10 +169,10 @@ class DeleteContactExecutorsTest {
             registry,
         )
 
-        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(ExecutionStatus.FAILED, report.status)
         assertEquals(RiskLevel.L2, report.riskLevel)
         assertEquals(2, sink.batches.single().second.size)
-        assertTrue(sink.batches.single().second.all { it.succeeded })
+        assertTrue(sink.batches.single().second.none { it.succeeded })
     }
 
     @Test
@@ -187,7 +187,7 @@ class DeleteContactExecutorsTest {
         assertEquals(ExecutionStatus.FAILED, report.status)
         val outcomes = sink.batches.single().second
         assertEquals(2, outcomes.size)
-        assertTrue(outcomes.first { it.target == "Dory" }.succeeded)
+        assertTrue(!outcomes.first { it.target == "Dory" }.succeeded)
         assertTrue(!outcomes.first { it.target == "马铃薯小鬼" }.succeeded)
     }
 
