@@ -8,8 +8,8 @@ internal class SessionStartGate {
     private var pendingOwner: Any? = null
     private var stopDepth = 0
     private var restoreAllowed = true
-    fun request(restore: Boolean = false, owner: Any? = null): Long? = synchronized(lock) {
-        if (pending || stopDepth > 0 || (restore && !restoreAllowed)) return@synchronized null
+    fun request(restore: Boolean = false, owner: Any? = null, replacePending: Boolean = false): Long? = synchronized(lock) {
+        if ((pending && !replacePending) || stopDepth > 0 || (restore && !restoreAllowed)) return@synchronized null
         pending = true
         pendingOwner = owner
         if (!restore) restoreAllowed = true
