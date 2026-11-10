@@ -54,6 +54,34 @@ class GroupQueryExecutorsTest {
         }
     }
 
+    @Test fun replacementPageCannotPretendEarlierItemWasRead() {
+        val home=HomeFixture(conversations=listOf("synthetic"))
+        val contacts=ContactsFixture(withNewFriendsEntry=false,withGroupChatEntry=true)
+        val groups=cn.worktool.open.feature.executor.fixture.GroupListFixture(pages=listOf(listOf("first")),itemClickable=true)
+        val second=cn.worktool.open.feature.executor.fake.fakeNode(text="second",resId="com.tencent.wework:id/group_list_item_name",clickable=true)
+        val detail=GroupDetailFixture(groupName="second",owner="synthetic-owner")
+        var moved=false
+        val driver=FakeUiDriver(clock).apply {
+            show(home.screen)
+            onClick(home.screen,home.contactsTab!!) { push(contacts.screen) }
+            onClick(contacts.screen,contacts.groupChatEntry!!) { push(groups.screen) }
+            onScrollResult(groups.screen,groups.listContainer) {
+                if(moved) false else {
+                    moved=true;groups.listContainer.children.toList().forEach { it.detachFromParent() }
+                    groups.listContainer.add(second)
+                    onClick(groups.screen,second) { push(detail.screen) }
+                    true
+                }
+            }
+        }
+        val report=CommandRunner(driver,gate).execute(CommandIntent.GetAllGroupInfo(1),ExecutorRegistry.of(GetAllGroupInfoExecutor(structured,timeouts=timeouts)))
+        assertEquals(ExecutionStatus.FAILED,report.status)
+        assertEquals(2,structured.results.size)
+        assertEquals(kotlinx.serialization.json.JsonPrimitive(false),structured.results.first().second["succeeded"])
+        assertEquals(kotlinx.serialization.json.JsonPrimitive("first"),structured.results.first().second["groupName"])
+        assertEquals(kotlinx.serialization.json.JsonPrimitive("second"),structured.results.last().second["groupName"])
+    }
+
     @Test fun duplicateGroupNamesRemainTwoFailedObservationsWithoutChoosingTarget() {
         val home=HomeFixture(conversations=listOf("synthetic"))
         val contacts=ContactsFixture(withNewFriendsEntry=false,withGroupChatEntry=true)
