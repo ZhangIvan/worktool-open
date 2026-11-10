@@ -104,4 +104,25 @@ class SessionCryptoTest {
         } catch (_: Exception) {
         }
     }
+    @Test fun captureControlRejectsDuplicateRawKeysBeforeNormalizationWithoutPrivateErrorText() {
+        val shared=ByteArray(32){3};val sid="capture-synthetic"
+        val actual=SessionCrypto.fromSharedSecret(shared,sid)
+        val key=cn.worktool.open.core.protocol.crypto.HkdfSha256.derive(shared,sid.toByteArray(),"worktool-open/v2/session".toByteArray(),32)
+        fun encrypted(raw:String):String {
+            val cipher=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,javax.crypto.spec.SecretKeySpec(key,"AES"),
+                javax.crypto.spec.GCMParameterSpec(128,SessionCrypto.gcmNonce("synthetic-event")))
+            cipher.updateAAD(SessionCrypto.aad(2,"synthetic-event",1))
+            return Hex.encode(cipher.doFinal(raw.toByteArray(Charsets.UTF_8)))
+        }
+        for(raw in listOf(
+            """[{"type":904,"request":"capture_scope_v1","nonce":"private-one","nonce":"private-two"}]""",
+            """[{"type":904,"request":"capture_scope_v1","scopes":[{"title":"private-one","title":"private-two"}]}]""",
+            """[{"type":904,"request":"capture_scope_v1","serverTime":1.2}]""")) {
+            val failure=runCatching { actual.decryptList(encrypted(raw),2,"synthetic-event",1) }.exceptionOrNull()
+            assertTrue(failure!=null);assertEquals("Invalid capture scope JSON",failure!!.message)
+            assertTrue(!failure.toString().contains("private-"))
+        }
+    }
+
 }

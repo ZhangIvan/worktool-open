@@ -51,6 +51,10 @@ internal class CaptureConsent(
         approvals.clear();active=false;generation=null;leaseEnd=0;pending=null;scopes=emptyList();status=reason
     }
     @Synchronized fun isActive()=active
+    @Synchronized fun pendingMatches(current:Long,n:String)=active && generation==current && pending==n && monotonic()-requestAt in 0 until 10000
+    @Synchronized fun rejectRequest(current:Long,n:String) {
+        if(active && generation==current && pending==n)stop("范围请求未被接纳；不会重发，请明确重新刷新")
+    }
     @Synchronized fun begin(current:Long?):Pair<Long,String>? {
         stop()
         if(current==null){status="不可同步：需要已确认的加密会话";return null}

@@ -456,7 +456,7 @@ class SessionRuntime(
             persistRenewedCredentials = signingIdentity.rotationCommitter(
                 cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore(appContext),
             ),
-            onCredentialRotated = { _, _, _ -> consentController?.stop();RecoveryReadOnlyRuntimeHolder.invalidate() },
+            onCredentialRotated = { _, _, _ -> consentController?.revoke();RecoveryReadOnlyRuntimeHolder.invalidate() },
             onCaptureScopeResponse = { generation, body -> consentController?.receive(generation,body) },
             onCredentialRevoked = { handleCredentialRevocation(ticket, signingIdentity) },
             onEvent = { line -> appendEvent(line) },

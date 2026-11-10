@@ -9,6 +9,9 @@ import cn.worktool.open.core.protocol.crypto.HkdfSha256
 import cn.worktool.open.core.protocol.crypto.X25519
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.security.PrivateKey
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -90,6 +93,10 @@ class SessionCrypto private constructor(private val sessionKey: ByteArray) {
         cipher.updateAAD(aad(seq, eventId, ts))
         val plain = cipher.doFinal(cipherText)
         val text=plain.toString(Charsets.UTF_8)
-        return if(strictReliable) cn.worktool.open.core.protocol.reliable.ReliableJson.parse(text) else Json.parseToJsonElement(text)
+        if(strictReliable)return cn.worktool.open.core.protocol.reliable.ReliableJson.parse(text)
+        val parsed=try { Json.parseToJsonElement(text) } catch(_:Exception) { throw IllegalArgumentException("Invalid encrypted JSON") }
+        val capture=(parsed as? JsonArray)?.any { (it as? JsonObject)?.get("request")==JsonPrimitive("capture_scope_v1") }==true
+        return if(capture) try { cn.worktool.open.core.protocol.reliable.ReliableJson.parse(text) }
+            catch(_:Exception) { throw IllegalArgumentException("Invalid capture scope JSON") } else parsed
     }
 }

@@ -13,6 +13,7 @@ internal class RuntimeCaptureConsent(
     @Volatile private var stopped=false
     private var task:Cancellable?=null
     private val epoch=java.util.concurrent.atomic.AtomicLong()
+    private val decisionEpoch=java.util.concurrent.atomic.AtomicLong()
     @Synchronized fun begin() {
         if(stopped)return
         task?.cancel()
@@ -22,12 +23,14 @@ internal class RuntimeCaptureConsent(
             val request=synchronized(this) {
                 if(stopped || ticket!=epoch.get())null else consent.begin(loop.captureScopeGeneration())
             }
-            send(request)
+            send(request,ticket)
             scheduleTick(ticket)
         }
     }
-    private fun send(request:Pair<Long,String>?) {
-        if(request!=null && !loop.requestCaptureScope(request.first,request.second))consent.stop("范围请求未被接纳；不会重发，请明确重新刷新")
+    private fun send(request:Pair<Long,String>?,ticket:Long) {
+        if(request!=null && !loop.requestCaptureScope(request.first,request.second) {
+            !stopped && ticket==epoch.get() && consent.pendingMatches(request.first,request.second)
+        })consent.rejectRequest(request.first,request.second)
     }
     @Synchronized private fun scheduleTick(ticket:Long) {
         if(stopped || ticket!=epoch.get())return
@@ -36,7 +39,7 @@ internal class RuntimeCaptureConsent(
             val request=synchronized(this) {
                 if(stopped || ticket!=epoch.get())null else consent.tick(loop.captureScopeGeneration())
             }
-            send(request)
+            send(request,ticket)
             // Inactive consent ticks do no I/O. Keep no polling after any failed/expired request.
             if(consent.isActive())scheduleTick(ticket)
         }
@@ -45,20 +48,21 @@ internal class RuntimeCaptureConsent(
     fun rows()=consent.rows(loop.captureScopeGeneration())
     fun diagnostic()=consent.diagnostic(loop.captureScopeGeneration())
     fun decide(id:String,allow:Boolean,result:(Boolean)->Unit) {
+        val decision=decisionEpoch.incrementAndGet()
         if(!allow) { result(!stopped && consent.decide(loop.captureScopeGeneration(),id,false));return }
         val ticket=epoch.get()
         scheduler.schedule(0) {
             val fresh=runCatching { refreshReview() }.getOrNull()
             val accepted=synchronized(this) {
-                !stopped && ticket==epoch.get() && fresh!=null && consent.decide(loop.captureScopeGeneration(),id,true,fresh)
+                !stopped && ticket==epoch.get() && decision==decisionEpoch.get() && fresh!=null && consent.decide(loop.captureScopeGeneration(),id,true,fresh)
             }
             result(accepted)
         }
     }
-    @Synchronized fun revoke() { epoch.incrementAndGet();consent.revokeAll();synchronized(this){task?.cancel();task=null} }
+    @Synchronized fun revoke() { epoch.incrementAndGet();decisionEpoch.incrementAndGet();consent.revokeAll();synchronized(this){task?.cancel();task=null} }
     fun allowed(a:MessageCaptureApproval,i:MessageCalibrationIdentity)=!stopped && consent.allowed(loop.captureScopeGeneration(),a,i)
     fun admit(generation:Long,bean:WeworkMessageBean)=!stopped && loop.admitLeasedObservation(generation,bean) {
         !stopped && consent.allowsBean(generation,bean)
     }
-    @Synchronized fun stop() { stopped=true;epoch.incrementAndGet();task?.cancel();task=null;consent.stop("会话已停止，本机同意已清除") }
+    @Synchronized fun stop() { stopped=true;epoch.incrementAndGet();decisionEpoch.incrementAndGet();task?.cancel();task=null;consent.stop("会话已停止，本机同意已清除") }
 }

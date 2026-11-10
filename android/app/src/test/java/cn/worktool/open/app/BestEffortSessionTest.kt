@@ -103,6 +103,7 @@ class BestEffortSessionTest {
     private class FakeTransport : WsTransport {
         var listener: TransportListener? = null
         var open = false
+        var rejectSend=false;var throwSend=false
         val sent = mutableListOf<String>()
         override fun connect(url: String, listener: TransportListener) {
             this.listener = listener
@@ -110,7 +111,8 @@ class BestEffortSessionTest {
             listener.onOpen()
         }
         override fun send(text: String): Boolean {
-            if (!open) return false
+            if(throwSend)throw IllegalStateException("synthetic send failure")
+            if (!open || rejectSend) return false
             sent.add(text)
             return true
         }
@@ -168,8 +170,8 @@ class BestEffortSessionTest {
     }
     private fun bean()=WeworkMessageBean(203,roomType=1,extras=mapOf("targetRoom" to JsonPrimitive("synthetic room"),"receivedContent" to JsonPrimitive("synthetic message"),"epoch" to JsonPrimitive(1),"ts" to JsonPrimitive(now),"originalCreatedAt" to JsonPrimitive(now)))
     private data class Running(val loop: DeviceSessionLoop,val wire: FakeTransport,val builder: FrameBuilder,val scheduler: ImmediateScheduler)
-    private fun running(store: Store,effects: AtomicInteger,pause: PauseManager=NeverPausedPauseManager(), registry: ExecutorRegistry=ExecutorRegistry.of(CountingSendTextExecutor(effects)), trusted: TrustedTextConfiguration? = null, ui: UiDriver = StubDriver(), experimental: BestEffortTextConfiguration? = null, captureResponse:((Long,JsonObject?)->Unit)?=null): Running {
-        val wire=FakeTransport();val mode=ReliableMode(store);val scheduler=ImmediateScheduler()
+    private fun running(store: Store,effects: AtomicInteger,pause: PauseManager=NeverPausedPauseManager(), registry: ExecutorRegistry=ExecutorRegistry.of(CountingSendTextExecutor(effects)), trusted: TrustedTextConfiguration? = null, ui: UiDriver = StubDriver(), experimental: BestEffortTextConfiguration? = null, captureResponse:((Long,JsonObject?)->Unit)?=null, ordinary:Boolean=false): Running {
+        val wire=FakeTransport();val mode=if(ordinary)null else ReliableMode(store);val scheduler=ImmediateScheduler()
         val loop=DeviceSessionLoop(DeviceCredentials(scope.deviceId,tokenHex,1,wsPath="/synthetic"),"https://example.invalid",crypto,
             InMemoryJournalStore(),scheduler,{now},registry,{ui},pause,
             transportFactory=FakeTransport.Factory(wire),reliableMode=mode,retryCountProvider={5},trustedText=trusted,bestEffortText=experimental,
@@ -178,7 +180,7 @@ class BestEffortSessionTest {
         val builder=FrameBuilder(codec,{token},{1},crypto,{now},SendSequencer().apply { next() })
         val helloId=(codec.decode(wire.sent.first()) as WireMessage.Control).control.meta.eventId
         val ready=JsonObject(scope.fields()+mapOf("kind" to JsonPrimitive("reliable_ready"),"helloEventId" to JsonPrimitive(helloId)))
-        wire.serverMessage(builder.build(3,encrypt=true,reliablePayload=JsonArray(listOf(ready))).text)
+        if(!ordinary)wire.serverMessage(builder.build(3,encrypt=true,reliablePayload=JsonArray(listOf(ready))).text)
         return Running(loop,wire,builder,scheduler)
     }
     @Test fun actualCaptureFactoryBodyUsesSessionReportAdmissionAndStoppedGenerationCannotReplay() {
@@ -197,23 +199,54 @@ class BestEffortSessionTest {
         assertEquals(size,store.outgoing.size)
     }
 
+    @Test fun reliableSessionCannotUseOrdinaryCaptureLeaseOrObservationPorts() {
+        val r=running(Store(scope),AtomicInteger(),registry=ExecutorRegistry.of())
+        val before=r.wire.sent.size
+        assertNull(r.loop.captureScopeGeneration())
+        assertFalse(r.loop.requestCaptureScope(r.loop.observationGeneration()!!,"a".repeat(32)))
+        assertFalse(r.loop.admitLeasedObservation(r.loop.observationGeneration()!!,OriginalApkTextTreeProfileTest().actualProducerBean()){true})
+        assertEquals(before,r.wire.sent.size);r.loop.stop()
+    }
+    @Test fun uncertainCaptureSendRetiresGenerationWithoutReplayForProbeAndObservation() {
+        for(probe in listOf(true,false))for(throws in listOf(true,false)) {
+            val r=running(Store(scope),AtomicInteger(),registry=ExecutorRegistry.of(),ordinary=true)
+            val generation=r.loop.captureScopeGeneration()!!
+            r.wire.throwSend=throws;r.wire.rejectSend=!throws
+            val accepted=if(probe)r.loop.requestCaptureScope(generation,"a".repeat(32))
+                else r.loop.admitLeasedObservation(generation,OriginalApkTextTreeProfileTest().actualProducerBean()){true}
+            assertFalse(accepted);assertNull(r.loop.captureScopeGeneration())
+            r.wire.throwSend=false;r.wire.rejectSend=false
+            val count=r.wire.sent.size
+            assertFalse(r.loop.requestCaptureScope(generation,"b".repeat(32)))
+            assertFalse(r.loop.admitLeasedObservation(generation,OriginalApkTextTreeProfileTest().actualProducerBean()){true})
+            assertEquals(count,r.wire.sent.size);r.loop.stop()
+        }
+    }
+
     @Test fun explicitCaptureLeaseUsesActualEncrypted904WithoutJournalAndGatesActualProducer101() {
         val store=Store(scope);var controller:RuntimeCaptureConsent?=null
-        val r=running(store,AtomicInteger(),registry=ExecutorRegistry.of(),captureResponse={g,b->controller?.receive(g,b)})
+        val r=running(store,AtomicInteger(),registry=ExecutorRegistry.of(),captureResponse={g,b->controller?.receive(g,b)},ordinary=true)
         var monotonic=100L
         val consent=CaptureConsent("synthetic-bound-pair",{"b".repeat(64)},{now},{monotonic},{"d".repeat(32)})
-        val control=RuntimeCaptureConsent(consent,r.loop,r.scheduler) { {"b".repeat(64)} }
+        var rejectDuringReview=false
+        val control=RuntimeCaptureConsent(consent,r.loop,r.scheduler) {
+            if(rejectDuringReview)controller?.decide("e".repeat(32),false){}
+            val resolver:(CaptureScope)->String?={"b".repeat(64)}
+            resolver
+        }
         controller=control
         val sentBefore=r.wire.sent.size;val journalBefore=store.outgoing.size
         r.scheduler.tick(1000);assertEquals(sentBefore,r.wire.sent.size) // no automatic probe
         control.begin();r.scheduler.tick(0)
         val request=(codec.decode(r.wire.sent.last()) as WireMessage.V2).frame
         assertEquals(2,request.socketType);assertEquals(2,request.encryptType);assertEquals("",request.meta.commandId)
-        val item=crypto.decryptList(request.encryptedList!!,request.meta.seq,request.meta.eventId,request.meta.ts).jsonArray.single().jsonObject
+        val requestPlain=crypto.decryptList(request.encryptedList!!,request.meta.seq,request.meta.eventId,request.meta.ts)
+        val item=requestPlain.jsonArray.single().jsonObject
         assertEquals(setOf("type","request","nonce"),item.keys)
         assertEquals(JsonPrimitive("capture_scope_v1"),item["request"])
         val file=java.io.File("build/contract-fixtures/capture-scope-actual-request.json")
         file.parentFile.mkdirs();file.writeText(item.toString(),Charsets.UTF_8)
+        java.io.File(file.parentFile,"capture-scope-actual-request-list.json").writeText(requestPlain.toString(),Charsets.UTF_8)
         assertEquals(journalBefore,store.outgoing.size);assertTrue(store.incoming.isEmpty())
         val grant=buildJsonObject {
             put("grantId","e".repeat(32));put("profileId","synthetic-profile");put("profileHash","a".repeat(64))
@@ -229,13 +262,25 @@ class BestEffortSessionTest {
         assertEquals(1,control.rows().size);assertFalse(control.rows().single().approved)
         val bean=OriginalApkTextTreeProfileTest().actualProducerBean()
         val generation=r.loop.captureScopeGeneration()!!
+        val wireBeforeGate=r.wire.sent.size
+        assertFalse(r.loop.requestCaptureScope(generation,"f".repeat(32)){false})
+        assertEquals(wireBeforeGate,r.wire.sent.size);assertEquals(generation,r.loop.captureScopeGeneration())
         assertFalse(control.admit(generation,bean))
-        var approved=false;control.decide("e".repeat(32),true){approved=it};r.scheduler.tick(0);assertTrue(approved)
+        var approved=true;rejectDuringReview=true
+        control.decide("e".repeat(32),true){approved=it};r.scheduler.tick(0)
+        assertFalse(approved);assertFalse(control.rows().single().approved)
+        rejectDuringReview=false
+        control.decide("e".repeat(32),true){approved=it};r.scheduler.tick(0);assertTrue(approved)
         assertTrue(control.admit(generation,bean))
         val observation=(codec.decode(r.wire.sent.last()) as WireMessage.V2).frame
         assertEquals(2,observation.socketType);assertEquals(2,observation.encryptType)
         assertEquals(codec.listElement(listOf(bean)),crypto.decryptList(observation.encryptedList!!,observation.meta.seq,observation.meta.eventId,observation.meta.ts))
         assertEquals(journalBefore,store.outgoing.size) // no durable replay of old private observations
+        // Null known bean fields must not disappear through normalize/re-serialize before strict shape checking.
+        monotonic+=5000;r.scheduler.tick(1000)
+        val raw=JsonObject((codec.listElement(listOf(reply)).single() as JsonObject)+mapOf("textType" to JsonNull))
+        r.wire.serverMessage(r.builder.build(2,commandId="",encrypt=true,reliablePayload=JsonArray(listOf(raw))).text)
+        assertTrue(control.rows().isEmpty());assertFalse(control.admit(generation,bean))
         control.revoke();assertFalse(control.admit(generation,bean))
         val last=r.wire.sent.size;monotonic+=20000;r.scheduler.tick(1000);assertEquals(last,r.wire.sent.size)
         control.stop();r.loop.stop()

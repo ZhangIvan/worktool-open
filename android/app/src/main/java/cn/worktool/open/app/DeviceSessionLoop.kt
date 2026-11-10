@@ -254,6 +254,7 @@ class DeviceSessionLoop(
             handleCommandFrame(frame, payload, duplicateReAck)
         },
         onRejected = { r ->
+            invalidateCaptureConsentOnRejectedFrame()
             onEvent?.invoke("拒帧 rule=${r.rule} detail=${r.detail} close=${r.closeCode}")
         },
         transportFactory = transportFactory,
@@ -358,6 +359,15 @@ class DeviceSessionLoop(
         duplicateReAck: Boolean,
     ) {
         lastReceivedSeq.set(frame.meta.seq)
+        // Capture control is consumed as original JSON, before bean normalization can hide fields.
+        val rawItems=payload as? kotlinx.serialization.json.JsonArray
+        if(rawItems?.any { (it as? JsonObject)?.get("request")==JsonPrimitive("capture_scope_v1") }==true) {
+            val generation=session.captureScopeGeneration() ?: return
+            val only=rawItems.singleOrNull() as? JsonObject
+            val body=if(!duplicateReAck && frame.socketType==2 && frame.encryptType==2 && frame.meta.commandId.isEmpty())only else null
+            onCaptureScopeResponse?.invoke(generation,body)
+            return
+        }
         // socketType=3 = 服务端对端出向结果帧的确认/重写（rememberReceipt re-write，
         // 新 eventId + 同 commandId + 无 epoch 载荷）——单向信息，不入门禁：
         // 入门禁则 epoch=0 撞高水位被「拒旧」误伤（会话 21 真机实锤）；若按缺 epoch
@@ -385,19 +395,9 @@ class DeviceSessionLoop(
             )
             return
         }
-        val beans = try {
-            codec.beans(payload)
-        } catch (e: Exception) {
-            onEvent?.invoke("载荷解析失败: ${e.message}")
+        val beans = try { codec.beans(payload) } catch (_: Exception) {
+            onEvent?.invoke("载荷解析失败（正文不记录）")
             return
-        }
-        if(beans.any { it.type==904 && it.extraString("request")=="capture_scope_v1" }) {
-            val generation=session.captureScopeGeneration() ?: return
-            val only=beans.singleOrNull()
-            val body=if(!duplicateReAck && frame.socketType==2 && frame.encryptType==2 && frame.meta.commandId.isEmpty() && only!=null)
-                codec.listElement(listOf(only))[0] as? JsonObject else null
-            onCaptureScopeResponse?.invoke(generation,body)
-            return // never journal replay, command admission, result or 503 receipt
         }
         if(reliableMode != null && beans.any { it.type !in MessageTypes.V2_CONTROL_RANGE }) {
             if(beans.size != 1 || frame.socketType != MessageTypes.SOCKET_MESSAGE_LIST || frame.encryptType != 2) {
@@ -1300,8 +1300,12 @@ class DeviceSessionLoop(
     fun sendReportBeans(beans: List<WeworkMessageBean>): Boolean =
         if(reliableMode != null) session.sendReport(*beans.toTypedArray()) else beans.fold(true) { acc, bean -> session.sendReport(bean) && acc }
 
+    private fun invalidateCaptureConsentOnRejectedFrame() {
+        session.captureScopeGeneration()?.let { onCaptureScopeResponse?.invoke(it,null) }
+    }
     internal fun captureScopeGeneration():Long? = if(loopStopped)null else session.captureScopeGeneration()
-    internal fun requestCaptureScope(generation:Long,nonce:String)=!loopStopped && session.sendCaptureScopeProbe(generation,nonce)
+    internal fun requestCaptureScope(generation:Long,nonce:String,authorized:()->Boolean={true})=
+        !loopStopped && session.sendCaptureScopeProbe(generation,nonce,authorized)
     internal fun admitLeasedObservation(generation:Long,bean:WeworkMessageBean,authorized:()->Boolean)=
         !loopStopped && bean.type==101 && session.sendCapturedObservation(generation,bean,authorized)
 

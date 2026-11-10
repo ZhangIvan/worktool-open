@@ -69,4 +69,12 @@ class CaptureConsentTest {
         mono+=1000;assertTrue(c.rows(1).isEmpty())
         c.revokeAll();assertFalse(c.isActive());assertNull(c.tick(1))
     }
+    @Test fun retiredRequestCannotCloseReplacementAndPendingGateIsSingleUse() {
+        val c=consent();val old=c.begin(1)!!;val replacement=c.begin(1)!!
+        assertFalse(c.pendingMatches(1,old.second));assertTrue(c.pendingMatches(1,replacement.second))
+        c.rejectRequest(old.first,old.second);assertTrue(c.isActive())
+        c.receive(1,reply(replacement.second));assertFalse(c.pendingMatches(1,replacement.second))
+        assertEquals(1,c.rows(1).size)
+    }
+
 }
