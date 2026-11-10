@@ -93,6 +93,10 @@ func NewServer(db *sqlite.DB, hub *gateway.Hub, pipeline *scheduler.Service, m *
 	// → 回调 outbox；101/结果类分发器自过滤不消费）。hub 可空（单测骨架装配）。
 	if hub != nil {
 		hub.EventBypass = s.HandleEventFrameItems
+		// S1（type 5/6 上线/下线回调触发点，session_events.go）：网关 v2 会话
+		// 建立成功/真正关闭 → HandleSessionEvent → per-robot type=5/6 绑定经
+		// outbox 推送（同型装配，gateway 不反向 import 本包）。
+		hub.SessionEventHook = s.HandleSessionEvent
 	}
 	return s
 }

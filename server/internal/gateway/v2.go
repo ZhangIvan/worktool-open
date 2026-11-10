@@ -304,6 +304,19 @@ func sha256Hex(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// notifySessionEvent 尽力通知会话生命周期事件（S1 type 5/6 触发点）。下线通知
+// 发生在 serveV2 返回路径——请求 ctx 多已随连接关闭而取消，统一脱钩为独立有界
+// ctx（上线路径同型，单一路径一致）；钩子失败仅日志，不影响会话生命周期与
+// 既有清理（CloseSession 等照旧）。
+func (h *Hub) notifySessionEvent(ctx context.Context, deviceID string, online bool) {
+	if h.SessionEventHook == nil {
+		return
+	}
+	nctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	h.SessionEventHook(nctx, deviceID, online)
+}
+
 // ---- WS /api/v2/device-sessions/{sessionId} ----
 
 // HandleDeviceSessionWS 处理 v2 会话 WebSocket。
@@ -408,6 +421,9 @@ func (h *Hub) serveV2(ctx context.Context, s *v2Session, conn *websocket.Conn) {
 	// 注册会话（一设备一活动会话：旧会话被顶替即关闭——501013 多端互踢语义在 v2
 	// 由会话唯一性承载，spec §3）
 
+	// announced（S1）：本会话是否已发出上线通知——hello_ack 前失败的会话从未
+	//「上线」，关闭时不补发下线（未建立的会话无生命周期事件）。
+	announced := false
 	defer func() {
 		h.mu.Lock()
 		if h.v2[s.ID] == s {
@@ -416,8 +432,16 @@ func (h *Hub) serveV2(ctx context.Context, s *v2Session, conn *websocket.Conn) {
 		if h.v2ByDev[s.DeviceID] == s {
 			delete(h.v2ByDev, s.DeviceID)
 		}
+		// S1：顶替判定与注销同一临界区——新会话注册（含 closeLocal 顶替）完成后
+		// 本 defer 才能拿到锁，此处 v2ByDev 已指向新会话即「设备并未下线」。
+		superseded := h.v2ByDev[s.DeviceID] != nil
 		h.mu.Unlock()
 		_ = h.DB.CloseSession(ctx, s.ID, h.Now().UTC())
+		// S1：会话真正关闭（曾上线且未被顶替）→ 下线通知恰一次；顶替关闭不出
+		// 下线（设备仍在线——重连/顶替不刷屏、不产生 off/on 错序翻转）。
+		if announced && !superseded {
+			h.notifySessionEvent(ctx, s.DeviceID, false)
+		}
 	}()
 
 	clientVersion := ""
@@ -489,6 +513,14 @@ func (h *Hub) serveV2(ctx context.Context, s *v2Session, conn *websocket.Conn) {
 			h.Log.Printf("gateway: journal request: %v", err)
 		}
 	}
+
+	// S1：会话建立成功单一点（hello/hello_ack 完成 + 活动注册表登记）→ 上线
+	// 通知。serveV2 单次执行路径保证每会话恰一次；重连=新会话=新上线事件为
+	// 正确语义（同一会话内多次断连重连不存在——重连即新会话）。置于积压冲刷
+	// 之后：通知为 best-effort 附带动作，不推迟首帧指令下发（对既有 flushQueued
+	// 与提交侧的竞态窗口零时序增量）。
+	announced = true
+	h.notifySessionEvent(ctx, s.DeviceID, true)
 
 	for {
 		_ = conn.SetReadDeadline(h.Now().Add(sessionTimeout))
