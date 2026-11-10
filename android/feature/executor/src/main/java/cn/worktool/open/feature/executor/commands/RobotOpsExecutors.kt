@@ -259,11 +259,11 @@ class RobotConfigUpdatedExecutor(
 
 /**
  * 指令 303 ROBOT_CONTROLLER_TEST 控制器连通性测试（docs/10 B3，L0）：
- * **回显即测试**——整条 bean JSON 进设备日志，无 UI 动作、无执行回执
- * （上游分支语义保持；观测面=日志/514 片段回收）。
+ * 原APK分支仅可证调用日志库，无UI动作；不沿用开源Demo副作用。
+ * zcode扩展：仅脱敏元信息写入确认后成功回执；无consumer/关闭/写失败明确失败。
  */
 class RobotControllerTestExecutor(
-    private val log: (String) -> Unit = {},
+    private val log: ((String) -> Unit)? = null,
 ) : TypedCommandExecutor<CommandIntent.RobotControllerTest>() {
 
     override val commandType: Int get() = MessageTypes.ROBOT_CONTROLLER_TEST
@@ -275,15 +275,23 @@ class RobotControllerTestExecutor(
             commandType = commandType,
             riskLevel = riskLevel(intent),
             target = intent.targetDescription,
-            paramsSummary = "echo=${intent.echo ?: "无"}",
+            paramsSummary = "echoPresent=${intent.echo != null}",
             steps = listOf(echoStep(intent)),
         )
 
     private fun echoStep(intent: CommandIntent.RobotControllerTest): PlanStep = PlanStep(
         id = "echo-to-log",
-        description = "把探活 bean 回显到设备日志（链路贯通=通道健康）",
+        description = "记录脱敏探活信息；写入确认不等于其它业务已验收",
     ) { _ ->
-        log("controller-test echo=${intent.echo.orEmpty()} type=$commandType")
-        StepOutcome.Success
+        val consumer = log ?: return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.COMMAND_UNSUPPORTED, "控制器日志接收器未配置，未确认写入")
+        // Do not persist the raw bean, echo, names or credentials. Local opt-out remains authoritative.
+        val line = "controller-test type=$commandType echoPresent=${intent.echo != null} echoBytes=${intent.echo?.toByteArray(Charsets.UTF_8)?.size ?: 0}"
+        try {
+            consumer(line)
+            StepOutcome.Success
+        } catch (_: Exception) {
+            StepOutcome.Failure(ExecutorErrorCodes.STEP_ERROR, "设备日志未确认写入（日志已关闭或存储不可用）")
+        }
     }
 }

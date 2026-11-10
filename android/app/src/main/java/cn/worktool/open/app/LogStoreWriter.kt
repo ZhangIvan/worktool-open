@@ -32,17 +32,20 @@ object LogStoreWriter {
 
     /** 追加一行；建目录 + 跨天自动切文件 + 惰性清理旧窗口。 */
     fun appendLine(dir: File, clock: () -> Long, line: String) {
-        runCatching {
-            dir.mkdirs()
-            val f = fileFor(dir, Date(clock()))
-            // 单日护栏：超限截半（保留最新）——登记：截断场景由 514 meta.truncated 语义承接
-            if (f.isFile && f.length() > MAX_FILE_BYTES) {
-                val keep = f.readLines().let { it.subList(it.size / 2, it.size) }
-                f.writeText(keep.joinToString("\n", postfix = "\n"))
-            }
-            f.appendText(line + "\n")
-            pruneOld(dir, clock)
+        runCatching { appendLineChecked(dir, clock, line) }
+    }
+
+    /** Strict consumer used when a command's success depends on the write, not best-effort telemetry. */
+    @Synchronized
+    fun appendLineChecked(dir: File, clock: () -> Long, line: String) {
+        check(dir.isDirectory || dir.mkdirs()) { "Log directory unavailable" }
+        val f = fileFor(dir, Date(clock()))
+        if (f.isFile && f.length() > MAX_FILE_BYTES) {
+            val keep = f.readLines().let { it.subList(it.size / 2, it.size) }
+            f.writeText(keep.joinToString("\n", postfix = "\n"))
         }
+        f.appendText(line + "\n")
+        pruneOld(dir, clock)
     }
 
     /** 保留窗口清理（失败静默——日志面不阻断主流程）。 */

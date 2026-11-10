@@ -8,7 +8,7 @@ class SessionStartupWiringTest {
         val runtime = source("SessionRuntime")
         val enqueue = runtime.substringAfter("private fun enqueueStart").substringBefore("private fun assembleStart")
         assertTrue(enqueue.contains("startupWorker.execute"))
-        assertTrue(enqueue.contains("assembleStart(loaded.first, loaded.second, ticket, pairedCrypto)"))
+        assertTrue(enqueue.contains("assembleStart(loaded.first, loaded.second, ticket, pairedCrypto, identityRevision)"))
         assertTrue(runtime.indexOf("l.prepareStart()") < runtime.indexOf("startGate.activate(ticket)"))
         val activation = runtime.substringAfter("startGate.activate(ticket)").substringBefore("catch (error:")
         assertFalse(activation.contains("loadSeed"))
@@ -46,6 +46,17 @@ class SessionStartupWiringTest {
         assertFalse(restore.contains("PairedSessionCrypto.derive"))
         assertFalse(restore.contains("postCreateSession"))
     }
+    @Test fun deliberateConnectButtonRechecksStoredIdentityWithoutPairingOrAutomaticRetry() {
+        val ui = source("MainActivity")
+        assertTrue(ui.contains("runtime.startStoredSessionByUser(startupOwner)"))
+        val runtime = source("SessionRuntime")
+        val start = runtime.substringAfter("fun startStoredSessionByUser").substringBefore("/** Boot/service")
+        assertTrue(start.contains("startGate.request(owner = owner, available = { !isRunning() })"))
+        assertFalse(start.contains("replacePending = true"))
+        assertTrue(runtime.contains("sameCredentialIdentity(stored, loaded.first)"))
+        assertTrue(runtime.contains("check(CredentialCommitAuthority.revision() == identityRevision)"))
+    }
+
     @Test fun serviceAndBootDoNotDecryptOnCallbackThread() {
         assertFalse(source("SessionForegroundService").contains("CredentialStore"))
         assertTrue(source("SessionForegroundService").contains("runtime.restoreStoredSession"))

@@ -13,6 +13,23 @@ import org.junit.Test
 
 /** Pure JVM composition and synthetic UI, plus a source assertion. Never starts a session or device. */
 class ProductionExecutorRegistryTest {
+    @Test fun controllerProbeUsesActualProductionConsumerOrFails() {
+        val lines = mutableListOf<String>()
+        val f = ProfileRuleFixture()
+        val b = bindings(mutableListOf())
+        val plan = ProductionExecutorRegistry(f.loader(), controllerLog = { lines += it }).create(b)
+            .executorFor(303)!!.buildPlan(CommandIntent.RobotControllerTest("sensitive-name"))
+        assertEquals(cn.worktool.open.feature.executor.exec.StepOutcome.Success, plan.steps.single().action(ProfileDriver()))
+        assertEquals(1, lines.size)
+        assertFalse(lines.single().contains("sensitive-name"))
+        val missing = ProductionExecutorRegistry(f.loader()).create(b).executorFor(303)!!
+            .buildPlan(CommandIntent.RobotControllerTest())
+        assertTrue(missing.steps.single().action(ProfileDriver()) is cn.worktool.open.feature.executor.exec.StepOutcome.Failure)
+        val disabled = ProductionExecutorRegistry(f.loader(), controllerLog = { error("logging-disabled") }).create(b)
+            .executorFor(303)!!.buildPlan(CommandIntent.RobotControllerTest())
+        assertTrue(disabled.steps.single().action(ProfileDriver()) is cn.worktool.open.feature.executor.exec.StepOutcome.Failure)
+    }
+
     @Test fun exactPackagedCalibrationSelectsDrawerPlanInProductionRegistry() {
         val build = ProductionProfileRules.WeComBuild("com.tencent.wework", "5.0.13", 84802L)
         val loader = ProductionProfileRules({ build }, { File("src/main/assets/$it").inputStream() })
@@ -30,7 +47,7 @@ class ProductionExecutorRegistryTest {
     @Test fun productionSourceWiresBothRegistries() {
         val source = File("src/main/java/cn/worktool/open/app/SessionRuntime.kt").readText()
         assertTrue("Production assembly must create its version-aware factory",
-            source.contains("val executorRegistries = ProductionExecutorRegistry.fromContext(appContext)"))
+            source.contains("val executorRegistries = ProductionExecutorRegistry.fromContext(appContext, controllerLog ="))
         assertTrue("Each query attempt must use the same factory with its own sinks",
             source.contains("executorRegistries.create(bindings.withQueryOutputs(querySink, structured))"))
         assertTrue("Base registry must not retain a default-profile bypass",

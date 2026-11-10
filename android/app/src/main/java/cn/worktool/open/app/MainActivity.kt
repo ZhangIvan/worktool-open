@@ -313,8 +313,21 @@ class MainActivity : Activity() {
         statusDot.setBackgroundResource(dotRes)
         // 采纳项 #14：离线态显式「重连中(第N次)」（重连计数经 V2Session 透出；
         // 不弹模态框，状态卡文案承载）。
+        val start = findViewById<Button>(R.id.main_btn_start_session)
+        val stop = findViewById<Button>(R.id.main_btn_stop_session)
+        start.isEnabled = !runtime.isStartingOrRunning()
+        stop.isEnabled = runtime.isStartingOrRunning()
         val attempts = runtime.reconnectAttempts()
-        if (status.stateCode == RobotStatusComputer.STATE_OFFLINE && attempts > 0) {
+        if (runtime.isStarting()) {
+            statusText.setText(R.string.main_status_starting)
+        } else if (snap.sessionStarted && snap.connectionOpen && !snap.handshakeAccepted) {
+            statusText.setText(R.string.main_status_handshaking)
+        } else if (!runtime.isRunning() && runtime.startupFailure != null) {
+            statusText.setText(when (runtime.startupFailure) {
+                SessionRuntime.StartupFailure.CREDENTIALS_UNAVAILABLE -> R.string.main_start_missing_credentials
+                else -> R.string.main_start_failed
+            })
+        } else if (status.stateCode == RobotStatusComputer.STATE_OFFLINE && attempts > 0) {
             statusText.text = getString(R.string.main_status_reconnecting, attempts)
         } else {
             statusText.setText(textRes)
@@ -466,6 +479,11 @@ class MainActivity : Activity() {
     private fun bindStatusTab() {
         sessionDetail = findViewById(R.id.main_session_detail)
         eventLog = findViewById(R.id.main_event_log)
+        findViewById<Button>(R.id.main_btn_toggle_events).setOnClickListener { button ->
+            val show = eventLog.visibility != View.VISIBLE
+            eventLog.visibility = if (show) View.VISIBLE else View.GONE
+            (button as Button).setText(if (show) R.string.main_hide_events else R.string.main_show_events)
+        }
         eventLogRenderer = RecentEventLogRenderer(
             getString(R.string.ui_events_empty), currentText = { eventLog.text },
         ) { text -> eventLog.text = text }
@@ -671,6 +689,12 @@ class MainActivity : Activity() {
         bindFloatWindowSwitch()
         bindSkipExpiredSettings()
         bindRetryCountSetting()
+        findViewById<Button>(R.id.main_btn_start_session).setOnClickListener {
+            if (!runtime.startStoredSessionByUser(startupOwner)) {
+                Toast.makeText(this, R.string.main_start_not_admitted, Toast.LENGTH_LONG).show()
+            }
+            renderStatusCard()
+        }
         findViewById<Button>(R.id.main_btn_stop_session).setOnClickListener { confirmStopSession() }
     }
 
@@ -807,7 +831,7 @@ class MainActivity : Activity() {
     private fun confirmStopSession() {
         AlertDialog.Builder(this)
             .setTitle(R.string.settings_stop_session)
-            .setMessage(getString(R.string.session_stopped_toast))
+            .setMessage(R.string.session_stop_confirm)
             .setPositiveButton(R.string.settings_stop_session) { _, _ ->
                 startupLoad.invalidate(suppressAutoStart = true)
                 runtime.stop()

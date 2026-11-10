@@ -180,16 +180,15 @@
                     android:textColor="@color/text_secondary"
                     android:textSize="13sp" />
 
-                <TextView
-                    android:layout_width="wrap_content"
+                <Button
+                    android:id="@+id/main_btn_toggle_events"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:text="@string/main_event_log_title"
-                    android:textColor="@color/text_primary"
-                    android:textStyle="bold" />
+                    android:text="@string/main_show_events" />
 
                 <TextView
                     android:id="@+id/main_event_log"
+                    android:visibility="gone"
                     android:saveEnabled="false"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -457,7 +456,13 @@
                     android:text="@string/settings_retry_button" />
 
                 <!-- 停止会话（docs/16 优化-采纳 #11：强停映射 SessionRuntime.stop，
-                     不用 System.exit；重新打开 App/开机自启会按凭据恢复会话）。 -->
+                     不用 System.exit；恢复连接须使用明确启动入口，进程重启边界另见说明）。 -->
+                <Button
+                    android:id="@+id/main_btn_start_session"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/settings_start_session" />
+
                 <Button
                     android:id="@+id/main_btn_stop_session"
                     android:layout_width="match_parent"
@@ -466,7 +471,7 @@
                     android:text="@string/settings_stop_session" />
 
                 <Button android:id="@+id/main_btn_recovery" android:layout_width="match_parent"
-                    android:layout_height="wrap_content" android:text="203 read-only recovery (not enabled)" />
+                    android:layout_height="wrap_content" android:text="@string/settings_recovery_history" />
 
                 <Button
                     android:id="@+id/main_btn_open_debug"

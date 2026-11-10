@@ -15,9 +15,11 @@ import cn.worktool.open.feature.executor.ports.ExecutorBindings
 import cn.worktool.open.feature.executor.risk.RiskLevel
 
 /** Ordinary product SessionRuntime assembly. Other commands keep their existing registrations. */
-internal class ProductionExecutorRegistry(private val profileRules: ProductionProfileRules) {
+internal class ProductionExecutorRegistry(private val profileRules: ProductionProfileRules,
+    private val controllerLog: ((String) -> Unit)? = null) {
     fun create(bindings: ExecutorBindings): ExecutorRegistry = ExecutorRegistry.defaultFullBatch(
         bindings,
+        controllerLog = controllerLog,
         myInfoExecutor = object : TypedCommandExecutor<CommandIntent.GetMyInfo>() {
             override val commandType = MessageTypes.GET_MY_INFO
             override fun riskLevel(intent: CommandIntent) = RiskLevel.L0
@@ -41,6 +43,7 @@ internal class ProductionExecutorRegistry(private val profileRules: ProductionPr
     )
 
     companion object {
-        fun fromContext(context: Context) = ProductionExecutorRegistry(ProductionProfileRules.fromContext(context))
+        fun fromContext(context: Context, controllerLog: ((String) -> Unit)? = null) =
+            ProductionExecutorRegistry(ProductionProfileRules.fromContext(context), controllerLog)
     }
 }

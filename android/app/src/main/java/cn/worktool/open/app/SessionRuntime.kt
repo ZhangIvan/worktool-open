@@ -262,6 +262,22 @@ class SessionRuntime(
         return false
     }
 
+    enum class StartupFailure { CREDENTIALS_UNAVAILABLE, PREPARATION_FAILED }
+    @Volatile var startupFailure: StartupFailure? = null
+        private set
+    fun isStarting(): Boolean = startGate.pending()
+
+    /** A deliberate local click can resume a stopped session, never a revoked identity. */
+    fun startStoredSessionByUser(owner: Any): Boolean {
+        val ticket = startGate.request(owner = owner, available = { !isRunning() }) ?: return false
+        enqueueStart(ticket) {
+            val address = AppSettings(appContext).serverAddress
+            val credentials = cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore(appContext).load()
+            if (credentials == null || address == null) null else credentials to address
+        }
+        return true
+    }
+
     /** Boot/service recovery shares the same cancellation generation as explicit stop. */
     fun restoreStoredSession(onNotStarted: () -> Unit = {}) {
         if (isRunning()) return
@@ -275,13 +291,26 @@ class SessionRuntime(
     }
 
     private fun enqueueStart(ticket: Long, onNotStarted: () -> Unit = {}, pairedCrypto: PairedSessionCrypto? = null, load: () -> Pair<DeviceCredentials, String>?) {
+        startGate.observe(ticket) { startupFailure = null }
         startupWorker.execute {
             try {
                 if (!startGate.current(ticket)) return@execute
-                val loaded = load() ?: return@execute
+                val loaded = load()
+                if (loaded == null) {
+                    startGate.observe(ticket) { startupFailure = StartupFailure.CREDENTIALS_UNAVAILABLE }
+                    return@execute
+                }
+                val (stored, identityRevision) = CredentialCommitAuthority.snapshot(
+                    cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore(appContext))
+                check(identityRevision == CredentialCommitAuthority.revision() &&
+                    sameCredentialIdentity(stored, loaded.first) &&
+                    AppSettings(appContext).serverAddress == loaded.second) { "Stored startup identity changed" }
                 if (!startGate.current(ticket)) return@execute
-                assembleStart(loaded.first, loaded.second, ticket, pairedCrypto)
+                if (!assembleStart(loaded.first, loaded.second, ticket, pairedCrypto, identityRevision)) {
+                    startGate.observe(ticket) { startupFailure = StartupFailure.PREPARATION_FAILED }
+                }
             } catch (error: Exception) {
+                startGate.observe(ticket) { startupFailure = StartupFailure.PREPARATION_FAILED }
                 appendEvent("会话启动失败 error=${error.javaClass.simpleName}")
             } finally {
                 if (startGate.current(ticket) && !isRunning()) onNotStarted()
@@ -316,7 +345,7 @@ class SessionRuntime(
         }.apply { name = "wt-credential-revoke"; isDaemon = true }.start()
     }
 
-    private fun assembleStart(credentials: DeviceCredentials, baseUrl: String, ticket: Long, pairedCrypto: PairedSessionCrypto?): Boolean {
+    private fun assembleStart(credentials: DeviceCredentials, baseUrl: String, ticket: Long, pairedCrypto: PairedSessionCrypto?, identityRevision: Long): Boolean {
         RecoveryReadOnlyRuntimeHolder.invalidate()
         val wsPath = credentials.wsPath
         if (wsPath.isNullOrBlank() && credentials.sessionId.isNullOrBlank()) {
@@ -372,7 +401,11 @@ class SessionRuntime(
                 appConfig = DevicePortImpls.AppConfig { baseUrl },
                 corp = DevicePortImpls.CurrentCorp,
         )
-        val executorRegistries = ProductionExecutorRegistry.fromContext(appContext)
+        val executorRegistries = ProductionExecutorRegistry.fromContext(appContext, controllerLog = { line ->
+            check(logEnabled) { "Local device logging disabled" }
+            val stamp = java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US).format(Date(clock()))
+            LogStoreWriter.appendLineChecked(logsDir, clock, "[$stamp] $line")
+        })
         fun queryRegistry(querySink: QueryResultSink,
             structured: cn.worktool.open.feature.executor.ports.StructuredResultSink) =
             executorRegistries.create(bindings.withQueryOutputs(querySink, structured))
@@ -445,6 +478,7 @@ class SessionRuntime(
         portHub.attach(l) // 端口解环：回路构造完成即挂（structured/report 经此转发）
         l.prepareStart() // SQLite and key/package preparation stay off the UI/lifecycle lock.
         val activated = try { startGate.activate(ticket) {
+            check(CredentialCommitAuthority.revision() == identityRevision) { "Stored startup identity changed" }
             synchronized(lock) { loop = l; activeSigningIdentity = signingIdentity }
             statusTracker.onSessionStarted()
             check(l.startPrepared())
@@ -506,6 +540,7 @@ class SessionRuntime(
         var detached: DeviceSessionLoop? = null
         var identity: SessionSigningIdentity? = null
         startGate.cancel {
+            startupFailure = null
             synchronized(lock) {
                 detached = loop; loop = null
                 identity = activeSigningIdentity; activeSigningIdentity = null

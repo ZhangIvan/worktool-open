@@ -19,6 +19,7 @@ import cn.worktool.open.feature.executor.intent.CommandIntent
 import cn.worktool.open.feature.executor.risk.RiskLevel
 import cn.worktool.open.feature.executor.runtime.CommandRunner
 import cn.worktool.open.feature.executor.runtime.ExecutionStatus
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -202,6 +203,16 @@ class RobotOpsExecutorsTest {
         assertTrue(report.errorReason.orEmpty().contains("保持旧配置"))
     }
 
+    @Test fun `303 missing or failing consumer never reports success`() {
+        for (executor in listOf(RobotControllerTestExecutor(), RobotControllerTestExecutor { error("private-secret") })) {
+            val report = CommandRunner(driver, gate).execute(CommandIntent.RobotControllerTest("private-echo"),
+                ExecutorRegistry.of(executor))
+            assertEquals(ExecutionStatus.FAILED, report.status)
+            assertFalse(report.errorReason.orEmpty().contains("private-secret"))
+            assertFalse(executor.buildPlan(CommandIntent.RobotControllerTest("private-echo")).paramsSummary.contains("private-echo"))
+        }
+    }
+
     // ---- 303 ----
 
     @Test
@@ -216,7 +227,9 @@ class RobotOpsExecutorsTest {
         assertEquals(ExecutionStatus.SUCCEEDED, report.status)
         assertEquals(RiskLevel.L0, report.riskLevel)
         assertEquals("日志回显一次", 1, echoes.size)
-        assertTrue(echoes.single().contains("probe-2026-11-03T09:00"))
+        assertFalse(echoes.single().contains("probe-2026-11-03T09:00"))
+        assertTrue(echoes.single().contains("type=303"))
+        assertTrue(echoes.single().contains("echoPresent=true"))
         assertEquals("零界面动作", 0, driver.actionLog.size)
     }
 

@@ -92,6 +92,17 @@ class SessionStartGateTest {
         assertNull(gate.request(available = { !running }))
         assertTrue(gate.valid(first))
     }
+    @Test fun explicitUserStartCanResumeStopButNeverRevokedCredentials() {
+        val gate = SessionStartGate()
+        gate.cancel(); gate.endStop()
+        assertNull(gate.request(restore = true))
+        val explicit = gate.request(owner = Any())!!
+        assertTrue(gate.activate(explicit) {})
+        gate.retire(explicit) {}
+        assertNull(gate.request(owner = Any()))
+        assertNull(gate.request(restore = true))
+        assertNotNull(gate.request(replacePending = true)) // only committed pairing caller may reset revoke
+    }
     @Test fun failedActivationReleasesPendingSlot() {
         val gate = SessionStartGate()
         val ticket = gate.request()!!

@@ -160,6 +160,7 @@ class ExecutorRegistry private constructor(
             rules: cn.worktool.open.feature.executor.runtime.WeworkScreenRules? = null,
             /** Product-only 503 admission. Other registrations and legacy/lab defaults are unchanged. */
             myInfoExecutor: TypedCommandExecutor<cn.worktool.open.feature.executor.intent.CommandIntent.GetMyInfo>? = null,
+            controllerLog: ((String) -> Unit)? = null,
         ): ExecutorRegistry {
             val r = rules ?: cn.worktool.open.feature.executor.runtime.WeworkScreenRules()
             return of(
@@ -229,7 +230,7 @@ class ExecutorRegistry private constructor(
             RobotQueueRemoveExecutor(bindings.queue, bindings.batch),
             RobotQueueGetExecutor(bindings.queue, bindings.structured),
             RobotConfigUpdatedExecutor(bindings.appConfig),
-            RobotControllerTestExecutor(),
+            RobotControllerTestExecutor(controllerLog),
             QrCodeJoinGroupExecutor(bindings.qrJoin),
             // B4 批（docs/10 §B B4 行：长尾 2 条）
             PushMicroprogramExecutor(bindings.remoteFiles, bindings.batch),

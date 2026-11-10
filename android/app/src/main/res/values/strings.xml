@@ -3,7 +3,7 @@
     <!-- SR-10 / R4：命名不含任何"官方/腾讯"暗示，无上游商标混淆。
          （旧 T1.2 空引导页占位文案 guide_title/guide_stage/guide_body 已随产品主界面
          上线移除——产品冲刺 A 车道「不留占位」纪律；调试入口文案保留如下。） -->
-    <string name="app_name">WorkTool Open</string>
+    <string name="app_name">zcode WorkTool</string>
     <string name="guide_open_debug">节点树调试页（无障碍）</string>
 
     <!-- 节点树调试页（T2.4）：全部文案本地渲染，数据不出设备。 -->
@@ -27,13 +27,13 @@
     <!-- ==================== 产品冲刺 A 车道（主界面 / 配对引导 / 设置） ==================== -->
 
     <!-- 状态卡 -->
-    <string name="main_status_online">机器人在线</string>
-    <string name="main_status_offline">机器人离线</string>
+    <string name="main_status_online">设备连接正常</string>
+    <string name="main_status_offline">设备连接已断开</string>
     <string name="main_status_not_started">会话未启动</string>
     <string name="main_status_heartbeat">最后心跳：%1$s</string>
     <!-- 无障碍服务观测（CR UI-02）：服务未连接时指令必然失败，状态卡须可见并给入口 -->
-    <string name="main_a11y_off">无障碍服务未开启：机器人无法执行任何指令，请先开启</string>
-    <string name="main_a11y_open">去开启无障碍服务</string>
+    <string name="main_a11y_off">无障碍服务尚未连接，需要操作企业微信页面的任务暂不可用。</string>
+    <string name="main_a11y_open">检查无障碍服务</string>
 
     <!-- 快捷操作（FR-52 暂停/恢复 + FR-54 干跑开关） -->
     <string name="main_pause">暂停机器人</string>
@@ -41,7 +41,7 @@
     <string name="main_resume_confirm">确认恢复</string>
     <string name="main_resume_cancel">撤回恢复</string>
     <string name="main_dry_run_switch">干跑</string>
-    <string name="main_dry_run_summary">干跑开启：服务端下发的指令只产出「将要做什么」预览，不执行任何真实操作（FR-54，同引擎同路径零副作用）；回执经 metaJson.deviceDryRun=true 标记</string>
+    <string name="main_dry_run_summary">仅预览操作步骤，不执行真实动作；后台结果会标记为预览。</string>
 
     <!-- 底部标签页 -->
     <string name="main_tab_status">状态</string>
@@ -59,7 +59,7 @@
     <string name="cmd_detail_types">指令号：%1$s · 风险：%2$s</string>
     <string name="cmd_detail_params">参数：</string>
     <string name="cmd_detail_last">上次执行：%1$s</string>
-    <string name="cmd_detail_dry_run">干跑预览（FR-54）</string>
+    <string name="cmd_detail_dry_run">操作预览</string>
 
     <!-- 设置 tab -->
     <string name="settings_server_title">服务端</string>
@@ -72,11 +72,11 @@
     <string name="settings_unpair_title">断开配对</string>
     <string name="settings_unpair_message">将清除本机加密凭据与 server 地址（服务端凭据保留，可随时重新配对）。确定断开？</string>
     <string name="settings_unpair_confirm">断开</string>
-    <string name="settings_log_switch">会话日志落盘（filesDir/logs/）</string>
+    <string name="settings_log_switch">保存设备诊断日志</string>
 
     <!-- 关于（版本 + License + 致谢，与仓库根 LICENSE/NOTICE 同口径；R4：描述性使用 + 显著致谢） -->
     <string name="about_title">关于</string>
-    <string name="about_body">版本 v%1$s（M4）\nLicense：Apache-2.0（仓库根 LICENSE）\n致谢：本产品包含开源项目 gallonyin/worktool（Apache-2.0）衍生的软件，修改与增补见 git 历史（NOTICE）。\nWeCom/企业微信 为腾讯商标；本项目为基于 Android 无障碍 API 的独立自动化工具，与腾讯无关联、无官方背景。</string>
+    <string name="about_body">版本 v%1$s\nLicense：Apache-2.0（仓库根 LICENSE）\n致谢：本产品包含开源项目 gallonyin/worktool（Apache-2.0）衍生的软件，修改与增补见 git 历史（NOTICE）。\nWeCom/企业微信 为腾讯商标；本项目为基于 Android 无障碍 API 的独立自动化工具，与腾讯无关联、无官方背景。</string>
 
     <!-- 通用对话框 -->
     <string name="main_dialog_ok">确定</string>
@@ -90,7 +90,7 @@
     <string name="pair_address_hint">wss://your-server.example.com</string>
     <string name="pair_address_next">下一步</string>
     <string name="pair_a11y_title">无障碍服务</string>
-    <string name="pair_a11y_status_off">未开启——指令执行必需，请开启</string>
+    <string name="pair_a11y_status_off">尚未连接——页面操作需要此服务，请检查系统设置</string>
     <string name="pair_a11y_status_on">已开启 ✓</string>
     <string name="pair_a11y_enable">去开启</string>
     <string name="pair_a11y_enable_done">已开启</string>
@@ -197,10 +197,10 @@
     <!-- 采纳项 #8 RTT 彩条 -->
     <string name="main_status_rtt">延迟：%1$d ms</string>
     <!-- 采纳项 #14 离线重连文案 -->
-    <string name="main_status_reconnecting">机器人离线 · 重连中（第 %1$d 次）</string>
+    <string name="main_status_reconnecting">设备连接已断开 · 重连中（第 %1$d 次）</string>
     <!-- 采纳项 #11 停止会话（不用 System.exit） -->
     <string name="settings_stop_session">停止会话</string>
-    <string name="session_stopped_toast">会话已停止（重新打开 App 或重启设备将按凭据自动恢复）</string>
+    <string name="session_stopped_toast">连接已停止。本次运行中请点击“连接设备”恢复；设备重启后可能按已保存凭据自动连接。</string>
     <!-- 采纳项 #12 重试次数可配 -->
     <string name="settings_retry_button">资源采集失败重试次数：%1$d（仅513本地读取；发布及写操作不重试）</string>
     <string name="settings_retry_title">资源采集失败重试次数（0 = 首错即停）</string>
@@ -217,4 +217,14 @@
     <string name="pair_probe_overall_fail">探测未通过（失败层：%1$s）</string>
     <string name="ui_events_empty">本进程尚无事件记录；重启进程后不保留历史。</string>
     <string name="main_session_load_failed">读取本机连接信息失败，请返回后重试；账号与配对未变更。</string>
+    <string name="settings_start_session">连接设备 / 重试连接</string>
+    <string name="settings_recovery_history">查看历史恢复记录（只读）</string>
+    <string name="session_stop_confirm">停止设备与服务端的连接，并取消尚未启动的连接请求。已完成的操作不会撤销。确定停止？</string>
+    <string name="main_status_starting">正在读取本机信息并准备连接…</string>
+    <string name="main_start_missing_credentials">本机连接信息不可用，请检查配对信息。</string>
+    <string name="main_start_failed">连接准备失败，可在设置中重试；配对信息未被自动修改。</string>
+    <string name="main_start_not_admitted">已有连接请求，或原身份已被撤销；本次未重复启动，请查看连接状态。</string>
+    <string name="main_show_events">查看诊断事件</string>
+    <string name="main_hide_events">收起诊断事件（仅本次运行）</string>
+    <string name="main_status_handshaking">通道已打开，正在确认设备身份…</string>
 </resources>

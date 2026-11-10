@@ -8,6 +8,9 @@ internal object CredentialCommitAuthority {
     private val lock = Any()
     private val revision = java.util.concurrent.atomic.AtomicLong()
     fun revision(): Long = revision.get()
+    fun snapshot(store: DeviceCredentialStore): Pair<DeviceCredentials?, Long> = synchronized(lock) {
+        store.load() to revision.get()
+    }
     fun <T> commit(action: () -> T): T = synchronized(lock) {
         try { action() } finally { revision.incrementAndGet() }
     }
