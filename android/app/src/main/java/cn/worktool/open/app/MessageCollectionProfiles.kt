@@ -21,6 +21,7 @@ internal class MessageCollectionProfiles(private val approved:List<ApprovedMessa
             val room=profile.readRoom(root) ?: error("Unverified conversation")
             check(room.title.isNotBlank())
             val messages=OriginalApkTextTreeProfile.parse(root)
+            if(messages.isEmpty()) return@VerifiedMessageExtractor emptyList()
             val after=capture() ?: error("Window disappeared")
             check(after.packageName==root.packageName && after.windowId==root.windowId && profile.readRoom(after)==room) { "Window or room changed" }
             listOf(WeworkMessageBean(type=101,roomType=room.roomType,subMessageList=messages,

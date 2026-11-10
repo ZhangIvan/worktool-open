@@ -30,6 +30,14 @@ class OriginalApkTextTreeProfileTest {
     }
     private fun event()=AccessibilityEventSnapshot(2048,"com.tencent.wework","MessageListActivity",listOf("ignored-notification-text"),1,7)
     private val identity=MessageCalibrationIdentity("synthetic",1,"a".repeat(64))
+    @Test fun emptyPageCannotGenerateEmpty101() {
+        val factory=MessageCollectionProfiles(listOf(ApprovedMessageTextProfile(identity) { VerifiedRoom("synthetic-room",1) }))
+        val extractor=factory.create(identity) { node("android.widget.FrameLayout",node("android.widget.ListView")) }!!
+        var sent=0
+        val gate=ContinuousMessageCollection(extractor,{1},{_,_->sent++;true})
+        gate.onAccessibilityEvent(event())
+        assertEquals(0,sent)
+    }
     @Test fun receivedPureTextUsesOriginalFieldDirectionAndFeatures() {
         val result=OriginalApkTextTreeProfile.parse(tree()).single()
         assertEquals(0,result.sender);assertEquals(1,result.textType)
