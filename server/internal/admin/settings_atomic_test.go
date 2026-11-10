@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestSettingsAtomicAuditFailure(t *testing.T) {
@@ -132,5 +133,24 @@ func TestCallbackUnavailableProjectionAndPartialUpdateRefused(t *testing.T) {
 	st, _ = f.call(t, http.MethodPut, "/api/v1/admin/settings/event-callbacks", `{"pushImage":false,"pushEventCallback":false}`, true)
 	if st != 200 {
 		t.Fatal("explicit complete repair rejected", st)
+	}
+}
+
+func TestPersistedGuardInvalidBoundsRejectWithoutRuntimeMutation(t *testing.T) {
+	for _, raw := range []string{`not-json`, `{}`, `{"L1Window":0,"L1MaxPerTx":5}`, `{"L1Window":-1,"L1MaxPerTx":5}`, `{"L1Window":9999999999999,"L1MaxPerTx":5}`, `{"L1Window":1000000000,"L1MaxPerTx":0}`, `{"L1Window":1000000000,"L1MaxPerTx":1001}`} {
+		t.Run(raw, func(t *testing.T) {
+			f := newFixture(t)
+			before := scheduler.GuardConfig{L1Window: time.Minute, L1MaxPerTx: 7, WhitelistDefaultDeny: true}
+			f.s.pipeline.SetGuardConfig(before)
+			if e := f.s.settingPut(context.Background(), settingsKeyGuard, raw); e != nil {
+				t.Fatal(e)
+			}
+			if e := f.s.ApplyPersistedSettings(context.Background()); e == nil {
+				t.Fatal("invalid guard accepted")
+			}
+			if f.s.pipeline.GuardConfig() != before {
+				t.Fatal("failed startup weakened prior runtime guard")
+			}
+		})
 	}
 }

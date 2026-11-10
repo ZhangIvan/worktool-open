@@ -134,9 +134,10 @@ func (s *Server) ApplyPersistedSettings(ctx context.Context) error {
 		if err := json.Unmarshal([]byte(raw), &g); err != nil {
 			return fmt.Errorf("admin: guard 配置持久化值损坏: %w", err)
 		}
-		if g.L1Window > 0 && g.L1MaxPerTx > 0 {
-			s.pipeline.SetGuardConfig(g)
+		if g.L1Window < time.Second || g.L1Window > time.Hour || g.L1MaxPerTx < 1 || g.L1MaxPerTx > 1000 {
+			return fmt.Errorf("admin: persisted guard configuration outside accepted bounds")
 		}
+		s.pipeline.SetGuardConfig(g)
 	}
 	// S5：熔断参数持久化重放（损坏/越界值 fail-fast，不静默回落——与 PUT 校验同尺）
 	if raw, ok, err := s.settingGet(ctx, settingsKeyBreaker); err != nil {
