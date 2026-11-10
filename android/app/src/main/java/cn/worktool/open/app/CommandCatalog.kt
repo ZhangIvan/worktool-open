@@ -9,17 +9,29 @@ import cn.worktool.open.core.task.DryRunRunner
 import cn.worktool.open.core.task.RiskLevel
 import cn.worktool.open.core.task.RiskLevels
 import cn.worktool.open.core.task.Source
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 
 /**
- * 指令目录（产品冲刺 A 车道）：docs/05 §「P0 首批指令（v0.1.0）」行的端侧只读镜像。
+ * 指令目录（产品冲刺 A 车道）：docs/05 §「P0 首批指令（v0.1.0）」行的端侧只读镜像
+ * （[p0] 置顶快捷分组）+ 服务端权威目录 52 条的同源全量镜像（[fixtureRows]，D2+P3）。
  *
  * 口径（如实登记）：
- * - 列出集 = docs/05 P0 行的全部指令号（101/102/203/206/207/225/212/501/502/509）；
+ * - P0 列出集 = docs/05 P0 行的全部指令号（101/102/203/206/207/225/212/501/502/509）；
+ * - 全量目录数据源 = `protocol/fixtures/admin-command-examples.json`（单一事实源 =
+ *   server/internal/admin/catalog.go adminCommandCatalog，Go 侧
+ *   TestCatalogExamplesFixtureInSync 锁同步）；app 模块无法跨模块读 protocol/，
+ *   故构建期双份拷贝：src/main/assets（APK 打包，运行时读取）+ src/test/resources
+ *   （JVM 测试类路径），三份字节一致由 CommandCatalogFixtureTest 锁定；
  * - 风险级 = core:task-engine [RiskLevels]（FR-53 类型级兜底表，与服务端 guard.go
  *   两级命名统一）——**不在此另立分级**；101/102 为端→云上报类（无执行语义），
- *   不参与风险分级（risk=null，UI 显示「上报」）；
- * - 参数说明 = feature:executor [PayloadFields] 实际消费的候选字段（spec §4.4
- *   候选名，冻结前口径），非杜撰；
+ *   不参与风险分级（risk=null，UI 显示「上报」）；全量目录行按同一 [RiskLevels]
+ *   兜底（未登记类型如实显示 L2 fail-closed，不虚构降级）；
+ * - 参数说明 = P0 行取 feature:executor [PayloadFields] 实际消费的候选字段；
+ *   全量目录行取 fixture `example` 原文（最小可提交载荷，逐字节不漂移）；
  * - 「上次执行状态」由 SessionRuntime 从执行回执回调回填（无记录不代表未执行），
  *   本类只提供渲染归一 [lastStatusText]。
  */
@@ -118,6 +130,62 @@ object CommandCatalog {
             lastOutcomeByType = lastOutcomeByType,
         ),
     )
+
+    // ---- D2+P3 服务端权威目录同源（52 条全量镜像） ----
+
+    /** fixture 目录条目（`admin-command-examples.json` commands 数组一项的只读形态）。 */
+    data class FixtureEntry(
+        val type: Int,
+        val name: String,
+        val example: String,
+    )
+
+    /**
+     * 解析 fixture 文本（UTF-8 JSON，形状 = {"$comment":…, "commands":[{type,name,example}…]}）。
+     * 形状/字段缺失 = 数据损坏，fail-loud 抛错（目录资产随 APK 打包且有三份字节锁，
+     * 运行期不应损坏；静默吞错会让目录页凭空缺行且无从发现）。
+     */
+    fun parseFixture(fixtureText: String): List<FixtureEntry> {
+        val commands = Json.parseToJsonElement(fixtureText).jsonObject["commands"]?.jsonArray
+            ?: error("目录 fixture 缺 commands 数组")
+        return commands.map { element ->
+            val o = element.jsonObject
+            val type = o["type"]?.jsonPrimitive?.longOrNull?.toInt()
+                ?: error("目录 fixture 条目缺/非法 type：$o")
+            FixtureEntry(
+                type = type,
+                name = o["name"]?.jsonPrimitive?.content ?: error("目录 fixture 条目 $type 缺 name"),
+                example = o["example"]?.jsonPrimitive?.content ?: error("目录 fixture 条目 $type 缺 example"),
+            )
+        }
+    }
+
+    /**
+     * 全量目录行（fixture 顺序逐条映射，D2+P3 主界面指令 tab 全量段数据源）：
+     * - title = fixture `name`（名称不另译，防双名漂移）；
+     * - paramsNote = fixture `example` 原文（说明 = 最小可提交载荷示例）；
+     * - risk = [RiskLevels] 类型级兜底（未登记类型如实 L2 fail-closed）；
+     * - lastOutcome 按 type 从执行回填快照查（与 P0 行同源，缺记录≠未执行）。
+     */
+    fun fixtureRows(
+        fixtureText: String,
+        lastOutcomeByType: Map<Int, Row.Outcome> = emptyMap(),
+    ): List<Row> = fixtureRows(parseFixture(fixtureText), lastOutcomeByType)
+
+    /** [fixtureRows] 的已解析条目形态（UI 每秒刷新复用解析缓存，不重复 parse）。 */
+    fun fixtureRows(
+        entries: List<FixtureEntry>,
+        lastOutcomeByType: Map<Int, Row.Outcome> = emptyMap(),
+    ): List<Row> = entries.map { entry ->
+        Row(
+            title = entry.name,
+            commandType = entry.type,
+            allTypes = listOf(entry.type),
+            risk = RiskLevels.of(entry.type),
+            paramsNote = entry.example,
+            lastOutcome = lastOutcomeByType[entry.type]?.copy(commandType = entry.type),
+        )
+    }
 
     /** 目录行风险标签（UI 渲染；null=上报类）。 */
     fun riskLabel(risk: RiskLevel?): String = when (risk) {

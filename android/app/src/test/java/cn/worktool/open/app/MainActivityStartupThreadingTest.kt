@@ -1,0 +1,75 @@
+/*
+ * Copyright 2026 WorkTool-Open 贡献者（Apache-2.0，见仓库根 LICENSE）。
+ */
+package cn.worktool.open.app
+
+import java.io.File
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * D1 主线程 Keystore 解密移后台：MainActivity onStart 线程形态锁
+ * （JVM 源码形态断言，同 WecomDetectionStateTest 既有风格；不强行 UI 测试）。
+ *
+ * 锁三点：
+ * 1. credentialStore.load()（AndroidKeystore 解密）只在 onStart 派发的后台 Thread 内调用；
+ * 2. 主线程回填路径 = mainHandler.post（结果应用/路由判定回 UI 线程）；
+ * 3. 在途去重经 StartupLoadCoordinator（beginLoad/markApplied 成对）。
+ */
+class MainActivityStartupThreadingTest {
+
+    private fun source(): String =
+        File("src/main/java/cn/worktool/open/app/MainActivity.kt").readText()
+
+    @Test
+    fun `onStart不再主线程解密-load只在后台Thread块内调用`() {
+        val src = source()
+        val start = src.substringAfter("override fun onStart()").substringBefore("override fun onResume()")
+        val backgroundBlock = start.substringAfter("Thread {").substringBefore("}.start()")
+        // load 调用点必须且只能在后台块内（判定剥离注释行：注释提及调用不算主线程调用）
+        val mainThreadCode = start.substringBefore("Thread {")
+            .lineSequence().filterNot { it.trim().startsWith("//") }.joinToString("\n")
+        assertFalse(
+            "onStart 主线程段不得直接调用 credentialStore.load()",
+            mainThreadCode.contains("credentialStore.load()"),
+        )
+        assertTrue(
+            "后台线程内须执行 credentialStore.load()（Keystore 解密移后台）",
+            backgroundBlock.contains("credentialStore.load()"),
+        )
+        // 结果回主线程（Handler.post），非后台线程直接触 UI
+        assertTrue(backgroundBlock.contains("mainHandler.post"))
+    }
+
+    @Test
+    fun `onStart在途去重与回填解锁成对出现`() {
+        val src = source()
+        val start = src.substringAfter("override fun onStart()").substringBefore("override fun onResume()")
+        assertTrue("onStart 须先经 beginLoad 去重再派发", start.contains("startupLoad.beginLoad()"))
+        assertTrue(
+            "回填主线程时须 markApplied 解锁下一轮 onStart",
+            start.contains("startupLoad.markApplied()"),
+        )
+    }
+
+    @Test
+    fun `加载中状态如实呈现不阻塞`() {
+        val src = source()
+        assertTrue(
+            "凭据就绪前须显示加载中（strings 资源 main_session_detail_loading）",
+            src.contains("R.string.main_session_detail_loading"),
+        )
+    }
+
+    @Test
+    fun `应用段与旧onStart逐序等价-路由-自启-渲染仍在`() {
+        val src = source()
+        val apply = src.substringAfter("private fun applyStartupData(").substringBefore("override fun onResume()")
+        assertTrue(apply.contains("StartupLoadCoordinator.decide(creds, settings.serverAddress)"))
+        assertTrue(apply.contains("SessionAutoStart.decide(runtime.isRunning(), creds, baseUrl)"))
+        assertTrue(apply.contains("runtime.start(creds, baseUrl)"))
+        assertTrue(apply.contains("renderSessionDetail(creds.deviceId, creds.sessionId)"))
+        assertTrue(apply.contains("PairingActivity::class.java"))
+    }
+}

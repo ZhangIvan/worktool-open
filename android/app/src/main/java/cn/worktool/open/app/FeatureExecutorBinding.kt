@@ -67,9 +67,20 @@ object FeatureExecutorBinding {
 
     /**
      * 把 T3.1 注册面全部指令号绑定进引擎（幂等：后注册覆盖同号适配器）。
-     * P0 映射：203 → SendText（FR-02）、212 → PassFriend（FR-15）；
-     * 其余 T3.1 指令号（206/207/225）当前注册为 fail-closed 占位：mapIntent 暂不映射（返回
-     * 101010），待 W-M3R 真机联调接线后放开——CR 收口 C2 登记，非永久限制。
+     * mapIntent 精确映射面（D4，2026-11-10 扩面）：docs/05 P0 首批中
+     * [ActionIntent] 字段（targetRoom/content/at）可**无损确定**表达的 6 类——
+     * 203 → SendText、212 → PassFriend、206 → InitGroup、501/502/509 查询面。
+     *
+     * fail-closed 保留面（mapIntent 返回 null → 执行面 101010）：
+     * - 207 UpdateGroup：目标群可从 targetRoom 映射，但 upstream 契约要求
+     *   announcement/groupRemark/addMembers 至少一项变更，[ActionIntent] 无任何一项的
+     *   承载字段 → 映射只能产出零变更意图（IntentNormalizer 同型载荷亦判 Invalid
+     *   「至少一项变更」），保持 fail-closed；
+     * - 225 ModifyGroupMemberInfo：必填 memberName（及 markName/tagList 至少一项）
+     *   在 [ActionIntent] 无承载字段 → 无法构造合法意图，保持 fail-closed；
+     * - 其余 defaultFullBatch 类型：[ActionIntent] 窄字段面无法无损表达（如 227/228
+     *   转发消息列表、229/230 批量结构、202 布尔开关），一律 fail-closed，
+     *   待引擎意图面扩字段后逐类放开（非永久限制，CR 收口 C2 登记）。
      */
     fun bind(engine: LocalTaskEngine, runner: CommandRunner, registry: ExecutorRegistry) {
         registry.supportedTypes.forEach { type ->
@@ -77,7 +88,14 @@ object FeatureExecutorBinding {
         }
     }
 
-    /** 引擎意图 → T3.1 强类型意图（P0 子集；未覆盖返回 null → 执行面报不支持）。 */
+    /**
+     * 引擎意图 → T3.1 强类型意图（映射面见 [bind] 精确清单；未覆盖返回 null →
+     * 执行面报 101010 不支持，fail-closed）。
+     *
+     * 映射口径（原 APK 语义对照 docs/07 FR-02/09/15 行 + upstream 契约名，见
+     * intent/PayloadFields 2026-11-05 冻结注）：只做**字段承载关系确定**的映射，
+     * 不臆测（content≠公告/路径、at≠拉人名单）。
+     */
     internal fun mapIntent(intent: ActionIntent): CommandIntent? = when (intent.commandType) {
         MessageTypes.SEND_MESSAGE -> intent.targetRoom?.let { room ->
             CommandIntent.SendText(
@@ -88,6 +106,24 @@ object FeatureExecutorBinding {
         }
         // FR-15：通过当前全部待处理好友请求（T3.1 语义；greeting 在 UI 自动化面无对应步骤）
         MessageTypes.PASS_ALL_FRIEND_REQUEST -> CommandIntent.PassFriend()
+        // D4：206 建群——upstream 必填字段仅 groupName（新群名），ActionIntent.targetRoom
+        // 即目标承载（与 203 同一承载语义）；selectList/announcement 无承载字段 → 缺省
+        // （空拉人名单/无公告，均为 upstream 可选字段），不臆测 content→公告、at→拉人。
+        // targetRoom 缺失/空白 = 必填字段不可得 → null（fail-closed）。
+        MessageTypes.INIT_GROUP -> intent.targetRoom?.takeIf { it.isNotBlank() }?.let { name ->
+            CommandIntent.InitGroup(groupName = name)
+        }
+        // D4：501 按名单查询——targetRoom 单名 → 单元素名单（同 203 titleList 单元素语义）；
+        // 无 targetRoom = 空名单（IntentNormalizer 同型接受，执行器如实报「无枚举入口」
+        // 失败，非静默虚构枚举）。
+        MessageTypes.GET_GROUP_INFO -> CommandIntent.GetGroupList(
+            groupNames = intent.targetRoom?.takeIf { it.isNotBlank() }?.let { listOf(it) } ?: emptyList(),
+        )
+        // D4：502 好友列表查询——无参意图，全默认（分页护栏取执行器侧 DEFAULT_MAX_PAGES）。
+        MessageTypes.GET_FRIEND_INFO -> CommandIntent.GetFriendList()
+        // D4：509 上传本地文件——filePath 无承载字段（content 不臆测映射为路径）→
+        // null = 默认当前日志文件（upstream 语义，audit/02 F30）。
+        MessageTypes.GET_LOCAL_FILE -> CommandIntent.GetLocalFile()
         else -> null
     }
 }
