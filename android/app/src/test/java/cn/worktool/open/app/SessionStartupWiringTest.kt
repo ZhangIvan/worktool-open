@@ -32,6 +32,10 @@ class SessionStartupWiringTest {
         val revoke = source("DeviceSessionLoop").substringAfter("MessageTypes.CREDENTIAL_REVOKED ->").substringBefore("MessageTypes.RESYNC_REQUEST")
         assertTrue(revoke.indexOf("stop()") < revoke.indexOf("onCredentialRevoked?.invoke()"))
     }
+    @Test fun serviceRestoreRechecksActiveLoopUnderTicketGate() {
+        val restore = source("SessionRuntime").substringAfter("fun restoreStoredSession(").substringBefore("private fun enqueueStart")
+        assertTrue(restore.contains("startGate.request(restore = true, available = { !isRunning() })"))
+    }
     @Test fun serviceAndBootDoNotDecryptOnCallbackThread() {
         assertFalse(source("SessionForegroundService").contains("CredentialStore"))
         assertTrue(source("SessionForegroundService").contains("runtime.restoreStoredSession"))

@@ -264,7 +264,7 @@ class SessionRuntime(
     /** Boot/service recovery shares the same cancellation generation as explicit stop. */
     fun restoreStoredSession(onNotStarted: () -> Unit = {}) {
         if (isRunning()) return
-        val ticket = startGate.request(restore = true) ?: return
+        val ticket = startGate.request(restore = true, available = { !isRunning() }) ?: return
         enqueueStart(ticket, onNotStarted) {
             val address = AppSettings(appContext).serverAddress
             val credentials = cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore(appContext).load()
