@@ -215,9 +215,9 @@ func TestSessionEventHookNilNoop(t *testing.T) {
 	a.hub.SessionEventHook = nil
 
 	c, sid := openV2SessionEvt(t, a, m, wire.NewUUID())
-	if !a.hub.HasActiveSession(m.deviceID) {
-		t.Fatal("会话应已登记活动注册表")
-	}
+	// 独审复核轮1：服务端 ack 写出先于注册表登记（v2.go 建立路径），立即断言是
+	// TOCTOU 竞态（-count=15 可复现红）——改为有界等待登记完成。
+	waitFor(t, 3*time.Second, func() (bool, string) { return a.hub.HasActiveSession(m.deviceID), "" })
 	_ = c.conn.Close()
 	waitFor(t, 3*time.Second, func() (bool, string) {
 		row, ok, err := a.db.GetSession(context.Background(), sid)
