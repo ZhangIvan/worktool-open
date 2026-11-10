@@ -2997,7 +2997,8 @@ function renderTaskCurrentBody(j, current) {
     "<section class='card'><h3>服务端事件流核对 <span class='hint'>GET logs/executions?commandId= · 全局流投影与时间线互证</span></h3>" +
     "<div id='tc-ev'><div class='empty'>加载中…</div></div></section>" +
     "<div class='warnband'>" + ico("warn") + "<span>排队、下发或接口受理均不代表设备执行成功，以设备回执和结果验证为准。</span></div>";
-  if ([239, 503, 505, 506, 507].indexOf(Number(c.type)) !== -1) renderQueryRetentionResult(c, current);
+  if ([239, 503, 505, 506, 507, 514].indexOf(Number(c.type)) !== -1) renderQueryRetentionResult(c, current);
+  if (Number(c.type) === 508) renderMultiQueryResult(c, current);
   var cc = $("tc-cmdcopy");
   if (cc) cc.onclick = copyText(String(c.commandId));
   var cn = $("tc-copynew");
@@ -3037,17 +3038,109 @@ function renderQueryRetentionResult(c, current) {
       "<p>数据：" + esc(queryRetentionState(row.dataState)) + "；投递：" + esc(queryRetentionState(row.deliveryState)) + "</p>" +
       "<p>冻结模式 " + esc(row.mode || "未接纳") + "；正文期限 " + (row.bodyExpires ? fmtMs(row.bodyExpires) : "未记录") + "</p>" +
       "<p class='note'>有正文不代表执行成功；HTTP 接纳不代表业务送达。正文仅在主动查看时读取，过期正文不可恢复。</p>" +
-      "<button class='mini' id='tc-query-body'>主动查看正文</button><pre class='json' id='tc-query-content'></pre>";
+      "<button class='mini' id='tc-query-body'>主动查看正文</button>" +
+      (Number(c.type) === 514 ? "<button class='mini' id='tc-query-download' disabled>下载压缩日志</button><p class='note'>日志可能包含私人信息，仅主动读取和下载；本页不自动解压或转发。</p>" : "") +
+      "<pre class='json' id='tc-query-content'></pre>";
     $("tc-query-body").onclick = function () {
       if (!live()) return;
       this.disabled = true;
       api("GET", url + "/body" + query, undefined, undefined, live).then(function (detail) {
         if (!live()) return;
         if (!detail || detail.commandId !== c.commandId || detail.target !== c.target) throw new Error("Query ownership mismatch");
+        if (Number(c.type) === 514 && detail.body) {
+          if (detail.dataState !== "confirmed") throw new Error("Log receipt not confirmed");
+          retainedLogBytes(detail.body);
+        }
         $("tc-query-content").textContent = detail.body ? prettyJSON(detail.body) : "正文不可用：" + queryRetentionState(detail.dataState);
+        if (Number(c.type) === 514 && detail.body && detail.dataState === "confirmed") {
+          var download = $("tc-query-download"); download.disabled = false;
+          download.onclick = function () {
+            if (!live()) return;
+            try { downloadRetainedLog(detail.body, c.commandId); }
+            catch (e) { $("tc-query-content").textContent = "压缩日志格式未确认，未下载。"; download.disabled = true; }
+          };
+        }
       }).catch(function () { if (live()) $("tc-query-content").textContent = "正文读取失败，未显示旧数据。"; });
     };
   }).catch(function () { if (live()) node.innerHTML = "<h3>查询结果</h3><p>候选未启用或读取失败，不能据此判断有无结果。</p>"; });
+}
+function queryItemsMetadataValid(row, command, offset) {
+  if (!row || row.commandId !== command.commandId || row.target !== command.target || row.type !== 508 || row.queryResultVersion !== 1 || row.coverage !== "unverified" || typeof row.transportComplete !== "boolean" || !Array.isArray(row.items) || row.items.length > 50) return false;
+  if (!Number.isSafeInteger(row.receivedItems) || row.receivedItems < row.items.length || (row.expectedItems !== null && (!Number.isSafeInteger(row.expectedItems) || row.expectedItems < 0))) return false;
+  if (row.transportComplete && (row.expectedItems === null || row.expectedItems !== row.receivedItems)) return false;
+  if (row.nextOffset !== null && (!Number.isSafeInteger(row.nextOffset) || row.nextOffset <= offset)) return false;
+  var previous = -1;
+  return row.items.every(function(item) {
+    if (!item || !Number.isSafeInteger(item.resultItemIndex) || item.resultItemIndex < 0 || item.resultItemIndex <= previous || typeof item.bodyAvailable !== "boolean" || typeof item.dataState !== "string" || typeof item.deliveryState !== "string" || typeof item.itemOutcome !== "string" || "body" in item || "groupName" in item || "nameList" in item) return false;
+    previous = item.resultItemIndex; return true;
+  });
+}
+function renderMultiQueryResult(c, current) {
+  var host = $("tc-body"), node = document.createElement("section");
+  node.className = "card"; node.id = "tc-query-items";
+  node.innerHTML = "<h3>逐项群详情（508）</h3><p id='tc-qi-status'>读取结果元数据中</p>" +
+    "<p class='note'>索引仅表示本任务的观察顺序，同名不会合并。记录齐全不代表联系人或群名单完整，也不证明真实末页。</p>" +
+    "<div id='tc-qi-rows'></div><div class='row'><button class='mini' id='tc-qi-prev' disabled>上一页记录</button><button class='mini' id='tc-qi-next' disabled>下一页记录</button><button class='mini' id='tc-qi-refresh'>重新读取记录</button></div>" +
+    "<label>本页结果项 <select id='tc-qi-choice' disabled><option value=''>尚未选择</option></select></label><button class='mini' id='tc-qi-read' disabled>主动查看所选正文</button><pre class='json' id='tc-qi-content'></pre>";
+  host.appendChild(node);
+  var revision = AUTH_REVISION, hash = location.hash, offset = 0, nextOffset = null, generation = 0, bodyGeneration = 0, items = [], busy = false, bodyBusy = false;
+  var url = "/api/v1/admin/commands/" + encodeURIComponent(c.commandId) + "/query-items", target = "target=" + encodeURIComponent(c.target);
+  function live() { return (!current || current()) && AUTH_REVISION === revision && location.hash === hash && $("tc-body") === host && $("tc-query-items") === node; }
+  function chosen() { var value = $("tc-qi-choice").value; return value === "" ? null : items.filter(function(x) { return String(x.resultItemIndex) === value; })[0] || null; }
+  function controls() {
+    var item = chosen();
+    $("tc-qi-prev").disabled = busy || offset === 0; $("tc-qi-next").disabled = busy || nextOffset === null;
+    $("tc-qi-refresh").disabled = busy; $("tc-qi-choice").disabled = busy || !items.length;
+    $("tc-qi-read").disabled = busy || bodyBusy || !item || !item.bodyAvailable;
+  }
+  function load(pageOffset) {
+    if (!live() || busy) return;
+    busy = true; offset = pageOffset; var read = ++generation; ++bodyGeneration; bodyBusy = false; items = []; nextOffset = null;
+    $("tc-qi-content").textContent = ""; $("tc-qi-choice").value = ""; $("tc-qi-rows").textContent = ""; $("tc-qi-status").textContent = "读取中"; controls();
+    api("GET", url + "?" + target + "&offset=" + offset + "&limit=50", undefined, undefined, live).then(function(row) {
+      if (!live() || generation !== read) return;
+      if (!queryItemsMetadataValid(row, c, offset)) throw new Error("Invalid item metadata");
+      items = row.items; nextOffset = row.nextOffset;
+      $("tc-qi-status").textContent = "收到 " + row.receivedItems + " 项；" + (row.expectedItems === null ? "尚未收到已确认的数量声明" : "执行回执声明 " + row.expectedItems + " 项") + "；" + (row.transportComplete ? "声明的正文帧已齐" : "正文帧尚未确认齐全") + "。业务范围与完整性未验证。";
+      $("tc-qi-rows").innerHTML = items.length ? "<table><thead><tr><th>观察索引</th><th>数据状态</th><th>投递状态</th><th>观察结果</th></tr></thead><tbody>" + items.map(function(item) { return "<tr><td>" + item.resultItemIndex + "</td><td>" + esc(queryRetentionState(item.dataState)) + "</td><td>" + esc(queryRetentionState(item.deliveryState)) + "</td><td>" + esc(item.itemOutcome) + "</td></tr>"; }).join("") + "</tbody></table>" : "<p>本页暂无结果记录，不能据此判断群列表为空或已到末页。</p>";
+      $("tc-qi-choice").innerHTML = "<option value=''>— 选择本页观察索引 —</option>" + items.map(function(item) { return "<option value='" + item.resultItemIndex + "'" + (item.bodyAvailable ? "" : " disabled") + ">" + item.resultItemIndex + (item.bodyAvailable ? "" : "（正文不可用）") + "</option>"; }).join("");
+      $("tc-qi-choice").value = "";
+    }).catch(function() {
+      if (!live() || generation !== read) return;
+      items = []; nextOffset = null; $("tc-qi-status").textContent = "结果读取失败或候选未启用，数量与完整性未知；可重新读取，不会重发任务。";
+    }).then(function() { if (live() && generation === read) { busy = false; controls(); } });
+  }
+  $("tc-qi-choice").onchange = function() { if (!live()) return; ++bodyGeneration; bodyBusy = false; $("tc-qi-content").textContent = ""; controls(); };
+  $("tc-qi-prev").onclick = function() { if (offset > 0) load(Math.max(0, offset - 50)); };
+  $("tc-qi-next").onclick = function() { if (nextOffset !== null) load(nextOffset); };
+  $("tc-qi-refresh").onclick = function() { load(offset); };
+  $("tc-qi-read").onclick = function() {
+    if (!live() || busy || bodyBusy) return;
+    var item = chosen(); if (!item || !item.bodyAvailable) return;
+    var index = item.resultItemIndex, read = ++bodyGeneration; bodyBusy = true; $("tc-qi-content").textContent = "读取正文中"; controls();
+    api("GET", url + "/" + index + "?" + target, undefined, undefined, live).then(function(detail) {
+      if (!live() || bodyGeneration !== read) return;
+      if (!detail || detail.commandId !== c.commandId || detail.target !== c.target || detail.type !== 508 || detail.resultItemIndex !== index) throw new Error("Item ownership mismatch");
+      if (detail.body && (detail.body.type !== 501 || detail.body.queryResultVersion !== 1 || detail.body.resultItemIndex !== index)) throw new Error("Item body mismatch");
+      $("tc-qi-content").textContent = detail.body ? prettyJSON(detail.body) : "正文不可用：" + queryRetentionState(detail.dataState);
+    }).catch(function() { if (live() && bodyGeneration === read) $("tc-qi-content").textContent = "正文读取失败，未显示旧数据；不会重发任务。"; })
+      .then(function() { if (live() && bodyGeneration === read) { bodyBusy = false; controls(); } });
+  };
+  load(0);
+}
+function retainedLogBytes(body) {
+  if (!body || body.type !== 514 || body.errorCode !== 0 || typeof body.log !== "string" || !body.log.length || body.log.length > 131072 || body.log.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(body.log)) throw new Error("Invalid compressed log");
+  var raw = atob(body.log);
+  if (raw.length < 10 || raw.charCodeAt(0) !== 31 || raw.charCodeAt(1) !== 139 || raw.charCodeAt(2) !== 8) throw new Error("Invalid gzip header");
+  return Uint8Array.from(raw, function(c) { return c.charCodeAt(0); });
+}
+function downloadRetainedLog(body, commandId) {
+  var bytes = retainedLogBytes(body), link = document.createElement("a");
+  var url = URL.createObjectURL(new Blob([bytes], {type:"application/gzip"}));
+  try {
+    link.href = url; link.download = "zcode-log-" + String(commandId).replace(/[^A-Za-z0-9_-]/g, "_").slice(0,64) + ".gz";
+    document.body.appendChild(link); link.click();
+  } finally { link.remove(); setTimeout(function() { URL.revokeObjectURL(url); }, 1000); }
 }
 function queryRetentionState(state) {
   var names = {terminal_conflict:"执行终态证据冲突，停止释放", not_retained:"无保留记录（可能未接纳或已到期）", not_received:"未收到", not_queued:"未入队", provisional:"未确认", confirmed:"已确认", expired:"已过期", suppressed:"关闭后抑制", conflict:"正文冲突", pending:"等待投递", retry:"等待重试", inflight:"已获得发送许可，在途不可撤回", delivered:"HTTP 已接纳", dead:"停止投递", "rejected-terminal":"终态不支持成功确认", waiting:"等待成功终态确认", failed:"投递失败", delivery_unknown:"在途恢复后投递结果未知"};

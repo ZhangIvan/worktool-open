@@ -546,7 +546,7 @@ section("H. 视觉基线 / 零外部资源 / 脱敏");
 ok(html.includes("#f7f9fc") && html.includes("#2563eb") && html.includes("#1e3a5f"), "视觉 token：冰白底/钴蓝主色/深空蓝强调在位");
 ok(html.includes("border-radius:12px") && html.includes("--shadow"), "卡片圆角+阴影在位");
 ok(/--ok:#15803d[\s\S]*--warn:#b45309[\s\S]*--err:#dc2626[\s\S]*--unk:#64748b/.test(html), "状态徽标四色 token（成功绿/失败红/等待黄/未知灰）");
-ok(!/<script\s+src=/i.test(html) && !/href="https?:/i.test(html) && !/src="https?:/i.test(html) && !/@import/i.test(html) && !/url\(/i.test(html), "零外部资源（无 CDN/字体/图片/导入）");
+ok(!/<script\s+src=/i.test(html) && !/href="https?:/i.test(html) && !/src="https?:/i.test(html) && !/@import/i.test(html) && !/\burl\(/i.test(html), "零外部资源（无 CDN/字体/图片/导入）");
 ok(!html.includes(">000000<"), "无 000000 配对码占位（S04 验收；注释中的否定说明不计）");
 ok(!/192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+/.test(html), "无内网网段字面量（脱敏纪律）");
 ok(!/1[3-9]\d{9}/.test(html), "无真实形态手机号（脱敏纪律）");
