@@ -244,9 +244,9 @@ class SessionRuntime(
     fun isStartingOrRunning(): Boolean = startGate.pending() || isRunning()
 
     /** Accepted for preparation, not a claim of connection/hello_ack success. */
-    fun start(credentials: DeviceCredentials, baseUrl: String, owner: Any? = null): Boolean {
+    fun start(credentials: DeviceCredentials, baseUrl: String, owner: Any? = null, replacePendingAfterPairing: Boolean = false): Boolean {
         if (isRunning()) stop()
-        val ticket = startGate.request(owner = owner, replacePending = owner == null) ?: return false
+        val ticket = startGate.request(owner = owner, replacePending = replacePendingAfterPairing) ?: return false
         enqueueStart(ticket) { credentials to baseUrl }
         return true
     }

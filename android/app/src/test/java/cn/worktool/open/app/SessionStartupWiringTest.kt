@@ -15,6 +15,14 @@ class SessionStartupWiringTest {
         assertFalse(activation.contains("prepareStart()"))
         assertTrue(activation.contains("l.startPrepared()"))
     }
+    @Test fun onlyCommittedPairingExplicitlySupersedesPendingIdentity() {
+        val runtime = source("SessionRuntime")
+        assertTrue(runtime.contains("replacePendingAfterPairing: Boolean = false"))
+        val pairing = source("PairingActivity")
+        assertTrue(pairing.indexOf("persistPairedCredentials(") < pairing.indexOf("replacePendingAfterPairing = true"))
+        assertFalse(source("MainActivity").contains("replacePendingAfterPairing = true"))
+        assertFalse(source("SessionForegroundService").contains("replacePendingAfterPairing = true"))
+    }
     @Test fun serviceAndBootDoNotDecryptOnCallbackThread() {
         assertFalse(source("SessionForegroundService").contains("CredentialStore"))
         assertTrue(source("SessionForegroundService").contains("runtime.restoreStoredSession"))

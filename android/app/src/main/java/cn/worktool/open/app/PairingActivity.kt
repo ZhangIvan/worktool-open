@@ -266,7 +266,7 @@ class PairingActivity : Activity() {
                 // BP-1/SP-1 ①：配对成功回调里直接 SessionRuntime.start——配对完=立即在线
                 // （Holder 单例与主界面同一运行时；前台服务经 SessionRuntime.foreground 钩子拉起）。
                 // start 为幂等装配（stop-then-start），重配对即换凭据重启会话。
-                SessionRuntimeHolder.get(applicationContext).start(credentials, baseUrl)
+                SessionRuntimeHolder.get(applicationContext).start(credentials, baseUrl, replacePendingAfterPairing = true)
                 findViewById<TextView>(R.id.pair_done_detail).text =
                     getString(R.string.pair_done_detail, response.deviceId)
                 showStep(stepDone)
