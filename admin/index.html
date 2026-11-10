@@ -848,7 +848,7 @@ function auditNarrative(e) {
 // 任务结论条（规格 S09/F08）：状态 → 结论/原因/下一步。执行未知用独立灰色语义，
 // 主按钮是「刷新核对」而非重试；ACK/回调送达不冒充业务成功。
 var STATE_TONE = { succeeded: "ok", failed: "err", cancelled: "dim", execution_unknown: "unk" };
-var TERMINAL_STATES = { succeeded: 1, failed: 1, cancelled: 1, execution_unknown: 1 };
+var TERMINAL_STATES = { succeeded: 1, failed: 1, cancelled: 1 };
 function hasDeviceDryRunClaim(c, p) {
   return !!(c && typeof c.commandId === "string" && c.commandId !== "" &&
     c.type === 203 && (c.state === "succeeded" || c.state === "failed") &&
@@ -2789,7 +2789,7 @@ function submitWithApproval() {
 
 /* ============ 任务工作区 · 任务轨迹（S09 唯一事实入口） ============
  * commandId + 状态时间线 E01→E19 + 结果回执（错误码/原因）+ 通知投递（独立结论）。
- * 终态（含结果未知）自动停止轮询；结果未知主按钮为「刷新核对」，无盲重试。 */
+ * 终态或结果未知暂停自动轮询（未知仍待核对）；结果未知主按钮为「刷新核对」，无盲重试。 */
 var TASK_CURRENT_OWNER = null;
 function renderTaskCurrent() {
   TASK_CURRENT_OWNER = null;
@@ -2840,8 +2840,8 @@ function loadTaskCurrent(automatic, owner) {
     clearStale("tc-stale");
     renderTaskCurrentBody(j, owner.current);
     var c = j.command || {};
-    if (TERMINAL_STATES[c.state] || c.terminalState) {
-      // 终态（含 execution_unknown）停轮询；未知态保留手动「刷新核对」
+    if (TERMINAL_STATES[c.state] === 1 || c.state === "execution_unknown" || TERMINAL_STATES[c.terminalState] === 1) {
+      // 未知不是终态；暂停自动读取，保留手动核对，禁止重发。
       var cb = $("tc-auto");
       if (cb) cb.checked = false;
       stopAuto("tc-auto");
@@ -2908,31 +2908,21 @@ function taskEventStreamSection(commandId, current) {
       "<p class='note'>与上方时间线互为印证：两处条数/最后事件不一致 = 投影滞后或读取失败——请刷新核对，本页不以前端推断补齐差异。</p>";
   });
 }
-function heroStepperNodes(c) {
-  var st = (c && c.state) || "";
-  var idx = st === "queued" ? 0 : st === "dispatched" ? 1 : (st === "acked" || st === "running") ? 2 : 3;
-  var nodes = [
-    { t: "排队", ic: ico("layers", 20) },
-    { t: "下发", ic: ico("arrow", 20) },
-    { t: "设备回执", ic: ico("phone", 20) },
-    { t: "结果验证", ic: ico("search", 20) }
+function heroStepperNodes(c, events) {
+  c = c || {};
+  var st = c.state || "", evs = Array.isArray(events) ? events : [];
+  function has(name) { return evs.some(function(e) { return e && e.event === name; }); }
+  var queued = has("enqueue") || /^(queued|dispatched|acked|running)$/.test(st);
+  var dispatched = has("dispatch") || (typeof c.dispatchedAtMs === "number" && c.dispatchedAtMs > 0) || /^(dispatched|acked|running)$/.test(st);
+  var acked = has("transport_ack") || /^(acked|running)$/.test(st);
+  var started = has("exec_start") || st === "running";
+  var terminal = TERMINAL_STATES[st] === 1;
+  return [
+    { t:"排队", ic:ico("layers",20), st:queued ? "done" : "", d:queued ? "已入队" : "入队证据未记录" },
+    { t:"下发", ic:ico("arrow",20), st:dispatched ? "done" : st === "queued" ? "active" : "", d:dispatched ? "已记录派发尝试，不等于设备收到" : "未记录派发" },
+    { t:"设备回执", ic:ico("phone",20), st:acked ? "done" : "", d:started ? "已记录执行启动" : acked ? "已记录传输确认，不等于执行完成" : "尚无设备接收证据" },
+    { t:"结果核对", ic:ico("search",20), st:st === "execution_unknown" ? "unk" : terminal ? (st === "failed" ? "err" : "done") : "", d:st === "execution_unknown" ? "执行结果未知，等待证据核对" : terminal ? stName(st) + "（服务端状态）" : "尚未确认执行结果" }
   ];
-  var subs = ["等待调度", "尚未开始", "尚未收到", "尚未开始"];
-  var doneSubs = ["已入队", "已下发", "设备已接收", "已出终态"];
-  if (TERMINAL_STATES[st] || (c && c.terminalState)) {
-    // 终态：前 3 节点 done，末节点按终态着色
-    nodes = nodes.map(function (n, i) {
-      if (i < 3) return { t: n.t, ic: n.ic, st: "done", d: doneSubs[i] };
-      var tone = st === "succeeded" ? "ok" : st === "failed" ? "err" : st === "execution_unknown" ? "unk" : "";
-      return { t: n.t, ic: n.ic, st: tone, d: stName(st) };
-    });
-    return nodes;
-  }
-  return nodes.map(function (n, i) {
-    if (i < idx) return { t: n.t, ic: n.ic, st: "done", d: doneSubs[i] };
-    if (i === idx) return { t: n.t, ic: n.ic, st: "active", d: i === 2 && st === "running" ? "执行中" : subs[i] };
-    return { t: n.t, ic: n.ic, st: "", d: subs[i] };
-  });
 }
 function renderTaskCurrentBody(j, current) {
   var c = j.command || {};
@@ -2955,7 +2945,7 @@ function renderTaskCurrentBody(j, current) {
     "<div class='dp-head'><div><h2 style='font-size:20px'>" + (CAT.byType[c.type] ? esc(CAT.byType[c.type].name) : "type " + esc(String(c.type))) + "</h2>" +
     "<div class='dp-meta' style='margin-top:2px'>" + esc(shortIdPlain(c.commandId)) + " · 目标 " + esc(shortIdPlain(c.target)) + " · " + fmtMs(c.createdAtMs) + "</div></div>" +
     "<span style='margin-left:auto'>" + stPill(c.state) + (c.dryRun ? " <span class='pill dry'>干跑（模拟轨迹）</span>" : "") + "</span></div>" +
-    dpflow(heroStepperNodes(c)) +
+    dpflow(heroStepperNodes(c, j.events)) +
     "<div class='dp-foot'><span style='color:#eaf2ff;font-weight:700'>" + esc(concl.title) + "</span><span>·</span><span>" + esc(concl.detail) + "</span>" +
     "<a class='dp-pill' style='margin-left:auto;text-decoration:none' href='#tl-anchor'>查看事件详情 ↓</a></div></div>" +
     "<div class='grid2'>" +
@@ -3172,7 +3162,7 @@ function renderCommands() {
       card.innerHTML =
         "<h3>选中任务 <span class='hint'>" + esc(shortIdPlain(cmdSelId)) + "</span></h3>" +
         "<div style='display:flex;gap:8px;align-items:center;flex-wrap:wrap'><b style='font-size:16px'>" + (CAT.byType[c.type] ? esc(CAT.byType[c.type].name) : (c.type ? "type " + esc(String(c.type)) : "未获取任务详情")) + "</b>" + (c.state ? stPill(c.state) : "") + "</div>" +
-        "<div class='vsteps' style='margin-top:10px'>" + vsteps(heroStepsMini(c)) + "</div>" +
+        "<div class='vsteps' style='margin-top:10px'>" + vsteps(heroStepsMini(c, j.events)) + "</div>" +
         "<div class='warnbox'>" + ico("warn") + " " + esc(concl.detail) + "</div>" +
         "<div class='kvrow'><span class='k'>设备</span><span class='v mono'>" + esc(c.target || "—") + "</span></div>" +
         "<div class='kvrow'><span class='k'>目标</span><span class='v mono'>" + esc(c.target || "—") + "</span></div>" +
@@ -3186,22 +3176,8 @@ function renderCommands() {
       card.innerHTML = "<h3>选中任务</h3><div class='empty'>详情读取失败——可点列表行重试。</div>";
     });
   }
-  function heroStepsMini(c) {
-    var st = (c && c.state) || "";
-    var idx = st === "queued" ? 0 : st === "dispatched" ? 1 : (st === "acked" || st === "running") ? 2 : 3;
-    var names = ["已下发（示例）", "等待回执", "待核对"];
-    var out = [{ t: "进入调度队列", d: "任务已登记", st: idx >= 0 ? "done" : "" }];
-    if (idx >= 1) out.push({ t: names[0], d: "指令已投递", st: "done" });
-    else out.push({ t: "等待下发", d: "尚未下发至设备", st: idx === 0 ? "cur" : "" });
-    if (TERMINAL_STATES[st]) {
-      out.push({ t: stName(st), d: "终态已确认", st: st === "succeeded" ? "done" : st === "failed" ? "err" : "cur" });
-    } else if (idx >= 2) {
-      out.push({ t: names[1], d: "等待设备回执", st: "cur" });
-      out.push({ t: names[2], d: "尚未开始", st: "" });
-    } else {
-      out.push({ t: names[1], d: "尚未开始", st: "" });
-    }
-    return out;
+  function heroStepsMini(c, events) {
+    return heroStepperNodes(c, events).map(function(n) { return {t:n.t, d:n.d, st:n.st === "active" ? "cur" : n.st}; });
   }
   $("cmd-refresh").onclick = function () { cmdOffset = 0; load(); };
   $("cmd-prev").onclick = function () { cmdOffset = Math.max(0, cmdOffset - parseInt($("cmd-limit").value, 10)); load(); };
@@ -4034,6 +4010,8 @@ function cbTypePill(t) {
   var cls = t === 1 ? " cb1" : t === 11 ? " cb11" : "";
   return "<span class='pill" + cls + "'>type " + t + " · " + esc(info ? info.name : "未知类型") + "</span>";
 }
+var CALLBACK_OWNER = null;
+var CALLBACK_WRITE = null;
 function renderCallbacks() {
   $("view").innerHTML = wsTabs("config", "int-callbacks") +
     pageHead({ title: "回调配置", sub: "定义事件投递方式与验证规则 · 每 robot 同一 type 至多一条（不同 type 可并存）· 绑定校验：目标须以 200 + application/json 应答（3s）· 默认仅 loopback（SR-09）",
@@ -4046,7 +4024,7 @@ function renderCallbacks() {
     "</div></div>" +
     "<div class='grid-main-side'>" +
     "<div>" +
-    "<section class='card'><h3>接收地址与事件订阅 <span class='hint'>回调类型说明 · 绑定即启用、删除即停用（表无独立 enabled 列，故不渲染假开关）</span></h3>" +
+    "<section class='card'><h3>接收地址与事件订阅 <span class='hint'>回调类型说明 · 绑定设置接收地址；删除不能撤回在途请求（无独立 enabled 开关）</span></h3>" +
     "<div class='row'><label>robot <input id='cb-robot' list='cb-robots' size='18' placeholder='选择或输入 robotId'><datalist id='cb-robots'></datalist></label>" +
     "<span class='dim'>候选来自设备列表的 robot 绑定与既有回调绑定。</span></div>" +
     "<div class='row'>" +
@@ -4063,20 +4041,30 @@ function renderCallbacks() {
     "<div class='kvrow'><span class='k'>投递重试</span><span class='v'>1s / 2s / 4s 共 4 次，失败转 dead（不再自动重试）</span></div>" +
     "<div class='kvrow'><span class='k'>接收器范围</span><span class='v'>默认仅 loopback；外网须部署侧放行并强制 TLS（SR-01/09）</span></div>" +
     "<div class='kvrow'><span class='k'>签名验签</span><span class='v'>由服务端出站实现管理（未提供用户级密钥配置）</span></div>" +
-    "<div class='row' style='margin-top:12px'><button id='cb-save' class='primary'>保存配置 →</button>" +
+    "<div class='row' style='margin-top:12px'><button id='cb-save' class='primary'>保存配置 →</button><button id='cb-recheck' class='mini'>读取绑定核对</button><span id='cb-write-status' role='status'></span>" +
     "<span class='dim'>一个「保存」：新绑定自动新增，既有绑定自动更新（POST/PUT 差异不暴露）。</span></div></section>" +
     "<div id='cb-groups'><div class='empty'>加载中…</div></div>" +
     "</div>" +
     "<div>" +
     "<section class='card'><h3>事件投递预览 <span class='hint'>字段名固定，值随事件（示意）</span></h3>" +
     "<pre class='json' style='margin:4px 0'>kind:      exec_result | event_push | ...\ncommandId: &lt;关联任务 ID&gt;\nstate:     &lt;终态状态&gt;\nerrorCode: &lt;0=成功，非0=失败原因码&gt;</pre>" +
-    "<p class='note'>所有敏感字段已由服务端出站策略脱敏；未配置对应类型时事件仅留库不推送（投递记录显示 skipped）。</p></section>" +
+    "<p class='note'>业务回调可能包含联系人、成员和其他业务正文；接收器须受信任并限制访问。内部归属字段不外发，不代表业务正文已匿名化。</p></section>" +
     "<section class='card'><h3>测试回调地址 <span class='hint'>POST /api/v1/admin/callbacks/test · 合成探测不落库</span></h3>" +
     "<div class='row'><label>URL <input id='cbt-url' size='26' placeholder='http://127.0.0.1:端口/cb'></label>" +
     "<button id='cb-test' class='blue-soft mini'>" + ico("scan") + " 发送测试</button><span id='cbt-result' class='dim'></span></div>" +
     "<p class='note'>测试将向该 URL 发送<b>合成探测</b>（不使用任何业务正文，也不保存配置）；测试通过只证明当时可达，不证明未来投递成功。</p></section>" +
     "</div></div>" +
-    "<div class='warnband'>" + ico("warn") + "<span>连通性测试不等于指令执行成功；未配置对应类型的事件不外呼推送（仅留库）。「绑定即启用、删除即停用」立即生效。</span></div>";
+    "<div class='warnband'>" + ico("warn") + "<span>连通性测试不等于业务完成。普通事件冻结接收器，旧记录不因重新绑定而补投；部分指令结果仍可能使用部署级接收器。删除绑定不能撤回已在途请求。</span></div>";
+  var owner = {node:$("cb-save"), hash:location.hash, auth:AUTH_REVISION, read:0};
+  CALLBACK_OWNER = owner;
+  function current() { return CALLBACK_OWNER === owner && AUTH_REVISION === owner.auth && location.hash === owner.hash && $("cb-save") === owner.node; }
+  function request(method, path, body) { return api(method, path, body, undefined, current); }
+  function writeState() {
+    if (!current()) return;
+    var w = CALLBACK_WRITE && CALLBACK_WRITE.auth === owner.auth ? CALLBACK_WRITE : null;
+    owner.node.disabled = !!w;
+    $("cb-write-status").textContent = w ? (w.pending ? "保存处理中，请勿重复提交" : "保存结果待核对；只读核对，不自动重发") : "";
+  }
   function selectedType() {
     var el = document.querySelector("input[name='cb-type']:checked");
     return el ? parseInt(el.value, 10) : 1;
@@ -4099,6 +4087,7 @@ function renderCallbacks() {
     $("cb-host").textContent = host;
   });
   function setConn(okFlag, text) {
+    if (!current()) return;
     var el = $("cb-conn");
     if (!el) return;
     el.innerHTML = ico(okFlag ? "check" : "warn", 12) + " 连通性: " + esc(text);
@@ -4107,12 +4096,15 @@ function renderCallbacks() {
     if (st) { st.textContent = okFlag === true ? "测试通过（探测可达）" : okFlag === false ? "测试未通过" : "尚未保存，尚未测试"; }
   }
   function load() {
-    Promise.all([
-      api("GET", "/api/v1/admin/callbacks").catch(function () { return null; }),
-      api("GET", "/api/v1/admin/devices").catch(function () { return null; })
+    if (!current()) return;
+    var read = ++owner.read;
+    return Promise.all([
+      request("GET", "/api/v1/admin/callbacks").catch(function () { return null; }),
+      request("GET", "/api/v1/admin/devices").catch(function () { return null; })
     ]).then(function (r) {
+      if (!current() || owner.read !== read) return;
       // 修复（复核 medium）：GET 失败不得吞成假空态——区分「确定无绑定」与「加载失败」
-      var cbs = r[0] ? (r[0].callbacks || []) : null;
+      var cbs = r[0] && Array.isArray(r[0].callbacks) ? r[0].callbacks : null;
       var devices = r[1] ? (r[1].devices || []) : [];
       if (cbs === null) {
         $("cb-groups").innerHTML = "<section class='card'><div class='empty'>回调绑定加载失败——<button class='mini' id='cb-reload'>重试</button></div></section>";
@@ -4120,6 +4112,9 @@ function renderCallbacks() {
         if (rr) rr.onclick = load;
         return;
       }
+      var w = CALLBACK_WRITE;
+      if (w && w.auth === owner.auth && !w.pending && cbs.some(function(c) { return c.robotId === w.body.robotId && c.type === w.body.type && c.callbackUrl === w.body.callBackUrl; })) CALLBACK_WRITE = null;
+      writeState();
       var seen = {}, robots = [];
       devices.forEach(function (d) { if (d.robotId && !seen[d.robotId]) { seen[d.robotId] = 1; robots.push(d.robotId); } });
       cbs.forEach(function (c) { if (!seen[c.robotId]) { seen[c.robotId] = 1; robots.push(c.robotId); } });
@@ -4130,7 +4125,7 @@ function renderCallbacks() {
         groups[c.robotId].push(c);
       });
       if (!order.length) {
-        $("cb-groups").innerHTML = "<section class='card'><div class='empty'>还没有任何回调绑定：未配置的类型不推送（事件仅留库，投递记录显示「未配置接收器，未投递」）——用左侧表单为 robot 添加绑定。</div></section>";
+        $("cb-groups").innerHTML = "<section class='card'><div class='empty'>还没有机器人回调绑定。普通事件需要可信绑定；部分指令结果可能使用部署级接收器。请按实际投递记录核对。</div></section>";
         return;
       }
       $("cb-groups").innerHTML = order.map(function (rb) {
@@ -4147,9 +4142,11 @@ function renderCallbacks() {
       }).join("");
       forEach("[data-cbtest]", function (b) {
         b.onclick = function () {
+          if (!current()) return;
           b.disabled = true;
-          api("POST", "/api/v1/admin/callbacks/test", { callBackUrl: b.getAttribute("data-cbtest") })
+          request("POST", "/api/v1/admin/callbacks/test", { callBackUrl: b.getAttribute("data-cbtest") })
             .then(function (j) {
+              if (!current()) return;
               if (j.reachable) { okmsg("探测通过：" + j.message + "（仅证明当时可达）"); setConn(true, "探测通过"); }
               else { banner("探测未通过：" + j.message); setConn(false, "探测未通过"); }
             }).catch(function () {}).then(function () { b.disabled = false; });
@@ -4157,59 +4154,64 @@ function renderCallbacks() {
       });
       forEach("[data-cbdel]", function (b) {
         b.onclick = function () {
+          if (!current()) return;
           var parts = b.getAttribute("data-cbdel").split("|");
           confirmBox("删除回调绑定",
             "<p>确认删除 robot <span class='mono'>" + esc(parts[0]) + "</span> 的 type=" + esc(parts[1]) + " 绑定？</p>" +
-            "<p class='dim'>删除即停用该类推送（立即生效）；此后该类事件仅留库，投递记录显示「未配置接收器，未投递」。</p>",
+            "<p class='dim'>删除后该绑定不可用于新的路由校验；已在途请求不能撤回。普通冻结事件不会改投，部分指令结果可能仍使用部署级接收器。</p>",
             "确认删除", function () {
-              api("DELETE", "/api/v1/admin/callbacks?robotId=" + encodeURIComponent(parts[0]) + "&type=" + parts[1])
-                .then(function () { okmsg("绑定已删除（该类推送已停用）"); load(); }).catch(function () {});
+              if (!current()) return;
+              if (CALLBACK_WRITE && CALLBACK_WRITE.auth === owner.auth) { banner("保存正在处理或结果待核对，请先读取绑定核对"); return; }
+              request("DELETE", "/api/v1/admin/callbacks?robotId=" + encodeURIComponent(parts[0]) + "&type=" + parts[1])
+                .then(function () { if (!current()) return; okmsg("绑定已删除（在途请求不能撤回）"); load(); }).catch(function () {});
             });
         };
       });
     }).catch(function () {
+      if (!current() || owner.read !== read) return;
       $("cb-groups").innerHTML = "<section class='card'><div class='empty'>回调配置加载失败——<button class='mini' id='cb-reload'>重试</button></div></section>";
       var r = $("cb-reload");
       if (r) r.onclick = load;
     });
   }
+  $("cb-recheck").onclick = function() { load(); };
   $("cb-save").onclick = function () {
-    var body = { robotId: $("cb-robot").value.trim(), type: selectedType(), callBackUrl: $("cb-url").value.trim() };
-    if (!body.robotId) { banner("robotId 必填（可从设备列表的 robot 绑定中选择）。"); return; }
-    if (!body.callBackUrl) { banner("接收器 URL 必填（http(s)，默认仅 loopback）。"); return; }
-    var saveBtn = $("cb-save");
-    saveBtn.disabled = true;
-    // 单一保存：先 PUT（仅更新既有绑定）；服务端 404 NOT_FOUND → 回退 POST 新增
-    api("PUT", "/api/v1/admin/callbacks", body).then(function () {
-      okmsg("绑定已保存（更新既有绑定；探测通过）");
-      setConn(true, "保存时探测通过");
+    if (!current() || (CALLBACK_WRITE && CALLBACK_WRITE.auth === owner.auth)) return;
+    var body = { robotId:$("cb-robot").value.trim(), type:selectedType(), callBackUrl:$("cb-url").value.trim() };
+    if (!body.robotId || !body.callBackUrl) { banner("robotId 和接收器 URL 必填"); return; }
+    var write = {auth:owner.auth, body:body, pending:true}; CALLBACK_WRITE = write; writeState();
+    request("PUT", "/api/v1/admin/callbacks", body).catch(function(e) {
+      if (!current()) throw e;
+      if (cbNextOp(e && e.status) === "POST") return request("POST", "/api/v1/admin/callbacks", body);
+      throw e;
+    }).then(function() {
+      if (CALLBACK_WRITE === write) CALLBACK_WRITE = null;
+      if (!current()) return;
+      okmsg("绑定已保存；保存时探测通过，不代表未来投递成功"); setConn(true,"保存时探测通过");
       load();
-    }).catch(function (e) {
-      var op = cbNextOp(e && e.status);
-      if (op === "POST") {
-        api("POST", "/api/v1/admin/callbacks", body).then(function () {
-          okmsg("绑定已保存（新增绑定；探测通过）");
-          setConn(true, "保存时探测通过");
-          load();
-        }).catch(function (e2) { banner("保存失败：" + (e2 && e2.message ? e2.message : "")); });
-      } else if (e && e.status === 403) {
-        banner("保存被安全策略拒绝（默认仅 loopback 接收器）：外网接收器须部署侧放行并强制 TLS——UI 不提供绕过。");
-      } else {
-        banner("保存失败：" + (e && e.message ? e.message : ""));
-      }
-    }).then(function () { saveBtn.disabled = false; });
+    }).catch(function(e) {
+      // No automatic replay after an ambiguous mutation response. A matching readback can resolve it.
+      if (e && e.status >= 400 && e.status < 500 && CALLBACK_WRITE === write) CALLBACK_WRITE = null;
+      if (!current()) return;
+      banner(CALLBACK_WRITE === write ? "保存结果未知，请读取绑定核对；不要重复提交" : "保存被拒绝，请检查权限、地址及服务端策略");
+    }).then(function() { write.pending = false; if (current()) { writeState(); if (CALLBACK_WRITE === write) load(); } });
   };
   $("cb-test").onclick = function () {
+    if (!current() || $("cb-test").disabled) return;
+    $("cb-test").disabled = true;
     $("cbt-result").textContent = "探测中…";
-    api("POST", "/api/v1/admin/callbacks/test", { callBackUrl: $("cbt-url").value.trim() })
+    request("POST", "/api/v1/admin/callbacks/test", { callBackUrl: $("cbt-url").value.trim() })
       .then(function (j) {
+        if (!current()) return;
         $("cbt-result").textContent = (j.reachable ? "探测通过：" : "探测未通过：") + j.message;
         setConn(!!j.reachable, j.reachable ? "探测通过" : "探测未通过");
       }).catch(function () {
+        if (!current()) return;
         $("cbt-result").textContent = "探测请求失败";
         setConn(false, "探测请求失败");
-      });
+      }).then(function() { if (current()) $("cb-test").disabled = false; });
   };
+  writeState();
   load();
 }
 
