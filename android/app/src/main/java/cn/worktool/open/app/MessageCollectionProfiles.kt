@@ -4,6 +4,7 @@ import android.content.Context
 import cn.worktool.open.core.accessibility.tree.UiNode
 import cn.worktool.open.core.protocol.WeworkMessageBean
 import cn.worktool.open.core.protocol.SubMessageBean
+import cn.worktool.open.core.protocol.WeworkMessageBeanSerializer
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.*
 
@@ -31,11 +32,13 @@ internal class MessageCollectionProfiles(private val approved:List<ApprovedMessa
     fun create(identity:MessageCalibrationIdentity,reviewRecord:ByteArray?=null,capture:()->UiNode?):VerifiedMessageExtractor? {
         val profile=approved.singleOrNull { it.identity==identity } ?: return null
         val a=profile.approval
+        val appVersion="${identity.versionName}(${identity.versionCode})"
         val hash=Regex("[0-9a-f]{64}")
         if(!hash.matches(identity.assetSha256) || !hash.matches(a.reviewRecordSha256) ||
             !hash.matches(a.pageEvidenceSha256) || !hash.matches(a.roomReaderEvidenceSha256) ||
             reviewRecord==null || sha256(reviewRecord)!=a.reviewRecordSha256 ||
-            !Regex("[A-Za-z0-9._-]{1,80}").matches(a.profileId) || a.title.isBlank())return null
+            !Regex("[A-Za-z0-9_.:-]{1,128}").matches(a.profileId) || a.title.isBlank() ||
+            !withinUtf8(a.title,1024) || a.roomType !in 1..4 || !withinUtf8(appVersion,128))return null
         fun allowed():Boolean {
             val now=clock()
             return a.scopeKind=="display_title_class" && a.allowVisibleSnapshots &&
@@ -52,22 +55,46 @@ internal class MessageCollectionProfiles(private val approved:List<ApprovedMessa
                 return@VerifiedMessageExtractor emptyList() // scope BEFORE any message body traversal
             val messages=OriginalApkTextTreeProfile.parse(root)
             if(messages.isEmpty()) return@VerifiedMessageExtractor emptyList()
+            check(messages.size in 1..100)
+            var contentBytes=0
+            for(message in messages) {
+                val names=message.nameList ?: error("Missing sender names")
+                val items=message.itemMessageList ?: error("Missing text items")
+                check(message.sender==0 && message.textType==1 && names.size in 1..16 && items.size in 1..17)
+                check(names.all { it.isNotBlank() && withinUtf8(it,4096) })
+                check(items.withIndex().all { (i,item) ->
+                    item.feature==(if(i==items.lastIndex)2 else 0) &&
+                        item.text?.let { it.isNotBlank() && withinUtf8(it,32768) }==true
+                })
+                contentBytes+=names.sumOf { it.toByteArray(Charsets.UTF_8).size }+
+                    items.sumOf { it.text!!.toByteArray(Charsets.UTF_8).size }
+                check(contentBytes<=128*1024) // bound aggregate allocation before JSON materialization
+            }
             val after=capture() ?: error("Window disappeared")
             check(after.packageName==root.packageName && after.windowId==root.windowId && profile.readRoom(after)==room) { "Window or room changed" }
             if(!allowed())return@VerifiedMessageExtractor emptyList()
-            listOf(WeworkMessageBean(type=101,roomType=room.roomType,extras=mapOf(
+            val bean=WeworkMessageBean(type=101,roomType=room.roomType,extras=mapOf(
                 "titleList" to JsonArray(listOf(JsonPrimitive(room.title))),
                 "messageList" to Json.encodeToJsonElement(ListSerializer(SubMessageBean.serializer()),messages),
                 "capture" to buildJsonObject {
                     put("version",1);put("semantics","visible_incoming_text_snapshot")
                     put("scopeKind",a.scopeKind);put("profileId",a.profileId)
                     put("profileHash",identity.assetSha256)
-                    put("appVersion","${identity.versionName}(${identity.versionCode})")
+                    put("appVersion",appVersion)
                     put("observedAt",clock())
-                })))
+                }))
+            val wire=Json.encodeToString(WeworkMessageBeanSerializer,bean)
+            // Go's canonical JSON additionally escapes HTML characters and U+2028/U+2029.
+            // Check both byte budgets; never truncate a snapshot to fit the server contract.
+            check(withinUtf8(wire,128*1024))
+            val canonical=wire.replace("<","\\u003c").replace(">","\\u003e").replace("&","\\u0026")
+                .replace("\u2028","\\u2028").replace("\u2029","\\u2029")
+            check(withinUtf8(canonical,128*1024))
+            listOf(bean)
         }
     }
     companion object {
+        private fun withinUtf8(value:String,max:Int)=value.length<=max && value.toByteArray(Charsets.UTF_8).size<=max
         internal fun sha256(bytes:ByteArray)=java.security.MessageDigest.getInstance("SHA-256")
             .digest(bytes).joinToString("") { "%02x".format(it) }
         private val ACTIVITIES=setOf("ExternalGroupMessageListActivity","ExternalWechatUserMessageListActivity","MessageListActivity")

@@ -22,12 +22,13 @@ class OriginalApkTextTreeProfileTest {
         override fun performAction(action:Int,textArgument:String?):Boolean=error("Parser must never act")
     }
     private fun node(cls:String,vararg children:Node)=Node(cls,children=children.toMutableList())
-    private fun tree(content:String="synthetic-text",loading:Boolean=false,outgoing:Boolean=false):Node {
-        val sender=node("android.view.ViewGroup",Node("android.widget.TextView","synthetic-sender"))
+    private fun tree(content:String="synthetic-text",loading:Boolean=false,outgoing:Boolean=false,senderText:String="synthetic-sender",headers:List<String> = emptyList()):Node {
+        val sender=node("android.view.ViewGroup",Node("android.widget.TextView",senderText))
         val body=node("android.widget.RelativeLayout",Node("android.widget.TextView",content))
         if(loading)body.children+=Node("android.widget.ProgressBar")
         val outer=node("android.widget.RelativeLayout",Node(if(outgoing)"android.widget.TextView" else "android.widget.ImageView"),node("android.widget.FrameLayout",body))
         val row=node("android.widget.FrameLayout",sender,outer)
+        if(headers.isNotEmpty())row.children+=Node("android.widget.LinearLayout",children=headers.map { Node("android.widget.TextView",it) }.toMutableList())
         return node("android.widget.FrameLayout",node("android.widget.ListView",row))
     }
     private fun event()=AccessibilityEventSnapshot(2048,"com.tencent.wework","MessageListActivity",listOf("ignored-notification-text"),1,7)
@@ -84,6 +85,9 @@ class OriginalApkTextTreeProfileTest {
     @Test fun actualFactorySerializerFixtureMatchesOriginalOuterFieldsAndCaptureExtension() {
         val bean=actualProducerBean()
         val bytes=Json.encodeToString(WeworkMessageBeanSerializer,bean)
+        assertEquals(459,bytes.toByteArray(Charsets.UTF_8).size)
+        assertEquals("a6975aec32ca8249d8ab5c40adcb36313fcb56bbb149d16d6ade859fbbdf258b",
+            MessageCollectionProfiles.sha256(bytes.toByteArray(Charsets.UTF_8)))
         val obj=Json.parseToJsonElement(bytes).jsonObject
         assertEquals(setOf("type","roomType","titleList","messageList","capture"),obj.keys)
         assertEquals("synthetic-room",obj.getValue("titleList").jsonArray.single().jsonPrimitive.content)
@@ -116,6 +120,47 @@ class OriginalApkTextTreeProfileTest {
         val revoked=MessageCollectionProfiles(listOf(profile().copy(authorizationCurrent={current})))
             .create(identity,review) { reads++;tree() }!!
         current=false;assertTrue(revoked.extract(event()).isEmpty());assertEquals(0,reads)
+    }
+
+    @Test fun invalidRoomTypeAndOversizedUtf8ScopeRejectBeforeCapture() {
+        val base=profile();var captures=0
+        for(a in listOf(base.approval.copy(roomType=0),base.approval.copy(roomType=5),
+            base.approval.copy(roomType=99),base.approval.copy(title="中".repeat(342)))) {
+            assertNull(MessageCollectionProfiles(listOf(base.copy(approval=a))).create(identity,review) { captures++;tree() })
+        }
+        val tooLong=identity.copy(versionName="中".repeat(43))
+        assertNull(MessageCollectionProfiles(listOf(base.copy(identity=tooLong))).create(tooLong,review) { captures++;tree() })
+        assertEquals(0,captures)
+        for(type in 1..4) {
+            assertNotNull(MessageCollectionProfiles(listOf(base.copy(approval=base.approval.copy(roomType=type))))
+                .create(identity,review) { captures++;tree() })
+        }
+        assertEquals(0,captures)
+    }
+    @Test fun chineseNameBoundaryAndHeaderCountAreCheckedBeforeEmission() {
+        fun output(root:Node)=MessageCollectionProfiles(listOf(profile())).create(identity,review) { root }!!.extract(event())
+        assertEquals(1,output(tree(senderText="中".repeat(1365))).size)
+        assertTrue(runCatching { output(tree(senderText="中".repeat(1366))) }.isFailure)
+        assertEquals(1,output(tree(headers=List(16){"header"})).size)
+        assertTrue(runCatching { output(tree(headers=List(17){"header"})) }.isFailure)
+        assertTrue(runCatching { output(tree(headers=listOf("中".repeat(10923)))) }.isFailure)
+    }
+    @Test fun totalWireAndCanonicalEscapingBudgetRejectWithoutPartialSending() {
+        fun manyRows(content:String,count:Int):Node {
+            val root=tree(content=content)
+            val list=root.children.single()
+            val row=list.children.single()
+            repeat(count-1) { list.children+=row }
+            return root
+        }
+        // Individually legal rows exceed either raw total, or Go canonical HTML escaping budget.
+        for(root in listOf(manyRows("中".repeat(8192),6),manyRows("<".repeat(8192),3))) {
+            var sent=0
+            val extractor=MessageCollectionProfiles(listOf(profile())).create(identity,review) { root }!!
+            val gate=ContinuousMessageCollection(extractor,{1},{_,_->sent++;true})
+            gate.onAccessibilityEvent(event());assertEquals(0,sent)
+            assertTrue(runCatching { extractor.extract(event()) }.isFailure)
+        }
     }
 
 }
