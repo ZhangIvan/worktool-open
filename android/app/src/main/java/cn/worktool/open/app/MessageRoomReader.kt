@@ -1,0 +1,237 @@
+package cn.worktool.open.app
+
+import cn.worktool.open.core.accessibility.tree.UiNode
+
+/**
+ * D-prep（CALIBRATION-READINESS 路径 D 离线先行骨架，SYSTEM-ACCEPTANCE-PLAN P1）：
+ * readRoom 纯函数组件——输入脱敏结构描述（[RoomPageStructure]），输出会话显示标题
+ * + 六类拒绝原因（[RoomReadRejection]）。
+ *
+ * 消费方式对齐 [MessageCollectionProfiles]：生产侧 `ApprovedMessageTextProfile.readRoom`
+ * 形状为 `(UiNode)->VerifiedRoom?`（null=Unverified conversation），且在消息正文遍历前
+ * 被调用两次（事件窗校验后一次、发布前窗口/房间稳定性复查一次）。本骨架把 null 细化为
+ * 六类拒绝（计划 D：自己/系统/媒体/加载/窗口切换/scope 不明），CALIBRATION-C 步骤 C 的
+ * 真实脱敏树到达后仅替换 [RoomPageStructure] 中的结构常数，同一测试骨架复用。
+ *
+ * 范围纪律：输出只能是 display_title_class（显示标题类，按类包含当前与未来同名房间，
+ * 见 MessageCaptureApproval 注释），绝不读取 viewIdResourceName/contentDescription 等
+ * 唯一身份字段——不伪造唯一身份。
+ *
+ * TODO(CALIBRATION-C)：本文件全部结构常数为合成草稿（SYNTHETIC_UNCALIBRATED），
+ * 待 CALIBRATION-C 步骤 C 的真实脱敏树替换；assets/message-text-original-profile.json
+ * 现状 status=uncalibrated-production-disabled，仅含源方法哈希，不含结构常数。
+ */
+internal enum class RoomReadRejection {
+    /** 自己：行首非入站标记类（外发方向行，仅收件方向在校准范围内）。 */
+    OUTGOING_ROW,
+
+    /** 系统：行结构非会话气泡行（无唯一气泡外层/缺发送者结构，如系统提示、时间分隔行）。 */
+    SYSTEM_ROW,
+
+    /** 媒体：正文区内出现媒体类节点（非纯文本正文）。 */
+    MEDIA_ROW,
+
+    /** 加载：页面含进度指示，或标题/正文为占位文本（如“解析中”）。 */
+    LOADING_TREE,
+
+    /** 窗口切换：根包名/窗口号缺失或与校准常量/注入期望不符（非消息页窗口）。 */
+    WINDOW_MISMATCH,
+
+    /** scope 不明：display_title_class 无法唯一确立（标题缺失/歧义/空白/超预算、列表缺失或歧义、遍历预算超出）。 */
+    SCOPE_UNCLEAR,
+}
+
+/** readRoom 结果：Verified 携带 [VerifiedRoom]（仅显示标题类+roomType）；Rejected 携带六类原因与诊断细节。 */
+internal sealed interface RoomReadResult {
+    data class Verified(val room: VerifiedRoom) : RoomReadResult
+    data class Rejected(val reason: RoomReadRejection, val detail: String = "") : RoomReadResult
+}
+
+/**
+ * 脱敏结构描述（无任何真实私人数据；只有类名/深度/方向标记/预算常量）。
+ * TODO(CALIBRATION-C)：每个字段都是校准点，待 CALIBRATION-C 步骤 C 的真实脱敏树替换。
+ */
+internal data class RoomPageStructure(
+    /** 根包名常量（窗口切换判定的一部分）。 */
+    val expectedPackageName: String,
+    /** 消息列表容器类。 */
+    val listClass: String,
+    /** 行气泡外层容器类（每行必须恰一个）。 */
+    val bubbleContainerClass: String,
+    /** 入站方向标记：气泡外层首子节点类（收件行头像位）。 */
+    val inboundMarkerClass: String,
+    /** 正文容器类。 */
+    val bodyContainerClass: String,
+    /** 正文容器相对气泡外层的深度。 */
+    val bodyDepth: Int,
+    /** 正文区媒体类节点（出现即“媒体”拒绝）。 */
+    val mediaClass: String,
+    /** 加载指示类（任意位置出现即“加载”拒绝）。 */
+    val loadingClass: String,
+    /** 发送者结构类（行内必须出现，缺失归“系统”行）。 */
+    val senderStructureClass: String,
+    /** 标题栏容器类（标题深度-1 处必须恰一个）。 */
+    val titleBarContainerClass: String,
+    /** display_title_class：标题节点类（只能读其 text，不得读身份字段）。 */
+    val displayTitleClass: String,
+    /** 标题节点距根深度。 */
+    val titleDepth: Int,
+    /** 校准 roomType（1..4，与 MessageCaptureApproval.roomType 同域）。 */
+    val roomType: Int,
+    /** 显示标题 UTF-8 预算（与 MessageCollectionProfiles 的 title 1024 预算对齐）。 */
+    val titleUtf8Budget: Int,
+    /** 占位标题/正文文本集合（出现归“加载”拒绝）。 */
+    val placeholderTexts: Set<String>,
+    /** 行数预算上限。 */
+    val maxRows: Int,
+    /** 遍历深度预算。 */
+    val maxDepth: Int,
+    /** 遍历节点数预算。 */
+    val maxNodes: Int,
+    /** 单节点子节点数预算。 */
+    val maxChildren: Int,
+) {
+    companion object {
+        /**
+         * 合成草稿常量（仅用于离线测试骨架；绝不进入生产注册表）。
+         * TODO(CALIBRATION-C)：待 CALIBRATION-C 步骤 C 的真实脱敏树替换——
+         * 尤其 listClass 是否含 RecyclerView、titleDepth/bodyDepth、占位文本集。
+         */
+        val SYNTHETIC_UNCALIBRATED: RoomPageStructure = RoomPageStructure(
+            expectedPackageName = "com.tencent.wework",
+            listClass = "android.widget.ListView",
+            bubbleContainerClass = "android.widget.RelativeLayout",
+            inboundMarkerClass = "android.widget.ImageView",
+            bodyContainerClass = "android.widget.RelativeLayout",
+            bodyDepth = 2,
+            mediaClass = "android.widget.ImageView",
+            loadingClass = "android.widget.ProgressBar",
+            senderStructureClass = "android.view.ViewGroup",
+            titleBarContainerClass = "android.widget.LinearLayout",
+            displayTitleClass = "android.widget.TextView",
+            titleDepth = 2,
+            roomType = 1,
+            titleUtf8Budget = 1024,
+            placeholderTexts = setOf("解析中"),
+            maxRows = 100,
+            maxDepth = 20,
+            maxNodes = 4096,
+            maxChildren = 200,
+        )
+    }
+}
+
+/** readRoom 纯函数组件。只读树，绝不执行动作、绝不读身份字段。 */
+internal object MessageRoomReader {
+
+    /**
+     * 读取会话显示标题。检查顺序固定以保证拒绝原因可复现：
+     * 窗口切换 → 加载（进度指示） → 逐行（自己/系统/媒体/加载，首个违规行决定原因）
+     * → 标题 scope（缺失/歧义/空白/占位/超预算）。返回 [RoomReadResult.Verified] 仅当
+     * 全部结构常数匹配且标题唯一确立。
+     *
+     * @param expectedWindowId 注入期望窗口号（对应生产侧 event.windowId==root.windowId 检查；null=不检查）。
+     */
+    fun readRoom(
+        root: UiNode,
+        spec: RoomPageStructure = RoomPageStructure.SYNTHETIC_UNCALIBRATED,
+        expectedWindowId: Int? = null,
+    ): RoomReadResult {
+        if (root.packageName != spec.expectedPackageName || root.windowId == null ||
+            (expectedWindowId != null && root.windowId != expectedWindowId)
+        ) return RoomReadResult.Rejected(RoomReadRejection.WINDOW_MISMATCH, "根包名/窗口号与校准常量不符")
+        val nodes = walk(root, spec)
+            ?: return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "遍历预算超出")
+        if (nodes.any { it.first.className == spec.loadingClass })
+            return RoomReadResult.Rejected(RoomReadRejection.LOADING_TREE, "页面含加载指示节点")
+        val lists = nodes.filter { it.first.className == spec.listClass }
+        if (lists.size != 1)
+            return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "消息列表数目=${lists.size}")
+        val rows = children(lists.first().first)
+        if (rows.isEmpty() || rows.size > spec.maxRows)
+            return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "行数=${rows.size} 超出 1..${spec.maxRows}")
+        for (row in rows) verifyRow(row, spec)?.let { return it }
+        val containers = nodes.filter {
+            it.second == spec.titleDepth - 1 && it.first.className == spec.titleBarContainerClass
+        }
+        // 重复行保留：候选按节点逐个收集，绝不做文本去重（去重会把“重复同名候选”伪装成唯一）。
+        val candidates = nodes.filter {
+            it.second == spec.titleDepth && it.first.className == spec.displayTitleClass
+        }
+        if (containers.size != 1 || candidates.isEmpty())
+            return RoomReadResult.Rejected(
+                RoomReadRejection.SCOPE_UNCLEAR,
+                "标题结构缺失（容器=${containers.size} 候选=${candidates.size}）",
+            )
+        if (candidates.size > 1)
+            return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "标题候选=${candidates.size}（保留重复，不去重）")
+        val title = candidates.first().first.text
+        if (title.isNullOrBlank())
+            return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "标题空白")
+        if (title in spec.placeholderTexts)
+            return RoomReadResult.Rejected(RoomReadRejection.LOADING_TREE, "标题为占位文本")
+        if (!withinUtf8(title, spec.titleUtf8Budget))
+            return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "标题超出 UTF-8 预算 ${spec.titleUtf8Budget}")
+        // 只输出 display_title_class 文本 + 校准 roomType；不携带任何唯一身份。
+        return RoomReadResult.Verified(VerifiedRoom(title, spec.roomType))
+    }
+
+    /** 适配 [MessageCollectionProfiles] 的 readRoom:(UiNode)->VerifiedRoom? 契约（拒绝折叠为 null）。 */
+    fun asApprovedReadRoom(
+        spec: RoomPageStructure = RoomPageStructure.SYNTHETIC_UNCALIBRATED,
+    ): (UiNode) -> VerifiedRoom? = { root -> (readRoom(root, spec) as? RoomReadResult.Verified)?.room }
+
+    /** 行校验：返回 null=行合法；否则返回该行的拒绝（首违规行决定整页原因）。 */
+    private fun verifyRow(row: UiNode, spec: RoomPageStructure): RoomReadResult.Rejected? {
+        val outers = children(row).filter { it.className == spec.bubbleContainerClass }
+        if (outers.size != 1)
+            return RoomReadResult.Rejected(RoomReadRejection.SYSTEM_ROW, "行气泡外层数=${outers.size}")
+        val outer = outers.first()
+        if (outer.childCount < 2 || outer.childAt(0)?.className != spec.inboundMarkerClass)
+            return RoomReadResult.Rejected(RoomReadRejection.OUTGOING_ROW, "行首非入站标记")
+        if (descendants(row).none { it.className == spec.senderStructureClass })
+            return RoomReadResult.Rejected(RoomReadRejection.SYSTEM_ROW, "缺发送者结构")
+        val body = atDepth(outer, spec.bodyDepth).filter { it.className == spec.bodyContainerClass }.singleOrNull()
+            ?: return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "正文容器≠1")
+        val bodyNodes = descendants(body)
+        if (bodyNodes.any { it.className == spec.mediaClass })
+            return RoomReadResult.Rejected(RoomReadRejection.MEDIA_ROW, "正文含媒体节点")
+        if (bodyNodes.any { it.className == spec.loadingClass })
+            return RoomReadResult.Rejected(RoomReadRejection.LOADING_TREE, "正文含加载指示")
+        val textNodes = bodyNodes.filter { it.className == spec.displayTitleClass }
+        if (textNodes.size != 1)
+            return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "正文文本节点数=${textNodes.size}")
+        val text = textNodes.first().text
+        if (text != null && text in spec.placeholderTexts)
+            return RoomReadResult.Rejected(RoomReadRejection.LOADING_TREE, "正文为占位文本")
+        return null
+    }
+
+    /** 预算内收集 (节点,深度)；预算超出返回 null（scope 不明——无法在预算内确立任何 scope）。 */
+    private fun walk(root: UiNode, spec: RoomPageStructure): List<Pair<UiNode, Int>>? {
+        val out = mutableListOf<Pair<UiNode, Int>>()
+        fun visit(node: UiNode, depth: Int): Boolean {
+            if (depth > spec.maxDepth || out.size >= spec.maxNodes || node.childCount > spec.maxChildren) return false
+            out += node to depth
+            for (child in children(node)) if (!visit(child, depth + 1)) return false
+            return true
+        }
+        return if (visit(root, 0)) out else null
+    }
+
+    private fun children(node: UiNode): List<UiNode> =
+        (0 until node.childCount).mapNotNull { node.childAt(it) }
+
+    private fun descendants(root: UiNode): List<UiNode> {
+        val out = mutableListOf<UiNode>()
+        fun visit(node: UiNode) { out += node; children(node).forEach { visit(it) } }
+        visit(root); return out
+    }
+
+    private fun atDepth(node: UiNode, depth: Int): List<UiNode> =
+        if (depth == 0) listOf(node) else children(node).flatMap { atDepth(it, depth - 1) }
+
+    /** 与 MessageCollectionProfiles.withinUtf8 同语义：字符数与 UTF-8 字节数都不得超预算。 */
+    private fun withinUtf8(value: String, max: Int) =
+        value.length <= max && value.toByteArray(Charsets.UTF_8).size <= max
+}
