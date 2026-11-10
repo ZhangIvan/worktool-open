@@ -11,14 +11,27 @@ import java.util.zip.GZIPInputStream
 class LogSnippetCollectorTest {
     @get:Rule val temporary = TemporaryFolder()
     private fun decode(value: String) = GZIPInputStream(Base64.getDecoder().decode(value).inputStream()).bufferedReader().readText()
+    @Test fun correlationExceptionCannotSplitCompositeSecretsOrAcceptWrongFields() {
+        val id="123e4567-e89b-12d3-a456-426614174000"
+        val dir=temporary.newFolder()
+        java.io.File(dir,"worktool_(2026_01_01).log").writeText(listOf(
+            "commandId=$id safe", "commandId=prefix$id", "commandId=${id}suffix",
+            "commandId=$id.trailing", "payload=$id", "token=$id",
+            "{\"messageId\":\"$id\",\"status\":\"done\"}").joinToString("\n"))
+        val result=LogSnippetCollector(dir).byMessage(id)!!
+        val body=decode(result.payloadBase64)
+        assertEquals("5",result.meta["excludedSensitiveLines"])
+        assertTrue(body.contains("safe"));assertTrue(body.contains("done"))
+        for(part in listOf(id,"prefix","suffix","trailing","payload","token"))assertFalse(body.contains(part))
+    }
     @Test fun explicitlyRequestedUuidRemainsUsableButOtherOpaqueCredentialsAreExcluded() {
         val id="123e4567-e89b-12d3-a456-426614174000"
-        val secret="opaqueCredentialValue012345678901234567890"
+        val secret="aBcD0123456789xYz9876543210zYx1234567890"
         val dir=temporary.newFolder()
         java.io.File(dir,"worktool_(2026_01_01).log").writeText("commandId=$id state=finished\ncommandId=$id payload=$secret\n")
         val result=LogSnippetCollector(dir).byMessage(id)!!
         val body=decode(result.payloadBase64)
-        assertTrue(body.contains(id));assertTrue(body.contains("state=finished"));assertFalse(body.contains(secret))
+        assertFalse(body.contains(id));assertTrue(body.contains("ZCODE-CORRELATION-ID"));assertTrue(body.contains("state=finished"));assertFalse(body.contains(secret))
         assertEquals("1",result.meta["excludedSensitiveLines"])
     }
     @Test fun credentialsInJsonHeadersAndAssignmentsCannotSurviveGzipExport() {

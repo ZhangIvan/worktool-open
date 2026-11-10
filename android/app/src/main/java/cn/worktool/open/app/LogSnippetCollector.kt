@@ -38,6 +38,9 @@ internal class LogSnippetCollector(private val directory: File) {
         if (files.size > 32) return truncated()
         var scanned = 0L
         var excludedSensitiveLines = 0
+        val correlation = approvedCorrelationId?.let {
+            Regex("""(?i)(\b(?:commandId|dispatchId|messageId)["']?\s*[:=]\s*["']?)${Regex.escape(it)}(?=$|[\s"',;}\]])""")
+        }
         val body = ByteArrayOutputStream()
         for ((date, file) in files) {
             // Refuse oversized input before readLine can allocate an unbounded line.
@@ -46,11 +49,9 @@ internal class LogSnippetCollector(private val directory: File) {
             file.bufferedReader(Charsets.UTF_8).useLines { lines ->
                 for (line in lines) if (matches(date, line)) {
                     // Conservative export boundary: redact the entire matching line, never just a key/Bearer prefix.
-                    val checked = approvedCorrelationId?.let { line.replace(it, CORRELATION_MARKER) } ?: line
+                    val checked = correlation?.replace(line) { it.groupValues[1] + CORRELATION_MARKER } ?: line
                     if (SENSITIVE_FIELD.containsMatchIn(checked)) { excludedSensitiveLines++; continue }
-                    val sanitized = LogRedactor.sanitize(checked).let { value ->
-                        approvedCorrelationId?.let { value.replace(CORRELATION_MARKER, it) } ?: value
-                    }
+                    val sanitized = LogRedactor.sanitize(checked) // authorized UUID remains replaced in exported text
                     val bytes = (sanitized + "\n").toByteArray(Charsets.UTF_8)
                     if (body.size() + bytes.size > MAX_RAW_BYTES) return truncated()
                     body.write(bytes)
