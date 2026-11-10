@@ -1,5 +1,6 @@
 # apifox 兼容适配层任务卡（T3.6）v1.0
 
+- 机器件：库内机器可读契约见 [protocol/openapi/compat-openapi.yaml](../protocol/openapi/compat-openapi.yaml)（OpenAPI 3.0.3，以代码为唯一事实；一致性锁 server/internal/api/openapi_spec_sync_test.go）
 - 版本：v1.0（2026-11-03；源=P-API 字段级比对报告 local-private/parity/apifox-field-diff.md，差异 36 项/兼容破坏 6）
 - 目标：**apifox 文档调用方零改造迁移**——文档原样请求在我方 server 上得到文档所述响应
 
