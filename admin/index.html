@@ -3145,6 +3145,7 @@ function renderMessageObservations() {
   host.innerHTML = wsTabs("obs", "obs-messages") + pageHead({eyebrow:"MESSAGE OBSERVATIONS",title:"消息观察",sub:"查看已受控保存的页面观察；不会开启采集、绑定机器人或重发任务"}) +
     "<section class='card' id='mo-panel'><div class='row'><label>设备 ID <input id='mo-target' maxlength='256' placeholder='输入 zcode 设备 ID'></label><button class='mini' id='mo-load'>查询记录</button></div>" +
     "<p id='mo-status'>输入设备后查询。当前采集与审批状态尚未读取。</p><p class='note'>这些记录是当时可见的入站纯文本快照，不等于新消息、完整历史或语义去重后的消息。同名会话不能仅凭标题区分，范围审批也不代表唯一会话身份。列表不展示会话名、发言人及正文。</p>" +
+    "<p class='note'>观察正文最多保存 24 小时；授权到期或撤销会提前清除。查询结果的保留模式不改变这里的期限。</p>" +
     "<div id='mo-rows'></div><div class='row'><button class='mini' id='mo-prev' disabled>上一页记录</button><button class='mini' id='mo-next' disabled>下一页记录</button></div>" +
     "<label>本页观察 <select id='mo-choice' disabled><option value=''>尚未选择</option></select></label><button class='mini' id='mo-body' disabled>主动查看所选正文</button><pre class='json' id='mo-content'></pre>" +
     "<p><a href='#/robots'>查看机器人登记与绑定</a> · <a href='#/int-callbacks'>查看可信回调配置</a> · <a href='#/devices'>查看设备状态</a></p></section>";
