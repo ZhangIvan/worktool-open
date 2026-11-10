@@ -124,7 +124,7 @@ func (s *Service) ReliableBreakerProjection(ctx context.Context) (*Breaker, erro
 // Shared by ordinary and reliable result paths. A terminal contradiction cannot
 // rewrite command execution history or retract a permit already in flight.
 func (s *Service) markQueryReceiptConflictTx(ctx context.Context, tx *sql.Tx, cmd sqlite.Command, r *wire.ExecResult) (bool, error) {
-	if s.QueryRetention == nil || (cmd.CommandType != 503 && cmd.CommandType != 505 && cmd.CommandType != 506 && cmd.CommandType != 507) || r.Type != cmd.CommandType {
+	if s.QueryRetention == nil || (cmd.CommandType != 239 && cmd.CommandType != 503 && cmd.CommandType != 505 && cmd.CommandType != 506 && cmd.CommandType != 507) || r.Type != cmd.CommandType {
 		return false, nil
 	}
 	if cmd.State != "succeeded" && cmd.State != "failed" && cmd.State != "cancelled" {

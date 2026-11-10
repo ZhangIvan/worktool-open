@@ -18,12 +18,17 @@ func ValidateQuerySource(target, commandID string, item json.RawMessage, cmd Com
 	}
 	var report struct {
 		Type      int    `json:"type"`
+		Extra     string `json:"extraText"`
 		MessageID string `json:"messageId"`
 	}
 	if err := json.Unmarshal(item, &report); err != nil {
 		return errors.New("invalid query correlation")
 	}
-	if cmd.CommandType != report.Type {
+	alias239 := cmd.CommandType == 239 && report.Type == 504 && report.Extra == "239"
+	if report.Type == 504 && report.Extra == "239" && !alias239 {
+		return errors.New("239 QR source mismatch")
+	}
+	if cmd.CommandType != report.Type && !alias239 {
 		return errors.New("query command type mismatch")
 	}
 	if cmd.DryRun {

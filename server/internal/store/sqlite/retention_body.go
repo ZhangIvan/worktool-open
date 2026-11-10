@@ -31,6 +31,8 @@ func ValidateRetentionBody(item json.RawMessage) error {
 	allowed := map[string]bool{"type": true, "messageId": true}
 	fields := []string{}
 	switch typ {
+	case 504:
+		fields = []string{"groupName", "qrcode", "extraText"}
 	case 503:
 		fields = []string{"name", "corporation", "alias", "gender", "job", "phone", "showName", "sumInfo", "workSign"}
 	case 505:
@@ -48,9 +50,9 @@ func ValidateRetentionBody(item json.RawMessage) error {
 		if !ok || string(raw) == "null" {
 			return errors.New("query shape missing field")
 		}
-		if typ == 503 {
+		if typ == 503 || typ == 504 {
 			var s string
-			if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &s) != nil || len(s) > 1024 {
+			if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &s) != nil || len(s) > 16384 || (typ == 504 && (s == "" || (k == "extraText" && s != "239"))) || (typ == 503 && len(s) > 1024) {
 				return errors.New("invalid query string")
 			}
 		} else {

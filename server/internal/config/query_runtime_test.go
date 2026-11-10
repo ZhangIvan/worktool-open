@@ -17,3 +17,16 @@ func TestOrdinaryQueryRetentionConfig(t *testing.T) {
 		}
 	}
 }
+func TestQuery239ExplicitOptInConfig(t *testing.T) {
+	c, e := Load(nil, nil)
+	if e != nil || c.EnableQuery239 {
+		t.Fatal("not default off", e)
+	}
+	if _, e = Load([]string{"-enable-query-239"}, nil); e == nil {
+		t.Fatal("missing D2 accepted")
+	}
+	c, e = Load([]string{"-enable-query-retention", "-enable-query-239"}, nil)
+	if e != nil || !c.EnableQuery239 {
+		t.Fatal(e)
+	}
+}

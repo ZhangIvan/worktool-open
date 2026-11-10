@@ -14,6 +14,7 @@ import (
 )
 
 type QueryRetentionOptions struct {
+	Enable239                     bool
 	Digest                        func([]byte) (string, error)
 	MaxRows, MaxDeviceRows        int
 	MaxBytes, MaxDeviceBytes      int64
@@ -29,6 +30,7 @@ type QueryRetention struct {
 	poisoned atomic.Bool
 }
 type QueryRetentionConfig struct {
+	Query239Enabled     bool   `json:"query239Enabled"`
 	Mode                string `json:"mode"`
 	Version             int64  `json:"version"`
 	Enabled             bool   `json:"enabled"`
@@ -102,6 +104,9 @@ func (db *DB) openQueryRetention(ctx context.Context, o QueryRetentionOptions) (
 			return e
 		}
 		if e := validateRetentionDispositionSchema(ctx, tx); e != nil {
+			return e
+		}
+		if e := prepareQuery239Schema(ctx, tx, o.Enable239, o.CohortStart); e != nil {
 			return e
 		}
 		if e := validateQueryRetentionSchema(ctx, tx); e != nil {
@@ -189,6 +194,7 @@ func (q *QueryRetention) lock(ctx context.Context, tx *sql.Tx) error {
 	return reliableOne(r, e)
 }
 func (q *QueryRetention) configTx(ctx context.Context, tx *sql.Tx) (c QueryRetentionConfig, e error) {
+	c.Query239Enabled = q.options.Enable239
 	e = q.db.query(ctx, tx)(`SELECT mode,version,enabled,last_disabled_version FROM query_retention_config_v1 WHERE id=1`).Scan(&c.Mode, &c.Version, &c.Enabled, &c.LastDisabledVersion)
 	return
 }
@@ -280,8 +286,20 @@ func (q *QueryRetention) admitTx(ctx context.Context, tx *sql.Tx, target, id str
 		}
 	}
 
-	if cmd.CommandType != 503 && cmd.CommandType != 505 && cmd.CommandType != 506 && cmd.CommandType != 507 {
+	if cmd.CommandType != 239 && cmd.CommandType != 503 && cmd.CommandType != 505 && cmd.CommandType != 506 && cmd.CommandType != 507 {
 		return zero, errors.New("query type outside single-body cohort")
+	}
+	if cmd.CommandType == 239 && !q.options.Enable239 {
+		return zero, ErrQuery239Disabled
+	}
+	if cmd.CommandType == 239 {
+		url, _, e := q.Query239RecipientTx(ctx, tx, id)
+		if e != nil {
+			return zero, e
+		}
+		if url == "" {
+			return zero, errors.New("239 frozen recipient unavailable")
+		}
 	}
 	var normalized map[string]any
 	if e = json.Unmarshal(item, &normalized); e != nil {
@@ -377,6 +395,9 @@ func (q *QueryRetention) admitTx(ctx context.Context, tx *sql.Tx, target, id str
 			body = ""
 			state = "suppressed"
 		}
+	}
+	if cmd.CommandType == 239 && state == "rejected-terminal" {
+		body = ""
 	}
 	expiry := first.Add(ttl).UnixMilli()
 	if now.UnixMilli() >= expiry {
@@ -486,6 +507,9 @@ func (q *QueryRetention) ReleaseTx(ctx context.Context, tx *sql.Tx, id string, n
 				r.DeliveryState = "suppressed"
 			}
 		}
+	}
+	if r.Type == 239 && (r.DataState == "rejected-terminal" || r.DataState == "terminal_conflict") {
+		r.Body = nil
 	}
 	if r.TerminalAt > 0 && r.DedupExpires > 0 && now.UnixMilli() >= r.DedupExpires {
 		return q.purgeTerminalQueryTx(ctx, tx, id, now)
@@ -633,8 +657,18 @@ func (q *QueryRetention) AcquireRecipientPermit(ctx context.Context, id string, 
 				return nil
 			}
 		}
+
 		recipient := ""
-		if resolve != nil {
+		if r.Type == 239 {
+			var handled bool
+			recipient, handled, err = q.Query239RecipientTx(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			if !handled || recipient == "" {
+				return nil
+			}
+		} else if resolve != nil {
 			recipient, err = resolve(tx, owner.RobotID)
 			if err != nil {
 				return err
@@ -643,11 +677,19 @@ func (q *QueryRetention) AcquireRecipientPermit(ctx context.Context, id string, 
 				return nil
 			}
 		}
+
 		res, err := tx.ExecContext(ctx, `UPDATE query_retention_v1 SET delivery_state='inflight',permit=permit+1,permit_version=? WHERE command_id=? AND delivery_state IN ('pending','retry')`, c.Version, id)
 		if err = reliableOne(res, err); err != nil {
 			return err
 		}
-		p = QuerySendPermit{CommandID: id, Target: r.Target, RobotID: owner.RobotID, RecipientURL: recipient, Body: r.Body, Version: c.Version, Sequence: r.permit + 1}
+		wireBody := r.Body
+		if r.Type == 239 {
+			wireBody, err = Query239WireBody(id, r.Body)
+			if err != nil {
+				return err
+			}
+		}
+		p = QuerySendPermit{CommandID: id, Target: r.Target, RobotID: owner.RobotID, RecipientURL: recipient, Body: wireBody, Version: c.Version, Sequence: r.permit + 1}
 		ok = true
 		return nil
 	})
@@ -832,6 +874,9 @@ func validateQueryRetentionSchema(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 		want, ok := expected[name]
+		if name == "query_retention_v1" && normalize(ddl) == normalize(strings.Replace(want, "(503,505,506,507)", "(239,503,505,506,507)", 1)) {
+			want = ddl
+		}
 		if !ok || normalize(ddl) != normalize(want) {
 			return errors.New("unsupported query retention schema shape")
 		}

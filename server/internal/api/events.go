@@ -237,6 +237,13 @@ func (s *Server) HandleQueryResult(ctx context.Context, target, commandID string
 	if err := json.Unmarshal(item, &probe); err != nil || probe.Type == nil {
 		return false, nil
 	}
+	var source struct {
+		Extra string `json:"extraText"`
+	}
+	_ = json.Unmarshal(item, &source)
+	if *probe.Type == 504 && source.Extra == "239" {
+		return s.handleRetainedQuery(ctx, target, commandID, item)
+	}
 	if *probe.Type == 503 || *probe.Type == 505 || *probe.Type == 506 || *probe.Type == 507 {
 		return s.handleRetainedQuery(ctx, target, commandID, item)
 	}
@@ -573,11 +580,8 @@ func (s *Server) HandleEventFrameItems(ctx context.Context, target, commandID st
 				enqueued++
 			}
 		case 503, 505, 506, 507, QueryPushMeeting, QueryPushGroupMembers, QueryPushDeviceResource, QueryPushGroupRemark, QueryPushGroupQRCode:
-			// 504（S2）：群二维码结构化推送 → type=0 群二维码回调。commandID 关联
-			// 校验（HandleQueryResult 前置 ValidateQuerySource）要求 commandID 对应
-			// 指令 type=504——239 建群活码「成功后附推」（extraText="239"，帧
-			// commandId=239 指令号）不满足该严格关联，被拒并审计（放行需放宽共享
-			// 校验不变量，超出本车道外科式边界，如实登记）。
+			// 239 attached504 is isolated by exact marker/source and the opt-in D2
+			// path. Ordinary504 keeps its original command-type association.
 			ok, err := s.HandleQueryResult(ctx, target, commandID, item)
 			if err != nil {
 				s.Log.Printf("api/events: 查询推送分发失败 target=%s command=%s: %v", target, commandID, err)

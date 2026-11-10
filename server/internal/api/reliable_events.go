@@ -103,6 +103,13 @@ func (s *Server) HandleQueryResultTx(ctx context.Context, tx *sql.Tx, target, co
 	if err := json.Unmarshal(item, &probe); err != nil || probe.Type == nil {
 		return false, nil
 	}
+	var source struct {
+		Extra string `json:"extraText"`
+	}
+	_ = json.Unmarshal(item, &source)
+	if *probe.Type == 504 && source.Extra == "239" {
+		return s.handleRetainedQueryTx(ctx, tx, target, commandID, item)
+	}
 	if *probe.Type == 503 || *probe.Type == 505 || *probe.Type == 506 || *probe.Type == 507 {
 		return s.handleRetainedQueryTx(ctx, tx, target, commandID, item)
 	}

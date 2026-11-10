@@ -176,6 +176,12 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	commands := buildCommandCatalog()
+	for _, item := range commands {
+		if item["type"] == 239 {
+			item["runtimeAvailable"] = s.db.Query239Enabled()
+			item["runtimeReason"] = "239附504需显式开启保留扩展，并具备原归属及type0回调；仅新任务可用"
+		}
+	}
 	if r.URL.Query().Get("withSchema") == "1" {
 		for i, c := range adminCommandCatalog {
 			commands[i]["schema"] = commandParamSchema(c.Example, c.Required)
@@ -1373,17 +1379,21 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		"whitelistDefaultDeny": false,
 		"source":               "default",
 	}
-	if raw, ok, err := s.settingGet(ctx, settingsKeyGuard); err == nil && ok {
-		var g scheduler.GuardConfig
-		if json.Unmarshal([]byte(raw), &g) == nil && g.L1Window > 0 && g.L1MaxPerTx > 0 {
-			guard = map[string]any{
-				"l1WindowSeconds":      int(g.L1Window.Seconds()),
-				"l1MaxPerTx":           g.L1MaxPerTx,
-				"whitelistDefaultDeny": g.WhitelistDefaultDeny,
-				"source":               "persisted",
-			}
-		}
+
+	raw, found, readErr := s.settingGet(ctx, settingsKeyGuard)
+	if readErr != nil {
+		(&adminError{503, "GUARD_SETTINGS_UNAVAILABLE", "安全策略持久配置读取失败"}).write(w)
+		return
 	}
+	if found {
+		var g scheduler.GuardConfig
+		if json.Unmarshal([]byte(raw), &g) != nil || g.L1Window < time.Second || g.L1Window > time.Hour || g.L1MaxPerTx < 1 || g.L1MaxPerTx > 1000 {
+			(&adminError{503, "GUARD_SETTINGS_UNAVAILABLE", "安全策略持久配置无效"}).write(w)
+			return
+		}
+		guard = map[string]any{"l1WindowSeconds": int(g.L1Window.Seconds()), "l1MaxPerTx": g.L1MaxPerTx, "whitelistDefaultDeny": g.WhitelistDefaultDeny, "source": "persisted"}
+	}
+
 	// S5：参数为实时值读回（进程内持久经 admin_settings 重放，重启后恢复调整值）。
 	live := s.pipeline.Breaker().Config()
 	_, breakerPersisted, _ := s.settingGet(ctx, settingsKeyBreaker)

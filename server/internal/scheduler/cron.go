@@ -109,6 +109,9 @@ func (s *Service) prepareCronJob(in CronJobInput, clock func() time.Time) (sqlit
 	if err != nil {
 		return sqlite.CronJob{}, &CronInputError{Err: err}
 	}
+	if in.CommandType == 239 && !s.db.Query239Enabled() {
+		return sqlite.CronJob{}, &CronInputError{Err: fmt.Errorf("QUERY239_UNAVAILABLE: attached QR retention must be explicitly enabled")}
+	}
 	if err := validatePayload(in.CommandType, in.Payload); err != nil {
 		return sqlite.CronJob{}, &CronInputError{Err: err}
 	}

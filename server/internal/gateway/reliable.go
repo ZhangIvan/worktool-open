@@ -156,6 +156,14 @@ func (h *Hub) validateReliable(ctx context.Context, tx *sql.Tx, e *wire.Reliable
 		}
 	}
 	for _, item := range items {
+		var alias struct {
+			Type  int    `json:"type"`
+			Extra string `json:"extraText"`
+		}
+		_ = json.Unmarshal(item, &alias)
+		if alias.Type == 504 && alias.Extra == "239" {
+			return errors.New("239 attached body requires ordinary retained ingress")
+		}
 		if e.Purpose == "result" {
 			if !wire.IsExecResult(item) {
 				return errors.New("reliable result requires valid type and nonnull errorCode")

@@ -19,6 +19,9 @@ func (w *OutboxWorker) deliverRetainedQueries(ctx context.Context, now time.Time
 	}
 	for _, id := range ids {
 		permit, ok, err := w.QueryRetention.AcquireRecipientPermit(ctx, id, w.now().UTC(), func(tx *sql.Tx, robot string) (string, error) {
+			if url, handled, e := w.QueryRetention.Query239RecipientTx(ctx, tx, id); handled || e != nil {
+				return url, e
+			}
 			var target string
 			if robot == "" {
 				return w.QueryRetention.Runtime503RecipientTx(ctx, tx, id)

@@ -154,3 +154,47 @@ func TestPersistedGuardInvalidBoundsRejectWithoutRuntimeMutation(t *testing.T) {
 		})
 	}
 }
+
+func TestGuardSettingsReadFailureNeverShowsDefaults(t *testing.T) {
+	for _, bad := range []string{"{", "{}", `{"L1Window":1,"L1MaxPerTx":10}`, "missing-table"} {
+		t.Run(bad, func(t *testing.T) {
+			f := newFixture(t)
+			ctx := context.Background()
+			if bad == "missing-table" {
+				if _, e := f.s.db.Exec(ctx, `DROP TABLE admin_settings`); e != nil {
+					t.Fatal(e)
+				}
+			} else {
+				if _, e := f.s.db.Exec(ctx, `INSERT INTO admin_settings(key,value,updated_ms)VALUES(?,?,1)`, settingsKeyGuard, bad); e != nil {
+					t.Fatal(e)
+				}
+			}
+			st, out := f.call(t, "GET", "/api/v1/admin/settings", "", true)
+			if st != 503 || out["guard"] != nil {
+				t.Fatal(st, out)
+			}
+		})
+	}
+	f := newFixture(t)
+	st, out := f.call(t, "GET", "/api/v1/admin/settings", "", true)
+	if st != 200 || out["guard"].(map[string]any)["source"] != "default" {
+		t.Fatal(st, out)
+	}
+}
+func TestQuery239CatalogDisabledVisible(t *testing.T) {
+	f := newFixture(t)
+	st, out := f.call(t, "GET", "/api/v1/admin/catalog", "", true)
+	if st != 200 {
+		t.Fatal(st)
+	}
+	for _, raw := range out["commands"].([]any) {
+		item := raw.(map[string]any)
+		if item["type"] == float64(239) {
+			if item["runtimeAvailable"] != false || item["runtimeReason"] == "" {
+				t.Fatal(item)
+			}
+			return
+		}
+	}
+	t.Fatal("239 missing")
+}

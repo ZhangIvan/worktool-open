@@ -142,6 +142,9 @@ func (s *Service) submit(ctx context.Context, req SubmitRequest, admission *cron
 		return SubmitResult{}, ge
 	}
 	now := s.Now().UTC()
+	if req.CommandType == 239 && !s.db.Query239Enabled() {
+		return reject(now, "QUERY239_UNAVAILABLE: attached QR retention must be explicitly enabled")
+	}
 	risk := req.RiskClass
 	unregistered := false // 未登记类型按 L2 fail-closed（docs/01 FR-53 裁决②，CR-R1-0 收尾）
 	if risk == "" {
@@ -714,7 +717,7 @@ func (s *Service) handleResultTxMode(ctx context.Context, tx *sql.Tx, commandID 
 	}
 	// For enrolled query commands, reconciliation's successful/failed server
 	// terminal time is the receipt transaction time, not the earlier UNKNOWN time.
-	if s.QueryRetention != nil && cmd.State == "execution_unknown" && (cmd.CommandType == 503 || cmd.CommandType == 505 || cmd.CommandType == 506 || cmd.CommandType == 507) {
+	if s.QueryRetention != nil && cmd.State == "execution_unknown" && (cmd.CommandType == 239 || cmd.CommandType == 503 || cmd.CommandType == 505 || cmd.CommandType == 506 || cmd.CommandType == 507) {
 		cmd.TerminalAt = sql.NullTime{Time: now, Valid: true}
 	}
 	cmd.TerminalState = sql.NullString{String: edge.To, Valid: true}
@@ -819,6 +822,15 @@ func (s *Service) reconcileOne(ctx context.Context, ent JournalEntry) error {
 		}
 		// Journal summaries lack both actual result fields/timeCost and the query
 		// body. They cannot fabricate a 503 terminal result or its confirmation.
+		if cmd.CommandType == 239 && ent.Outcome != "" && s.QueryRetention != nil {
+			enrolled, e := s.QueryRetention.IsEnrolledTx(ctx, tx, ent.CommandID)
+			if e != nil {
+				return e
+			}
+			if enrolled {
+				return s.db.InsertAudit(ctx, tx, "query239_journal_requires_actual_receipt", ent.CommandID, "terminal summary ignored; no replay", now)
+			}
+		}
 		if cmd.CommandType == 503 && ent.Outcome != "" {
 			return s.db.InsertAudit(ctx, tx, "query503_journal_requires_actual_receipt", ent.CommandID, "terminal summary ignored; no replay", now)
 		}

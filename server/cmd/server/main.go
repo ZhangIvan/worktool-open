@@ -104,7 +104,7 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 		logger.Printf("boot: 已清零 %d 条历史 closed 会话残留私钥（M-4）", n)
 	}
 
-	runtimeRetention, err := db.OpenRuntimeQueryRetention(ctx, cfg.EnableQueryRetention, cfg.Query503GlobalDevice, cfg.CallbackURL)
+	runtimeRetention, err := db.OpenRuntimeQueryRetention(ctx, cfg.EnableQueryRetention, cfg.Query503GlobalDevice, cfg.CallbackURL, cfg.EnableQuery239)
 	if err != nil {
 		return fmt.Errorf("boot: D2 runtime unavailable: %w", err)
 	}
