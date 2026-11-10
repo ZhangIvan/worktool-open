@@ -130,6 +130,12 @@ class QueryWindowExecutionTest {
         assertTrue("no hidden Back retry",fake.actionLog.count { it=="back" } <= sink.results.count { it.second["succeeded"] == null })
         return report to sink
     }
+    @Test fun groupNonemptyPageFollowedByEmptyRegionNeverBecomesSuccessfulCompletion() {
+        val (report,sink)=pagedGroups(listOf(listOf("first"),emptyList()))
+        assertEquals(ExecutionStatus.FAILED,report.status)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED,report.errorCode)
+        assertEquals(1,sink.results.size)
+    }
     @Test fun groupReplacementPagesAreReadInPlaceBeforeOldPageDisappears() {
         val (report,sink)=pagedGroups(listOf(listOf("first"),listOf("second")))
         assertEquals(ExecutionStatus.SUCCEEDED,report.status)

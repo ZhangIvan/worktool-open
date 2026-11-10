@@ -273,7 +273,7 @@ class GroupQueryExecutorsTest {
         val registry = ExecutorRegistry.of(GetAllGroupInfoExecutor(structured, timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(CommandIntent.GetAllGroupInfo(queryResultVersion = 1), registry)
         assertEquals(ExecutionStatus.FAILED, report.status)
-        assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
         assertEquals(0, structured.results.size)
     }
 

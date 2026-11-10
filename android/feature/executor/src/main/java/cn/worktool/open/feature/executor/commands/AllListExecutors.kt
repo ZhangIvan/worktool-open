@@ -165,7 +165,7 @@ class GetAllGroupInfoExecutor(
     private fun readPageStep(state:PageState,page:Int)=PlanStep("read-group-page-$page","Read current group page in place and verify each single return") { driver ->
         if(state.stopped)return@PlanStep StepOutcome.Success
         val original=observe(driver) ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,"群列表观察不可读或不唯一")
-        if(original.names.isEmpty()) { state.stopped=true;return@PlanStep StepOutcome.Success }
+        if(original.names.isEmpty()) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,"空列表区域可能仍在加载；无法证明停止或名单为空")
         if(!state.pages.add(original.signature)) {
             original.names.forEach { name -> pushGroupResult(state.nextIndex++,name,false,"页面未证明前进；观察项不作为稳定群身份");state.failed++ }
             return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,"滚动后页面签名重复；停止且不认定真实末页")
