@@ -186,6 +186,8 @@ class GetAllGroupInfoExecutor(
         }
         if (groups.isEmpty()) {
             StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "群聊列表为空（未找到群聊列表族）")
+        } else if (failed > 0) {
+            StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "部分群详情读取失败（$failed/${groups.size}）；已读取内容不代表完整名单")
         } else {
             StepOutcome.Success
         }

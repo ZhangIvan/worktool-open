@@ -196,6 +196,7 @@ class FakeRemoteFiles(private val reachable: Set<String>) :
 
 /** 243：扫码入群假件（albumOk 控制写相册；joinOutcome 控制个微侧结果）。 */
 class FakeQrJoin(
+    override val calibrated: Boolean = true,
     private val albumOk: Boolean = true,
     private val joinOutcome: cn.worktool.open.feature.executor.ports.QrJoinOutcome =
         cn.worktool.open.feature.executor.ports.QrJoinOutcome.JOINED,

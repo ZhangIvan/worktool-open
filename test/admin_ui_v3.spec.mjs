@@ -18,6 +18,7 @@ import vm from "node:vm";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+process.env.TZ = "Asia/Singapore"; // User-facing display is local UTC+8; storage stays UTC.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const html = readFileSync(path.join(root, "admin", "index.html"), "utf8");
 const mScript = html.match(/<script>([\s\S]*)<\/script>/);
@@ -452,13 +453,19 @@ ok(sandbox.missingRequired(e202, { loop: { on: false } }).length === 0, "missing
   ok(g5.blocked && g5.reasons.some(r => r.includes("上线后排队") && r.includes("E19")), "wizardGate：离线未勾选「上线后排队」→ 禁用并给原因（含 E19 队列 TTL）", g5.reasons);
   const g6 = sandbox.wizardGate({ device: true, offlineNeed: false, type: 203, missing: [] });
   ok(!g6.blocked, "wizardGate：离线已确认「上线后排队」→ 提交门放行", g6.reasons);
+  for (const type of [215,216,217,231,232,241,242]) {
+    for (const forDry of [false,true]) {
+      const unavailable = sandbox.wizardGate({device:true,type,forDry,missing:[]});
+      ok(unavailable.blocked && unavailable.reasons.some(r=>r.includes("不可用")), "待定义指令不可提交或干跑："+type+" dry="+forDry);
+    }
+  }
   const g7 = sandbox.wizardGate({ device: true, offlineNeed: true, type: 203, missing: [], forDry: true });
   ok(!g7.blocked, "wizardGate：干跑豁免离线确认（服务端模拟不触达设备）", g7.reasons);
 }
 {
-  // D5（规格 §2.2）：默认时间显示「YYYY-MM-DD HH:mm:ss UTC」
-  ok(sandbox.fmtMs(Date.UTC(2026, 10, 4, 6, 0, 0)) === "2026-11-04 06:00:00 UTC",
-    "fmtMs：UTC 后缀（规格 §2.2 示例格式）", sandbox.fmtMs(Date.UTC(2026, 10, 4, 6, 0, 0)));
+  // D5: local UTC+8 display, preserving the original UTC instant.
+  ok(sandbox.fmtMs(Date.UTC(2026, 10, 4, 6, 0, 0)) === "2026-11-04 14:00:00 UTC+08:00",
+    "fmtMs：转换为本地 UTC+08:00", sandbox.fmtMs(Date.UTC(2026, 10, 4, 6, 0, 0)));
   ok(sandbox.fmtMs(0) === "—", "fmtMs：空值仍为 —");
 }
 {

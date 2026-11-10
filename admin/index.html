@@ -740,6 +740,7 @@ function wizardGate(st) {
   if (!st.forDry && st.offlineNeed) r.push("设备离线：需勾选「设备上线后排队执行」确认后才能提交——离线指令保留在队列（约 24 小时未投递自动取消，E19 以服务端策略为准）");
   if (!st.forDry && st.devicesStale) r.push("设备列表已过期（最近一次刷新失败）：请刷新成功后再提交");
   if (!st.type) r.push("未选择指令动作");
+  if ([215,216,217,231,232,241,242].indexOf(Number(st.type)) >= 0) r.push("此指令不可用：业务契约待定义，不支持正式提交或干跑；是否纳入首发待确认");
   if (st.missing && st.missing.length) r.push("必填参数未填写：" + st.missing.join("、"));
   if (st.payloadError) r.push("载荷 JSON 解析失败：" + st.payloadError);
   if (st.submitting) r.push("正在提交中…");
@@ -4545,6 +4546,7 @@ function renderApi() {
     "<li><b>认证</b>：<span class='mono'>Authorization: Bearer &lt;robot token&gt;</span>；令牌仅存 SHA-256 hash，原始值签发时一次返回。</li>" +
     "<li><b>作用域</b>：令牌按 robot 绑定（跨 robot 访问被拒绝）；管理面令牌（scope=admin）与审批决议令牌（scope=approver）经服务器启动参数 <span class='mono'>-issue-admin-token</span> / <span class='mono'>-issue-approver-token</span> 签发，不在本页管理——双向 scope 隔离（P0-3）：决议令牌不能提交指令（403 ADMIN_SCOPE_REQUIRED），管理令牌不能决议（403 APPROVER_SCOPE_REQUIRED）。</li>" +
     "<li><b>能力边界（如实标注）</b>：细粒度 scope、令牌过期时间、单令牌吊销/轮换、调用诊断记录——服务端<b>未提供</b>，本页不虚构开关或字段。</li>" +
+    "<li><b>待定义、不可调用</b>：215–217 防骚扰规则（具体契约待确认）；231／232 语音／视频通话（方向与参数待确认）；241／242 业务未知。七项未实现，是否纳入首发待确认。</li>" +
     "<li><b>文档</b>：协议契约与指令状态机见仓库 <span class='mono'>docs/</span>、<span class='mono'>protocol/</span>（本页不引外部资源）。</li>" +
     "</ul></section>" +
     "<section class='card'><h3>令牌凭据 <span class='hint'>列表仅显示 hash 前 8 位；原始值签发时一次显示，关闭后不可恢复</span></h3>" +
@@ -4604,7 +4606,7 @@ function renderSettings() {
   $("view").innerHTML = wsTabs("config", "settings") +
     pageHead({ eyebrow: "SYSTEM SECURITY SETTINGS", title: "系统安全设置", sub: "为 Android 设备管理定义安全边界 · 限流/接收对象/执行控制/通讯保护 · 保存即持久化并应用至管线；重启恢复经装配处 ApplyPersistedSettings 重放（见 admin/README）",
       actions: btnPrimary("sv-save-all", "保存安全草稿", "check") }) +
-    "<div class='warnband'>" + ico("warn") + "<span><b>限流/白名单与事件回调开关保存即生效；通讯加密当前版本仅保存配置意图，未强制保护</b>（不以绿色「已保护」呈现）。</span></div>" +
+    "<div class='warnband'>" + ico("warn") + "<span><b>限流/白名单与事件回调开关保存即生效；通讯加密可要求业务帧使用 v2 AES-GCM</b>；开启后不兼容客户端将被拒绝。</span></div>" +
     "<div class='grid-main-side'>" +
     "<div>" +
     "<section class='card'><div class='sect'><div class='no'>01</div><div class='bd'>" +
@@ -4632,15 +4634,22 @@ function renderSettings() {
     "<h3>操作审批与全局熔断 <span class='hint'>高风险操作设置审批流程，降低误操作与越权风险</span></h3>" +
     "<div id='sv-l2' class='dim'>指令目录加载中…</div>" +
     "<div class='kvrow' style='margin-top:8px'><span class='k'>全局熔断器 <span class='hint'>状态只读展示；人工复位为独立操作</span></span><span class='v' id='bk-info'>加载中…</span></div>" +
+    "<div id='bk-editor'><p class='note'>调整失败率窗口与冷却参数。保存不清空样本，也不复位当前熔断状态；重启沿用已保存配置。</p>" +
+    "<div class='row'><label>统计窗口（秒） <input id='bk-window' type='number' min='10' max='3600' disabled></label>" +
+    "<label>最少样本 <input id='bk-min' type='number' min='1' max='1000' disabled></label>" +
+    "<label>失败率阈值（%） <input id='bk-threshold' type='number' min='0' max='100' step='any' disabled></label>" +
+    "<label>冷却（秒） <input id='bk-cooldown' type='number' min='5' max='3600' disabled></label>" +
+    "<label>闭合所需连续成功次数 <input id='bk-close' type='number' min='1' max='100' disabled></label></div>" +
+    "<div class='row'><button id='bk-save' class='primary mini' disabled>保存熔断参数</button><button id='bk-reload' class='mini'>重新读取</button><span id='bk-status' role='status'>读取中</span></div></div>" +
     "<div class='row'><button id='bk-reset' class='warn mini'>人工复位为 closed</button>" +
     "<span class='dim'>复位后放行请求重新计入失败率窗口；若故障源未消除将再次熔断。此操作落审计。熔断冷却不等于将执行成功。</span></div>" +
     "</div></div></section>" +
     "<section class='card'><div class='sect'><div class='no'>04</div><div class='bd'>" +
     "<h3>通讯加密 <span class='hint'>PUT /api/v1/admin/settings/encryption</span></h3>" +
     "<div class='row'><span id='enc-state' class='dim'>加载中…</span>" +
-    "<button id='enc-toggle' class='primary mini'>切换</button></div>" +
+    "<button id='enc-toggle' class='primary mini' disabled>切换</button></div>" +
     "<p class='note' id='enc-note'></p>" +
-    "<p class='note'>边界（如实标注）：当前版本该开关保存配置意图，端到端强制保护未接线——不显示绿色「已保护」。</p>" +
+    "<p class='note'>开启：要求 v2 AES-GCM 业务帧，拒绝低能力客户端及明文业务帧；关闭：按客户端能力协商，TLS、签名、身份与归属校验仍保留。此状态不代表所有设备已验证。</p>" +
     "</div></div></section>" +
     "<section class='card'><div class='sect'><div class='no'>05</div><div class='bd'>" +
     "<h3>风险分级查询 <span class='hint'>GET /api/v1/admin/risk/{type} · 单一事实源 scheduler.ClassifyRisk</span></h3>" +
@@ -4678,6 +4687,55 @@ function renderSettings() {
     "<p class='note'>关闭回调后 A 不新增结果正文（可靠收件箱可短暂落盘），B 仍保存供查询；两者均不补推历史。在途不可撤回。备份、WAL、设备副本需独立验收，尚不可生产启用。</p>";
   $("view").appendChild(retentionNode);
   setAuthPill();
+  var breakerNode = $("bk-editor"), breakerAuth = AUTH_REVISION, breakerHash = location.hash;
+  var breakerRequest = 0, breakerReady = false, breakerBusy = false;
+  var breakerFields = ["bk-window", "bk-min", "bk-threshold", "bk-cooldown", "bk-close"];
+  function breakerCurrent() { return AUTH_REVISION === breakerAuth && location.hash === breakerHash && $("bk-editor") === breakerNode; }
+  function breakerControls(ready, busy) {
+    breakerReady = ready; breakerBusy = busy;
+    breakerFields.forEach(function(id) { $(id).disabled = !ready || busy; });
+    $("bk-save").disabled = !ready || busy; $("bk-reload").disabled = busy;
+  }
+  function validBreaker(c) {
+    return c && Number.isInteger(c.windowSeconds) && c.windowSeconds >= 10 && c.windowSeconds <= 3600 &&
+      Number.isInteger(c.minSamples) && c.minSamples >= 1 && c.minSamples <= 1000 &&
+      Number.isFinite(c.threshold) && c.threshold > 0 && c.threshold <= 1 &&
+      Number.isInteger(c.cooldownSeconds) && c.cooldownSeconds >= 5 && c.cooldownSeconds <= 3600 &&
+      Number.isInteger(c.closeSamples) && c.closeSamples >= 1 && c.closeSamples <= 100;
+  }
+  function showBreaker(c) {
+    if (!validBreaker(c)) throw new Error("invalid breaker response");
+    $("bk-window").value = c.windowSeconds; $("bk-min").value = c.minSamples;
+    $("bk-threshold").value = c.threshold * 100; $("bk-cooldown").value = c.cooldownSeconds;
+    $("bk-close").value = c.closeSamples; breakerControls(true, false);
+  }
+  function reloadBreaker() {
+    if (!breakerCurrent() || breakerBusy) return;
+    var request = ++breakerRequest; breakerControls(false, true); $("bk-status").textContent = "读取中";
+    api("GET", "/api/v1/admin/settings", undefined, undefined, breakerCurrent).then(function(j) {
+      if (!breakerCurrent() || request !== breakerRequest) return;
+      showBreaker(j.breaker); $("bk-status").textContent = "已读取当前配置";
+    }).catch(function() { if (breakerCurrent() && request === breakerRequest) {
+      breakerControls(false, false); $("bk-status").textContent = "读取失败，当前配置未知，请重新读取";
+    }});
+  }
+  $("bk-reload").onclick = reloadBreaker;
+  $("bk-save").onclick = function() {
+    if (!breakerCurrent() || !breakerReady || breakerBusy) return;
+    var c = {windowSeconds:Number($("bk-window").value), minSamples:Number($("bk-min").value),
+      threshold:Number($("bk-threshold").value)/100, cooldownSeconds:Number($("bk-cooldown").value),
+      closeSamples:Number($("bk-close").value)};
+    if (!validBreaker(c)) { $("bk-status").textContent = "参数无效：请按各输入框范围填写，次数与秒数须为整数"; return; }
+    var request = ++breakerRequest; breakerControls(true, true); $("bk-status").textContent = "保存中";
+    api("PUT", "/api/v1/admin/settings/breaker", c, undefined, breakerCurrent).then(function(j) {
+      if (!breakerCurrent() || request !== breakerRequest) return;
+      if (!j || j.applied !== true) throw new Error("unconfirmed settings");
+      showBreaker(j.breaker); $("bk-status").textContent = "参数已保存并应用；未复位熔断状态";
+    }).catch(function() { if (breakerCurrent() && request === breakerRequest) {
+      breakerControls(false, false); $("bk-status").textContent = "保存结果未确认，请重新读取后核对，不自动重发";
+    }});
+  };
+  reloadBreaker();
   var retentionAuth = AUTH_REVISION, retentionHash = location.hash, retentionVersion = 0, retentionRequest = 0;
   function retentionCurrent() { return AUTH_REVISION === retentionAuth && location.hash === retentionHash && $("query-retention-settings") === retentionNode; }
   function loadRetention() {
@@ -4707,14 +4765,18 @@ function renderSettings() {
     }).catch(function () { if (retentionCurrent()) loadRetention(); });
   };
   loadRetention();
+  var settingsRead = 0;
   function loadSettings() {
-    api("GET", "/api/v1/admin/settings").then(function (j) {
+    var read = ++settingsRead;
+    encReady = false; $("enc-toggle").disabled = true;
+    api("GET", "/api/v1/admin/settings", undefined, undefined, breakerCurrent).then(function (j) {
+      if (!breakerCurrent() || read !== settingsRead) return;
       $("g-window").value = j.guard.l1WindowSeconds;
       $("g-max").value = j.guard.l1MaxPerTx;
       $("g-deny").checked = !!j.guard.whitelistDefaultDeny;
       $("g-src").textContent = "当前来源：" + j.guard.source + "（default=管线默认 / persisted=管理面持久化值）";
       $("bk-info").innerHTML = "<span class='pill st-" + esc(j.breaker.state) + "'>" + esc(j.breaker.state) + "</span> · 窗口 " + j.breaker.windowSeconds + "s / 最少样本 " + j.breaker.minSamples + " / 失败率阈值 " + (j.breaker.threshold * 100) + "% / 冷却 " + j.breaker.cooldownSeconds + "s / 试探闭合 " + j.breaker.closeSamples + " 连成";
-      setEncState(!!j.encryption.enabled);
+      setEncState(j.encryption);
       $("enc-note").textContent = j.encryption.note;
       $("ev-push").checked = !!j.eventCallbacks.pushEventCallback;
       $("ev-img").checked = !!j.eventCallbacks.pushImage;
@@ -4726,6 +4788,9 @@ function renderSettings() {
         " 枚 · 白名单条目 " + (c.whitelistEntries != null ? c.whitelistEntries : "—") + " 条";
       setAuthPill();
     }).catch(function () {
+      if (!breakerCurrent() || read !== settingsRead) return;
+      encReady = false; $("enc-toggle").disabled = true;
+      $("enc-state").textContent = "状态未知，请重新读取";
       $("bk-info").textContent = "设置加载失败（含熔断状态）——可刷新重试";
       $("st-counts").textContent = "设置加载失败——可刷新重试（不显示伪零值）";
     });
@@ -4769,14 +4834,26 @@ function renderSettings() {
       $("rk-out").innerHTML = "type " + j.type + " → " + riskPill(j.riskClass);
     }).catch(function () {});
   };
-  var encOn = false;
-  function setEncState(on) {
-    encOn = on;
-    $("enc-state").innerHTML = "当前：<span class='pill " + (on ? "warn" : "unk") + "'>" + (on ? "开（保存意图）" : "关（默认）") + "</span>";
+  var encOn = false, encReady = false, encBusy = false;
+  function setEncState(state) {
+    encReady = !!state && typeof state.enabled === "boolean" && typeof state.enforced === "boolean" && state.enabled === state.enforced;
+    encOn = encReady && state.enabled;
+    $("enc-toggle").disabled = !encReady || encBusy;
+    $("enc-state").textContent = !encReady ? "执行能力未确认，暂不可修改" : (encOn ? "要求加密业务帧" : "按客户端能力协商");
   }
   $("enc-toggle").onclick = function () {
-    api("PUT", "/api/v1/admin/settings/encryption", { enabled: !encOn })
-      .then(function () { okmsg("通讯加密配置已保存（强制执行边界见说明——当前版本仅保存配置意图）"); loadSettings(); }).catch(function () {});
+    if (!breakerCurrent() || !encReady || encBusy) return;
+    encBusy = true; $("enc-toggle").disabled = true;
+    api("PUT", "/api/v1/admin/settings/encryption", { enabled: !encOn }, undefined, breakerCurrent)
+      .then(function () {
+        if (!breakerCurrent()) return;
+        encBusy = false; okmsg("通讯加密要求已保存，正在读取服务端状态"); loadSettings();
+      }).catch(function () {
+        if (!breakerCurrent()) return;
+        encBusy = false; encReady = false;
+        $("enc-state").textContent = "保存结果未确认，请刷新读取；不会自动重试";
+        $("enc-toggle").disabled = true;
+      });
   };
   var wlTarget = "";
   function wlRender(list) {

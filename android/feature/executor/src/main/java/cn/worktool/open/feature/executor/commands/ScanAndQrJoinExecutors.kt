@@ -116,10 +116,19 @@ class QrCodeJoinGroupExecutor(
             target = intent.targetDescription,
             paramsSummary = "fileUrl.length=${intent.fileUrl.length}, side=WeChat(FR-56)",
             steps = listOf(
+                capabilityStep(),
                 downloadStep(intent),
                 scanAlbumJoinStep(),
             ),
         )
+
+    private fun capabilityStep(): PlanStep = PlanStep(
+        id = "require-calibrated-wechat",
+        description = "确认个微扫码流程已完成校准",
+    ) { _ ->
+        if (runCatching { qrJoin.calibrated }.getOrDefault(false)) StepOutcome.Success
+        else StepOutcome.Failure(ExecutorErrorCodes.COMMAND_UNSUPPORTED, "243 个微扫码流程尚不可用；未下载或写入相册")
+    }
 
     private fun downloadStep(intent: CommandIntent.QrCodeJoinGroup): PlanStep = PlanStep(
         id = "download-and-save-album",

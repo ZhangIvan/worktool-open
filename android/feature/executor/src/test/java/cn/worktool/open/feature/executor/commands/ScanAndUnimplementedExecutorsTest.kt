@@ -98,6 +98,20 @@ class ScanAndUnimplementedExecutorsTest {
     // ---- 243 ----
 
     @Test
+    fun `243 uncalibrated port rejects before album or navigation`() {
+        val port = FakeQrJoin(calibrated = false)
+        val report = CommandRunner(FakeUiDriver(clock), gate).execute(
+            CommandIntent.QrCodeJoinGroup(fileUrl = "https://example.com/qr.jpg"),
+            ExecutorRegistry.of(QrCodeJoinGroupExecutor(port)),
+        )
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.COMMAND_UNSUPPORTED, report.errorCode)
+        assertEquals(0, port.savedUrls.size)
+        assertEquals(0, port.joinAttempts)
+    }
+
+
+    @Test
     fun `243成功-下载写相册并个微扫码入群`() {
         val qrJoin = FakeQrJoin(albumOk = true, joinOutcome = QrJoinOutcome.JOINED)
         val driver = FakeUiDriver(clock)

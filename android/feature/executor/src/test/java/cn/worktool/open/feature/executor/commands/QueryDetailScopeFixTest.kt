@@ -135,7 +135,9 @@ class QueryDetailScopeFixTest {
         }
         if (mode in listOf("back-cross", "true-stuck", "duplicate", "missing-container", "multiple-containers", "missing-item")) {
             if (type == 508) {
-                assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+                assertEquals(ExecutionStatus.FAILED, report.status)
+                assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
+                assertEquals("read-each-group", report.errorStepId)
                 assertEquals(if (mode in listOf("back-cross", "true-stuck")) 2 else 1, sink.results.size)
                 assertEquals(JsonPrimitive(false), sink.results.last().second["succeeded"])
                 if (sink.results.size == 2) assertEquals(JsonPrimitive("intended-owner"), sink.results.first().second["groupOwner"])

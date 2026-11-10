@@ -155,6 +155,9 @@ enum class QrJoinOutcome { JOINED, QR_EXPIRED, QR_NOT_RECOGNIZED }
 /** 243：二维码图片入群（下载写相册 + 个微侧扫码入群；生产=FR-56 WeChat 规则包接线）。 */
 interface QrCodeJoinPort {
 
+    /** Only calibrated production navigation may enable album side effects. */
+    val calibrated: Boolean get() = false
+
     /** 下载二维码图片并写入系统相册。 @return false = 下载/写相册失败。 */
     fun downloadAndSaveToAlbum(fileUrl: String): Boolean
 
