@@ -7,6 +7,24 @@ import org.junit.Test
 
 class QueryWindowDiagnosticsTest {
     private val good = QueryWindowFacts(true, 1, 1, true, true, true, 1, true, true, 1)
+    @Test fun inventoryDoesNotTurnExtraApplicationsIntoTrustedOwners() {
+        val entries=listOf(WindowInventoryEntry(true,true,true,true), WindowInventoryEntry(true,false,false,false))
+        val inventory=QueryWindowInventory.summarize(2,entries,ActiveWindowOwner.TARGET)
+        assertTrue(inventory.diagnostic().contains("application=2"))
+        assertTrue(inventory.diagnostic().contains("foreground=1"))
+        assertTrue(inventory.diagnostic().contains("otherOwners=UNKNOWN"))
+        assertTrue(QueryWindowInventory.summarize(33,List(32){entries[0]},ActiveWindowOwner.UNKNOWN).diagnostic().contains("complete=false"))
+        assertTrue(QueryWindowInventory.summarize(2,emptyList(),ActiveWindowOwner.UNKNOWN).diagnostic().contains("sampled=0;complete=false"))
+    }
+    @Test fun rejectionInventorySurvivesProductionFailureAndDoesNotRetry() {
+        val inventory=QueryWindowInventory.summarize(0,emptyList(),ActiveWindowOwner.MISSING)
+        var reads=0
+        val guard=QueryWindowGuard(FakeUiDriver(), {reads++;throw QueryWindowRejected(QueryWindowRejection.NO_FOREGROUND_WINDOW,inventory)}, {error("no action")})
+        assertFalse(guard.ensureTargetForeground())
+        assertTrue(guard.lastTargetForegroundFailure!!.contains(inventory.diagnostic()))
+        assertFalse(guard.ensureTargetForeground());assertEquals(1,reads)
+        assertEquals(QueryWindowRejection.NO_FOREGROUND_WINDOW,guard.firstRejection)
+    }
     @Test fun everyPolicyRejectionIsFixedAndValidSnapshotPasses() {
         assertNull(QueryWindowPolicy.rejection(good))
         val cases = listOf(

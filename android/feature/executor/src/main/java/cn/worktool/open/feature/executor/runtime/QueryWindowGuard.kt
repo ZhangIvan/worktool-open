@@ -14,7 +14,7 @@ interface QueryWindowDriverFactory {
 data class QueryWindowObservation(val root: UiNode, val windowId: Int)
 
 /** No page text, names, coordinates, or platform exception details may escape this failure. */
-class QueryWindowRejected(val reason: QueryWindowRejection = QueryWindowRejection.OBSERVATION_UNAVAILABLE) : IllegalStateException("Query active window or node is no longer trusted")
+class QueryWindowRejected(val reason: QueryWindowRejection = QueryWindowRejection.OBSERVATION_UNAVAILABLE, val inventory: QueryWindowInventory? = null) : IllegalStateException("Query active window or node is no longer trusted")
 
 /**
  * Per-execution observation guard for six read queries, not an OS/UI lock or account proof.
@@ -33,7 +33,8 @@ class QueryWindowGuard(
     private var rejected = false
     var firstRejection: QueryWindowRejection? = null
         private set
-    val rejectionDiagnostic: String? get() = firstRejection?.let { "Query active window or node is no longer trusted [query_window_v1:${it.name}]" }
+    private var firstInventory: QueryWindowInventory? = null
+    val rejectionDiagnostic: String? get() = firstRejection?.let { "Query active window or node is no longer trusted [query_window_v1:${it.name}]" + (firstInventory?.let { facts -> " [${facts.diagnostic()}]" } ?: "") }
     private var stageWindow: Int? = null
     private var lastRoot: GuardedNode? = null
     private var profileNavigation = false
@@ -78,13 +79,13 @@ class QueryWindowGuard(
     fun verifyWindow() { observation() }
 
     private inline fun <T> safely(reason: QueryWindowRejection = QueryWindowRejection.NODE_READ_FAILED, block: () -> T): T = try { block() }
-        catch (e: QueryWindowRejected) { reject(e.reason) }
+        catch (e: QueryWindowRejected) { reject(e.reason, e.inventory) }
         catch (_: Exception) { reject(reason) }
 
-    private fun reject(reason: QueryWindowRejection = QueryWindowRejection.NODE_CHANGED): Nothing {
-        if (firstRejection == null) firstRejection = reason
+    private fun reject(reason: QueryWindowRejection = QueryWindowRejection.NODE_CHANGED, inventory: QueryWindowInventory? = null): Nothing {
+        if (firstRejection == null) { firstRejection = reason; firstInventory = inventory }
         rejected = true
-        throw QueryWindowRejected(firstRejection!!)
+        throw QueryWindowRejected(firstRejection!!, firstInventory)
     }
 
     private fun observation(): QueryWindowObservation {

@@ -17,6 +17,7 @@ import cn.worktool.open.feature.executor.runtime.QueryWindowObservation
 import cn.worktool.open.feature.executor.runtime.QueryWindowRejected
 import cn.worktool.open.feature.executor.runtime.QueryWindowRejection
 import cn.worktool.open.feature.executor.runtime.QueryWindowPolicy
+import cn.worktool.open.feature.executor.runtime.ActiveWindowOwner
 import cn.worktool.open.feature.executor.runtime.QueryWindowFacts
 
 /**
@@ -71,6 +72,12 @@ class AccessibilityUiDriver(
             }
             // Read each platform property once. Never combine two window.root observations.
             val windows = queryRead(QueryWindowRejection.WINDOWS_READ_FAILED) { s.windows.orEmpty() }
+            fun refuse(reason: QueryWindowRejection): Nothing {
+                val inventory = runCatching { windowRejectionInventory(windows,
+                    if (activeMetadata.first) ActiveWindowOwner.TARGET else ActiveWindowOwner.UNKNOWN,
+                    activeMetadata.second) }.getOrNull()
+                throw QueryWindowRejected(reason, inventory)
+            }
             val foreground = queryRead(QueryWindowRejection.WINDOW_METADATA_READ_FAILED) {
                 windows.map { window ->
                     WindowMetadata(window, window.isActive, window.isFocused)
@@ -82,21 +89,21 @@ class AccessibilityUiDriver(
                 foreground.size, selected?.active == true, selected?.focused == true,
                 true, activeMetadata.second, false, false, null)
             QueryWindowPolicy.rejection(preliminary)?.takeUnless { it == QueryWindowRejection.WINDOW_ROOT_MISSING }
-                ?.let { throw QueryWindowRejected(it) }
+                ?.let { refuse(it) }
             val windowMetadata = queryRead(QueryWindowRejection.WINDOW_METADATA_READ_FAILED) {
                 selected!!.window.type to selected.window.id
             }
             val initial = preliminary.copy(application = windowMetadata.first == AccessibilityWindowInfo.TYPE_APPLICATION,
                 windowId = windowMetadata.second)
             QueryWindowPolicy.rejection(initial)?.takeUnless { it == QueryWindowRejection.WINDOW_ROOT_MISSING }
-                ?.let { throw QueryWindowRejected(it) }
+                ?.let { refuse(it) }
             val root = queryRead(QueryWindowRejection.WINDOW_ROOT_READ_FAILED) { selected!!.window.root }
             val rootMetadata = queryRead(QueryWindowRejection.WINDOW_ROOT_READ_FAILED) {
                 (root?.packageName == WETARGET_PACKAGE) to root?.windowId
             }
             QueryWindowPolicy.rejection(initial.copy(rootPresent = root != null,
                 rootPackageMatches = rootMetadata.first, rootWindowId = rootMetadata.second))
-                ?.let { throw QueryWindowRejected(it) }
+                ?.let { refuse(it) }
             QueryWindowObservation(AndroidUiNode(active), activeMetadata.second)
         },
         back = { service?.performGlobalAction(AccessibilityServiceHelper.GLOBAL_ACTION_BACK) == true },

@@ -13,6 +13,9 @@ import cn.worktool.open.core.accessibility.android.AndroidUiNode
 import cn.worktool.open.feature.executor.runtime.QueryWindowFacts
 import cn.worktool.open.feature.executor.runtime.QueryWindowPolicy
 import org.json.JSONObject
+import cn.worktool.open.app.windowRejectionInventory
+import cn.worktool.open.feature.executor.runtime.ActiveWindowOwner
+import cn.worktool.open.feature.executor.runtime.QueryWindowInventory
 import java.io.File
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.SynchronousQueue
@@ -62,7 +65,7 @@ class LabStructureSnapshotReceiver:BroadcastReceiver() {
             pending.resultData="$effective:$nonce";pending.finish()
         } }
     }
-    private data class Completion(val request:Request,val ticket:StructureProbeGate.Ticket,val code:String,val structure:String?)
+    private data class Completion(val request:Request,val ticket:StructureProbeGate.Ticket,val code:String,val structure:String?, val inventory:QueryWindowInventory?)
     companion object {
         const val ACTION="cn.worktool.open.app.lab.action.STRUCTURE_SNAPSHOT"
         private val requestSequence=java.util.concurrent.atomic.AtomicLong()
@@ -110,6 +113,7 @@ class LabStructureSnapshotReceiver:BroadcastReceiver() {
                 write(request,"PENDING",null) // old success removed before any new capture
                 try { capture.execute {
                     var body:String?=null
+                    var inventory:QueryWindowInventory?=null
                     val code=try {
                         val start=request.created;fun budget(){if(request.expired || now()-start !in 0..2000)throw StructureProbeRejected("TIMEOUT")
                             if(!g.current(ticket))throw StructureProbeRejected("SUPERSEDED")}
@@ -119,8 +123,8 @@ class LabStructureSnapshotReceiver:BroadcastReceiver() {
                         budget();if(WorkToolAccessibilityService.instance !== service)throw StructureProbeRejected("SERVICE_CHANGED")
                         if(selectedRoot(service,::budget).second!=selected.second)throw StructureProbeRejected("WINDOW_CHANGED")
                         budget();"OK"
-                    } catch(e:StructureProbeRejected){body=null;e.code} catch(_:Exception){body=null;"READ_FAILED"}
-                    completed.set(Completion(request,ticket,code,body));kick()
+                    } catch(e:StructureProbeRejected){body=null;inventory=e.inventory;e.code} catch(_:Exception){body=null;"READ_FAILED"}
+                    completed.set(Completion(request,ticket,code,body,inventory));kick()
                 } } catch(_:Exception) { g.finish(ticket);write(request,"WORKER_UNAVAILABLE",null);request.finish("WORKER_UNAVAILABLE") }
             } catch(_:Exception) {
                 // Best effort failure record; never mark success when storage/boot metadata fails.
@@ -144,17 +148,18 @@ class LabStructureSnapshotReceiver:BroadcastReceiver() {
                 // Same serial control executor owns begin() and AtomicFile.finishWrite: no check/write race.
                 if(!g.current(done.ticket)){done.request.finish("SUPERSEDED");return}
                 val code=if(done.request.expired)"TIMEOUT" else done.code
-                write(done.request,code,if(code=="OK")done.structure else null)
+                write(done.request,code,if(code=="OK")done.structure else null,if(code==done.code)done.inventory else null)
                 done.request.finish(code)
                 if(done.request.expired)write(done.request,"TIMEOUT",null)
             } catch(_:Exception) {
                 runCatching { write(done.request,"WRITE_FAILED",null) }.onFailure { clear(done.request.context) };done.request.finish("WRITE_FAILED")
             } finally { g.finish(done.ticket) }
         }
-        private fun write(request:Request,code:String,structure:String?) {
+        private fun write(request:Request,code:String,structure:String?,inventory:QueryWindowInventory?=null) {
             val obj=JSONObject().put("schema",1).put("nonce",request.nonce).put("status",code)
                 .put("elapsedMs",now()).put("package",LabStructureProbeCore.PACKAGE)
             if(code=="OK" && structure!=null)obj.put("structure",structure)
+            if(inventory!=null && code!="OK")obj.put("windowDiagnostic",inventory.diagnostic())
             val bytes=obj.toString().toByteArray(Charsets.UTF_8)
             if(bytes.size>128*1024)throw StructureProbeRejected("BYTE_BUDGET")
             val dir=File(request.context.filesDir,"lab-structure-probe")
@@ -165,7 +170,17 @@ class LabStructureSnapshotReceiver:BroadcastReceiver() {
         private fun selectedRoot(service:WorkToolAccessibilityService,budget:()->Unit):Pair<AccessibilityNodeInfo,Int> {
             budget();val windows=service.windows.orEmpty();budget()
             val metadata=windows.map { w->budget();listOf(w.isActive,w.isFocused,w.type==AccessibilityWindowInfo.TYPE_APPLICATION) to w }
-            if(metadata.count { it.first[2] }!=1)throw StructureProbeRejected("APPLICATION_WINDOW_AMBIGUOUS")
+            if(metadata.count { it.first[2] }!=1) {
+                // Diagnostic-only metadata read. Never select or traverse a root after this rejection.
+                budget()
+                val activeRead=runCatching { service.rootInActiveWindow }
+                budget()
+                val active=activeRead.getOrNull()
+                val owner=runCatching { if(activeRead.isFailure)ActiveWindowOwner.UNKNOWN else if(active==null)ActiveWindowOwner.MISSING else if(active.packageName?.toString()==LabStructureProbeCore.PACKAGE)ActiveWindowOwner.TARGET else ActiveWindowOwner.OTHER }.getOrDefault(ActiveWindowOwner.UNKNOWN)
+                val activeId=runCatching { active?.windowId }.getOrNull()
+                val inventory=windowRejectionInventory(windows,owner,activeId,budget)
+                throw StructureProbeRejected("APPLICATION_WINDOW_AMBIGUOUS",inventory)
+            }
             val foreground=metadata.filter { it.first[0] || it.first[1] }
             val selected=foreground.singleOrNull() ?: throw StructureProbeRejected("FOREGROUND_AMBIGUOUS")
             val window=selected.second
