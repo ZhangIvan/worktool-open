@@ -45,7 +45,7 @@ func TestCallbackVersionSameMillisecondABARejectsFrozenRoute(t *testing.T) {
 		return version
 	}
 	first := update(http.MethodPost, "/a", 1)
-	handled, dup, conflict, e := f.api.HandleOrdinaryPassiveFrame(ctx, "callback-version-device", "", "synthetic-frozen-event", "synthetic-digest", json.RawMessage(passiveEvent))
+	handled, dup, conflict, _, e := f.api.HandleOrdinaryPassiveFrame(ctx, "callback-version-device", "", "synthetic-frozen-event", "synthetic-digest", json.RawMessage(passiveEvent))
 	if e != nil || !handled || dup || conflict {
 		t.Fatal("failed to freeze actual event route", handled, dup, conflict, e)
 	}

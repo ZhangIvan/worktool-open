@@ -121,6 +121,9 @@ func TestCaptureActualAndroidProducerSignedWSAndHTTP(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
+	// §10.5(b)（v1.3）回调投递锚点：投递体与实际 Android 生产者字节（= W2
+	// 实际序列化输出样本）语义逐字段相等——自 v1.3 起存储即原始字节，
+	// outbox 投递链路（AcquireCapture → HTTP 回调）对原始字节 JSON 透明。
 	var before, after any
 	json.Unmarshal(payload, &before)
 	json.Unmarshal(received, &after)

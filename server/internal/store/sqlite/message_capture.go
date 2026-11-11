@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -351,24 +352,66 @@ func parseCaptureBody(raw json.RawMessage, now time.Time) (v captureBody, canoni
 	canonical, err = json.Marshal(v)
 	return
 }
-func (q *QueryRetention) AdmitCapture(ctx context.Context, target, event string, raw json.RawMessage, now time.Time) (duplicate, conflict bool, err error) {
+
+// CaptureAdmissionReceipt is the durable admission identity a capturing
+// session may be told about (C1 capture_receipt_v1). It carries identity and
+// digest only: never title, name or any snapshot text. Per contract v1.1 §8
+// PayloadDigest is the RECEIPT digest (pure SHA256 formula below), decoupled
+// from the stored observation digest; it is empty when the retained body is
+// already cleared and the marker therefore omits the field.
+type CaptureAdmissionReceipt struct {
+	EventID       string
+	PayloadDigest string
+	DataState     string
+}
+
+// CaptureReceiptDigest is the C1 v1.1 §8 / v1.2 §9-F01 receipt digest: pure
+// hex(SHA256("incoming-text-snapshot-v1:"+body)) over the RAW decrypted body
+// byte string (admission: the current GCM-decrypted item bytes; probe: the
+// stored body string as-is). Computed on the fly in the marker/probe paths
+// ONLY; never persisted, never gates admission, and never fed a re-marshaled
+// or re-ordered serialization — struct re-marshal differences (array wrapper,
+// key order, HTML escaping) would make the value permanently unequal. It does
+// not touch options.Digest or the stored observation digest (keyed/HMAC in
+// runtime assembly). Client sides recompute it over their own pre-encryption
+// bytes; protocol/fixtures/capture-receipt-golden.json is the shared
+// cross-end vector (contract v1.2 §9 F01).
+func CaptureReceiptDigest(body []byte) string {
+	sum := sha256.Sum256(append([]byte("incoming-text-snapshot-v1:"), body...))
+	return hex.EncodeToString(sum[:])
+}
+
+func (q *QueryRetention) AdmitCapture(ctx context.Context, target, event string, raw json.RawMessage, now time.Time) (duplicate, conflict bool, receipt *CaptureAdmissionReceipt, err error) {
 	if !q.captureEnabled {
-		return false, false, ErrCaptureDisabled
+		return false, false, nil, ErrCaptureDisabled
 	}
 	if target == "" || event == "" || len(target) > 256 || !captureToken.MatchString(event) {
-		return false, false, ErrCaptureApproval
+		return false, false, nil, ErrCaptureApproval
 	}
 	if e := q.Sweep(ctx, now); e != nil {
-		return false, false, e
+		return false, false, nil, e
 	}
-	v, body, e := parseCaptureBody(raw, now)
+	// Validation (and field extraction) still parses the raw bytes, but the
+	// stored body is the RAW decrypted item byte string itself (contract v1.3
+	// §10.1/F08): no canonical json.Marshal re-ordering is persisted anymore.
+	// The canonical form is used only transiently inside parseCaptureBody for
+	// schema validation; storage digest, stored body, admission receipt digest
+	// and the probe all share the same raw-byte basis from here on.
+	v, _, e := parseCaptureBody(raw, now)
 	if e != nil {
-		return false, false, e
+		return false, false, nil, e
 	}
-	if len(body) > q.options.MaxBodyBytes {
-		return false, false, ErrQueryRetentionFull
+	if len(raw) > q.options.MaxBodyBytes {
+		return false, false, nil, ErrQueryRetentionFull
 	}
+	// Receipt digest over the RAW decrypted inbound bytes exactly as received
+	// (contract v1.2 §9 F01): admission and conflict markers hash the current
+	// GCM-decrypted body byte string; json.Marshal re-ordering is forbidden on
+	// this path. A duplicate resends the same bytes, so its marker re-derives
+	// the same value.
+	receiptDigest := CaptureReceiptDigest(raw)
 	err = q.transaction(ctx, func(tx *sql.Tx) error {
+		receipt = nil
 		if e := q.sweepCaptureTx(ctx, tx, now); e != nil {
 			return e
 		}
@@ -390,19 +433,23 @@ func (q *QueryRetention) AdmitCapture(ctx context.Context, target, event string,
 		if !found || current != expected {
 			return ErrCaptureApproval
 		}
-		digest, e := q.options.Digest(append([]byte("incoming-text-snapshot-v1:"), body...))
+		// Stored digest formula unchanged, but taken over the STORED string,
+		// which since v1.3 §10.1 is the raw decrypted byte string itself.
+		digest, e := q.options.Digest(append([]byte("incoming-text-snapshot-v1:"), raw...))
 		if e != nil {
 			return e
 		}
-		var old, oldRealm, oldIncarnation, oldRobot string
-		e = tx.QueryRowContext(ctx, `SELECT o.digest,g.realm,g.incarnation,g.robot FROM d2_message_capture_observations_v1 o JOIN d2_message_capture_grants_v1 g ON g.id=o.grant_id WHERE o.target=? AND o.event_id=?`, target, event).Scan(&old, &oldRealm, &oldIncarnation, &oldRobot)
+		var old, oldState, oldRealm, oldIncarnation, oldRobot string
+		e = tx.QueryRowContext(ctx, `SELECT o.digest,o.data_state,g.realm,g.incarnation,g.robot FROM d2_message_capture_observations_v1 o JOIN d2_message_capture_grants_v1 g ON g.id=o.grant_id WHERE o.target=? AND o.event_id=?`, target, event).Scan(&old, &oldState, &oldRealm, &oldIncarnation, &oldRobot)
 		if e == nil {
 			if oldRealm != expected.Realm || oldIncarnation != expected.Incarnation || oldRobot != expected.RobotID {
 				return ErrCaptureApproval
 			}
 			duplicate = true
+			receipt = &CaptureAdmissionReceipt{EventID: event, PayloadDigest: receiptDigest, DataState: oldState}
 			if old != digest {
 				conflict = true
+				receipt = &CaptureAdmissionReceipt{EventID: event, PayloadDigest: receiptDigest, DataState: "conflict"}
 				_, e = tx.ExecContext(ctx, `UPDATE d2_message_capture_observations_v1 SET body='',data_state='conflict',delivery_state=CASE WHEN delivery_state='delivered' THEN delivery_state ELSE 'suppressed' END WHERE target=? AND event_id=?`, target, event)
 				return e
 			}
@@ -469,7 +516,7 @@ func (q *QueryRetention) AdmitCapture(ctx context.Context, target, event string,
 			deviceCount += mdr
 			deviceTotal += mdb
 		}
-		size := int64(len(body) + len(target) + len(event) + len(digest) + 512)
+		size := int64(len(raw) + len(target) + len(event) + len(digest) + 512)
 		if count >= q.options.MaxRows || deviceCount >= q.options.MaxDeviceRows || total+size > q.options.MaxBytes || deviceTotal+size > q.options.MaxDeviceBytes {
 			return ErrQueryRetentionFull
 		}
@@ -478,10 +525,60 @@ func (q *QueryRetention) AdmitCapture(ctx context.Context, target, event string,
 		if until < expires {
 			expires = until
 		}
-		_, e = tx.ExecContext(ctx, `INSERT INTO d2_message_capture_observations_v1(target,event_id,grant_id,digest,body,observed_at,received_at,body_expires,message_count,data_state,delivery_state,policy_version)VALUES(?,?,?,?,?,?,?,?,?,'observed','pending',?)`, target, event, grant, digest, string(body), v.Capture.ObservedAt, now.UnixMilli(), expires, len(v.Messages), cfg.Version)
+		_, e = tx.ExecContext(ctx, `INSERT INTO d2_message_capture_observations_v1(target,event_id,grant_id,digest,body,observed_at,received_at,body_expires,message_count,data_state,delivery_state,policy_version)VALUES(?,?,?,?,?,?,?,?,?,'observed','pending',?)`, target, event, grant, digest, string(raw), v.Capture.ObservedAt, now.UnixMilli(), expires, len(v.Messages), cfg.Version)
+		if e == nil {
+			receipt = &CaptureAdmissionReceipt{EventID: event, PayloadDigest: receiptDigest, DataState: "observed"}
+		}
 		return e
 	})
+	if err != nil {
+		receipt = nil
+	}
 	return
+}
+
+// CaptureReceiptProbe answers the C1 capture_receipt_v1 reconnect
+// reconciliation probe. It is deliberately SELECT-only: no sweep, no TTL or
+// permission change, no new dedup row, and no dependence on the stored
+// observation digest (contract v1.1 §8: the receipt digest is recomputed from
+// the retained body with the pure formula). A missing (target,event_id) stays
+// silent (unknown); a present body requires the probe digest to equal the
+// recomputed receipt digest before any answer; when the retained body was
+// already cleared by revocation/expiry/conflict cleanup the digest comparison
+// is skipped, the marker still proves the durable admission happened with the
+// row's actual data_state, and its receipt digest is empty (field omitted).
+func (q *QueryRetention) CaptureReceiptProbe(ctx context.Context, target, event, digest string) (bool, *CaptureAdmissionReceipt, error) {
+	if q.poisoned.Load() || target == "" || len(target) > 256 || !captureToken.MatchString(event) || !captureHash.MatchString(digest) {
+		return false, nil, nil
+	}
+	tx, err := q.db.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return false, nil, err
+	}
+	defer tx.Rollback()
+	var exists int
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name='d2_message_capture_observations_v1' AND type='table'`).Scan(&exists); err != nil {
+		return false, nil, err
+	}
+	if exists == 0 {
+		return false, nil, nil
+	}
+	var dataState, body string
+	err = tx.QueryRowContext(ctx, `SELECT data_state,body FROM d2_message_capture_observations_v1 WHERE target=? AND event_id=?`, target, event).Scan(&dataState, &body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil, nil
+	}
+	if err != nil {
+		return false, nil, err
+	}
+	if body == "" {
+		return true, &CaptureAdmissionReceipt{EventID: event, PayloadDigest: "", DataState: dataState}, nil
+	}
+	receipt := CaptureReceiptDigest([]byte(body))
+	if receipt != digest {
+		return false, nil, nil
+	}
+	return true, &CaptureAdmissionReceipt{EventID: event, PayloadDigest: receipt, DataState: dataState}, nil
 }
 func (q *QueryRetention) sweepCaptureTx(ctx context.Context, tx *sql.Tx, now time.Time) error {
 	var exists int

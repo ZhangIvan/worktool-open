@@ -643,9 +643,18 @@ func (h *Hub) handleV2Frame(ctx context.Context, s *v2Session, conn *websocket.C
 	if h.handleQuery503DurableFrame(ctx, s, env, meta, listJSON, digest, now) {
 		return false
 	}
+	if h.handleCaptureReceiptProbe(ctx, s, env, meta, listJSON) {
+		return false
+	}
 	if env.SocketType == wire.SocketMessageList && h.OrdinaryPassiveAdmission != nil {
-		handled, _, conflict, admitErr := h.OrdinaryPassiveAdmission(ctx, s.DeviceID, meta.CommandID, meta.EventID, digest, listJSON)
+		handled, _, conflict, receipt, admitErr := h.OrdinaryPassiveAdmission(ctx, s.DeviceID, meta.CommandID, meta.EventID, digest, listJSON)
 		if handled {
+			// C1 §2：持久接纳（含冲突处置）后先回 marker，再做既有的冲突/失败
+			// 关闭判定——marker 发送失败只记日志，不影响已落库接纳，也不改变
+			// 既有会话关闭语义。
+			if receipt != nil {
+				h.sendCaptureReceiptMarker(s, receipt, meta.CommandID)
+			}
 			if conflict {
 				h.rejectV2(s, conn, &wire.FrameError{Code: wire.CloseSeqOrEventID, Msg: "passive event identity conflict"})
 				return true

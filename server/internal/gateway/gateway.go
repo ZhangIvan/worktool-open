@@ -75,8 +75,12 @@ type Hub struct {
 	// = HandleEventFrameItems：102~105 被动事件 + 511/512/513/515 查询推送 →
 	// 事件回调 outbox；101/结果类交回既有管线——内部分发器自过滤，gateway 不
 	// 识别具体类型）。nil = 不旁路（历史行为）。
-	EventBypass              func(ctx context.Context, target, commandID string, list json.RawMessage) (int, error)
-	OrdinaryPassiveAdmission func(ctx context.Context, target, commandID, eventID, digest string, list json.RawMessage) (handled, duplicate, conflict bool, err error)
+	EventBypass func(ctx context.Context, target, commandID string, list json.RawMessage) (int, error)
+	// OrdinaryPassiveAdmission 为 socket2 被动帧接纳钩子（api.Server 装配时注入 =
+	// HandleOrdinaryPassiveFrame）。receipt 非空仅当 capture-v1 观察被持久接纳
+	//（新观察/重复/冲突处置均算），gateway 据此回发 C1 capture_receipt_v1 marker；
+	// 普通被动事件恒为 nil。marker 只含身份与摘要，不含正文。
+	OrdinaryPassiveAdmission func(ctx context.Context, target, commandID, eventID, digest string, list json.RawMessage) (handled, duplicate, conflict bool, receipt *sqlite.CaptureAdmissionReceipt, err error)
 
 	// SessionEventHook 为 v2 会话生命周期事件钩子（S1 type 5/6 上线/下线回调
 	// 触发点，api.Server 装配时注入 = HandleSessionEvent）：会话建立成功
