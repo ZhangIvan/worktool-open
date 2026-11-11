@@ -177,7 +177,16 @@ class LabStructureSnapshotReceiver:BroadcastReceiver() {
                 val activeRead=runCatching { service.rootInActiveWindow }
                 budget()
                 val active=activeRead.getOrNull()
-                val owner=runCatching { if(activeRead.isFailure)ActiveWindowOwner.UNKNOWN else if(active==null)ActiveWindowOwner.MISSING else if(active.packageName?.toString()==LabStructureProbeCore.PACKAGE)ActiveWindowOwner.TARGET else ActiveWindowOwner.OTHER }.getOrDefault(ActiveWindowOwner.UNKNOWN)
+                val owner=runCatching {
+                    val packageName=active?.packageName?.toString()
+                    when {
+                        activeRead.isFailure -> ActiveWindowOwner.UNKNOWN
+                        active==null -> ActiveWindowOwner.MISSING
+                        packageName==null -> ActiveWindowOwner.UNKNOWN
+                        packageName==LabStructureProbeCore.PACKAGE -> ActiveWindowOwner.TARGET
+                        else -> ActiveWindowOwner.OTHER
+                    }
+                }.getOrDefault(ActiveWindowOwner.UNKNOWN)
                 val activeId=runCatching { active?.windowId }.getOrNull()
                 val inventory=windowRejectionInventory(windows,owner,activeId,budget,triggerApplications=applicationCount)
                 throw StructureProbeRejected("APPLICATION_WINDOW_AMBIGUOUS",inventory)
