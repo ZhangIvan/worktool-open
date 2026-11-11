@@ -3653,6 +3653,8 @@ function renderQueue() {
 /* ============ 任务工作区 · 审批（S10 + P0-3 决议令牌） ============ */
 var AP_CACHE = [];
 var AP_SEL = "";
+var AP_DECISIONS = Object.create(null);
+var APPROVER_REVISION = 0;
 function renderApprovals() {
   $("view").innerHTML = wsTabs("tasks", "tasks-approvals") +
     pageHead({ eyebrow: "TASK CONTROL", title: "审批", sub: "先核对范围，再批准执行 · 决议只认 approver 决议令牌（P0-3）；决议人身份=令牌，须独立于申请人（FR-53）",
@@ -3673,16 +3675,20 @@ function renderApprovals() {
     "<table><thead><tr><th>审批号</th><th>申请人</th><th>目标</th><th>动作</th><th>风险</th><th>状态</th><th>决议理由</th><th>登记时间</th><th></th></tr></thead>" +
     "<tbody id='approvals-body'><tr><td colspan='9' class='empty'>加载中…</td></tr></tbody></table></section>" +
     "<div id='ap-detail'><div class='empty'>选择一条审批后，此处显示「审批前核对 → 决议」详情卡。</div></div>";
+  var pageNode = $("approvals-body"), pageAuth = AUTH_REVISION, readGeneration = 0;
+  function pageCurrent() { return AUTH_REVISION === pageAuth && $("approvals-body") === pageNode; }
   $("approver-token").value = approverToken;
   $("approver").value = localStorage.getItem(APPROVER_KEY) || "";
   $("approver").addEventListener("change", function () { localStorage.setItem(APPROVER_KEY, $("approver").value.trim()); });
   $("save-approver-token").onclick = function () {
+    APPROVER_REVISION++;
     approverToken = $("approver-token").value.trim();
     localStorage.setItem(APPROVER_TOKEN_KEY, approverToken);
     okmsg(approverToken ? "决议令牌已保存（仅存本浏览器 localStorage）" : "决议令牌为空");
     apRefreshBtns();
   };
   $("clear-approver-token").onclick = function () {
+    APPROVER_REVISION++;
     approverToken = ""; localStorage.removeItem(APPROVER_TOKEN_KEY); $("approver-token").value = "";
     okmsg("决议令牌已清除");
     apRefreshBtns();
@@ -3699,20 +3705,37 @@ function renderApprovals() {
       "批准后申请人在「新建任务」携审批号继续提交（高级模式回填或审批卡片一键提交）。</div>";
   }
   function decide(id, decision) {
+    if (!pageCurrent()) return;
+    if (AP_DECISIONS[id]) { banner("该决议正在提交或结果待确认；请刷新查询原审批记录，不要重复决议。"); return; }
     if (!approverToken) { banner("请先在服务器以 -issue-approver-token 签发决议令牌并点「保存决议令牌」粘贴（管理令牌不能决议，403 APPROVER_SCOPE_REQUIRED）。"); return; }
     var approver = $("approver").value.trim();
     var reasonEl = $("ap-reason");
     var reason = reasonEl ? reasonEl.value.trim() : "";
     if (decision === "reject" && !reason) { banner("拒绝必须填写原因（目标要求：拒绝不可无声）。"); return; }
+    var decisionRevision = APPROVER_REVISION;
+    function decisionCurrent() { return pageCurrent() && decisionRevision === APPROVER_REVISION; }
+    AP_DECISIONS[id] = "pending";
+    apRefreshBtns();
     // 决议请求 Authorization 用 approver 决议令牌（P0-3）；列表等其他请求仍走管理令牌。
     api("POST", "/api/v1/admin/approvals/" + encodeURIComponent(id) + "/decision",
-      { approver: approver, decision: decision, reason: reason }, approverToken)
+      { approver: approver, decision: decision, reason: reason }, approverToken, decisionCurrent)
       .then(function (j) {
+        AP_DECISIONS[id] = "unknown";
+        if (!decisionCurrent()) return;
+        if (!j || j.approvalId !== id || j.status !== (decision === "approve" ? "approved" : "rejected")) {
+          banner("决议结果待确认：响应未匹配原审批，请刷新查询，不要重复决议。");
+          return;
+        }
         okmsg("决议完成（" + (decision === "approve" ? "已批准" : "已拒绝") + "）：" + id +
           " · 留痕身份 " + (j && j.approver ? j.approver : "") +
           (decision === "approve" ? " · 请申请人在「新建任务」携审批号继续提交" : ""));
         load();
       }).catch(function (e) {
+        AP_DECISIONS[id] = "unknown";
+        if (!decisionCurrent()) return;
+        if (e && e.status === 403) { delete AP_DECISIONS[id]; apRefreshBtns(); }
+        else banner("决议结果待确认：请刷新查询原审批号 " + id + "，不要重复决议；列表缺失不代表已批准。");
+        if (e && e.status === 409) load();
         if (e && e.status === 403) banner("决议被拒（403）：决议只认 approver 决议令牌（管理令牌 403 APPROVER_SCOPE_REQUIRED；approver≠actor 冲突同样 403）。");
         if (e && e.status === 409) banner("并发决议冲突（409）：该审批已被处理——列表将刷新展示已有决定，不会重复执行。");
       });
@@ -3721,7 +3744,7 @@ function renderApprovals() {
     var ok = $("ap-ok"), no = $("ap-no");
     if (!ok || !no) return;
     var a = AP_CACHE.filter(function (x) { return x.approvalId === AP_SEL; })[0];
-    var isPending = a && a.status === "pending";
+    var isPending = a && a.status === "pending" && !AP_DECISIONS[a.approvalId];
     var cks = ["ap-ck1", "ap-ck2", "ap-ck3"].map(function (id) { return $(id); });
     var allCk = cks.every(function (c) { return c && c.checked; });
     var reason = ($("ap-reason") && $("ap-reason").value.trim()) || "";
@@ -3729,6 +3752,7 @@ function renderApprovals() {
     no.disabled = !isPending || !approverToken;
     ok.title = !approverToken ? "请先保存决议令牌" : (!allCk ? "请先勾选全部审批前核对项" : "");
     no.title = !approverToken ? "请先保存决议令牌" : "";
+    if (a && AP_DECISIONS[a.approvalId]) ok.title = no.title = "决议正在提交或结果待确认；请刷新并切换状态查询原审批，勿重复决议。";
   }
   function renderApDetail(a) {
     AP_SEL = a.approvalId;
@@ -3806,11 +3830,19 @@ function renderApprovals() {
   }
   function stNameAp(s) { return { pending: "待决议", approved: "已批准", rejected: "已拒绝", consumed: "已批准并消费" }[s] || s; }
   function load() {
+    if (!pageCurrent()) return;
+    var ticket = ++readGeneration, status = $("ap-status").value;
+    function currentRead() { return pageCurrent() && ticket === readGeneration; }
     setState($("approvals-body"), "loading", 9);
     loadCatalog().then(function () {
+      if (!currentRead()) return;
       fillExpl();
-      api("GET", "/api/v1/admin/approvals?status=" + $("ap-status").value).then(function (j) {
+      api("GET", "/api/v1/admin/approvals?status=" + status, undefined, undefined, currentRead).then(function (j) {
+        if (!currentRead()) return;
         AP_CACHE = j.approvals || [];
+        AP_CACHE.forEach(function (a) {
+          if (["approved", "rejected", "consumed"].indexOf(a.status) >= 0) delete AP_DECISIONS[a.approvalId];
+        });
         var pendCount = AP_CACHE.filter(function (x) { return x.status === "pending"; }).length;
         if ($("ap-status").value === "pending") $("ap-headcount").textContent = "待审批 " + pendCount;
         else $("ap-headcount").textContent = "当前筛选 " + AP_CACHE.length + " 条";
@@ -3839,7 +3871,7 @@ function renderApprovals() {
         if (AP_CACHE.length) renderApDetail(AP_CACHE[0]);
         else $("ap-detail").innerHTML = "<div class='empty'>无该状态审批——切换状态筛选查看其他记录。</div>";
       }).catch(function (e) {
-        setState($("approvals-body"), (e && e.timeout) ? "timeout" : "error", 9, "", errName(e));
+        if (currentRead()) setState($("approvals-body"), (e && e.timeout) ? "timeout" : "error", 9, "", errName(e));
       });
     });
   }

@@ -9,6 +9,14 @@ internal class SessionStartGate {
     private var stopDepth = 0
     private var restoreAllowed = true
     private var revoked = false
+    private var completionObserver: (() -> Unit)? = null
+    /** Latest service request observes the same preparation, including UI-owned preparation. */
+    fun observePendingCompletion(observer: () -> Unit): Boolean = synchronized(lock) {
+        if (!pending) false else { completionObserver = observer; true }
+    }
+    fun ifIdle(available: () -> Boolean, action: () -> Unit) = synchronized(lock) {
+        if (!pending && available()) action()
+    }
     fun request(restore: Boolean = false, owner: Any? = null, replacePending: Boolean = false, available: () -> Boolean = { true }): Long? = synchronized(lock) {
         if ((pending && !replacePending) || stopDepth > 0 || (restore && !restoreAllowed)) return@synchronized null
         if (revoked && (restore || !replacePending)) return@synchronized null
@@ -29,17 +37,33 @@ internal class SessionStartGate {
         if (!pending || ticket != generation) return@synchronized false
         try { action(); true } finally { pending = false }
     }
-    fun finish(ticket: Long) = synchronized(lock) { if (ticket == generation) pending = false }
-    fun cancelPending(owner: Any? = null) = synchronized(lock) { if (pending && pendingOwner === owner) { generation++; pending = false } }
+    fun finish(ticket: Long) {
+        val notify = synchronized(lock) {
+            if (ticket != generation) null else {
+                pending = false
+                completionObserver.also { completionObserver = null }
+            }
+        }
+        notify?.invoke()
+    }
+    fun cancelPending(owner: Any? = null) {
+        val notify = synchronized(lock) {
+            if (!pending || pendingOwner !== owner) null else {
+                generation++; pending = false
+                completionObserver.also { completionObserver = null }
+            }
+        }
+        notify?.invoke()
+    }
     fun retire(ticket: Long, detach: () -> Unit): Long? = synchronized(lock) {
         if (ticket != generation || stopDepth > 0) return@synchronized null
-        generation++; pending = false; restoreAllowed = false; revoked = true
+        generation++; pending = false; restoreAllowed = false; revoked = true; completionObserver = null
         detach()
         generation
     }
     fun endStop() = synchronized(lock) { if (stopDepth > 0) stopDepth-- }
     fun cancel(suppressRestore: Boolean = true, detach: () -> Unit = {}) = synchronized(lock) {
-        generation++; pending = false; stopDepth++
+        generation++; pending = false; stopDepth++; completionObserver = null
         if (suppressRestore) restoreAllowed = false
         detach()
     }

@@ -212,22 +212,34 @@ class SessionRuntime(
         val ticket = startGate.request(owner = owner, available = { !isRunning() }) ?: return false
         enqueueStart(ticket) {
             val address = AppSettings(appContext).serverAddress
-            val credentials = cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore(appContext).load()
+            val credentials = cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore(appContext).loadForRestore()
             if (credentials == null || address == null) null else credentials to address
         }
         return true
     }
 
     /** Boot/service recovery shares the same cancellation generation as explicit stop. */
-    fun restoreStoredSession(onNotStarted: () -> Unit = {}) {
-        if (isRunning()) return
-        val ticket = startGate.request(restore = true, available = { !isRunning() }) ?: return
-        enqueueStart(ticket, onNotStarted) {
+    fun restoreStoredSession(onNotStarted: () -> Unit = {}): Boolean {
+        if (isRunning()) return true
+        if (startGate.observePendingCompletion(onNotStarted)) return true
+        val ticket = startGate.request(restore = true, available = { !isRunning() })
+            ?: return isRunning() || startGate.observePendingCompletion(onNotStarted)
+        startGate.observePendingCompletion(onNotStarted)
+        enqueueStart(ticket) {
             val address = AppSettings(appContext).serverAddress
-            val credentials = cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore(appContext).load()
+            val credentials = cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore(appContext).loadForRestore()
             if (credentials == null || address == null || address != AppSettings(appContext).serverAddress) null
             else credentials to address
         }
+        return true // Preparation accepted, not hello_ack or foreground confirmation.
+    }
+
+    internal fun stopForegroundIfIdle(stop: () -> Unit) = startGate.ifIdle({ !isRunning() }, stop)
+
+    internal fun foregroundFailed() {
+        stop()
+        startupFailure = StartupFailure.PREPARATION_FAILED
+        appendEvent("前台服务不可用，会话已停止；请返回应用检查系统限制后明确重试")
     }
 
     private fun enqueueStart(ticket: Long, onNotStarted: () -> Unit = {}, pairedCrypto: PairedSessionCrypto? = null, load: () -> Pair<DeviceCredentials, String>?) {
@@ -524,17 +536,18 @@ class SessionRuntime(
         detachedCapture?.stop()
         try {
             identity?.invalidate()
-            val l = detached ?: return
             // FR-49 ③：正常停止落 marker（下次启动 301 previousExitReason 数据源）
-            runCatching {
+            if (detached != null) runCatching {
                 appContext.getSharedPreferences("wt_runtime", android.content.Context.MODE_PRIVATE)
                     .edit().putString("prev_exit", "user_stop").apply()
             }
             // Stop never writes an unknown/default configuration back to storage.
-            windowScheduler.stop() // U1：随会话停（无会话即无休眠语义）
-            foreground?.stopRequested() // SP-2：无会话 → 无前台服务/常驻通知
-            runCatching { l.stop() }
-            statusTracker.onSessionStopped()
+            SessionStopCleanup.run(
+                transport = detached?.let { current -> { current.stop() } },
+                scheduling = { windowScheduler.stop() },
+                status = { statusTracker.onSessionStopped() },
+                foreground = { foreground?.stopRequested() },
+            )
             appendEvent("会话停止")
         } finally { startGate.endStop() }
     }

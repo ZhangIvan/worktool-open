@@ -76,10 +76,19 @@ class AndroidKeystoreCredentialStore(
                 pairedSigningPublicKeyHex = prefs.getString(K_SIGNING_PUBLIC, null),
             )
         } catch (_: Exception) {
-            // 解密失败（密钥轮换/数据损坏）= 无有效凭据 → 上层走重新配对/重协商
+            // Compatibility nullable read. Startup routing must use loadForRestore instead.
             null
         }
     }
+
+    /** Read-only startup routing: partial/corrupt/temporarily locked storage must not trigger pairing. */
+    fun loadForRestore(): DeviceCredentials? = CredentialRestoreRead.read(
+        hasRecord = { listOf(K_DEVICE_TOKEN, K_DEVICE_ID, K_TOKEN_VERSION, K_SESSION_ID,
+            K_SERVER_X25519, K_WS_PATH, K_SIGNING_PUBLIC).any(prefs::contains) },
+        decode = { load()?.also { check(it.deviceId.isNotBlank() && it.deviceTokenHex.isNotBlank()) {
+            "Stored credential identity incomplete"
+        } } },
+    )
 
     override fun clear() {
         prefs.edit().clear().apply()

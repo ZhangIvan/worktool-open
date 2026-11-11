@@ -82,11 +82,12 @@
       ],
       "status": "IN_PROGRESS",
       "outcome": "会话/队列/TTL/停止/重启/持久ACK可靠性",
-      "entry": "docs/delivery/R2-STARTUP-CAPTURE-SUBMISSION.md",
+      "entry": "docs/delivery/R3-PERMISSION-RECOVERY.md",
       "liveAcceptance": "NOT_RUN",
       "evidence": [
         "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-evidence-20261111\\R2-RELIABILITY-PRECHECK.txt",
-        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json"
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json",
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r3-evidence-20261111\\DELIVERY.json"
       ]
     },
     {
@@ -115,10 +116,11 @@
       ],
       "status": "IN_PROGRESS",
       "outcome": "启动/权限/错误流程离线准备；安全配置子包单列，真实ANR验收归G4",
-      "entry": "docs/delivery/R2-STARTUP-CAPTURE-SUBMISSION.md",
+      "entry": "docs/delivery/R3-PERMISSION-RECOVERY.md",
       "liveAcceptance": "NOT_RUN",
       "evidence": [
-        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json"
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json",
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r3-evidence-20261111\\DELIVERY.json"
       ]
     },
     {
@@ -158,10 +160,11 @@
       ],
       "status": "IN_PROGRESS",
       "outcome": "全页面真实操作与原设计验收",
-      "entry": "docs/delivery/R2-STARTUP-CAPTURE-SUBMISSION.md",
+      "entry": "docs/delivery/R3-PERMISSION-RECOVERY.md",
       "liveAcceptance": "NOT_RUN",
       "evidence": [
-        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json"
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json",
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r3-evidence-20261111\\DELIVERY.json"
       ]
     },
     {
@@ -259,5 +262,5 @@
     "no push/main merge"
   ],
   "freezeSnapshotOnly": true,
-  "executionReceipt": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json"
+  "executionReceipt": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r3-evidence-20261111\\DELIVERY.json"
 }

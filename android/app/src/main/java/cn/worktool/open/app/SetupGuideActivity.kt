@@ -44,6 +44,14 @@ class SetupGuideActivity : Activity() {
 
     private val cards = SetupGuideCards.initial().toMutableMap()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val preparation = BackgroundPreparation<AppSettings>(ActivityPreparationWorker) { mainHandler.post(it) }
+    private val routePreparation = BackgroundPreparation<GuidePairingRoute.Snapshot>(ActivityPreparationWorker) { mainHandler.post(it) }
+    private val routeGeneration = StartupLoadCoordinator()
+    private var ready = false
+    private var resumed = false
+    private var routeBusy = false
+    private var paired: Boolean? = null
+    private var routeFailed = false
     private val miuiDevice = MiuiAutostartGuide.isMiuiDevice(Build.MANUFACTURER)
 
     private lateinit var a11yIcon: TextView
@@ -74,9 +82,33 @@ class SetupGuideActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_setup_guide)
+        prepareSettings()
+    }
 
-        settings = AppSettings(this)
+    private fun prepareSettings() {
+        val panel = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL; setPadding(32,32,32,32) }
+        val message = TextView(this).apply { text = "正在加载本机权限引导设置…" }
+        val retry = Button(this).apply { text = "重试加载"; visibility = View.GONE }
+        panel.addView(message); panel.addView(retry); setContentView(panel)
+        retry.setOnClickListener { prepareSettings() }
+        val app = applicationContext
+        preparation.start({ AppSettings(app).also { it.prepareForUi() } }) { result ->
+            if (isFinishing || isDestroyed) return@start
+            val loaded = result.getOrNull()
+            if (loaded == null) {
+                message.text = "无法读取本机设置，账号与配对未更改。请重试。"
+                retry.visibility = View.VISIBLE
+            } else {
+                settings = loaded
+                bindGuide()
+                ready = true
+                if (resumed) resumeGuide()
+            }
+        }
+    }
+
+    private fun bindGuide() {
+        setContentView(R.layout.activity_setup_guide)
         a11yIcon = findViewById(R.id.guide_a11y_icon)
         a11yStatus = findViewById(R.id.guide_a11y_status)
         a11yAction = findViewById(R.id.guide_a11y_action)
@@ -120,19 +152,33 @@ class SetupGuideActivity : Activity() {
         }
         doneButton.setOnClickListener { finishGuide() }
 
-        requestPostNotificationsOnce()
         refreshDetections()
     }
 
     override fun onResume() {
         super.onResume()
+        resumed = true
+        if (ready) resumeGuide()
+    }
+
+    private fun resumeGuide() {
+        requestPostNotificationsOnce()
         refreshDetections()
+        mainHandler.removeCallbacks(poll)
         mainHandler.post(poll)
+        checkPairingRoute(false)
     }
 
     override fun onPause() {
         super.onPause()
+        resumed = false
+        routeGeneration.invalidate()
         mainHandler.removeCallbacks(poll)
+    }
+
+    override fun onDestroy() {
+        preparation.close(); routePreparation.close()
+        super.onDestroy()
     }
 
     // ---- 检测刷新（5s 轮询 + 关键时机）----
@@ -216,18 +262,22 @@ class SetupGuideActivity : Activity() {
         // 放行：三卡全绿，**或**无障碍卡已「不再询问」（U7：skip = 用户明确放弃
         // 引导，启动路由也不再强制回本页——若仍锁死完成按钮会成死路）。
         // 电池/MIUI 卡 skip 不放行（两者本就不强制路由，只是折叠卡面）。
-        doneButton.isEnabled = SetupGuideCards.canFinish(cards.values, a11ySkip.isChecked)
-        val paired = OnboardingForms.launchRoute(
-            AndroidKeystoreCredentialStore(this),
-            AppSettings(this).serverAddress,
-        ) == OnboardingForms.LaunchRoute.MAIN
-        doneButton.setText(if (paired) R.string.guide_done_to_main else R.string.guide_done)
+        doneButton.isEnabled = !routeBusy && SetupGuideCards.canFinish(cards.values, a11ySkip.isChecked)
+        doneButton.text = when {
+            routeBusy -> "正在核对原配对…"
+            routeFailed -> "配对状态读取失败，点击重试"
+            paired == true -> getString(R.string.guide_done_to_main)
+            paired == false -> getString(R.string.guide_done)
+            else -> "核对配对后继续"
+        }
     }
 
     // ---- 各卡动作 ----
 
     private fun openAccessibilitySettings() {
-        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }.onFailure {
+            Toast.makeText(this, "无法打开系统页面，请在系统设置中手动找到无障碍服务；当前权限未改变", Toast.LENGTH_LONG).show()
+        }
     }
 
     @SuppressLint("BatteryLife") // 系统文档要求显式标注：白名单意图须用户知情授权
@@ -252,10 +302,34 @@ class SetupGuideActivity : Activity() {
 
     private fun finishGuide() {
         if (!SetupGuideCards.canFinish(cards.values, a11ySkip.isChecked)) return
-        val paired = OnboardingForms.launchRoute(
-            AndroidKeystoreCredentialStore(this),
-            AppSettings(this).serverAddress,
-        ) == OnboardingForms.LaunchRoute.MAIN
+        checkPairingRoute(true)
+    }
+
+    private fun checkPairingRoute(navigate: Boolean) {
+        if (!resumed || routeBusy) return
+        val ticket = routeGeneration.beginLoad(settings.serverAddress) ?: return
+        routeBusy = true; render()
+        val app = applicationContext
+        val accepted = routePreparation.start({
+            GuidePairingRoute.read({ settings.serverAddress }, {
+                val snapshot = CredentialCommitAuthority.snapshot(AndroidKeystoreCredentialStore(app))
+                (snapshot.first != null) to snapshot.second
+            }, CredentialCommitAuthority::revision)
+        }) { result ->
+            routeBusy = false
+            if (isFinishing || isDestroyed || !resumed) return@start
+            if (!routeGeneration.markApplied(ticket, settings.serverAddress)) { render(); return@start }
+            val snapshot = result.getOrNull()
+            if (snapshot == null || !snapshot.current(settings.serverAddress, CredentialCommitAuthority.revision())) {
+                paired = null; routeFailed = true; render(); return@start
+            }
+            paired = snapshot.paired; routeFailed = false; render()
+            if (navigate && SetupGuideCards.canFinish(cards.values, a11ySkip.isChecked)) navigateAfterGuide(snapshot.paired)
+        }
+        if (!accepted) { routeBusy = false; routeGeneration.invalidate(); routeFailed = true; render() }
+    }
+
+    private fun navigateAfterGuide(paired: Boolean) {
         val destination = AppLaunchRoute.destinationAfterGuide(paired)
         val target = if (destination == AppLaunchRoute.Route.MAIN) {
             MainActivity::class.java

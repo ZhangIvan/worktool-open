@@ -187,7 +187,20 @@ func (w *OutboxWorker) Run(ctx context.Context) error {
 // 投递目标解析优先级：per-robot 回调绑定（openapi_callbacks type=1 指令结果，
 // apifox 兼容面 CRUD 登记处）> 部署级全局 CallbackURL；两者皆空 → 行保持
 // pending（禁外网缺省形态不变）。
-func (w *OutboxWorker) DeliverDue(ctx context.Context) error {
+func (w *OutboxWorker) DeliverDue(ctx context.Context) (resultErr error) {
+	// Repair only explicitly marked new dead transitions. A broken audit sink
+	// is surfaced but cannot starve unrelated callback work in this tick.
+	auditErr := w.db.RecoverDeadOutboxAudits(ctx, w.now().UTC())
+	defer func() {
+		if auditErr != nil {
+			if resultErr == nil {
+				resultErr = auditErr
+			} else {
+				resultErr = errors.Join(resultErr, auditErr)
+			}
+		}
+	}()
+
 	if w.QueryRetention != nil {
 		if err := w.QueryRetention.Sweep(ctx, w.now().UTC()); err != nil {
 			return err
@@ -583,16 +596,11 @@ func (w *OutboxWorker) deliverOne(ctx context.Context, it sqlite.OutboxItem, now
 	if it.Attempts >= len(w.cfg.RetryDelays)+1 {
 		// 第 4 次（=1 次首发 + 3 次重试）仍失败 → 死信 + 审计（docs/06 ⑤）
 		it.Status = "dead"
+		it.LastError = sqlite.OutboxDeadAuditPending + errMsg
 		if err := w.db.UpdateOutbox(ctx, it); err != nil {
 			return err
 		}
-		tx, txErr := w.db.Tx(ctx)
-		if txErr == nil {
-			_ = w.db.InsertAudit(ctx, tx, "outbox_dead_letter", it.CommandID,
-				fmt.Sprintf("id=%d attempts=%d lastError=%s", it.ID, it.Attempts, errMsg), now)
-			_ = tx.Commit()
-		}
-		return nil
+		return w.db.CompleteDeadOutboxAudit(ctx, it.ID, now)
 	}
 	delay := w.cfg.RetryDelays[it.Attempts-1]
 	it.NextAttempt = now.Add(delay)

@@ -219,6 +219,9 @@ class MainActivity : Activity() {
 
     private fun loadSessionData() {
         if (credentialChangeBusy || ::runtime.isInitialized.not()) return // 未配对路由已 finish
+        // Read failure must not freeze the status UI or hide a later deliberate reconnect.
+        mainHandler.removeCallbacks(tick)
+        mainHandler.post(tick)
         // D1（2026-11-10）：credentialStore.load()（AndroidKeystore AES-GCM 解密，硬件
         // keystore 往返）与 PackageManager 企微版本查询移后台 Thread——onStart 每次回
         // 前台都会执行，两项阻塞调用落主线程构成 ANR 风险（范式同 PairingActivity
@@ -257,6 +260,10 @@ class MainActivity : Activity() {
      * SessionAutoStart 幂等自启 → 通知权限一次性请求 → 会话信息/事件渲染 → tick。
      */
     private fun applyStartupData(creds: DeviceCredentials?, loadedAddress: String?) {
+        if (creds != null && loadedAddress == null) {
+            sessionDetail.text = "原配对仍在，但服务器地址不可用；请检查设置，不会自动重新配对。"
+            return
+        }
         when (AppLaunchRoute.decide(creds != null && loadedAddress != null,
             AccessibilityServiceGate.isAuthorized(this), settings.guideSkipAccessibility)) {
             AppLaunchRoute.Route.SETUP_GUIDE -> {
@@ -337,7 +344,9 @@ class MainActivity : Activity() {
         // CR UI-02：服务未开启时的一键入口（系统无障碍设置页；用户开启后返回本页，
         // 下一个 tick 即观测到连接并隐藏本入口）。
         openA11yButton.setOnClickListener {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }.onFailure {
+                Toast.makeText(this, "无法打开系统页面，请手动进入系统无障碍设置；当前权限未改变", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -851,7 +860,9 @@ class MainActivity : Activity() {
                     FloatControlService.start(this)
                 } else {
                     Toast.makeText(this, R.string.float_no_permission, Toast.LENGTH_LONG).show()
-                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                    runCatching { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) }.onFailure {
+                        Toast.makeText(this, "无法打开悬浮窗授权页面，请在系统应用权限中手动设置", Toast.LENGTH_LONG).show()
+                    }
                 }
             } else {
                 FloatControlService.stop(this)

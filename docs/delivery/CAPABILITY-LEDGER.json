@@ -1293,7 +1293,13 @@
       "remaining": [
         "生产接线及后续证据未逐项深核"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "latestOfflineSlice": {
+        "base": "319c9703",
+        "scope": "前台恢复拒绝与pending完成观察者、无loop停止及旧回调/新准备竞态修复；真实服务生命周期未验",
+        "source": "docs/delivery/R3-PERMISSION-RECOVERY.md",
+        "receipt": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r3-evidence-20261111\\DELIVERY.json"
+      }
     },
     {
       "id": "CAP-CAPTURE",
@@ -1339,7 +1345,13 @@
       "remaining": [
         "生产接线及后续证据未逐项深核"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "latestOfflineSlice": {
+        "base": "319c9703",
+        "scope": "新标记dead仅本地补审计、不再发HTTP；D2完成持久失败恢复unknown；旧无标记不收编",
+        "source": "docs/delivery/R3-PERMISSION-RECOVERY.md",
+        "receipt": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r3-evidence-20261111\\DELIVERY.json"
+      }
     },
     {
       "id": "CAP-ACCESSIBILITY",
@@ -1465,6 +1477,12 @@
         "scope": "本轮将首次设置读盘、目录解析及版本查询接入有界后台准备，失败显式重试；真实ANR及完整启动权限场景未验",
         "source": "docs/delivery/R2-STARTUP-CAPTURE-SUBMISSION.md",
         "receipt": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json"
+      },
+      "latestOfflineSlice": {
+        "base": "319c9703",
+        "scope": "严格恢复读取区分持久凭据缺席与不可读；权限页读盘/路由后台化，失败不自动配对；全ANR未验",
+        "source": "docs/delivery/R3-PERMISSION-RECOVERY.md",
+        "receipt": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r3-evidence-20261111\\DELIVERY.json"
       }
     },
     {
@@ -1737,7 +1755,13 @@
       "remaining": [
         "生产接线及后续证据未逐项深核"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "latestOfflineSlice": {
+        "base": "319c9703",
+        "scope": "旧读取代次隔离、决议未知锁定与只读核查；当前JS进程范围，不宣称跨重载持久幂等",
+        "source": "docs/delivery/R3-PERMISSION-RECOVERY.md",
+        "receipt": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r3-evidence-20261111\\DELIVERY.json"
+      }
     },
     {
       "id": "CAP-ADMIN-CRON",

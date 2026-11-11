@@ -11,6 +11,10 @@ internal object CredentialCommitAuthority {
     fun snapshot(store: DeviceCredentialStore): Pair<DeviceCredentials?, Long> = synchronized(lock) {
         store.load() to revision.get()
     }
+    /** Actual Android startup callers distinguish absent from unreadable persisted identity. */
+    fun snapshot(store: cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore): Pair<DeviceCredentials?, Long> = synchronized(lock) {
+        store.loadForRestore() to revision.get()
+    }
     /** Acquire before SessionStartGate, never inside it: slow writers cannot make stop wait on Gate. */
     fun <T> withRevision(expected: Long, activate: () -> T): T = synchronized(lock) {
         check(revision.get() == expected) { "Stored startup identity changed" }

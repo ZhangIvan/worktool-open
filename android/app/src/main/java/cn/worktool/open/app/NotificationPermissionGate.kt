@@ -50,7 +50,9 @@ object NotificationPermissionGate {
         }
         if (!needsRequest(Build.VERSION.SDK_INT, granted, requestedThisProcess)) return
         requestedThisProcess = true
-        activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_CODE)
+        runCatching { activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_CODE) }.onFailure {
+            android.widget.Toast.makeText(activity, "通知权限请求未完成，请在系统应用通知设置中检查；不会自动重复请求", android.widget.Toast.LENGTH_LONG).show()
+        }
     }
 
     /** 仅供 JVM 测试重置进程内标记（生产代码勿调）。 */

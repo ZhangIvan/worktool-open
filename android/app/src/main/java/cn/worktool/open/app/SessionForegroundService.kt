@@ -47,13 +47,16 @@ class SessionForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        ensureChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForegroundCompat()
-        selfHealSessionIfNeeded()
-        return START_STICKY
+        val accepted = ForegroundRecovery.start(
+            promote = { ensureChannel(); startForegroundCompat() },
+            recover = { selfHealSessionIfNeeded(startId) },
+            stop = { stopSelf(startId) },
+            failed = { SessionRuntimeHolder.peek()?.foregroundFailed() },
+        )
+        return if (accepted) START_STICKY else START_NOT_STICKY
     }
 
     /** dataSync 型前台化（API 29+ 显式带类型；26~28 无类型概念）。 */
@@ -71,9 +74,12 @@ class SessionForegroundService : Service() {
     }
 
     /** START_STICKY 重启（进程被杀后）自愈：凭据仍在 → 重新拉起会话执行回路。 */
-    private fun selfHealSessionIfNeeded() {
+    private fun selfHealSessionIfNeeded(startId: Int): Boolean {
         val runtime = SessionRuntimeHolder.get(applicationContext)
-        runtime.restoreStoredSession(onNotStarted = { stopSelf() })
+        return runtime.restoreStoredSession(onNotStarted = {
+            // Serialize with new onStartCommand calls, then fence against a newer runtime attempt.
+            android.os.Handler(mainLooper).post { runtime.stopForegroundIfIdle { stopSelf(startId) } }
+        })
     }
 
     /** 常驻通知「机器人运行中」：点击回 MainActivity；ongoing = 不可下滑清除。 */
