@@ -145,11 +145,7 @@ class MainActivity : Activity() {
         // 进程级唯一运行时（SessionRuntimeHolder）：会话生命周期归前台服务，
         // 主界面只是观测面/控制面（BP-5/SP-2 改造）。
         runtime = SessionRuntimeHolder.get(this)
-        // 安卓恢复链：四门（dryRun/skipExpired/retryCount/logEnabled）初始值已在上一行
-        // 触发的 SessionRuntime 构造时经 AppSettingsPersistence 恢复（boot 自启/服务自愈
-        // 同一加载面）；本 activity 再显式同步 logEnabled（覆盖「进程存活、Activity 重建」
-        // 路径，此时构造加载不重跑），其余三门 onStart 统一同步。
-        runtime.logEnabled = settings.logEnabled
+        // Security settings load on the existing startup worker, before any business execution.
         runtime.onCredentialRevoked = { notice ->
             // Runtime已停止原会话并在后台按原身份CAS清理；UI仅消费仍当前的通知。
             // 新配对持久化即废弃旧通知，即使其start回填尚未执行。
@@ -232,11 +228,7 @@ class MainActivity : Activity() {
         }
         val creds = decision.credentials
         val baseUrl = decision.baseUrl
-        runtime.logEnabled = settings.logEnabled
-        runtime.dryRunEnabled = settings.dryRunEnabled
         // U4 TTL 门 + 采纳项 #12 重试次数（AppSettings → SessionRuntime → DeviceSessionLoop）。
-        runtime.expiredTtlMillis = if (settings.skipExpiredEnabled) settings.expiredTtlHours * 3_600_000L else null
-        runtime.retryCount = settings.retryCount
         // U2 悬浮窗：开关开 + 已授权 → 拉起（进程重启后恢复常驻气泡）。
         if (settings.floatWindowEnabled && Settings.canDrawOverlays(this)) {
             FloatControlService.start(this)
@@ -322,9 +314,11 @@ class MainActivity : Activity() {
         // 不弹模态框，状态卡文案承载）。
         val start = findViewById<Button>(R.id.main_btn_start_session)
         val stop = findViewById<Button>(R.id.main_btn_stop_session)
-        start.isEnabled = !credentialChangeBusy && !runtime.isStartingOrRunning()
+        start.isEnabled = !credentialChangeBusy && !runtime.isStarting() &&
+            (!runtime.isRunning() || runtime.securityConfigurationDiagnostic() != null)
         stop.isEnabled = runtime.isStartingOrRunning()
-        findViewById<TextView>(R.id.main_collection_status).text = runtime.messageCollectionDiagnostic()
+        findViewById<TextView>(R.id.main_collection_status).text = listOfNotNull(
+            runtime.securityConfigurationDiagnostic(), runtime.messageCollectionDiagnostic()).joinToString("\n")
         val attempts = runtime.reconnectAttempts()
         if (runtime.isStarting()) {
             statusText.setText(R.string.main_status_starting)
@@ -438,9 +432,7 @@ class MainActivity : Activity() {
         dryRunSwitch.isChecked = settings.dryRunEnabled
         dryRunSwitch.setOnCheckedChangeListener { _, checked ->
             settings.dryRunEnabled = checked
-            runtime.dryRunEnabled = checked
         }
-        runtime.dryRunEnabled = settings.dryRunEnabled
     }
 
     private fun renderPausePanel() {
@@ -690,7 +682,6 @@ class MainActivity : Activity() {
         logSwitch.isChecked = settings.logEnabled
         logSwitch.setOnCheckedChangeListener { _, checked ->
             settings.logEnabled = checked
-            runtime.logEnabled = checked
         }
 
         findViewById<Button>(R.id.main_btn_capture_consent).setOnClickListener { showCaptureConsent() }
@@ -831,7 +822,6 @@ class MainActivity : Activity() {
         skipSwitch.isChecked = settings.skipExpiredEnabled
         skipSwitch.setOnCheckedChangeListener { _, checked ->
             settings.skipExpiredEnabled = checked
-            runtime.expiredTtlMillis = if (checked) settings.expiredTtlHours * 3_600_000L else null
         }
         val hoursOptions = intArrayOf(1, 2, 4, 8)
         ttlButton.text = getString(R.string.settings_ttl_button, settings.expiredTtlHours)
@@ -842,8 +832,6 @@ class MainActivity : Activity() {
                 .setTitle(R.string.settings_ttl_title)
                 .setSingleChoiceItems(labels, checkedIndex) { dialog, which ->
                     settings.expiredTtlHours = hoursOptions[which]
-                    runtime.expiredTtlMillis =
-                        if (settings.skipExpiredEnabled) hoursOptions[which] * 3_600_000L else null
                     ttlButton.text = getString(R.string.settings_ttl_button, hoursOptions[which])
                     dialog.dismiss()
                 }
@@ -866,7 +854,6 @@ class MainActivity : Activity() {
                 .setTitle(R.string.settings_retry_title)
                 .setSingleChoiceItems(labels, checkedIndex) { dialog, which ->
                     settings.retryCount = options[which]
-                    runtime.retryCount = options[which]
                     render()
                     dialog.dismiss()
                 }

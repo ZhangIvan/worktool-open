@@ -215,6 +215,7 @@ class DeviceSessionLoopGateTest {
         retryCount: (() -> Int)? = null,
         driver: UiDriver = StubDriver(),
         dryRun: (() -> Boolean)? = null,
+        configurationVersion: () -> Long? = { 0L },
         onResult: ((String, Int, Int, Boolean) -> Unit)? = null,
         queryFactory: ((cn.worktool.open.feature.executor.query.QueryResultSink, StructuredResultSink) -> ExecutorRegistry)? = null,
         batchHook: (() -> List<cn.worktool.open.feature.executor.ports.TargetOutcome>)? = null,
@@ -244,8 +245,53 @@ class DeviceSessionLoopGateTest {
             expiredTtlMillis = ttlMillis,
             retryCountProvider = retryCount,
             dryRunGate = dryRun,
+            configurationVersion = configurationVersion,
             onExecResult = onResult,
         )
+    }
+
+    @Test
+    fun `configuration not ready rejects real command before executor or dry run`() {
+        for (dry in listOf(false, true)) {
+            val transport = FakeTransport()
+            val clicks = AtomicInteger()
+            val loop = newLoop(transport, InMemoryJournalStore(),
+                ExecutorRegistry.of(FlakyExecutor(clicks, failFirst = 0)),
+                pause = cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(),
+                events = mutableListOf(), dryRun = { dry }, configurationVersion = { null })
+            loop.start()
+            transport.serverMessage(helloAckText(serverBuilder(now)))
+            transport.serverMessage(commandFrame(serverBuilder(now), "11111111-aaaa-4bbb-8ccc-000000000099"))
+            assertEquals(0, clicks.get())
+            val confirm = transport.sent.last { it.contains("\"socketType\":3") }
+            val bean = codec.beans(Json.parseToJsonElement(confirm).jsonObject["list"]!!).single()
+            assertEquals(cn.worktool.open.feature.executor.exec.ExecutorErrorCodes.ACTION_REJECTED, bean.errorCode)
+            assertTrue(bean.errorReason!!.contains("安全配置"))
+            loop.stop()
+        }
+    }
+
+    @Test
+    fun `configuration transition in dry run or TTL decision cannot adopt new revision`() {
+        for (transitionAt in listOf("dry", "ttl")) {
+            var revision = 0L
+            val transport = FakeTransport()
+            val clicks = AtomicInteger()
+            val loop = newLoop(transport, InMemoryJournalStore(),
+                ExecutorRegistry.of(FlakyExecutor(clicks, failFirst = 0)),
+                pause = cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(),
+                events = mutableListOf(), configurationVersion = { revision },
+                dryRun = { if (transitionAt == "dry") revision++; false },
+                ttlMillis = { if (transitionAt == "ttl") revision++; 2 * 3_600_000L })
+            loop.start()
+            transport.serverMessage(helloAckText(serverBuilder(now)))
+            transport.serverMessage(commandFrame(serverBuilder(now), "11111111-aaaa-4bbb-8ccc-000000000098"))
+            assertEquals("transition=$transitionAt", 0, clicks.get())
+            val confirm = transport.sent.last { it.contains("\"socketType\":3") }
+            val bean = codec.beans(Json.parseToJsonElement(confirm).jsonObject["list"]!!).single()
+            assertEquals(cn.worktool.open.feature.executor.exec.ExecutorErrorCodes.ACTION_REJECTED, bean.errorCode)
+            loop.stop()
+        }
     }
 
     // ---- U4：TTL 过期 → SKIPPED 回执，不下发执行器 ----

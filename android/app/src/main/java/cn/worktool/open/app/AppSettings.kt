@@ -25,7 +25,7 @@ class AppSettings(context: Context) {
     /** 会话事件日志落盘开关（默认关；开启后 SessionRuntime 事件追加写入本地日志文件）。 */
     var logEnabled: Boolean
         get() = prefs.getBoolean(K_LOG, false)
-        set(value) = prefs.edit().putBoolean(K_LOG, value).apply()
+        set(value) = SecurityConfigurationWrites.submit { prefs.edit().putBoolean(K_LOG, value).commit() }
 
     /**
      * FR-54 端侧干跑开关（默认关）：开启后服务端下发的指令只产出「将要做什么」
@@ -35,7 +35,7 @@ class AppSettings(context: Context) {
      */
     var dryRunEnabled: Boolean
         get() = prefs.getBoolean(K_DRY_RUN, false)
-        set(value) = prefs.edit().putBoolean(K_DRY_RUN, value).apply()
+        set(value) = SecurityConfigurationWrites.submit { prefs.edit().putBoolean(K_DRY_RUN, value).commit() }
 
     /**
      * FR-58 自动关闭企微新消息通知开关（**默认关**——docs/01 FR-58「开关默认关、
@@ -87,12 +87,12 @@ class AppSettings(context: Context) {
      */
     var skipExpiredEnabled: Boolean
         get() = prefs.getBoolean(K_SKIP_EXPIRED, true)
-        set(value) = prefs.edit().putBoolean(K_SKIP_EXPIRED, value).apply()
+        set(value) = SecurityConfigurationWrites.submit { prefs.edit().putBoolean(K_SKIP_EXPIRED, value).commit() }
 
     /** U4 过期判定 TTL 小时数（默认 2h；对齐 APK「过期指令小时数」默认值）。 */
     var expiredTtlHours: Int
         get() = prefs.getInt(K_EXPIRED_TTL_HOURS, 2)
-        set(value) = prefs.edit().putInt(K_EXPIRED_TTL_HOURS, value).apply()
+        set(value) = SecurityConfigurationWrites.submit { prefs.edit().putInt(K_EXPIRED_TTL_HOURS, value).commit() }
 
     /**
      * 采纳项（docs/16 优化-采纳 #12）：513本地资源采集失败重试次数（默认 0 = 保持引擎
@@ -101,7 +101,7 @@ class AppSettings(context: Context) {
     // Only audited 513 local snapshot failures may retry; never publication or write operations.
     var retryCount: Int
         get() = prefs.getInt(K_RETRY_COUNT, 0)
-        set(value) = prefs.edit().putInt(K_RETRY_COUNT, value).apply()
+        set(value) = SecurityConfigurationWrites.submit { prefs.edit().putInt(K_RETRY_COUNT, value).commit() }
 
     /**
      * U7 引导「不再询问」三卡各自记忆（docs/16；默认 false）。

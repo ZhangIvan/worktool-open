@@ -110,6 +110,7 @@ class DeviceSessionLoop(
      * （server scheduler pipeline，FR-54）互不冲突——服务端干跑指令不会到达本门。
      */
     private val dryRunGate: (() -> Boolean)? = null,
+    private val configurationVersion: () -> Long? = { 0L },
     /**
      * 暂停拦截指令的入队观察口（docs/16 U1/U3）：执行器暂停门拦截的在线指令经此
      * 上抛（commandId/type/接收时间），由 SessionRuntime 接 task-engine
@@ -210,6 +211,7 @@ class DeviceSessionLoop(
         val loopGeneration: Long,
         /** 提交时刻连接代次（断连/重连推进；执行前须 hello-ready 且代次一致）。 */
         val connectionGeneration: Long,
+        val configurationRevision: Long?,
     )
 
     /**
@@ -451,11 +453,11 @@ class DeviceSessionLoop(
 
     /** Lifetime guard for a CAS already committed by executeReliableRecord; not a second journal. */
     private inner class ClaimedTextAuthority(private val record: DurableCommand, private val mode: ReliableMode,
-        private val loopGeneration: Long, private val connectionGeneration: Long) {
+        private val loopGeneration: Long, private val connectionGeneration: Long, private val configRevision: Long?) {
         private var open = true
         private var consumed = false
         fun close() = synchronized(sendAuthorityLock) { open = false }
-        private fun valid() = open && !loopStopped && !pauseManager.isPaused() && mode.canSend() &&
+        private fun valid() = configRevision != null && configurationVersion() == configRevision && open && !loopStopped && !pauseManager.isPaused() && mode.canSend() &&
             loopGeneration == reliableResumeGeneration.get() && connectionGeneration == mode.executionGeneration
 
         fun bestEffort(intent: cn.worktool.open.feature.executor.intent.CommandIntent.SendText): cn.worktool.open.feature.executor.commands.BestEffortTextSend? {
@@ -530,6 +532,7 @@ class DeviceSessionLoop(
         if(loopStopped || !mode.canSend() || pauseManager.isPaused()) return
         val bean=codec.beans(record.body.getValue("payload")).single()
         val originalTs=record.body.getValue("originalTs").jsonPrimitive.long
+        val configRevision = configurationVersion()
         val ttl=record.body.getValue("originalTtlMillis").jsonPrimitive.long
         val loopGeneration = reliableResumeGeneration.get()
         val connectionGeneration = mode.executionGeneration
@@ -538,12 +541,13 @@ class DeviceSessionLoop(
             commandId = record.id, type = bean.type, bean = bean, epoch = record.epoch,
             receivedAtMillis = originalTs, durable503 = false, // reliable 专用装配不走 503 新链路
             loopGeneration = loopGeneration, connectionGeneration = connectionGeneration,
+            configurationRevision = configRevision,
         )
         try {
             if(ttl>0 && clock()-originalTs>ttl) reportResult(record.id,bean.type,EXEC_ERROR_SKIPPED_EXPIRED,"Expired before execution",null,0L,false,skippedExpired=true,epoch=record.epoch)
             else {
                 // Mint only from this successful durable CAS, never from a STARTED lookup.
-                val authority = ClaimedTextAuthority(record, mode, loopGeneration, connectionGeneration)
+                val authority = ClaimedTextAuthority(record, mode, loopGeneration, connectionGeneration, configRevision)
                 try { executeCommand(ctx, authority) }
                 finally { authority.close() }
             }
@@ -609,6 +613,7 @@ class DeviceSessionLoop(
             durable503 = durable503,
             loopGeneration = reliableResumeGeneration.get(),
             connectionGeneration = session.queryOutputGeneration(),
+            configurationRevision = configurationVersion(),
         )
         try {
             val decision = gate.apply(
@@ -686,6 +691,10 @@ class DeviceSessionLoop(
         if (loopStopped || ctx.loopGeneration != reliableResumeGeneration.get()) {
             ledger(ctx.commandId, ctx.epoch, started = false, outcome = "dropped_stopped")
             onEvent?.invoke("commandId=${ctx.commandId} 回路停止/重启 → 排队任务丢弃（不自动重跑）")
+            return
+        }
+        if (ctx.configurationRevision == null || configurationVersion() != ctx.configurationRevision) {
+            executeCommand(ctx) // reports explicit configuration refusal, without business entry
             return
         }
         val ttl = expiredTtlMillis?.invoke()
@@ -786,6 +795,14 @@ class DeviceSessionLoop(
         val bean = ctx.bean
         val epoch = ctx.epoch
         val startedAt = clock()
+        val configVersion = ctx.configurationRevision
+        if (configVersion == null || configurationVersion() != configVersion) {
+            ledger(commandId, epoch, started = false, outcome = "never_started")
+            reportResult(commandId, type, ExecutorErrorCodes.ACTION_REJECTED,
+                "安全配置未可靠加载或保存未确认；未执行", null, 0L, success = false,
+                durable503 = ctx.durable503, epoch = epoch)
+            return
+        }
         val normalized = normalizer.normalize(bean)
         if (normalized !is NormalizedIntent.Valid) {
             val (code, reason) = when (normalized) {
@@ -802,7 +819,15 @@ class DeviceSessionLoop(
         // FR-54 端侧干跑门（主界面快捷操作开关）：同引擎同路径仅构建计划，零副作用。
         // 回执结构同真实成功路径（docs/04 §5.1「干跑报告与真实路径同构」），另携
         // metaJson.deviceDryRun=true 审计标记；台账 outcome=device_dry_run。
-        if (dryRunGate?.invoke() == true) {
+        val isDryRun = dryRunGate?.invoke() == true
+        if (configurationVersion() != configVersion) {
+            ledger(commandId, epoch, started = false, outcome = "never_started")
+            reportResult(commandId, type, ExecutorErrorCodes.ACTION_REJECTED,
+                "安全配置在准入后变化；未执行", null, 0L, success = false,
+                durable503 = ctx.durable503, epoch = epoch)
+            return
+        }
+        if (isDryRun) {
             val dry = runner.dryRun(normalized.intent, registry)
             ledger(commandId, epoch, started = false, outcome = "device_dry_run")
             reportResult(
@@ -819,6 +844,7 @@ class DeviceSessionLoop(
         val textIntent = normalized.intent as? cn.worktool.open.feature.executor.intent.CommandIntent.SendText
         val experimentalSender = textIntent?.let { textAuthority?.bestEffort(it) }
         if (experimentalSender != null) {
+            if (configurationVersion() != configVersion) return
             val observation = experimentalSender.execute(textIntent)
             // No new durable schema, no weak LOCAL_SENT, no terminal success/failure envelope.
             reliableMode!!.journal.unknown(commandId)
@@ -830,7 +856,7 @@ class DeviceSessionLoop(
         val executionRegistry = if (textSender != null) ExecutorRegistry.of(
             cn.worktool.open.feature.executor.commands.SendTextExecutor(trustedSend = textSender,
                 observed = { textResult = it })) else registry
-        var report = executeAttempt(commandId, type, normalized.intent, executionRegistry, textSender == null, durable503 = ctx.durable503)
+        var report = executeAttempt(commandId, type, normalized.intent, executionRegistry, textSender == null, durable503 = ctx.durable503, configVersion = configVersion)
         if (textSender != null && textResult?.observation != cn.worktool.open.feature.executor.commands.SendObservation.LOCAL_SENT) {
             // A local failure cannot prove the remote service did not accept an earlier action.
             // Nor may this execution's refusal overwrite a historical uncertain attempt.
@@ -849,11 +875,11 @@ class DeviceSessionLoop(
             0
         }
         var attempt = 0
-        while (report.status == ExecutionStatus.FAILED && attempt < maxRetries &&
+        while (configurationVersion() == configVersion && report.status == ExecutionStatus.FAILED && attempt < maxRetries &&
             WholeCommandRetryPolicy.permits(normalized.intent, registry, report)) {
             attempt += 1
             onEvent?.invoke("commandId=$commandId 执行失败（code=${report.errorCode}）→ 第 $attempt/$maxRetries 次重试（513 本地采集失败，未发布）")
-            report = executeAttempt(commandId, type, normalized.intent, registry, true, durable503 = ctx.durable503)
+            report = executeAttempt(commandId, type, normalized.intent, registry, true, durable503 = ctx.durable503, configVersion = configVersion)
         }
         when (report.status) {
             ExecutionStatus.PAUSED -> {
@@ -906,12 +932,12 @@ class DeviceSessionLoop(
 
     private fun executeAttempt(commandId: String, type: Int,
         intent: cn.worktool.open.feature.executor.intent.CommandIntent,
-        fallback: ExecutorRegistry, bindQueries: Boolean, durable503: Boolean = false,
+        fallback: ExecutorRegistry, bindQueries: Boolean, durable503: Boolean = false, configVersion: Long,
     ): cn.worktool.open.feature.executor.runtime.ExecutionReport {
         takeQueryResults(commandId)
         val generation = reliableResumeGeneration.get()
         val connection = executionConnection.get() ?: session.queryOutputGeneration()
-        val attemptValid = { !loopStopped && reliableResumeGeneration.get() == generation && session.canPublishQueryOutput(connection) }
+        val attemptValid = { configurationVersion() == configVersion && !loopStopped && reliableResumeGeneration.get() == generation && session.canPublishQueryOutput(connection) }
         if (intent is cn.worktool.open.feature.executor.intent.CommandIntent.GetAllGroupInfo && intent.queryResultVersion == 1) {
             synchronized(capturedQueryResults) { capturedQueryResults[commandId] = CapturedQueryOutput(connection) }
         }
