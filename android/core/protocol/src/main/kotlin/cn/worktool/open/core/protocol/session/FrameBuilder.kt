@@ -45,6 +45,14 @@ class FrameBuilder(
          * 单 bean 哈希或解密重编码后的假定值替代实际 wire digest。
          */
         val payloadDigest: String,
+        /**
+         * 只读旁路（C1 capture_receipt_v1，2026-11-11）：[build] 以
+         * `exposePlaintextList = true` 构造时携带**加密前同一明文 list JSON 字符串**
+         * （即 [SessionCrypto.encryptList] 的输入序列化，逐字节一致），供调用方按
+         * 冻结公式 SHA256("incoming-text-snapshot-v1:"+明文) 计算 capture 摘要。
+         * 默认 null：不请求旁路的路径序列化输出与内存面零变化。
+         */
+        val plaintextListElement: String? = null,
     )
 
     /**
@@ -55,6 +63,8 @@ class FrameBuilder(
      *   重算 HMAC）。原样重发旧帧文本会被网关 ts±30s（4403）/nonce 5min（4402）/
      *   seq 严格递增（4405+903）拒收；python 规范客户端重放即此形态
      *   （test/e2e/run_cross_e2e.py send_exec_result）。null = 新帧新 eventId。
+     * @param exposePlaintextList 只读旁路开关（C1）：true = [BuiltFrame.plaintextListElement]
+     *   携带加密前同一明文 list JSON 串。不改变帧序列化输出（text/frame/digest 均不受影响）。
      */
     fun build(
         socketType: Int,
@@ -64,6 +74,7 @@ class FrameBuilder(
         encrypt: Boolean = false,
         replayEventId: String? = null,
         reliablePayload: kotlinx.serialization.json.JsonArray? = null,
+        exposePlaintextList: Boolean = false,
     ): BuiltFrame {
         require(reliablePayload == null || (encrypt && crypto != null && replayEventId == null)) { "Reliable attempts require encryption and fresh identity" }
         val eventId = replayEventId ?: UUID.randomUUID().toString()
@@ -73,6 +84,9 @@ class FrameBuilder(
         val token = deviceToken()
 
         val listElement = reliablePayload ?: codec.listElement(list)
+        // 旁路序列化与 encryptList 输入完全同一字符串（kotlinx JsonElement 树的
+        // 默认编码 = SessionCrypto.encryptList 内部 Json.encodeToString 同一形态）。
+        val plaintextBypass = if (exposePlaintextList) listElement.toString() else null
         val encryptedList: String?
         val payloadDigest: String
         if (encrypt && crypto != null) {
@@ -102,7 +116,7 @@ class FrameBuilder(
             encryptedList = encryptedList,
             encryptType = if (encryptedList == null) 0 else 2,
         )
-        return BuiltFrame(frame, codec.encodeV2(frame), eventId, payloadDigest)
+        return BuiltFrame(frame, codec.encodeV2(frame), eventId, payloadDigest, plaintextListElement = plaintextBypass)
     }
 
     /**
