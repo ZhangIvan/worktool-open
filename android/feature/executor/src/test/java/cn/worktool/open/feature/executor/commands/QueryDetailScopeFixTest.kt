@@ -145,10 +145,15 @@ class QueryDetailScopeFixTest {
             return
         }
         if (mode == "back-false") {
-            // Characterization of existing contract, not endorsement or a new error requirement.
-            assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+            if (type == 508) return // 508 已在上方 ACTION_REJECTED 分支返回，不可达兜底
+            // C1 批 A 修复后 511 与 508 同语义：返回失败显式传播（不再把
+            // 「停在详情页」当成功——原 characterization（SUCCEEDED+detail-first）
+            // 即本批修复的原错锚点）。
+            assertEquals(ExecutionStatus.FAILED, report.status)
+            assertEquals(ExecutorErrorCodes.ACTION_REJECTED, report.errorCode)
+            assertEquals("read-meeting-details", report.errorStepId)
+            assertEquals("失败发生在推送前：零结果外发", 0, sink.results.size)
             assertEquals("detail-first", d.current?.name)
-            assertEquals(1, sink.results.size)
             assertTrue(d.actionLog.contains("back-rejected"))
             return
         }
@@ -157,7 +162,7 @@ class QueryDetailScopeFixTest {
             assertTrue(sink.results.isEmpty())
             return
         }
-        if (mode in listOf("back-cross", "true-stuck", "duplicate", "missing-container", "multiple-containers", "missing-item")) {
+        if (mode in listOf("back-cross", "true-stuck", "false-restored", "duplicate", "missing-container", "multiple-containers", "missing-item")) {
             if (type == 508) {
                 assertEquals(ExecutionStatus.FAILED, report.status)
                 assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
@@ -165,11 +170,28 @@ class QueryDetailScopeFixTest {
                 assertEquals(if (mode in listOf("back-cross", "true-stuck", "duplicate")) 2 else 1, sink.results.size)
                 assertEquals(JsonPrimitive(false), sink.results.last().second["succeeded"])
                 if (mode in listOf("back-cross", "true-stuck")) assertEquals(JsonPrimitive("intended-owner"), sink.results.first().second["groupOwner"])
-            } else {
-                assertEquals(ExecutionStatus.FAILED, report.status)
-                assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
-                assertEquals("read-meeting-details", report.errorStepId)
-                assertTrue(sink.results.isEmpty())
+            } else when (mode) {
+                // 批 A 修复：返回被拒（back-cross/false-restored 同型）→ ACTION_REJECTED；
+                // 返回「成功」但页面未回列表（true-stuck）→ 返回签名校验 VERIFY_FAILED；
+                // 条目不可见/不唯一（duplicate/missing-*）→ NODE_NOT_FOUND（含重找后）。
+                "back-cross", "false-restored" -> {
+                    assertEquals(ExecutionStatus.FAILED, report.status)
+                    assertEquals(ExecutorErrorCodes.ACTION_REJECTED, report.errorCode)
+                    assertEquals("read-meeting-details", report.errorStepId)
+                    assertTrue(sink.results.isEmpty())
+                }
+                "true-stuck" -> {
+                    assertEquals(ExecutionStatus.FAILED, report.status)
+                    assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
+                    assertEquals("read-meeting-details", report.errorStepId)
+                    assertTrue(sink.results.isEmpty())
+                }
+                else -> {
+                    assertEquals(ExecutionStatus.FAILED, report.status)
+                    assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
+                    assertEquals("read-meeting-details", report.errorStepId)
+                    assertTrue(sink.results.isEmpty())
+                }
             }
             assertFalse(d.actionLog.any { it.contains("second-name") && it.startsWith("click") })
             return

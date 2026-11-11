@@ -3,6 +3,8 @@
  */
 package cn.worktool.open.feature.executor.commands
 
+import cn.worktool.open.core.accessibility.tree.ScrollDirection
+import cn.worktool.open.core.accessibility.tree.UiNode
 import cn.worktool.open.feature.executor.exec.ExecutorErrorCodes
 import cn.worktool.open.feature.executor.exec.ExecutionPlan
 import cn.worktool.open.feature.executor.exec.PlanStep
@@ -12,7 +14,10 @@ import cn.worktool.open.feature.executor.intent.CommandIntent
 import cn.worktool.open.feature.executor.intent.ExtendedCommandTypes
 import cn.worktool.open.feature.executor.ports.StructuredResultSink
 import cn.worktool.open.feature.executor.risk.RiskLevel
+import cn.worktool.open.feature.executor.runtime.ScopedListObservation
+import cn.worktool.open.feature.executor.runtime.UiDriver
 import cn.worktool.open.feature.executor.runtime.findUniqueListItem
+import cn.worktool.open.feature.executor.runtime.observeScopedList
 import cn.worktool.open.feature.executor.runtime.PaginatedListReader
 import cn.worktool.open.feature.executor.runtime.StepTimeouts
 import cn.worktool.open.feature.executor.runtime.WeworkScreenRules
@@ -290,13 +295,26 @@ class GetMeetingInfoExecutor(
         StepOutcome.Success
     }
 
-    /** 逐会进详情读取三字段并推送（任一详情打不开 = 整体如实失败，不外发半份伪造结果）。 */
+    /**
+     * 逐会进详情读取三字段并推送（任一详情打不开 = 整体如实失败，不外发半份伪造结果）。
+     *
+     * 508 已冻结模式对齐（AllListExecutors.readPageStep，C1 批 A 修复）：
+     * - **点击前重观察**（508:186 同型）：以列表页签名为准，签名漂移即停止选择；
+     * - **分页往返重找**（508 逐页原位读的先采集后收敛等价物）：条目不在当前屏时
+     *   经有界回翻/前翻重找（先 BACKWARD 找更早页——采集结束后光标常停在末页；
+     *   顶页被拒后 FORWARD 找更晚页），两方向各 [MAX_PAGES] 次护栏，均未命中 =
+     *   如实 NODE_NOT_FOUND，不虚构读取；
+     * - **返回失败显式传播**（508:206 同型）：goBack 返回 false = ACTION_REJECTED
+     *   （不追加 Back、不当成功继续）；
+     * - **返回签名校验**（508:207 同型）：返回后列表签名必须与点击前一致，
+     *   漂移 = VERIFY_FAILED（返回本身不是页面身份证明）。
+     */
     private fun readMeetingDetailsStep(
         intent: CommandIntent.GetMeetingInfo,
         reader: PaginatedListReader,
     ): PlanStep = PlanStep(
         id = "read-meeting-details",
-        description = "逐会进详情读取预定/实际时间与组织人并推送 meetingInfoList（无会议不推送）",
+        description = "逐会进详情读取预定/实际时间与组织人并推送（跨页重找+返回签名校验；无会议不推送）",
     ) { driver ->
         val meetings = reader.collected.toList()
         if (meetings.isEmpty()) {
@@ -304,12 +322,15 @@ class GetMeetingInfoExecutor(
         }
         val rows = mutableListOf<JsonObject>()
         for (name in meetings) {
-            val item = driver.currentRoot()?.let { root ->
-                findUniqueListItem(root, rules, WeworkSelectorIds.CALENDAR_MEETING_LIST_CONTAINER, WeworkSelectorIds.MEETING_LIST_ITEM, name)
-            }
+            val item = locateMeetingItemAcrossPages(driver, name)
                 ?: return@PlanStep StepOutcome.Failure(
                     ExecutorErrorCodes.NODE_NOT_FOUND,
-                    "会议条目在列表页不可见（翻页后超出首屏？）",
+                    "会议条目在列表页不可见（含回翻/前翻重找）；不虚构读取",
+                )
+            val beforeClick = observeMeetingPage(driver)
+                ?: return@PlanStep StepOutcome.Failure(
+                    ExecutorErrorCodes.VERIFY_FAILED,
+                    "会议列表观察不可读或不唯一；停止选择",
                 )
             if (!driver.click(item)) {
                 return@PlanStep StepOutcome.Failure(
@@ -338,7 +359,20 @@ class GetMeetingInfoExecutor(
                     rules.find(detailRoot, WeworkSelectorIds.MEETING_DETAIL_ORGANIZER)?.text?.trim().orEmpty(),
                 )
             }
-            driver.goBack() // 回会议列表，继续下一会
+            if (!driver.goBack()) {
+                return@PlanStep StepOutcome.Failure(
+                    ExecutorErrorCodes.ACTION_REJECTED,
+                    "会议详情单次返回未被接纳；停止且不追加Back",
+                )
+            }
+            val afterBack = observeMeetingPage(driver)
+            if (afterBack?.signature != beforeClick.signature) {
+                return@PlanStep StepOutcome.Failure(
+                    ExecutorErrorCodes.VERIFY_FAILED,
+                    "返回后会议列表签名漂移（点击前 ${beforeClick.names.size} 项 / 返回后 ${afterBack?.names?.size ?: -1} 项）；" +
+                        "已读取内容不代表导航完整",
+                )
+            }
         }
         structured.onStructuredResult(
             commandType,
@@ -348,6 +382,38 @@ class GetMeetingInfoExecutor(
             },
         )
         StepOutcome.Success
+    }
+
+    /** 当前页完整观察（唯一容器 + 全部条目签名；508 observeScopedList 同一工具）。 */
+    private fun observeMeetingPage(driver: UiDriver): ScopedListObservation? = driver.currentRoot()?.let { root ->
+        observeScopedList(root, rules, WeworkSelectorIds.CALENDAR_MEETING_LIST_CONTAINER, WeworkSelectorIds.MEETING_LIST_ITEM)
+    }
+
+    /**
+     * 分页往返重找（C1 批 A 缺口 2 修复）：当前屏原位找唯一条目；未命中先 BACKWARD
+     * 找更早页（先采集后收敛模式下处理从首条目开始，而采集光标停在末页），顶页被拒
+     * 后 FORWARD 找更晚页。两方向各 [MAX_PAGES] 次滚动护栏；均未命中返回 null
+     * （调用方如实失败，不猜条目位置、不虚构读取）。
+     */
+    private fun locateMeetingItemAcrossPages(driver: UiDriver, name: String): UiNode? {
+        fun findInCurrentPage(): UiNode? = driver.currentRoot()?.let { root ->
+            findUniqueListItem(root, rules, WeworkSelectorIds.CALENDAR_MEETING_LIST_CONTAINER, WeworkSelectorIds.MEETING_LIST_ITEM, name)
+        }
+
+        fun scrollUntilFound(direction: ScrollDirection): UiNode? {
+            repeat(MAX_PAGES) {
+                val container = driver.currentRoot()?.let { root ->
+                    rules.findAll(root, WeworkSelectorIds.CALENDAR_MEETING_LIST_CONTAINER).singleOrNull()
+                } ?: return null
+                if (!driver.scroll(container, direction)) return null
+                findInCurrentPage()?.let { return it }
+            }
+            return null
+        }
+
+        findInCurrentPage()?.let { return it }
+        scrollUntilFound(ScrollDirection.BACKWARD)?.let { return it }
+        return scrollUntilFound(ScrollDirection.FORWARD)
     }
 
     private companion object {
