@@ -6,6 +6,7 @@ package cn.worktool.open.feature.executor.commands
 import cn.worktool.open.feature.executor.exec.ExecutorErrorCodes
 import cn.worktool.open.feature.executor.exec.ExecutorRegistry
 import cn.worktool.open.feature.executor.fake.FakeClock
+import cn.worktool.open.feature.executor.fake.TEXT_VIEW
 import cn.worktool.open.feature.executor.fake.FakePauseGate
 import cn.worktool.open.feature.executor.fake.FakeRemoteFiles
 import cn.worktool.open.feature.executor.fake.FakeUiDriver
@@ -38,8 +39,9 @@ class PushExecutorsTest {
 
     private val fileUrl = "https://cdn.example.com/static/logo.png"
 
-    /** 聊天 + 「+」面板 → 文件选择器（218）。 */
-    private fun fileWorld(files: List<String> = listOf("logo.png")): Triple<FakeUiDriver, ChatFixture, FakeRemoteFiles> {
+    /** 聊天 + 「+」面板 → 文件选择器（218）。sentOnScreen=false 时发送后文件消息
+     *  不上屏（批 B 后验反例：发送≠上屏）。 */
+    private fun fileWorld(files: List<String> = listOf("logo.png"), sentOnScreen: Boolean = true): Triple<FakeUiDriver, ChatFixture, FakeRemoteFiles> {
         val home = HomeFixture(conversations = listOf("仑哥", "其他群"))
         val chat = ChatFixture(title = "仑哥")
         val plus = PlusPanelFixture(entries = setOf("文件"))
@@ -48,7 +50,13 @@ class PushExecutorsTest {
         val driver = FakeUiDriver(clock).apply {
             show(home.screen)
             onClick(home.screen, home.conversationNodes.getValue("仑哥")) { push(chat.screen) }
-            onClick(chat.screen, chat.sendNode!!) { chat.commitInputAsMessage() }
+            // 发送生效：输入框文本上屏；sentOnScreen=true 追加文件消息（objectName 锚点）
+            onClick(chat.screen, chat.sendNode!!) {
+                chat.commitInputAsMessage()
+                if (sentOnScreen) chat.messageList.add(
+                    cn.worktool.open.feature.executor.fake.fakeNode(text = files.first(), cls = TEXT_VIEW),
+                )
+            }
             chat.inputNode.let { onClick(chat.screen, it) { } } // 输入框点击停留
             // 「+」入口挂在聊天页（RichChatFixture 简化：直接在输入框旁挂 + 节点）
             val plusEntry = cn.worktool.open.feature.executor.fake.fakeNode(text = "+", clickable = true)
@@ -103,6 +111,22 @@ class PushExecutorsTest {
         assertEquals(0, driver.actionLog.size)
         assertEquals(0, remote.fetched.size)
         assertTrue(dry.plannedSteps.first().contains("fetch-file"))
+    }
+
+    /** C1 批 B 反例：发送后聊天列表无该文件消息 → VERIFY_FAILED（旧代码止于发送冒充成功）。 */
+    @Test
+    fun `218负例-发送后未上屏记败`() {
+        val (driver, chat, remote) = fileWorld(sentOnScreen = false)
+        val registry = ExecutorRegistry.of(PushFileExecutor(remote, sink, timeouts = timeouts))
+        val report = CommandRunner(driver, gate).execute(pushFileIntent, registry)
+
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        val outcome = sink.batches.single().second.single()
+        assertTrue("发送后列表无该消息必须失败", !outcome.succeeded)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, outcome.errorCode)
+        assertTrue(outcome.reason.orEmpty().contains("未见上屏"))
+        assertTrue("发送动作确实发生过", driver.actionLog.any { it.startsWith("click") && it.contains("chat_send_btn") })
+        assertTrue("反例世界模型确认：列表确实没有该文件名", chat.messageTexts().none { it?.contains("logo.png") == true })
     }
 
     // ---- 224 ----
@@ -167,7 +191,8 @@ class PushExecutorsTest {
 
     // ---- 208/209 ----
 
-    private fun microDiskWorld(items: List<String> = listOf("logo2")): Triple<FakeUiDriver, ChatFixture, FakeUiDriver.() -> Unit> {
+    /** sentOnScreen=false 时微盘发送后消息不上屏（批 B 后验反例：发送≠上屏）。 */
+    private fun microDiskWorld(items: List<String> = listOf("logo2"), sentOnScreen: Boolean = true): Triple<FakeUiDriver, ChatFixture, FakeUiDriver.() -> Unit> {
         val home = HomeFixture(conversations = listOf("仑哥"))
         val chat = ChatFixture(title = "仑哥")
         val plus = PlusPanelFixture(entries = setOf("微盘"))
@@ -180,7 +205,14 @@ class PushExecutorsTest {
             onClick(chat.screen, plusEntry) { push(plus.screen) }
             plus.entryNodes["微盘"]?.let { entry -> onClick(plus.screen, entry) { push(disk.screen) } }
             disk.itemNodes.values.forEach { item -> onClick(disk.screen, item) { } }
-            onClick(disk.screen, disk.sendNode!!) { pop() }
+            // 发送生效：关闭面板回聊天页（微盘面板→「+」面板→聊天页两层返回）；
+            // sentOnScreen=true 追加微盘消息（objectName 锚点）。
+            onClick(disk.screen, disk.sendNode!!) {
+                pop(); pop()
+                if (sentOnScreen) chat.messageList.add(
+                    cn.worktool.open.feature.executor.fake.fakeNode(text = items.first(), cls = TEXT_VIEW),
+                )
+            }
         }
         val driver = FakeUiDriver(clock).apply(wiring)
         return Triple(driver, chat, wiring)
@@ -242,6 +274,42 @@ class PushExecutorsTest {
         val outcome = sink.batches.single().second.single()
         assertTrue(!outcome.succeeded)
         assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, outcome.errorCode)
+    }
+
+    /** C1 批 B 反例（208）：微盘发送后聊天列表无该图片消息 → VERIFY_FAILED。 */
+    @Test
+    fun `208负例-发送后未上屏记败`() {
+        val (driver, chat, _) = microDiskWorld(items = listOf("logo2"), sentOnScreen = false)
+        val registry = ExecutorRegistry.of(PushMicroDiskImageExecutor(sink, timeouts = timeouts))
+        val report = CommandRunner(driver, gate).execute(
+            CommandIntent.PushMicroDiskImage(listOf("仑哥"), "logo2"),
+            registry,
+        )
+
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        val outcome = sink.batches.single().second.single()
+        assertTrue("发送后列表无该消息必须失败", !outcome.succeeded)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, outcome.errorCode)
+        assertTrue(outcome.reason.orEmpty().contains("未见上屏"))
+        assertTrue("反例世界模型确认：列表确实没有该文件名", chat.messageTexts().none { it?.contains("logo2") == true })
+    }
+
+    /** C1 批 B 反例（209）：微盘发送后聊天列表无该文件消息 → VERIFY_FAILED。 */
+    @Test
+    fun `209负例-发送后未上屏记败`() {
+        val (driver, chat, _) = microDiskWorld(items = listOf("报告.pdf"), sentOnScreen = false)
+        val registry = ExecutorRegistry.of(PushMicroDiskFileExecutor(sink, timeouts = timeouts))
+        val report = CommandRunner(driver, gate).execute(
+            CommandIntent.PushMicroDiskFile(listOf("仑哥"), "报告.pdf"),
+            registry,
+        )
+
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        val outcome = sink.batches.single().second.single()
+        assertTrue("发送后列表无该消息必须失败", !outcome.succeeded)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, outcome.errorCode)
+        assertTrue(outcome.reason.orEmpty().contains("未见上屏"))
+        assertTrue("反例世界模型确认：列表确实没有该文件名", chat.messageTexts().none { it?.contains("报告.pdf") == true })
     }
 
     @Test
