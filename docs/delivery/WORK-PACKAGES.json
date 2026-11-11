@@ -80,14 +80,16 @@
       "dependsOn": [
         "R1"
       ],
-      "status": "IN_PROGRESS",
-      "outcome": "会话/队列/TTL/停止/重启/持久ACK可靠性",
+      "status": "OFFLINE_PASS",
+      "outcome": "Session/queue/TTL/stop/restart/durable ACK reliability (implementation delivered in early rounds); this round supplements 48-entry numeric bounds and fault semantics ledger + RUNBOOK recovery procedures, offline observability output complete",
       "entry": "docs/delivery/R3-PERMISSION-RECOVERY.md",
       "liveAcceptance": "NOT_RUN",
       "evidence": [
         "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-evidence-20261111\\R2-RELIABILITY-PRECHECK.txt",
         "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json",
-        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r3-evidence-20261111\\DELIVERY.json"
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r3-evidence-20261111\\DELIVERY.json",
+        "C:/Users/ivans/Documents/Codex/2026-11-05/task/zcode-goal-delivery-d033877f-20261111/R2-RELIABILITY-BOUNDS.md",
+        "C:/Users/ivans/Documents/Codex/2026-11-05/task/zcode-goal-delivery-d033877f-20261111/RUNBOOK.txt"
       ]
     },
     {
@@ -131,10 +133,13 @@
         "BASE"
       ],
       "status": "IN_PROGRESS",
-      "outcome": "60指令逐项契约与生产链补差",
+      "outcome": "W1 eight-family full 90-row contract verification + 4-chain independent confirmation (206→reliable etc. 7 revisions★); CHAIN-A implemented: 511 return failure propagation/cross-page refind + 205/208/209/218 send on-screen post-verification; remaining: 226 cross-end contract conflict adjudication, 510 SR-06, 509 byte channel unfrozen, live verification for each instruction belongs to G4",
       "entry": "docs/delivery/EXECUTION-BASELINE.md",
       "liveAcceptance": "NOT_RUN",
-      "evidence": []
+      "evidence": [
+        "C:/Users/ivans/Documents/Codex/2026-11-05/task/zcode-goal-delivery-d033877f-20261111/W1-CONTRACT-VERDICTS.md",
+        "C:/Users/ivans/Documents/Codex/2026-11-05/task/zcode-goal-delivery-d033877f-20261111/W2-CHAINA-ANDROID-DELIVERY.txt"
+      ]
     },
     {
       "id": "C1",
@@ -143,12 +148,15 @@
       "dependsOn": [
         "BASE"
       ],
-      "status": "IN_PROGRESS",
-      "outcome": "持续采集离线就绪：范围/校准接口/撤销与持久化反例；不含实机完成",
+      "status": "OFFLINE_PASS",
+      "outcome": "Continuous capture offline readiness achieved: capture_receipt_v1 versioned cross-end durable acceptance confirmation (contract v1.3, both ends implemented, three rounds of W6 independent review APPROVE-MERGE) + consent/grant/revocation chain (early rounds); production default off, real page calibration remains a G4-CALIBRATION sub-gate",
       "entry": "docs/delivery/R2-STARTUP-CAPTURE-SUBMISSION.md",
       "liveAcceptance": "NOT_RUN",
       "evidence": [
-        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json"
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json",
+        "C:/Users/ivans/Documents/Codex/2026-11-05/task/zcode-goal-delivery-d033877f-20261111/C1-CAPTURE-RECEIPT-CONTRACT.md",
+        "C:/Users/ivans/Documents/Codex/2026-11-05/task/zcode-goal-delivery-d033877f-20261111/W6-AUDIT-C1U2-BATCH1.txt",
+        "C:/Users/ivans/Documents/Codex/2026-11-05/task/zcode-goal-delivery-d033877f-20261111/AUDIT-FINDINGS.json"
       ]
     },
     {
@@ -159,12 +167,13 @@
         "U1"
       ],
       "status": "IN_PROGRESS",
-      "outcome": "全页面真实操作与原设计验收",
+      "outcome": "Batch 1 complete: workbench failure reasons/401-403 inline distinction/timeout-failure columns + inline field consumption eliminating N+1 (W6 audit); remaining: capture/revocation UI, browser layout acceptance (live-gated)",
       "entry": "docs/delivery/R3-PERMISSION-RECOVERY.md",
       "liveAcceptance": "NOT_RUN",
       "evidence": [
         "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json",
-        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r3-evidence-20261111\\DELIVERY.json"
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r3-evidence-20261111\\DELIVERY.json",
+        "C:/Users/ivans/Documents/Codex/2026-11-05/task/zcode-goal-delivery-d033877f-20261111/W4-U2-BATCH1-DELIVERY.txt"
       ]
     },
     {
@@ -174,11 +183,14 @@
       "dependsOn": [
         "R2"
       ],
-      "status": "TODO",
-      "outcome": "自启动、监控、备份恢复与运维",
+      "status": "OFFLINE_PASS",
+      "outcome": "RUNBOOK (install/autostart/monitoring/fault/backup recovery/matched rollback) + Windows isolated backup recovery drill PASS (hot three-file set/sqlite API two procedures + hard-kill WAL data-loss anti-pattern recorded); Linux runtime NOT_RUN (no runtime); real deployment verification belongs to G4",
       "entry": "docs/ops",
       "liveAcceptance": "NOT_RUN",
-      "evidence": []
+      "evidence": [
+        "C:/Users/ivans/Documents/Codex/2026-11-05/task/zcode-goal-delivery-d033877f-20261111/RUNBOOK.txt",
+        "C:/Users/ivans/Documents/Codex/2026-11-05/task/zcode-goal-delivery-d033877f-20261111/o1-drill/O1-BACKUP-DRILL.json"
+      ]
     },
     {
       "id": "BUILD",
@@ -191,10 +203,12 @@
         "A2-SAFE"
       ],
       "status": "IN_PROGRESS",
-      "outcome": "本轮统一三端包；阶段完整通过仍依赖R2/A2/Q1/C1/U2/O1",
+      "outcome": "This round unified build: see goal delivery dir BUILD-MANIFEST.json (after freeze)",
       "entry": "docs/delivery/EXECUTION-BASELINE.md",
       "liveAcceptance": "NOT_RUN",
-      "evidence": []
+      "evidence": [
+        "C:/Users/ivans/Documents/Codex/2026-11-05/task/zcode-goal-delivery-d033877f-20261111/BUILD-MANIFEST.json"
+      ]
     },
     {
       "id": "CALIBRATION",

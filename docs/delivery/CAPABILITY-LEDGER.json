@@ -105,13 +105,13 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "实机上屏后验判据随 204 同构，真机验收 NOT_RUN"
       ],
-      "currentPatch": null
+      "currentPatch": "94939de: +发送后上屏后验步(VERIFY_FAILED)"
     },
     {
       "id": "CMD-206",
@@ -125,13 +125,13 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "当前候选同commandId端到端验收（live）"
       ],
-      "currentPatch": null
+      "currentPatch": "W1 复核升 reliable：全链实证（openapi→prevalidate→guard→admin→executor→201011-201019）"
     },
     {
       "id": "CMD-207",
@@ -165,13 +165,13 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "同上"
       ],
-      "currentPatch": null
+      "currentPatch": "94939de: +发送后上屏后验步"
     },
     {
       "id": "CMD-209",
@@ -185,13 +185,13 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "同上"
       ],
-      "currentPatch": null
+      "currentPatch": "94939de: +发送后上屏后验步"
     },
     {
       "id": "CMD-210",
@@ -245,13 +245,13 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "W1 降 partial：成员分页 count 语义契约缺口待补"
       ],
-      "currentPatch": null
+      "currentPatch": "W1 ★修订"
     },
     {
       "id": "CMD-213",
@@ -305,13 +305,13 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "同上；配额前置 deferred 语义未动"
       ],
-      "currentPatch": null
+      "currentPatch": "94939de: +发送后上屏后验步"
     },
     {
       "id": "CMD-219",
@@ -465,13 +465,14 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "跨端契约冲突登记：服务端冻结面=messageId vs 端侧=原文匹配——待裁决后改",
+        "live 验收 NOT_RUN"
       ],
-      "currentPatch": null
+      "currentPatch": "冲突证据 catalog.go:241 vs RecallMessageExecutor.kt:59-63（未改任何一侧）"
     },
     {
       "id": "CMD-227",
@@ -585,13 +586,13 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "W1 降 partial：上下游存证缺口"
       ],
-      "currentPatch": null
+      "currentPatch": "W1 ★修订"
     },
     {
       "id": "CMD-236",
@@ -605,13 +606,13 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "W1 降 partial：占位 id 待校准"
       ],
-      "currentPatch": null
+      "currentPatch": "W1 ★修订"
     },
     {
       "id": "CMD-237",
@@ -625,13 +626,13 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "W1 降 partial：占位 id 待校准"
       ],
-      "currentPatch": null
+      "currentPatch": "W1 ★修订"
     },
     {
       "id": "CMD-238",
@@ -705,13 +706,13 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "W1 降 partial：上下游存证缺口"
       ],
-      "currentPatch": null
+      "currentPatch": "W1 ★修订"
     },
     {
       "id": "CMD-303",
@@ -931,8 +932,10 @@
       "candidateState": "未实现",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
-      "remaining": "完整文件上传未实现；元数据报告不能翻为上传成功，路径隐私与契约需专项裁决。",
-      "currentPatch": null,
+      "remaining": [
+        "字节通道契约未冻结（dodDeferred），维持 stat-only 诚实语义；是否冻结新契约待裁决"
+      ],
+      "currentPatch": "W1: FR-33 同名不同义确认",
       "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
     },
     {
@@ -966,11 +969,13 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
       },
-      "candidateState": "未实现",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
-      "remaining": "未完成可信校准/分页往返与返回失败传播，不能列真实可用；不移植508修复即声称解决。",
-      "currentPatch": null,
+      "remaining": [
+        "真机日历入口/会议页校准仍缺（离线无法验）"
+      ],
+      "currentPatch": "326e90f: goBack false→ACTION_REJECTED 显式传播；跨页双向重找(10页护栏)+签名重观察；无校准仍 NOT_CALIBRATED",
       "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
     },
     {
@@ -1317,9 +1322,10 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "真实页面/room reader/review与限定授权；未启用、未实机"
+        "真实页面/room reader 校准与限定授权（G4-CALIBRATION 子门）",
+        "生产启用（flag 默认关闭）"
       ],
-      "currentPatch": null,
+      "currentPatch": "capture_receipt_v1 跨端持久接纳记账（合同 v1.3）：端侧 PENDING/SENT/CONFIRMED/EXPIRED 账本（零正文落盘）+服务端 admission marker/只读探针/原始字节口径；W6 三轮独审 APPROVE-MERGE",
       "currentOfflineSlice": {
         "base": "96e4eba9",
         "scope": "本轮修复校准记录不可用/变化时本地撤销失效；生产校准审批仍为空，真实持续采集未验",
@@ -1345,7 +1351,7 @@
       "remaining": [
         "生产接线及后续证据未逐项深核"
       ],
-      "currentPatch": null,
+      "currentPatch": "；本轮：列表内联失败摘要(errorCode 最新值语义)/commandId 过滤/版本端点(B1-B3)",
       "latestOfflineSlice": {
         "base": "319c9703",
         "scope": "新标记dead仅本地补审计、不再发HTTP；D2完成持久失败恢复unknown；旧无标记不收编",
