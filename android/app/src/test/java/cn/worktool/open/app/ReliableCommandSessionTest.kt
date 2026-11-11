@@ -169,11 +169,11 @@ class ReliableCommandSessionTest {
     }
     private fun bean()=WeworkMessageBean(203,roomType=1,extras=mapOf("targetRoom" to JsonPrimitive("synthetic room"),"receivedContent" to JsonPrimitive("synthetic message"),"epoch" to JsonPrimitive(1),"ts" to JsonPrimitive(now),"originalCreatedAt" to JsonPrimitive(now)))
     private data class Running(val loop: DeviceSessionLoop,val wire: FakeTransport,val builder: FrameBuilder,val scheduler: ImmediateScheduler)
-    private fun running(store: Store,effects: AtomicInteger,pause: PauseManager=NeverPausedPauseManager(), registry: ExecutorRegistry=ExecutorRegistry.of(CountingSendTextExecutor(effects)), trusted: TrustedTextConfiguration? = null): Running {
+    private fun running(store: Store,effects: AtomicInteger,pause: PauseManager=NeverPausedPauseManager(), registry: ExecutorRegistry=ExecutorRegistry.of(CountingSendTextExecutor(effects)), trusted: TrustedTextConfiguration? = null, configVersion: () -> Long? = { 0L }, ttl: () -> Long? = { null }): Running {
         val wire=FakeTransport();val mode=ReliableMode(store);val scheduler=ImmediateScheduler()
         val loop=DeviceSessionLoop(DeviceCredentials(scope.deviceId,tokenHex,1,wsPath="/synthetic"),"https://example.invalid",crypto,
             InMemoryJournalStore(),scheduler,{now},registry,{StubDriver()},pause,
-            transportFactory=FakeTransport.Factory(wire),reliableMode=mode,retryCountProvider={5},trustedText=trusted,executionQueueFactory={DirectCommandExecutionQueue()})
+            transportFactory=FakeTransport.Factory(wire),reliableMode=mode,retryCountProvider={5},trustedText=trusted,configurationVersion=configVersion,expiredTtlMillis=ttl,executionQueueFactory={DirectCommandExecutionQueue()})
         loop.start();wire.serverMessage(hello())
         val builder=FrameBuilder(codec,{token},{1},crypto,{now},SendSequencer().apply { next() })
         val helloId=(codec.decode(wire.sent.first()) as WireMessage.Control).control.meta.eventId
@@ -184,6 +184,44 @@ class ReliableCommandSessionTest {
     private fun deliver(r: Running,id: String="33333333-3333-4333-8333-333333333333",beans: List<WeworkMessageBean> = listOf(bean())) {
         r.wire.serverMessage(r.builder.build(2,commandId=id,apiSend=1,list=beans,encrypt=true).text)
     }
+    @Test fun newReliableAdmissionNeverPersistsUnknownOrCrossRevisionTtl() {
+        for (changed in listOf(false, true)) {
+            val store = Store(scope)
+            val effects = AtomicInteger()
+            var revision: Long? = if (changed) 0L else null
+            var ttlReads = 0
+            val run = running(store, effects, configVersion = { revision }, ttl = {
+                ttlReads++; revision = 1L; null
+            })
+            deliver(run)
+            assertTrue("no fabricated immutable TTL0", store.incoming.isEmpty())
+            assertEquals(0, effects.get())
+            assertEquals(if (changed) 1 else 0, ttlReads)
+            revision = 2L
+            run.scheduler.tick(1000)
+            assertTrue(store.incoming.isEmpty())
+            assertEquals(0, effects.get())
+            run.loop.stop()
+        }
+    }
+
+    @Test fun existingReliableRecordKeepsItsOriginallyObservedTtl() {
+        val store = Store(scope)
+        val effects = AtomicInteger()
+        val first = running(store, effects, pause = object : PauseManager {
+            override fun isPaused() = true
+            override fun pauseSource() = "synthetic"
+        }, ttl = { 7200000L })
+        deliver(first)
+        val original = store.incoming.values.single().body.getValue("originalTtlMillis")
+        assertEquals(JsonPrimitive(7200000L), original)
+        first.loop.stop()
+        val restored = running(store, effects, ttl = { error("existing immutable TTL must not be replaced") })
+        deliver(restored)
+        assertEquals(original, store.incoming.values.single().body.getValue("originalTtlMillis"))
+        restored.loop.stop()
+    }
+
     private inner class TextUi : TrustedTextUi {
         val sendScope = SendScope(scope.deviceId, "account", "version", "window", "target")
         var view = SendSnapshot(sendScope, "synthetic room", true, 1, "", 10, emptyList())

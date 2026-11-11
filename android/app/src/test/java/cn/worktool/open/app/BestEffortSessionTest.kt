@@ -174,11 +174,11 @@ class BestEffortSessionTest {
     }
     private fun bean()=WeworkMessageBean(203,roomType=1,extras=mapOf("targetRoom" to JsonPrimitive("synthetic room"),"receivedContent" to JsonPrimitive("synthetic message"),"epoch" to JsonPrimitive(1),"ts" to JsonPrimitive(now),"originalCreatedAt" to JsonPrimitive(now)))
     private data class Running(val loop: DeviceSessionLoop,val wire: FakeTransport,val builder: FrameBuilder,val scheduler: ImmediateScheduler)
-    private fun running(store: Store,effects: AtomicInteger,pause: PauseManager=NeverPausedPauseManager(), registry: ExecutorRegistry=ExecutorRegistry.of(CountingSendTextExecutor(effects)), trusted: TrustedTextConfiguration? = null, ui: UiDriver = StubDriver(), experimental: BestEffortTextConfiguration? = null, captureResponse:((Long,JsonObject?)->Unit)?=null, ordinary:Boolean=false): Running {
+    private fun running(store: Store,effects: AtomicInteger,pause: PauseManager=NeverPausedPauseManager(), registry: ExecutorRegistry=ExecutorRegistry.of(CountingSendTextExecutor(effects)), trusted: TrustedTextConfiguration? = null, ui: UiDriver = StubDriver(), experimental: BestEffortTextConfiguration? = null, captureResponse:((Long,JsonObject?)->Unit)?=null, ordinary:Boolean=false, configVersion: () -> Long? = { 0L }, dryRun: () -> Boolean = { false }, events: MutableList<String> = mutableListOf()): Running {
         val wire=FakeTransport();val mode=if(ordinary)null else ReliableMode(store);val scheduler=ImmediateScheduler()
         val loop=DeviceSessionLoop(DeviceCredentials(scope.deviceId,tokenHex,1,wsPath="/synthetic"),"https://example.invalid",crypto,
             InMemoryJournalStore(),scheduler,{now},registry,{ui},pause,
-            transportFactory=FakeTransport.Factory(wire),reliableMode=mode,retryCountProvider={5},trustedText=trusted,bestEffortText=experimental,
+            transportFactory=FakeTransport.Factory(wire),reliableMode=mode,retryCountProvider={5},trustedText=trusted,bestEffortText=experimental,configurationVersion=configVersion,dryRunGate=dryRun,onEvent={events.add(it)},
             executionQueueFactory={DirectCommandExecutionQueue()},onCaptureScopeResponse=captureResponse)
         loop.start();wire.serverMessage(hello())
         val builder=FrameBuilder(codec,{token},{1},crypto,{now},SendSequencer().apply { next() })
@@ -449,6 +449,28 @@ class BestEffortSessionTest {
         assertNull(e.store.incoming.values.single().resultId)
         assertTrue(e.store.outgoing.values.none { it.event.body["purpose"] == JsonPrimitive("result") })
     }
+    @Test fun configurationChangesAfterDryDecisionMakeClaimObservableUnknownWithoutAction() {
+        val store = Store(scope)
+        val ui = Screen()
+        val events = mutableListOf<String>()
+        var dryDecisionRead = false
+        var laterChecks = 0
+        val run = running(store, AtomicInteger(), registry = ExecutorRegistry.defaultP0(), ui = ui,
+            experimental = BestEffortTextConfiguration(observed = { error("no action observation expected") }),
+            dryRun = { dryDecisionRead = true; false }, events = events,
+            configVersion = { if (dryDecisionRead && ++laterChecks >= 2) 1L else 0L })
+        deliver(run)
+        assertEquals(CommandState.UNKNOWN, store.incoming.values.single().state)
+        assertNull(store.incoming.values.single().resultId)
+        assertEquals(0, ui.inputs); assertEquals(0, ui.sends)
+        assertTrue(events.any { it.contains("configuration changed after claim") })
+        assertTrue(store.outgoing.values.none { it.event.body["purpose"] == JsonPrimitive("result") })
+        deliver(run); run.scheduler.tick(1000)
+        assertEquals(0, ui.inputs); assertEquals(0, ui.sends)
+        assertEquals(CommandState.UNKNOWN, store.incoming.values.single().state)
+        run.loop.stop()
+    }
+
     @Test fun historicalTextAndClearedDraftAreOnlyObservations() {
         val ui=Screen(); val e=experiment(ui)
         ui.beforeInput={assertEquals(CommandState.STARTED,e.store.incoming.values.single().state)}

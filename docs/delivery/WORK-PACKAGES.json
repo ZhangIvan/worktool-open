@@ -80,21 +80,40 @@
       "dependsOn": [
         "R1"
       ],
-      "status": "TODO",
+      "status": "REVIEW",
       "outcome": "会话/队列/TTL/停止/重启/持久ACK可靠性",
       "entry": "docs/delivery/EXECUTION-BASELINE.md",
       "liveAcceptance": "NOT_RUN",
-      "evidence": []
+      "evidence": [
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-evidence-20261111\\R2-RELIABILITY-PRECHECK.txt"
+      ]
+    },
+    {
+      "id": "A2-SAFE",
+      "stage": "G1",
+      "owner": "android",
+      "dependsOn": [
+        "A1"
+      ],
+      "status": "OFFLINE_PASS",
+      "outcome": "确认持久化安全配置后才准入；同代次贯穿TTL/干跑/可靠与普通执行；不默认回写",
+      "entry": "android/app/src/main/java/cn/worktool/open/app/SecurityConfigurationGate.kt",
+      "liveAcceptance": "NOT_RUN",
+      "evidence": [
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-evidence-20261111\\android-startup-final-result.json",
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-evidence-20261111\\A2-INDEPENDENT-AUDIT.txt"
+      ]
     },
     {
       "id": "A2",
       "stage": "G1",
       "owner": "android",
       "dependsOn": [
-        "A1"
+        "A1",
+        "A2-SAFE"
       ],
-      "status": "TODO",
-      "outcome": "冷启动ANR、权限/连接/身份与操作反馈",
+      "status": "IN_PROGRESS",
+      "outcome": "启动/权限/错误流程离线准备；安全配置子包单列，真实ANR验收归G4",
       "entry": "docs/delivery/EXECUTION-BASELINE.md",
       "liveAcceptance": "NOT_RUN",
       "evidence": []
@@ -158,7 +177,8 @@
       "dependsOn": [
         "R1",
         "A1",
-        "U1"
+        "U1",
+        "A2-SAFE"
       ],
       "status": "IN_PROGRESS",
       "outcome": "本轮统一三端包；阶段完整通过仍依赖R2/A2/Q1/C1/U2/O1",

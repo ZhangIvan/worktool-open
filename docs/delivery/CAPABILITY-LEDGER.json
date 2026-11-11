@@ -7,7 +7,10 @@
     "additional": 8,
     "nonCommand": 30,
     "totalRows": 90,
-    "pendingCurrentFullAcceptance": 90
+    "pendingCurrentFullAcceptance": 90,
+    "currentKnownImplementationScopeOnly": 11,
+    "currentUnimplementedOrIncomplete": 10,
+    "remainingCommandsForDeepReview": 39
   },
   "rows": [
     {
@@ -782,14 +785,15 @@
         "status": "历史有限证据保留；当前候选实机NOT_RUN",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
         "同名联系人/真实跨页/真实末页人工样本",
         "当前候选同commandId端到端验收"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
     },
     {
       "id": "CMD-503",
@@ -803,14 +807,15 @@
         "status": "历史有限证据保留；当前候选实机NOT_RUN",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
         "最终候选持久BODY/RESULT/确认及后台回调全链复核",
         "其他账号/版本/拒绝与恢复实测"
       ],
-      "currentPatch": "R1新命令回调冻结与迁移/降级防护离线回归通过；命令完整业务验收不继承历史PASS"
+      "currentPatch": "R1新命令回调冻结与迁移/降级防护离线回归通过；命令完整业务验收不继承历史PASS",
+      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
     },
     {
       "id": "CMD-504",
@@ -844,11 +849,12 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": "当前实现存在；旧矩阵基本保持。实际同名语义/原APK等价性未确认，不能承诺不丢同名。",
-      "currentPatch": "R1新命令回调冻结与迁移/降级防护离线回归通过；命令完整业务验收不继承历史PASS"
+      "currentPatch": "R1新命令回调冻结与迁移/降级防护离线回归通过；命令完整业务验收不继承历史PASS",
+      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
     },
     {
       "id": "CMD-506",
@@ -862,11 +868,12 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": "实现存在未验；原文件注释称FR-34自拟契约，不能当原APK逐字段等价证据。",
-      "currentPatch": null
+      "currentPatch": null,
+      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
     },
     {
       "id": "CMD-507",
@@ -880,11 +887,12 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": "部分范围实现，存在同名合并残余；不能把全部好友标题当全账户完成。",
-      "currentPatch": "A1定向修复离线回归通过；原同名/目标/链歧义反例保留；完整范围和最终实机仍未验"
+      "currentPatch": "A1定向修复离线回归通过；原同名/目标/链歧义反例保留；完整范围和最终实机仍未验",
+      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
     },
     {
       "id": "CMD-508",
@@ -898,14 +906,15 @@
         "status": "历史阻断已修；生产链存在，当前实机NOT_RUN",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
         "当前真实群列表/跨页/同名/返回变化/末页证据",
         "签名只证观察一致性非稳定群身份；完整性不承诺"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
     },
     {
       "id": "CMD-509",
@@ -919,11 +928,12 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
       },
-      "candidateState": "待核",
+      "candidateState": "未实现",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": "完整文件上传未实现；元数据报告不能翻为上传成功，路径隐私与契约需专项裁决。",
-      "currentPatch": null
+      "currentPatch": null,
+      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
     },
     {
       "id": "CMD-510",
@@ -937,11 +947,12 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": "真实上传通道已接，当前未验；原始zip隐私不能套用514专用敏感行排除，需专项核打包脱敏/预算。",
-      "currentPatch": null
+      "currentPatch": null,
+      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
     },
     {
       "id": "CMD-511",
@@ -955,11 +966,12 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
       },
-      "candidateState": "待核",
+      "candidateState": "未实现",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": "未完成可信校准/分页往返与返回失败传播，不能列真实可用；不移植508修复即声称解决。",
-      "currentPatch": null
+      "currentPatch": null,
+      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
     },
     {
       "id": "CMD-512",
@@ -973,11 +985,12 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": "当前可见成员子集实现；范围/目标绑定/完整性未闭环，原APK字段等价待核。",
-      "currentPatch": "A1定向修复离线回归通过；原同名/目标/链歧义反例保留；完整范围和最终实机仍未验"
+      "currentPatch": "A1定向修复离线回归通过；原同名/目标/链歧义反例保留；完整范围和最终实机仍未验",
+      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
     },
     {
       "id": "CMD-513",
@@ -991,11 +1004,12 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": "生产入口与服务消费者存在；当前资源值/字段单位/三端结果和失败恢复未实机核验。",
-      "currentPatch": null
+      "currentPatch": null,
+      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
     },
     {
       "id": "CMD-514",
@@ -1009,14 +1023,15 @@
         "status": "历史阻断已修；生产链存在，当前实机NOT_RUN",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
         "真实日志日期/跨年/授权读取与回调验收",
         "排除敏感行和截断边界不能称完整原始日志"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
     },
     {
       "id": "CMD-515",
@@ -1030,11 +1045,12 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": "轻查询实现存在；未校准形态、目标归属及实际后台/回调仍待验。",
-      "currentPatch": "A1定向修复离线回归通过；原同名/目标/链歧义反例保留；完整范围和最终实机仍未验"
+      "currentPatch": "A1定向修复离线回归通过；原同名/目标/链歧义反例保留；完整范围和最终实机仍未验",
+      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
     },
     {
       "id": "CMD-215",
@@ -1056,7 +1072,8 @@
         "所有入口全量动态反例本轮未重跑"
       ],
       "currentPatch": null,
-      "scope": "待定义，入口不可用；首发范围待用户裁决"
+      "scope": "待定义，入口不可用；首发范围待用户裁决",
+      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
     },
     {
       "id": "CMD-216",
@@ -1078,7 +1095,8 @@
         "所有入口全量动态反例本轮未重跑"
       ],
       "currentPatch": null,
-      "scope": "待定义，入口不可用；首发范围待用户裁决"
+      "scope": "待定义，入口不可用；首发范围待用户裁决",
+      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
     },
     {
       "id": "CMD-217",
@@ -1100,7 +1118,8 @@
         "所有入口全量动态反例本轮未重跑"
       ],
       "currentPatch": null,
-      "scope": "待定义，入口不可用；首发范围待用户裁决"
+      "scope": "待定义，入口不可用；首发范围待用户裁决",
+      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
     },
     {
       "id": "CMD-231",
@@ -1122,7 +1141,8 @@
         "所有入口全量动态反例本轮未重跑"
       ],
       "currentPatch": null,
-      "scope": "待定义，入口不可用；首发范围待用户裁决"
+      "scope": "待定义，入口不可用；首发范围待用户裁决",
+      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
     },
     {
       "id": "CMD-232",
@@ -1144,7 +1164,8 @@
         "所有入口全量动态反例本轮未重跑"
       ],
       "currentPatch": null,
-      "scope": "待定义，入口不可用；首发范围待用户裁决"
+      "scope": "待定义，入口不可用；首发范围待用户裁决",
+      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
     },
     {
       "id": "CMD-241",
@@ -1166,7 +1187,8 @@
         "所有入口全量动态反例本轮未重跑"
       ],
       "currentPatch": null,
-      "scope": "待定义，入口不可用；首发范围待用户裁决"
+      "scope": "待定义，入口不可用；首发范围待用户裁决",
+      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
     },
     {
       "id": "CMD-242",
@@ -1188,7 +1210,8 @@
         "所有入口全量动态反例本轮未重跑"
       ],
       "currentPatch": null,
-      "scope": "待定义，入口不可用；首发范围待用户裁决"
+      "scope": "待定义，入口不可用；首发范围待用户裁决",
+      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
     },
     {
       "id": "CMD-243",
@@ -1202,14 +1225,15 @@
         "status": "完整业务未实现；安全门存在",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "未实现",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
         "可信二维码/真实个微流程校准与生产端口",
         "副作用另授权，当前不下载/入群"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
     },
     {
       "id": "CAP-IDENTITY",
@@ -1396,7 +1420,7 @@
       "name": "运行配置",
       "kind": "nonCommand",
       "type": null,
-      "package": "R2/A2/C1/U2/O1",
+      "package": "A2/A2-SAFE",
       "historicalReview": {
         "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
         "level": "FILE_IDENTITY_ONLY",
@@ -1409,14 +1433,14 @@
       "remaining": [
         "生产接线及后续证据未逐项深核"
       ],
-      "currentPatch": null
+      "currentPatch": "A2-SAFE配置读取/保存失败闭门及同代次执行离线回归通过；通用UI读取和真实冷启动ANR仍未验，不能宣布整项完成"
     },
     {
       "id": "CAP-COLDSTART",
       "name": "冷启动和ANR",
       "kind": "nonCommand",
       "type": null,
-      "package": "R2/A2/C1/U2/O1",
+      "package": "A2/A2-SAFE",
       "historicalReview": {
         "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
         "level": "FILE_IDENTITY_ONLY",
@@ -1429,7 +1453,7 @@
       "remaining": [
         "生产接线及后续证据未逐项深核"
       ],
-      "currentPatch": null
+      "currentPatch": "A2-SAFE配置读取/保存失败闭门及同代次执行离线回归通过；通用UI读取和真实冷启动ANR仍未验，不能宣布整项完成"
     },
     {
       "id": "CAP-STOP",

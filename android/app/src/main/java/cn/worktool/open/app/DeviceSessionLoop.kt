@@ -564,7 +564,23 @@ class DeviceSessionLoop(
             val payload=codec.listElement(listOf(bean))
             val existing=mode.journal.command(id)
             // Preserve the originally admitted TTL even if local configuration changed later.
-            val ttl=existing?.body?.get("originalTtlMillis")?.jsonPrimitive?.long ?: (expiredTtlMillis?.invoke() ?: 0L)
+            val ttl = if (existing != null) {
+                existing.body.getValue("originalTtlMillis").jsonPrimitive.long
+            } else {
+                val configRevision = configurationVersion()
+                if (configRevision == null) {
+                    mode.hold("security_configuration_not_ready")
+                    onEvent?.invoke("Reliable admission HELD: security configuration not ready; no journal record created")
+                    return
+                }
+                val observedTtl = expiredTtlMillis?.invoke() ?: 0L
+                if (configurationVersion() != configRevision) {
+                    mode.hold("security_configuration_changed")
+                    onEvent?.invoke("Reliable admission HELD: security configuration changed during TTL read; no journal record created")
+                    return
+                }
+                observedTtl
+            }
             val body=JsonObject(mode.scope.fields()+mapOf("commandId" to JsonPrimitive(id), "type" to JsonPrimitive(bean.type),
                 "epoch" to JsonPrimitive(epochOf(bean)), "originalTs" to JsonPrimitive(originalTs), "originalTtlMillis" to JsonPrimitive(ttl),
                 "payload" to payload,"payloadDigest" to JsonPrimitive(Digests.sha256Hex(Jcs.canonicalize(payload).toByteArray(Charsets.UTF_8)))))
@@ -844,7 +860,11 @@ class DeviceSessionLoop(
         val textIntent = normalized.intent as? cn.worktool.open.feature.executor.intent.CommandIntent.SendText
         val experimentalSender = textIntent?.let { textAuthority?.bestEffort(it) }
         if (experimentalSender != null) {
-            if (configurationVersion() != configVersion) return
+            if (configurationVersion() != configVersion) {
+                reliableMode!!.journal.unknown(commandId)
+                onEvent?.invoke("Experimental text configuration changed after claim: durable UNKNOWN; no action or automatic retry")
+                return
+            }
             val observation = experimentalSender.execute(textIntent)
             // No new durable schema, no weak LOCAL_SENT, no terminal success/failure envelope.
             reliableMode!!.journal.unknown(commandId)
