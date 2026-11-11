@@ -506,6 +506,12 @@ type commandItem struct {
 	CreatedAtMs   int64  `json:"createdAtMs"`
 	TerminalAtMs  int64  `json:"terminalAtMs"`
 	TerminalState string `json:"terminalState"`
+	// exec 失败原因汇总（W4 缺口 B1）：列表一次批量取回，消除后台工作台为
+	// 失败原因逐条调详情的 N+1。errorCode = 最新一条 exec_result 回执载荷里的
+	// 设备失败码（成功码 0 与无回执 → null，不伪造）；lastError = 该指令全部
+	// outbox 行里最新一条非空回调投递错误（含取消回执 101018 的投递错误）。
+	ErrorCode *int   `json:"errorCode"`
+	LastError string `json:"lastError"`
 }
 
 // handleCommands 指令审计流（commands 表只读投影，时间倒序）。
@@ -585,6 +591,41 @@ FROM commands` + where + ` ORDER BY created_at DESC, command_id LIMIT ? OFFSET ?
 		c.TerminalAtMs, _ = strconv.ParseInt(row[7], 10, 64) // NULL → "" → 0
 		c.TerminalState = row[8]
 		items = append(items, c)
+	}
+	// 汇总是恰好一次的批量查询（W4 缺口 B1）：只查本页 commandId，绝不逐条
+	// 回表。行按 outbox.id 升序遍历，后行覆盖前行 = 「最新」口径。
+	if len(items) > 0 {
+		index := make(map[string]int, len(items))
+		placeholders := make([]string, len(items))
+		args := make([]any, len(items))
+		for i, it := range items {
+			index[it.CommandID] = i
+			placeholders[i] = "?"
+			args[i] = it.CommandID
+		}
+		orows, oerr := queryDump(r.Context(), `SELECT command_id, kind, COALESCE(last_error,''), payload FROM outbox WHERE command_id IN (`+strings.Join(placeholders, ",")+`) ORDER BY id ASC`, args...)
+		if oerr != nil {
+			s.storeError(w, oerr)
+			return
+		}
+		for _, row := range orows {
+			i, ok := index[row[0]]
+			if !ok {
+				continue
+			}
+			if row[2] != "" {
+				items[i].LastError = row[2]
+			}
+			if row[1] == "exec_result" {
+				var payload struct {
+					ErrorCode *int `json:"errorCode"`
+				}
+				if json.Unmarshal([]byte(row[3]), &payload) == nil && payload.ErrorCode != nil && *payload.ErrorCode != 0 {
+					code := *payload.ErrorCode
+					items[i].ErrorCode = &code
+				}
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"commands": items, "count": len(items), "total": total, "limit": limit, "offset": offset})
 }
