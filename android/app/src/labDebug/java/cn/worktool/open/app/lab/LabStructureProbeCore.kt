@@ -1,0 +1,50 @@
+package cn.worktool.open.app.lab
+
+/** Pure metadata port: deliberately exposes no text, description, hash, parent or action method. */
+internal interface StructureProbeNode {
+    val packageName:String?;val windowId:Int;val className:String?;val resourceId:String?
+    val bounds:List<Int>;val childCount:Int;val clickable:Boolean;val checked:Boolean;val editable:Boolean
+    val textLength:Int
+    fun child(index:Int):StructureProbeNode?
+}
+internal class StructureProbeRejected(val code:String):RuntimeException(code)
+internal object LabStructureProbeCore {
+    const val PACKAGE="com.tencent.wework"
+    fun snapshot(root:StructureProbeNode,window:Int,clock:()->Long,current:()->Boolean,started:Long=clock()):String {
+        var count=0;var bytes=0
+        val lines=StringBuilder()
+        fun budget() { if(!current())throw StructureProbeRejected("SUPERSEDED")
+            if(clock()-started !in 0..2000)throw StructureProbeRejected("TIME_BUDGET") }
+        fun visit(n:StructureProbeNode,depth:Int) {
+            budget();if(depth>20 || ++count>1000)throw StructureProbeRejected("TREE_BUDGET")
+            if(n.packageName!=PACKAGE || n.windowId!=window)throw StructureProbeRejected("WINDOW_CHANGED")
+            val cls=n.className ?: throw StructureProbeRejected("UNREADABLE_METADATA")
+            val id=n.resourceId
+            if(!Regex("[A-Za-z0-9_.$]{1,160}").matches(cls) ||
+                (id!=null && !Regex("com[.]tencent[.]wework:id/[A-Za-z0-9_]{1,128}").matches(id)))throw StructureProbeRejected("UNSAFE_METADATA")
+            val bounds=n.bounds;val children=n.childCount
+            if(bounds.size!=4 || children !in 0..200)throw StructureProbeRejected("TREE_BUDGET")
+            val length=n.textLength
+            if(length !in 0..1048576)throw StructureProbeRejected("TEXT_LENGTH_BUDGET")
+            val line="$depth|$cls|${id ?: "-"}|${bounds.joinToString(",")}|$children|${n.clickable}|${n.checked}|${n.editable}|$length\n"
+            budget();bytes+=line.toByteArray(Charsets.UTF_8).size
+            if(bytes>128*1024)throw StructureProbeRejected("BYTE_BUDGET")
+            lines.append(line)
+            for(i in 0 until children) { budget();visit(n.child(i) ?: throw StructureProbeRejected("UNREADABLE_NODE"),depth+1) }
+        }
+        visit(root,0);budget();return lines.toString()
+    }
+}
+internal class StructureProbeGate(private val clock:()->Long,initialLastAccepted:Long?=null) {
+    data class Ticket(val generation:Long,val accepted:Boolean,val code:String)
+    private var generation=0L;private var busy=false;private var lastAccepted:Long?=initialLastAccepted
+    @Synchronized fun begin(valid:Boolean):Ticket {
+        val g=++generation;val now=clock()
+        val reason=when { !valid->"INVALID_REQUEST";busy->"BUSY";lastAccepted?.let { now-it !in 30000..Long.MAX_VALUE }==true->"COOLDOWN";else->null }
+        if(reason!=null)return Ticket(g,false,reason)
+        busy=true;lastAccepted=now;return Ticket(g,true,"PENDING")
+    }
+    @Synchronized fun current(ticket:Ticket)=ticket.generation==generation
+    @Synchronized fun expire(ticket:Ticket) { if(current(ticket))generation++ }
+    @Synchronized fun finish(ticket:Ticket) { if(ticket.accepted)busy=false }
+}
