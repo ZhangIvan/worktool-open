@@ -10,6 +10,7 @@ const suites = [
   "admin_device_detail_async.spec.mjs",
   "admin_task_tracking_async.spec.mjs",
   "admin_ui_v3.spec.mjs",
+  "admin_u2_batch1_admin_states.spec.mjs",
   "admin_callback_state_async.spec.mjs",
   "admin_cron_admission_async.spec.mjs",
   "admin_cron_create_async.spec.mjs",

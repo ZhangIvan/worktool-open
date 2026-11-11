@@ -134,6 +134,7 @@ const empty = () => ({
 function homeHarness() {
   const { document, ids } = makeDom(html.slice(0, html.indexOf("<script>")));
   const requests = [], forbidden = [], timers = new Map(), storage = new Map();
+  const details = new Map(); // pathname -> deferred GET /commands/{commandId} (failed-row reason reads)
   let current = null, auxiliary = null, nextTimer = 0;
   function source(url) {
     if (url.pathname === "/api/v1/admin/devices") return "devices";
@@ -158,6 +159,7 @@ function homeHarness() {
       if (allowed && url.pathname === "/api/v1/admin/catalog") return Promise.resolve(response({ commands: [], statusLegend: {}, riskLegend: {} }));
       if (allowed && url.pathname === "/api/v1/admin/overview" && auxiliary) return auxiliary.overview.promise;
       if (allowed && url.pathname === "/api/v1/admin/commands" && url.searchParams.get("limit") === "6" && auxiliary) return auxiliary.recent.promise;
+      if (allowed && /^\/api\/v1\/admin\/commands\/[^/]+$/.test(url.pathname) && details.has(url.pathname)) return details.get(url.pathname).promise;
       if (allowed && url.pathname === "/api/v1/admin/overview") return Promise.resolve(response({ devicesOnline: 0, devicesTotal: 1 }));
       if (allowed && url.pathname === "/api/v1/admin/commands" && url.searchParams.get("limit") === "6") return Promise.resolve(response({ commands: [], count: 0, total: 0, limit: 6, offset: 0 }));
       forbidden.push(request); return Promise.reject(new Error("unexpected synthetic home request"));
@@ -170,6 +172,8 @@ function homeHarness() {
   vm.createContext(sandbox); vm.runInContext(script, sandbox, { filename: "actual-admin#home-pending" });
   return {
     sandbox, requests, forbidden, timers,
+    stubDetail(commandId) { const pending = deferred(); details.set("/api/v1/admin/commands/" + commandId, pending); return pending; },
+    detailCalls() { return requests.filter(r => /^\/api\/v1\/admin\/commands\/[^/]+$/.test(r.path)); },
     el(id) { const el = ids.get(id); assert.ok(el, `actual home element ${id} exists`); return el; },
     deferAuxiliary() { auxiliary = { overview: deferred(), recent: deferred() }; return auxiliary; },
     prepare() { current = Object.fromEntries(Object.keys(empty()).map(key => [key, deferred()])); return current; },
@@ -328,7 +332,8 @@ await test("aborted read settles to error rather than permanent loading", async 
   const h = homeHarness(); await settle(); const p = h.start(), bodies = empty();
   const abort = new Error("synthetic timeout"); abort.name = "AbortError"; p.devices.reject(abort);
   for (const key of ["approvals", "unknowns", "count"]) p[key].resolve(response(bodies[key]));
-  await settle(); assert.ok(h.el("hm-todo").textContent.includes("设备状态读取失败"));
+  await settle(); assert.ok(h.el("hm-todo").textContent.includes("设备状态读取超时"), "abort is a timeout outcome, not a server rejection");
+  assert.ok(!h.el("hm-todo").textContent.includes("设备状态读取失败"), "timeout must not be mislabeled as rejection");
   assert.ok(!h.el("hm-todo").textContent.includes("加载中")); h.safe();
 });
 await test("retry uses actual button, clears old rows, and cannot run from a stale closure", async () => {
