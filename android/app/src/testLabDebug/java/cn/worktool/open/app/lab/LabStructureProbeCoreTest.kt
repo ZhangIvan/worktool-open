@@ -50,6 +50,11 @@ class LabStructureProbeCoreTest {
         rejected("TIME_BUDGET"){snapshot(Node(),{2001})}
         rejected("TEXT_LENGTH_BUDGET"){snapshot(Node(length=1048577))}
     }
+    @Test fun finishDeadlineDoesNotDependOnWatchdogScheduling() {
+        assertFalse(structureProbeDeadlineExpired(100,2100))
+        assertTrue(structureProbeDeadlineExpired(100,2101))
+        assertTrue(structureProbeDeadlineExpired(100,99))
+    }
     @Test fun generationChangeStopsTraversalAndCannotReturnPartialSuccess() {
         var checks=0;val root=Node(children=mutableListOf(Node(),Node()))
         rejected("SUPERSEDED"){snapshot(root,current={++checks<4})}

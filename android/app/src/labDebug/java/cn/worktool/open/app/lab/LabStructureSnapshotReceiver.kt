@@ -53,7 +53,9 @@ class LabStructureSnapshotReceiver:BroadcastReceiver() {
                 }
             },2000,TimeUnit.MILLISECONDS)
         }
-        fun finish(code:String) { if(finished.compareAndSet(false,true)) {
+        fun finish(code:String) {
+            if(structureProbeDeadlineExpired(created,now()))expired=true
+            if(finished.compareAndSet(false,true)) {
             timer?.cancel(false)
             val effective=if(expired)"TIMEOUT" else code
             pending.resultCode=if(effective=="OK")-1 else 0

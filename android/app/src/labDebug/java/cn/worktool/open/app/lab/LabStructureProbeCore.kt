@@ -7,6 +7,8 @@ internal interface StructureProbeNode {
     val textLength:Int
     fun child(index:Int):StructureProbeNode?
 }
+internal fun structureProbeDeadlineExpired(started:Long,now:Long)=now-started !in 0..2000
+
 internal class StructureProbeRejected(val code:String):RuntimeException(code)
 internal object LabStructureProbeCore {
     const val PACKAGE="com.tencent.wework"
@@ -14,7 +16,7 @@ internal object LabStructureProbeCore {
         var count=0;var bytes=0
         val lines=StringBuilder()
         fun budget() { if(!current())throw StructureProbeRejected("SUPERSEDED")
-            if(clock()-started !in 0..2000)throw StructureProbeRejected("TIME_BUDGET") }
+            if(structureProbeDeadlineExpired(started,clock()))throw StructureProbeRejected("TIME_BUDGET") }
         fun visit(n:StructureProbeNode,depth:Int) {
             budget();if(depth>20 || ++count>1000)throw StructureProbeRejected("TREE_BUDGET")
             if(n.packageName!=PACKAGE || n.windowId!=window)throw StructureProbeRejected("WINDOW_CHANGED")
