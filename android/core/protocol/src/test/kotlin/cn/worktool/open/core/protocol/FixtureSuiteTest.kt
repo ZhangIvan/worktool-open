@@ -151,6 +151,10 @@ class FixtureSuiteTest {
         // Kotlin CatalogExampleContractTest 消费——非 wire 信封夹具，不入 schema 校验）。
         val expected = setOf(
             "admin-command-examples.json",
+            // 2026-11-12 C1 capture_receipt_v1 共享 golden 向量（合同 v1.3 §10.3，W6 复核#3
+            // APPROVE-MERGE；W2 CaptureReceiptProtocolTest 内嵌同字节常量，root 三方核验
+            // BYTE-IDENTICAL——登记审计见 goal 交付目录 AUDIT-FINDINGS.json F09）
+            "capture-receipt-golden.json",
             "command-envelope.encrypted.json",
             "command-envelope.exec-result.json",
             "command-envelope.heartbeat.json",
