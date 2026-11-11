@@ -60,7 +60,10 @@ var requiredFields = map[int][]fieldSpec{
 	},
 	226: {
 		{Path: "titleList", Kind: kindArray, Desc: "昵称或群名"},
-		{Path: "originalContent", Kind: kindString, Desc: "被撤回消息 messageId"},
+		// 226 originalContent 语义冻结（2026-11-12 裁决 A-226）：待撤回消息原文
+		// 文本——端侧 RecallMessageExecutor 按原文 locateBubble 定位气泡长按撤回，
+		// 企微 UI 自动化无 messageId 可读面；旧「被撤回消息 messageId」为文档漂移。
+		{Path: "originalContent", Kind: kindString, Desc: "待撤回消息原文"},
 	},
 	234: {
 		{Path: "friend.name", Kind: kindString, Desc: "联系人名称"},

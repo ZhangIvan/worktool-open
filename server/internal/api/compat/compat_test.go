@@ -778,10 +778,42 @@ ON CONFLICT(robot_id, type) DO UPDATE SET callback_url=excluded.callback_url, up
 	}
 }
 
+// pairOwnerCtx 注册设备配对并返回携带认证 PairingOwner 的 ctx（K4/K5 基线清偿
+// 2026-11-12：9c816a5「Freeze ordinary passive callbacks with authenticated
+// atomic admission」起，被动回调行（kind=message_push）仅在**认证接纳**时随行
+// 冻结投递路由（payload._passiveRouteV1，events.go enqueueEventCallback 认证
+// 分支 → passiveRouteTx）；投递只认冻结路由、禁止改投（outbox.go callbackURLFor
+// → passiveURL，无冻结路由的行终态 skipped「frozen_route_unavailable …禁止改投」）。
+// 本助手让 K4/K5 兼容面测试走与生产一致的认证入向（设备=管线目标键 v1:<robot>，
+// type=11 绑定即冻结路由 URL；api 包同型助手 query_pair_fixture_test.go）。
+func pairOwnerCtx(t *testing.T, f *fixture) context.Context {
+	t.Helper()
+	ctx := context.Background()
+	deviceID := "v1:" + f.robot
+	if err := f.db.RegisterDevicePair(ctx, sqlite.Device{
+		DeviceID: deviceID, RobotID: f.robot, Status: "active",
+		Ed25519PublicKey: "synthetic-key-compat", DeviceX25519Public: "synthetic-x-compat",
+		TokenHash: "synthetic-hash-compat", TokenVersion: 1, PairedAt: time.Now().UTC(),
+	}, sqlite.Session{SessionID: "synthetic-pair-compat", DeviceID: deviceID, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.Exec(ctx, `UPDATE devices SET robot_id=? WHERE device_id=?`, f.robot, deviceID); err != nil {
+		t.Fatal(err)
+	}
+	owner, found, err := f.db.CurrentPairingOwnerTx(ctx, nil, deviceID)
+	if err != nil || !found {
+		t.Fatal(owner, err)
+	}
+	return sqlite.WithPairingOwner(ctx, owner)
+}
+
 // doc861677Item = doc-861677 请求示例形态（设备帧 receiveMessageList 项）。
 const doc861677Item = `{"spoken": "你好", "rawSpoken": "@管家 你好", "receivedName": "仑哥", "groupName": "测试群1", "groupRemark": "测试群1备注名", "roomType": 1, "atMe": "true", "textType": 1, "messageId": "m-861677-1"}`
 
-// TestK4TextMessagePush：文本消息 → type=11 绑定 URL 收到 doc-861677 全集 body。
+// TestK4TextMessagePush：文本消息（认证接纳，冻结路由=type=11 绑定 URL）→
+// 绑定 URL 收到 doc-861677 全集 body。投递面走 passiveURL 冻结路由
+// （9c816a5 冻结后 message_push 行不再按绑定表/全局 URL 改投——本测试
+// 2026-11-12 基线清偿改走认证入向，K4 契约断言不变）。
 func TestK4TextMessagePush(t *testing.T) {
 	f := newFixture(t)
 	const secret = "k4-secret"
@@ -789,7 +821,8 @@ func TestK4TextMessagePush(t *testing.T) {
 	bindType11(t, f, rcv.srv.URL+"/callback")
 	w := newWorker(t, f, rcv.srv.URL+"/callback", secret, nil)
 
-	ok, err := f.api.HandleTextMessagePush(context.Background(), "v1:"+f.robot, json.RawMessage(doc861677Item))
+	ctx := pairOwnerCtx(t, f) // 认证接纳（冻结路由随行；无认证行的投递面已冻结，见 pairOwnerCtx 注）
+	ok, err := f.api.HandleTextMessagePush(ctx, "v1:"+f.robot, json.RawMessage(doc861677Item))
 	if err != nil || !ok {
 		t.Fatalf("应入队 message_push: ok=%v err=%v", ok, err)
 	}
@@ -809,9 +842,16 @@ func TestK4TextMessagePush(t *testing.T) {
 			t.Fatalf("body[%s] = %v（want %v）: %v", k, body[k], v, body)
 		}
 	}
-	// 审计仅元数据（不含正文——§6.1 隐私口径）
+	if _, leaked := body["_passiveRouteV1"]; leaked {
+		t.Fatalf("分发 body 不得泄漏冻结路由私有字段: %v", body)
+	}
+	// 审计仅元数据（不含正文——§6.1 隐私口径；认证接纳路径审计 kind=passive_callback，
+	// ordinary_passive.go enqueuePassiveTx）
 	rows, _ := f.db.QueryDump(context.Background(),
-		`SELECT detail FROM audit_log WHERE kind='event_callback'`)
+		`SELECT detail FROM audit_log WHERE kind='passive_callback'`)
+	if len(rows) != 1 {
+		t.Fatalf("应有一条 passive_callback 审计: %v", rows)
+	}
 	if strings.Contains(rows[0][0], "你好") {
 		t.Fatalf("审计不得含消息正文: %s", rows[0][0])
 	}
@@ -862,8 +902,15 @@ ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_ms=excluded.updated
 
 // ---- K5：type:5000 同步代回复 ----
 
-// TestK5ReplyOnBehalf：接收器回 type:5000 → 3s 内 203 代回复入队（单次、定向
-// 群名）；无 5000 响应 → 不生成。
+// TestK5ReplyOnBehalf（2026-11-12 基线清偿，按 9c816a5 冻结语义重定 scope）：
+// push 行（认证接纳冻结路由）投递成功且接收器回 type:5000 → 普通运行时**不生成**
+// 203 代回复——9c816a5「Freeze ordinary passive callbacks…」在 maybeReplyOnBehalf
+// 首位加守卫（outbox.go:「Ordinary passive admission authorizes only the frozen
+// callback delivery. It does not authorize creating a new command via a mutable
+// robot lookup」；passiveCallbackKind(kind) 且未开 ImmutableRobotOwnership 即 return，
+// 响应体解析/放弃审计均不发生）。5000 兼容契约（docs/15 破坏级 #5）仍活：
+// exec_result 车道同函数全语义由 TestK5ReplyOnExecResultRow（基线绿）覆盖。
+// 旧断言（期待 push 行 203 入队）为冻结前语义——判测试过时非缺陷。
 func TestK5ReplyOnBehalf(t *testing.T) {
 	f := newFixture(t)
 	const secret = "k5-secret"
@@ -872,40 +919,45 @@ func TestK5ReplyOnBehalf(t *testing.T) {
 	bindType11(t, f, rcv.srv.URL+"/callback")
 	w := newWorker(t, f, rcv.srv.URL+"/callback", secret, nil)
 
-	if _, err := f.api.HandleTextMessagePush(context.Background(), "v1:"+f.robot, json.RawMessage(doc861677Item)); err != nil {
+	ctx := pairOwnerCtx(t, f) // 认证接纳（冻结路由随行，见 pairOwnerCtx 注）
+	if _, err := f.api.HandleTextMessagePush(ctx, "v1:"+f.robot, json.RawMessage(doc861677Item)); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.DeliverDue(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	// 投递面不受冻结影响：冻结路由 URL 收到一次回调（K4 契约同面）
 	if rcv.count() != 1 {
 		t.Fatalf("回调应投递一次: %d", rcv.count())
 	}
-	// 代回复 203 已入队：定向群名（groupName 优先于 receivedName）
+	// 冻结守卫：push 行的 5000 响应在普通运行时不得生成代回复指令
+	//（认证接纳的授权面=仅冻结投递，不含经可变 robot 反查创建新指令）
 	rows, err := f.db.QueryDump(context.Background(),
-		`SELECT command_type, payload FROM commands WHERE payload LIKE '%自动回复：收到~%'`)
+		`SELECT COUNT(*) FROM commands WHERE payload LIKE '%自动回复：收到~%'`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 1 || rows[0][0] != "203" {
-		t.Fatalf("应生成恰一条 203 代回复: %v", rows)
+	if rows[0][0] != "0" {
+		t.Fatalf("push 行 5000 响应在普通运行时不得生成代回复（冻结守卫）: %v", rows)
 	}
-	if !strings.Contains(rows[0][1], `"测试群1"`) || !strings.Contains(rows[0][1], "receivedContent") {
-		t.Fatalf("代回复应定向 groupName=测试群1: %s", rows[0][1])
-	}
-	// 单次不重试：行已 delivered，再触发投递不得重复生成代回复
+	// 行已 delivered 终态：再触发投递不产生任何新副作用
 	if err := w.DeliverDue(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	rows2, _ := f.db.QueryDump(context.Background(),
 		`SELECT COUNT(*) FROM commands WHERE payload LIKE '%自动回复：收到~%'`)
-	if rows2[0][0] != "1" {
-		t.Fatalf("代回复应单次（不重复生成）: %v", rows2)
+	if rows2[0][0] != "0" {
+		t.Fatalf("delivered 行不得重复产生副作用: %v", rows2)
 	}
 }
 
-// TestK5NoReplyWithout5000：普通响应（无 data.type=5000）→ 不生成代回复；
-// 5000 缺 info.text → 放弃 + 审计 reply_on_behalf_dropped（单次不重试）。
+// TestK5NoReplyWithout5000（2026-11-12 基线清偿，按 9c816a5 冻结语义重定 scope）：
+// 普通响应（无 data.type=5000）与 5000 缺 info.text 两场景，push 行均不生成代回复
+// 且**均无放弃审计**——冻结守卫在 maybeReplyOnBehalf 首位 return（早于响应体
+// 解析，见 TestK5ReplyOnBehalf 注与 outbox.go 守卫注释），reply_on_behalf_dropped
+// 审计仅发生在守卫放行的车道（exec_result，TestK5ReplyOnExecResultRow 同函数）。
+// 旧断言（期待空 text 落一条放弃审计）为冻结前语义——判测试过时非缺陷。
+// 场景 2 重新绑定后推送：冻结路由按接纳时点取新绑定 URL（重绑后旧行不改投）。
 func TestK5NoReplyWithout5000(t *testing.T) {
 	f := newFixture(t)
 	const secret = "k5b"
@@ -913,7 +965,8 @@ func TestK5NoReplyWithout5000(t *testing.T) {
 	rcv := newCBReceiver(t, secret, `{"code": 0, "message": "参数接收成功"}`)
 	bindType11(t, f, rcv.srv.URL+"/callback")
 	w := newWorker(t, f, rcv.srv.URL+"/callback", secret, nil)
-	if _, err := f.api.HandleTextMessagePush(context.Background(), "v1:"+f.robot, json.RawMessage(doc861677Item)); err != nil {
+	ctx := pairOwnerCtx(t, f) // 认证接纳（冻结路由随行，见 pairOwnerCtx 注）
+	if _, err := f.api.HandleTextMessagePush(ctx, "v1:"+f.robot, json.RawMessage(doc861677Item)); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.DeliverDue(context.Background()); err != nil {
@@ -922,10 +975,10 @@ func TestK5NoReplyWithout5000(t *testing.T) {
 	if n := len(f.commands(t)); n != 0 {
 		t.Fatalf("无 5000 不应生成指令: %d", n)
 	}
-	// 场景 2：5000 但空 text → 放弃审计
+	// 场景 2：5000 但空 text → 守卫早退：不生成指令、无放弃审计（冻结语义）
 	rcv2 := newCBReceiver(t, secret, `{"code": 0, "message": "x", "data": {"type": 5000, "info": {"text": ""}}}`)
 	bindType11(t, f, rcv2.srv.URL+"/callback")
-	if _, err := f.api.HandleTextMessagePush(context.Background(), "v1:"+f.robot, json.RawMessage(
+	if _, err := f.api.HandleTextMessagePush(ctx, "v1:"+f.robot, json.RawMessage(
 		strings.Replace(doc861677Item, `"messageId": "m-861677-1"`, `"messageId": "m-2"`, 1))); err != nil {
 		t.Fatal(err)
 	}
@@ -933,12 +986,12 @@ func TestK5NoReplyWithout5000(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := len(f.commands(t)); n != 0 {
-		t.Fatalf("空 text 应放弃: %d", n)
+		t.Fatalf("空 text 不得生成指令: %d", n)
 	}
 	rows, _ := f.db.QueryDump(context.Background(),
 		`SELECT COUNT(*) FROM audit_log WHERE kind='reply_on_behalf_dropped'`)
-	if rows[0][0] != "1" {
-		t.Fatalf("应有一条放弃审计: %v", rows)
+	if rows[0][0] != "0" {
+		t.Fatalf("push 行冻结守卫早退，不得落放弃审计（exec_result 车道才有）: %v", rows)
 	}
 }
 

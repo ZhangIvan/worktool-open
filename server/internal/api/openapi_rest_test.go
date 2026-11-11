@@ -122,17 +122,40 @@ func TestOpenAPIRegistryFullSurface(t *testing.T) {
 
 // TestOpenAPIRegistryAllRoutesSmoke 全量路由冒烟：注册表内每个 type 逐一提交，
 // 全部被受理（200 入队或 202 待审批），无一 101002 UNKNOWN_COMMAND。
-// L2 集 = 分级表 {219,234,304} ∪ 未登记分级表 fail-closed {236,237,238,239,240,244}。
+// L2 集 = 分级表 {219,234,304} ∪ 未登记分级表 fail-closed {236,237,238,239,240,244}
+// ——但 239 与 508/514 为「显式开启才可提交」的保留面类型：scheduler 管线在
+// queryRetention 未显式开启时 fail-closed 门拒（scheduler/pipeline.go 514/508 →
+// QUERY_RESULTS_UNAVAILABLE、239 → QUERY239_UNAVAILABLE，400/101001）。该门为
+// 2026-11-10 起的有意行为（提交面 opt-in：config.go -enable-query-239 等启动
+// 旗标；docs/query-frozen-routes.md「239/508/514 opt-in upgrades」；注册表
+// 排除集（openapi_registry.go REV-SRV-03）不含此三 type——它们仍按 apifox
+// 全量映射注册，门拒在管线层而非注册表层，非注册表漂移）。本冒烟装配未开启
+// 保留面 → 断言此三 type 走门拒 400/101001 且报文为对应门因，其余类型维持
+// 受理面断言（200/0 或 202/101006）。
 func TestOpenAPIRegistryAllRoutesSmoke(t *testing.T) {
 	f := newOpenAPIFixture(t)
 	l2 := map[int]bool{219: true, 234: true, 304: true, 236: true, 237: true, 238: true, 239: true, 240: true, 244: true}
+	// 保留面 opt-in 门（未开启时提交 = E02 门拒）：239 单独门因，508/514 共用
+	// controlled result retention 门因（依据见函数头注释）。
+	optInGateReason := map[int]string{
+		239: "QUERY239_UNAVAILABLE",
+		508: "QUERY_RESULTS_UNAVAILABLE",
+		514: "QUERY_RESULTS_UNAVAILABLE",
+	}
 	i := 0
 	for _, it := range openapiCommandRegistry {
 		i++
 		body := fmt.Sprintf(`{"type":%d,"targetRoom":"冒烟群-%d","receivedContent":"route-smoke-%d"}`, it.Type, it.Type, i)
 		status, env := f.post(t, body, nil)
 		code := codeOf(t, env)
-		if l2[it.Type] {
+		if reason, gated := optInGateReason[it.Type]; gated {
+			// 有意 fail-closed：保留面未显式开启 → 400/101001 + 对应门因
+			//（门因入断言防无关 101001 假通过）。
+			msg, _ := env["message"].(string)
+			if status != http.StatusBadRequest || code != openapiCodeInvalidBody || !strings.Contains(msg, reason) {
+				t.Fatalf("type=%d 应 400/%d 门拒且含 %s（保留面 opt-in），实际 %d/%d env=%v", it.Type, openapiCodeInvalidBody, reason, status, code, env)
+			}
+		} else if l2[it.Type] {
 			if status != http.StatusAccepted || code != openapiCodeApprovalRequired {
 				t.Fatalf("type=%d 应 202/%d（L2 审批门），实际 %d/%d env=%v", it.Type, openapiCodeApprovalRequired, status, code, env)
 			}

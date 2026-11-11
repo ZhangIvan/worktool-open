@@ -238,7 +238,12 @@ var adminCommandCatalog = []adminCommandEntry{
 	// （成员定位=friend 子结构，upstream 与执行器同读 friend.name）→ example
 	// 改 friend{name,markName} 形态。
 	{225, "修改群成员备注/标签", "L0", []string{"groupName", "friend.name"}, `{"type":225,"groupName":"交付群","friend":{"name":"成员乙","markName":"重要"}}`, "群·写操作", StatusImplemented},
-	{226, "撤回消息", "L0", []string{"titleList", "originalContent"}, `{"type":226,"titleList":["成员甲"],"originalContent":"被撤回消息ID"}`, "消息·管理", StatusImplemented},
+	// 226 冻结决策（2026-11-12 裁决 A-226）：originalContent 语义冻结为「待撤回消息
+	// 原文文本」——端侧 RecallMessageExecutor 按原文 locateBubble 定位首个命中气泡
+	// 长按撤回并校验系统提示（企微 UI 自动化无 messageId 可读面，字段名本义即原文；
+	// 同原文多消息定位首个命中为既有行为，2 分钟撤回窗由 verify 步守护）。旧 example
+	// 「被撤回消息ID」为文档漂移 → 修 example 值（字段名/required 不变）。
+	{226, "撤回消息", "L0", []string{"titleList", "originalContent"}, `{"type":226,"titleList":["成员甲"],"originalContent":"待撤回消息原文"}`, "消息·管理", StatusImplemented},
 	// 227 冻结决策（2026-11-05）：originTitle 幻影 → upstream/执行器同名三必填
 	// titleList(源会话)+messageList(原文定位键)+nameList(接收人)。
 	{227, "批量转发", "L1", []string{"titleList", "messageList", "nameList"}, `{"type":227,"titleList":["来源会话"],"messageList":[{"originalContent":"消息原文一","textType":1},{"originalContent":"消息原文二","textType":1}],"nameList":["成员甲"]}`, "消息·发送", StatusImplemented},
