@@ -469,10 +469,9 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "跨端契约冲突登记：服务端冻结面=messageId vs 端侧=原文匹配——待裁决后改",
-        "live 验收 NOT_RUN"
+        "实机撤回窗/多匹配真机行为验收（live）"
       ],
-      "currentPatch": "冲突证据 catalog.go:241 vs RecallMessageExecutor.kt:59-63（未改任何一侧）"
+      "currentPatch": "裁决 A-226：originalContent 冻结为待撤回消息原文（同字段名语义漂移修正，零协议变更）；服务端 Desc/example+四份夹具字节一致+admin 提示+端侧 3 锚定（fcb9210/370f5e6/78ab350/a655a90）"
     },
     {
       "id": "CMD-227",
@@ -953,8 +952,11 @@
       "candidateState": "已实现未验",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
-      "remaining": "真实上传通道已接，当前未验；原始zip隐私不能套用514专用敏感行排除，需专项核打包脱敏/预算。",
-      "currentPatch": null,
+      "remaining": [
+        "实机上传/打包验收（live）",
+        "dayZip meta 尾行字节不计入 rawBytes 预算（info 级已登记，W6-B2 独审）"
+      ],
+      "currentPatch": "；批2：SR-06 落地=LogExportPolicy 单源（514 规则逐字符复用）+dayZip 敏感行排除/sanitize/128KiB 未压缩预算/诚实截断+包内 meta（533382d）",
       "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
     },
     {

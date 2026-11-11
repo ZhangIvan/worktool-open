@@ -133,12 +133,15 @@
         "BASE"
       ],
       "status": "IN_PROGRESS",
-      "outcome": "W1 eight-family full 90-row contract verification + 4-chain independent confirmation (206→reliable etc. 7 revisions★); CHAIN-A implemented: 511 return failure propagation/cross-page refind + 205/208/209/218 send on-screen post-verification; remaining: 226 cross-end contract conflict adjudication, 510 SR-06, 509 byte channel unfrozen, live verification for each instruction belongs to G4",
+      "outcome": "批1：W1 八族全账核对+4 链确认+CHAIN-A(511+发送后验)。批2：226 跨端冲突裁决闭环（原文语义冻结）、510 SR-06 打包脱敏落地、基线 5 例测试漂移清偿（go test ./... 首次全绿）。剩余：509 字节通道、各指令实机验收 G4、七项未定义用户裁决",
       "entry": "docs/delivery/EXECUTION-BASELINE.md",
       "liveAcceptance": "NOT_RUN",
       "evidence": [
         "C:/Users/ivans/Documents/Codex/2026-11-05/task/zcode-goal-delivery-d033877f-20261111/W1-CONTRACT-VERDICTS.md",
-        "C:/Users/ivans/Documents/Codex/2026-11-05/task/zcode-goal-delivery-d033877f-20261111/W2-CHAINA-ANDROID-DELIVERY.txt"
+        "C:/Users/ivans/Documents/Codex/2026-11-05/task/zcode-goal-delivery-d033877f-20261111/W2-CHAINA-ANDROID-DELIVERY.txt",
+        "C:/Users/ivans/Documents/Codex/2026-11-05/task/zcode-goal-delivery-d033877f-20261111/B2-ADJUDICATIONS.md",
+        "C:/Users/ivans/Documents/Codex/2026-11-05/task/zcode-goal-delivery-d033877f-20261111/B2-SERVER-DELIVERY.txt",
+        "C:/Users/ivans/Documents/Codex/2026-11-05/task/zcode-goal-delivery-d033877f-20261111/B2-ANDROID-DELIVERY.txt"
       ]
     },
     {
