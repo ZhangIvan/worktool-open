@@ -1145,9 +1145,31 @@ function topoSvg(items) {
   }).join("");
   return "<svg class='topo-lines' viewBox='0 0 100 100' preserveAspectRatio='none' aria-hidden='true'>" + lines + "</svg>";
 }
+// U2 批1（纯函数，回归对象见 test/admin_home_failure_reason.spec.mjs）：工作台失败行
+// 原因文本。只认详情 results 中 exec_result 的 payload.errorCode（数字且 ≠0）与
+// lastError；都缺就如实说未记录，不用状态/猜测编造原因。详情状态已不是失败时，
+// 提示以任务轨迹为准（列表快照可能滞后）。
+function homeFailureReasonText(command, results) {
+  var c = command || {}, rows = Array.isArray(results) ? results : [];
+  if (typeof c.state === "string" && c.state && c.state !== "failed")
+    return "最新状态：" + stName(c.state) + "（不再是失败，以任务轨迹为准）";
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    if (r && r.kind === "exec_result" && r.payload && typeof r.payload === "object" &&
+        r.payload.errorCode !== undefined && Number(r.payload.errorCode) !== 0 && isFinite(Number(r.payload.errorCode))) {
+      var code = Number(r.payload.errorCode);
+      return "失败原因：errorCode " + code + " · " + (ERR_MEANING[code] || "未登记错误码（以协议文档为准）");
+    }
+  }
+  for (var k = 0; k < rows.length; k++) {
+    var r2 = rows[k];
+    if (r2 && r2.kind === "exec_result" && r2.lastError) return "失败原因（回执错误）：" + r2.lastError;
+  }
+  return "失败原因未随回执记录——打开任务轨迹核对终态事件";
+}
 function renderHome() {
   var homeRender = ++HOME_RENDER;
-  var HM = { devs: null, todoAps: null, todoUnks: null, todoUnknownN: null, todoUnkTotal: null, todoStates: { devices: "loading", approvals: "loading", unknowns: "loading", count: "loading" } };
+  var HM = { devs: null, todoAps: null, todoUnks: null, todoUnknownN: null, todoUnkTotal: null, todoTimedOut: {}, todoStates: { devices: "loading", approvals: "loading", unknowns: "loading", count: "loading" } };
   function activeHome() { return homeRender === HOME_RENDER && !!$("hm-recent"); }
   $("view").innerHTML =
     pageHead({ eyebrow: "OPERATIONS OVERVIEW", title: "工作台", sub: "先处理需要关注的设备与任务 · 统计口径：服务端 UTC 当天；错误率仅计真实执行终态（干跑/取消/未知不计入）",
@@ -1182,11 +1204,11 @@ function renderHome() {
   });
   api("GET", "/api/v1/admin/commands?state=execution_unknown&limit=1").then(function (j) {
     if (!activeHome()) return;
-    HM.todoUnknownN = homeTotal(j); HM.todoStates.count = "success";
+    HM.todoUnknownN = homeTotal(j); HM.todoStates.count = "success"; HM.todoTimedOut.count = false;
     hmPaintTodo();
-  }).catch(function () {
+  }).catch(function (e) {
     if (!activeHome()) return;
-    HM.todoUnknownN = null; HM.todoStates.count = "error"; hmPaintTodo();
+    HM.todoUnknownN = null; HM.todoStates.count = "error"; HM.todoTimedOut.count = !!(e && e.timeout); hmPaintTodo();
   });
   api("GET", "/api/v1/admin/devices").then(function (j) {
     if (!activeHome()) return;
@@ -1195,32 +1217,32 @@ function renderHome() {
     var paused = ds.filter(function (d) { return d.status === "paused"; }).length;
     $("hm-off").textContent = String(Math.max(0, ds.length - online));
     $("hm-paused").textContent = String(paused);
-    HM.devs = ds; HM.todoStates.devices = "success";
+    HM.devs = ds; HM.todoStates.devices = "success"; HM.todoTimedOut.devices = false;
     hmPaintTodo(); renderTopo(ds);
-  }).catch(function () {
+  }).catch(function (e) {
     if (!activeHome()) return;
     $("hm-off").textContent = "—"; $("hm-paused").textContent = "—";
     var t = $("hm-topo");
     if (t) t.innerHTML = "<div class='topo-empty'>设备拓扑加载失败（不影响其他面板）——可刷新重试</div>";
-    HM.devs = null; HM.todoStates.devices = "error"; hmPaintTodo();
+    HM.devs = null; HM.todoStates.devices = "error"; HM.todoTimedOut.devices = !!(e && e.timeout); hmPaintTodo();
   });
   // 待处理清单：待决议审批 + 结果未知任务 + 离线设备提示，仅显示前 5 条
   api("GET", "/api/v1/admin/approvals?status=pending").then(function (a) {
     if (!activeHome()) return;
     HM.todoAps = homeRows(a, "approvals", function (x) { return typeof x.approvalId === "string" && x.approvalId && x.status === "pending" && homeType(x.type) && typeof x.target === "string"; });
-    HM.todoStates.approvals = "success"; hmPaintTodo();
-  }).catch(function () {
+    HM.todoStates.approvals = "success"; HM.todoTimedOut.approvals = false; hmPaintTodo();
+  }).catch(function (e) {
     if (!activeHome()) return;
-    HM.todoAps = null; HM.todoStates.approvals = "error"; hmPaintTodo();
+    HM.todoAps = null; HM.todoStates.approvals = "error"; HM.todoTimedOut.approvals = !!(e && e.timeout); hmPaintTodo();
   });
   api("GET", "/api/v1/admin/commands?state=execution_unknown&limit=5").then(function (u) {
     if (!activeHome()) return;
     var total = homeTotal(u);
     HM.todoUnks = homeRows(u, "commands", function (c) { return typeof c.commandId === "string" && c.commandId && c.state === "execution_unknown" && homeType(c.type) && typeof c.target === "string"; });
-    HM.todoUnkTotal = total; HM.todoStates.unknowns = "success"; hmPaintTodo();
-  }).catch(function () {
+    HM.todoUnkTotal = total; HM.todoStates.unknowns = "success"; HM.todoTimedOut.unknowns = false; hmPaintTodo();
+  }).catch(function (e) {
     if (!activeHome()) return;
-    HM.todoUnks = null; HM.todoUnkTotal = null; HM.todoStates.unknowns = "error"; hmPaintTodo();
+    HM.todoUnks = null; HM.todoUnkTotal = null; HM.todoStates.unknowns = "error"; HM.todoTimedOut.unknowns = !!(e && e.timeout); hmPaintTodo();
   });
   api("GET", "/api/v1/admin/commands?limit=6").then(function (j) {
     if (!activeHome()) return;
@@ -1229,11 +1251,29 @@ function renderHome() {
       if (c.state === "execution_unknown") next = "<a href='#/tasks-current?id=" + encodeURIComponent(c.commandId) + "'>核对回执</a>";
       else if (c.state === "queued") next = "<a href='#/tasks-current?id=" + encodeURIComponent(c.commandId) + "'>查看轨迹</a>";
       else next = "<a href='#/tasks-current?id=" + encodeURIComponent(c.commandId) + "'>详情</a>";
+      // U2 批1（工作台失败原因）：列表接口不含错误码——失败行先占位，再逐条读
+      // 详情补原因；读取失败/超时或无回执时如实标注，不编造原因，也不阻塞其余行。
+      var reason = c.state === "failed"
+        ? "<div class='cell-sub' data-hmfr='" + esc(c.commandId) + "'>失败原因读取中…</div>"
+        : "";
       return "<tr><td><span class='cell-main'>" + esc(shortIdPlain(c.commandId)) + "</span> · " + typeCell(c.type) + "</td>" +
-        "<td class='mono'>" + esc(shortIdPlain(c.target)) + "</td><td>" + stPill(c.state) + "</td>" +
+        "<td class='mono'>" + esc(shortIdPlain(c.target)) + "</td><td>" + stPill(c.state) + reason + "</td>" +
         "<td>" + next + "</td></tr>";
     });
     $("hm-recent").innerHTML = rows.join("") || "<tr><td colspan='4' class='empty'>还没有任务——点右上「创建任务」开始</td></tr>";
+    forEach("#hm-recent [data-hmfr]", function (cell) {
+      var id = String(cell.getAttribute("data-hmfr") || "");
+      if (!id) return;
+      api("GET", "/api/v1/admin/commands/" + encodeURIComponent(id)).then(function (d) {
+        if (!activeHome() || !cell.parentNode) return;
+        if (!d || !d.command || d.command.commandId !== id || typeof d.command.state !== "string" || !Array.isArray(d.results))
+          throw new Error("工作台详情不完整");
+        cell.textContent = homeFailureReasonText(d.command, d.results);
+      }).catch(function () {
+        if (!activeHome() || !cell.parentNode) return;
+        cell.textContent = "失败原因未取得（读取失败或超时）——打开任务轨迹核对，不据此重发";
+      });
+    });
   }).catch(function (e) {
     if (!activeHome()) return;
     setState($("hm-recent"), e && e.timeout ? "timeout" : "error", 4, "", errName(e));
@@ -1293,7 +1333,9 @@ function renderHome() {
     var pending = [], errors = [];
     Object.keys(labels).forEach(function (key) {
       if (HM.todoStates[key] === "loading") pending.push(labels[key] + "加载中");
-      if (HM.todoStates[key] === "error") errors.push(labels[key] + "读取失败");
+      // U2 批1：读取超时 ≠ 读取失败——超时只表示未在窗口内得到响应（结果未知），
+      // 失败是服务端明确拒绝；两者后续动作提示不同，不混写。
+      if (HM.todoStates[key] === "error") errors.push(labels[key] + (HM.todoTimedOut[key] ? "读取超时" : "读取失败"));
     });
     // COUNT and the list are independent reads. A positive total is not an empty result.
     var changed = homeUnknownChanged();
