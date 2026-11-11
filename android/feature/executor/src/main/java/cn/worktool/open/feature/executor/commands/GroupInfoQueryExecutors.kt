@@ -46,7 +46,7 @@ class GetGroupMemberInfoExecutor(
             target = intent.targetDescription,
             paramsSummary = "groupName=${intent.groupName}, exitedGroupMustFail=true",
             steps = listOf(
-                CommonSteps.openConversation(rules, intent.groupName),
+                CommonSteps.openConversation(rules, intent.groupName, requireUniqueVisibleMatch = true),
                 CommonSteps.awaitChatReady(rules, timeouts),
                 CommonSteps.openGroupSettings(rules, timeouts),
                 readAndPushStep(intent),
@@ -66,11 +66,29 @@ class GetGroupMemberInfoExecutor(
         if (rules.findTextContains(root, "无法在已退出的群聊中发送消息") != null) {
             return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.GROUP_EXITED, "检测到已退出的群聊：${intent.groupName}")
         }
-        val groupName = rules.find(root, WeworkSelectorIds.SETTINGS_GROUP_NAME_TITLE)?.text.orEmpty()
+        val titles = rules.findAllUniqueChains(root, WeworkSelectorIds.SETTINGS_GROUP_NAME_TITLE)
+            ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "群详情链路歧义或读取超限；不输出结果")
+        if (titles.size != 1) return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.VERIFY_FAILED, "群详情标题不唯一；不输出结果",
+        )
+        val groupName = titles.single().text.orEmpty()
         if (groupName.isBlank()) {
             return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "未找到群聊: ${intent.groupName}（未读取到真实群名）")
         }
-        val remark = rules.find(root, WeworkSelectorIds.SETTINGS_GROUP_REMARK_VALUE)?.text.orEmpty()
+        val remarks = rules.findAllUniqueChains(root, WeworkSelectorIds.SETTINGS_GROUP_REMARK_VALUE)
+            ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "群详情链路歧义或读取超限；不输出结果")
+        if (remarks.size > 1) return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.VERIFY_FAILED, "群备注不唯一；不输出结果",
+        )
+        val remark = remarks.singleOrNull()?.text.orEmpty()
+        // Existing contract permits the exact remark as the navigation key. Neither
+        // name nor remark is a stable identity; only visible navigation ambiguity is rejected; global identity is unproven.
+        if (intent.groupName.isBlank() || (intent.groupName != groupName &&
+                (remark.isBlank() || intent.groupName != remark))) {
+            return@PlanStep StepOutcome.Failure(
+                ExecutorErrorCodes.VERIFY_FAILED, "群详情与请求名称或备注不匹配；不输出结果",
+            )
+        }
         val owner = rules.find(root, WeworkSelectorIds.SETTINGS_GROUP_OWNER)?.text.orEmpty()
         val announcement = rules.find(root, WeworkSelectorIds.SETTINGS_ANNOUNCEMENT_VALUE)?.text.orEmpty()
         val members = rules.findAll(root, WeworkSelectorIds.GROUP_MEMBER_LIST_ITEM)
@@ -117,7 +135,7 @@ class GetGroupNameInfoExecutor(
             target = intent.targetDescription,
             paramsSummary = "groupName=${intent.groupName}, exitedGroupStillSuccess=true",
             steps = listOf(
-                CommonSteps.openConversation(rules, intent.groupName),
+                CommonSteps.openConversation(rules, intent.groupName, requireUniqueVisibleMatch = true),
                 CommonSteps.awaitChatReady(rules, timeouts),
                 CommonSteps.openGroupSettings(rules, timeouts),
                 readAndPushStep(intent),
@@ -136,7 +154,12 @@ class GetGroupNameInfoExecutor(
         )
         // 「搜索到已退出群聊」分支显式判定（512 同一标记文本，语义相反）
         val exited = rules.findTextContains(root, "无法在已退出的群聊中发送消息") != null
-        val groupName = rules.find(root, WeworkSelectorIds.SETTINGS_GROUP_NAME_TITLE)?.text.orEmpty()
+        val titles = rules.findAllUniqueChains(root, WeworkSelectorIds.SETTINGS_GROUP_NAME_TITLE)
+            ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "群详情链路歧义或读取超限；不输出结果")
+        if (titles.size != 1) return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.VERIFY_FAILED, "群详情标题不唯一；不输出结果",
+        )
+        val groupName = titles.single().text.orEmpty()
         if (groupName.isBlank()) {
             // 退群 + 群名不可读：对照上游 201104「未找到群聊」失败（不虚构成功）
             return@PlanStep StepOutcome.Failure(
@@ -148,7 +171,20 @@ class GetGroupNameInfoExecutor(
                 },
             )
         }
-        val remark = rules.find(root, WeworkSelectorIds.SETTINGS_GROUP_REMARK_VALUE)?.text.orEmpty()
+        val remarks = rules.findAllUniqueChains(root, WeworkSelectorIds.SETTINGS_GROUP_REMARK_VALUE)
+            ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "群详情链路歧义或读取超限；不输出结果")
+        if (remarks.size > 1) return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.VERIFY_FAILED, "群备注不唯一；不输出结果",
+        )
+        val remark = remarks.singleOrNull()?.text.orEmpty()
+        // Existing contract permits the exact remark as the navigation key. Neither
+        // name nor remark is a stable identity; only visible navigation ambiguity is rejected; global identity is unproven.
+        if (intent.groupName.isBlank() || (intent.groupName != groupName &&
+                (remark.isBlank() || intent.groupName != remark))) {
+            return@PlanStep StepOutcome.Failure(
+                ExecutorErrorCodes.VERIFY_FAILED, "群详情与请求名称或备注不匹配；不输出结果",
+            )
+        }
         structured.onStructuredResult(
             commandType,
             buildJsonObject {

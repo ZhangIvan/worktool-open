@@ -159,10 +159,16 @@ async function start(){const h=harness();await settle();return h;}
 async function readback(h,rows=[]){latest(calls(h,'GET')).resolve(response({callbacks:rows}));latest(h.requests.filter(r=>r.url==='/api/v1/admin/devices')).resolve(response({devices:[]}));await settle();}
 function save(h){h.el('cb-robot').value='test-robot';h.el('cb-url').value='http://127.0.0.1/cb';h.el('cb-save').click();}
 const row={robotId:'test-robot',type:1,callbackUrl:'http://127.0.0.1/cb'};
-await test('real handler holds lock through PUT404 and pending POST',async()=>{
- const h=await start();await readback(h);save(h);await settle();assert.equal(calls(h,'PUT').length,1);
- latest(calls(h,'PUT')).resolve(response({},404));await settle();assert.equal(calls(h,'POST').length,1);assert.equal(h.el('cb-save').disabled,true);
- h.el('cb-save').click();await settle();assert.equal(calls(h,'PUT').length,1);assert.equal(calls(h,'POST').length,1);
+await test('missing update target never becomes a create request',async()=>{
+ const h=await start();await readback(h,[row]);save(h);await settle();assert.equal(calls(h,'PUT').length,1);
+ latest(calls(h,'PUT')).resolve(response({},404));await settle();assert.equal(calls(h,'POST').length,0);assert.equal(h.el('cb-save').disabled,false);
+ assert.match(h.el('view').textContent,/不自动新建/);
+});
+await test('explicit replace freezes method and payload and holds lock',async()=>{
+ const h=await start();await readback(h);h.el('cb-write-mode').value='replace';save(h);await settle();
+ assert.equal(calls(h,'PUT').length,0);assert.equal(calls(h,'POST').length,1);assert.equal(h.el('cb-save').disabled,true);
+ h.el('cb-write-mode').value='update';h.el('cb-robot').value='different';h.el('cb-save').click();await settle();
+ assert.equal(calls(h,'PUT').length,0);assert.equal(calls(h,'POST').length,1);assert.equal(JSON.parse(latest(calls(h,'POST')).options.body).robotId,'test-robot');
  latest(calls(h,'POST')).resolve(response({}));await settle();assert.equal(h.el('cb-save').disabled,false);
 });
 for(const transition of ['route','same-route','token'])await test('stale PUT404 cannot issue POST '+transition,async()=>{
@@ -170,10 +176,16 @@ for(const transition of ['route','same-route','token'])await test('stale PUT404 
  if(transition==='token')h.save('new-token');else h.nav(transition==='route'?'#/tasks-current?id=B':'#/int-callbacks');
  await settle();const before=h.el('view').innerHTML;pending.resolve(response({},404));await settle();assert.equal(calls(h,'POST').length,0);assert.equal(h.el('view').innerHTML,before);
 });
-await test('ambiguous POST blocked until matching readback and never replayed',async()=>{
- const h=await start();await readback(h);save(h);await settle();latest(calls(h,'PUT')).resolve(response({},404));await settle();latest(calls(h,'POST')).reject(new Error('network'));await settle();
+await test('ambiguous POST needs explicit acceptance after readback and never replays',async()=>{
+ const h=await start();await readback(h);h.el('cb-write-mode').value='replace';save(h);await settle();latest(calls(h,'POST')).reject(new Error('network'));await settle();
  assert.equal(h.el('cb-save').disabled,true);await readback(h,[]);assert.equal(h.el('cb-save').disabled,true);
- h.el('cb-save').click();assert.equal(calls(h,'POST').length,1);h.el('cb-recheck').click();await settle();await readback(h,[row]);assert.equal(h.el('cb-save').disabled,false);assert.equal(calls(h,'POST').length,1);
+ h.el('cb-save').click();assert.equal(calls(h,'POST').length,1);h.el('cb-recheck').click();await settle();await readback(h,[row]);assert.equal(h.el('cb-save').disabled,true);assert.equal(calls(h,'POST').length,1);h.el('cb-accept-current').click();h.el('modal-ok').click();assert.equal(h.el('cb-save').disabled,false);assert.equal(calls(h,'POST').length,1);
+});
+await test('same URL old readback never proves unknown update succeeded',async()=>{
+ const h=await start();await readback(h,[row]);save(h);await settle();latest(calls(h,'PUT')).reject(new Error('network'));await settle();
+ assert.equal(h.el('cb-accept-current').disabled,true);await readback(h,[row]);assert.equal(h.el('cb-save').disabled,true);
+ h.el('cb-write-mode').value='replace';h.el('cb-save').click();await settle();assert.equal(calls(h,'POST').length,0);assert.equal(calls(h,'PUT').length,1);
+ h.el('cb-accept-current').click();const confirmation=h.el('modal-ok');h.nav('#/int-callbacks');await settle();confirmation.onclick();assert.equal(h.el('cb-save').disabled,true);
 });
 await test('old read cannot replace fresh callback list',async()=>{
  const h=await start();const old=latest(calls(h,'GET')),dev=latest(h.requests.filter(r=>r.url==='/api/v1/admin/devices'));

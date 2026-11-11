@@ -1,0 +1,1815 @@
+{
+  "schemaVersion": 1,
+  "baseline": "fc6725109048b6cd9adda21a4aff190fa69012b0",
+  "purpose": "唯一全量范围账；历史定向审查不等于当前全能力验收",
+  "counts": {
+    "catalog": 52,
+    "additional": 8,
+    "nonCommand": 30,
+    "totalRows": 90,
+    "pendingCurrentFullAcceptance": 90
+  },
+  "rows": [
+    {
+      "id": "CMD-201",
+      "name": "停止任务回首页",
+      "kind": "catalog",
+      "type": 201,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-202",
+      "name": "主循环开关",
+      "kind": "catalog",
+      "type": 202,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-203",
+      "name": "发送文本消息",
+      "kind": "catalog",
+      "type": 203,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-204",
+      "name": "引用回复消息",
+      "kind": "catalog",
+      "type": 204,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-205",
+      "name": "转发消息",
+      "kind": "catalog",
+      "type": 205,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-206",
+      "name": "创建群（拉人/公告/备注）",
+      "kind": "catalog",
+      "type": 206,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-207",
+      "name": "修改群配置（含拉人/踢人）",
+      "kind": "catalog",
+      "type": 207,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-208",
+      "name": "推送微盘图片",
+      "kind": "catalog",
+      "type": 208,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-209",
+      "name": "推送微盘文件",
+      "kind": "catalog",
+      "type": 209,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-210",
+      "name": "推送小程序",
+      "kind": "catalog",
+      "type": 210,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-211",
+      "name": "推送腾讯文档",
+      "kind": "catalog",
+      "type": 211,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-212",
+      "name": "通过全部待处理好友请求",
+      "kind": "catalog",
+      "type": 212,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-213",
+      "name": "按手机号添加好友",
+      "kind": "catalog",
+      "type": 213,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-214",
+      "name": "展示群信息",
+      "kind": "catalog",
+      "type": 214,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-218",
+      "name": "推送文件",
+      "kind": "catalog",
+      "type": 218,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-219",
+      "name": "解散群",
+      "kind": "catalog",
+      "type": 219,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-220",
+      "name": "从群添加好友",
+      "kind": "catalog",
+      "type": 220,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-221",
+      "name": "添加待办",
+      "kind": "catalog",
+      "type": 221,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-222",
+      "name": "打卡",
+      "kind": "catalog",
+      "type": 222,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-223",
+      "name": "切换企业",
+      "kind": "catalog",
+      "type": 223,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-224",
+      "name": "推送链接",
+      "kind": "catalog",
+      "type": 224,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-225",
+      "name": "修改群成员备注/标签",
+      "kind": "catalog",
+      "type": 225,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-226",
+      "name": "撤回消息",
+      "kind": "catalog",
+      "type": 226,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-227",
+      "name": "批量转发",
+      "kind": "catalog",
+      "type": 227,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-228",
+      "name": "合并转发",
+      "kind": "catalog",
+      "type": 228,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-229",
+      "name": "批量发送",
+      "kind": "catalog",
+      "type": 229,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-230",
+      "name": "合并发送",
+      "kind": "catalog",
+      "type": 230,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-233",
+      "name": "扫一扫",
+      "kind": "catalog",
+      "type": 233,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-234",
+      "name": "删除联系人",
+      "kind": "catalog",
+      "type": 234,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-236",
+      "name": "删除单向联系人",
+      "kind": "catalog",
+      "type": 236,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-237",
+      "name": "清理企微缓存",
+      "kind": "catalog",
+      "type": 237,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-238",
+      "name": "批量发送文本",
+      "kind": "catalog",
+      "type": 238,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-239",
+      "name": "创建客户群活码",
+      "kind": "catalog",
+      "type": 239,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-240",
+      "name": "添加群公告网页",
+      "kind": "catalog",
+      "type": 240,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-244",
+      "name": "退出群",
+      "kind": "catalog",
+      "type": 244,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-303",
+      "name": "接口连通测试",
+      "kind": "catalog",
+      "type": 303,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-304",
+      "name": "清空待执行队列",
+      "kind": "catalog",
+      "type": 304,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-501",
+      "name": "查询群信息（按名单）",
+      "kind": "catalog",
+      "type": 501,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-502",
+      "name": "查询好友列表",
+      "kind": "catalog",
+      "type": 502,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "TARGETED_SOURCE",
+        "status": "历史有限证据保留；当前候选实机NOT_RUN",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "同名联系人/真实跨页/真实末页人工样本",
+        "当前候选同commandId端到端验收"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-503",
+      "name": "查询我的信息",
+      "kind": "catalog",
+      "type": 503,
+      "package": "R1/Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "TARGETED_SOURCE",
+        "status": "历史有限证据保留；当前候选实机NOT_RUN",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "最终候选持久BODY/RESULT/确认及后台回调全链复核",
+        "其他账号/版本/拒绝与恢复实测"
+      ],
+      "currentPatch": "R1新命令回调冻结与迁移/降级防护离线回归通过；命令完整业务验收不继承历史PASS"
+    },
+    {
+      "id": "CMD-504",
+      "name": "获取群二维码",
+      "kind": "catalog",
+      "type": 504,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-505",
+      "name": "查询最近会话",
+      "kind": "catalog",
+      "type": 505,
+      "package": "R1/Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "TARGETED_SOURCE",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": "当前实现存在；旧矩阵基本保持。实际同名语义/原APK等价性未确认，不能承诺不丢同名。",
+      "currentPatch": "R1新命令回调冻结与迁移/降级防护离线回归通过；命令完整业务验收不继承历史PASS"
+    },
+    {
+      "id": "CMD-506",
+      "name": "查询企业列表",
+      "kind": "catalog",
+      "type": 506,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "TARGETED_SOURCE",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": "实现存在未验；原文件注释称FR-34自拟契约，不能当原APK逐字段等价证据。",
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-507",
+      "name": "查询全部好友",
+      "kind": "catalog",
+      "type": 507,
+      "package": "A1/Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "TARGETED_SOURCE",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": "部分范围实现，存在同名合并残余；不能把全部好友标题当全账户完成。",
+      "currentPatch": "A1定向修复离线回归通过；原同名/目标/链歧义反例保留；完整范围和最终实机仍未验"
+    },
+    {
+      "id": "CMD-508",
+      "name": "查询全部群",
+      "kind": "catalog",
+      "type": 508,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "TARGETED_SOURCE",
+        "status": "历史阻断已修；生产链存在，当前实机NOT_RUN",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "当前真实群列表/跨页/同名/返回变化/末页证据",
+        "签名只证观察一致性非稳定群身份；完整性不承诺"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-509",
+      "name": "上传本地文件/日志",
+      "kind": "catalog",
+      "type": 509,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "TARGETED_SOURCE",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": "完整文件上传未实现；元数据报告不能翻为上传成功，路径隐私与契约需专项裁决。",
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-510",
+      "name": "上传运行日志包",
+      "kind": "catalog",
+      "type": 510,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "TARGETED_SOURCE",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": "真实上传通道已接，当前未验；原始zip隐私不能套用514专用敏感行排除，需专项核打包脱敏/预算。",
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-511",
+      "name": "查询会议信息",
+      "kind": "catalog",
+      "type": 511,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "TARGETED_SOURCE",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": "未完成可信校准/分页往返与返回失败传播，不能列真实可用；不移植508修复即声称解决。",
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-512",
+      "name": "查询群成员信息",
+      "kind": "catalog",
+      "type": 512,
+      "package": "A1/Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "TARGETED_SOURCE",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": "当前可见成员子集实现；范围/目标绑定/完整性未闭环，原APK字段等价待核。",
+      "currentPatch": "A1定向修复离线回归通过；原同名/目标/链歧义反例保留；完整范围和最终实机仍未验"
+    },
+    {
+      "id": "CMD-513",
+      "name": "查询设备资源",
+      "kind": "catalog",
+      "type": 513,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "TARGETED_SOURCE",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": "生产入口与服务消费者存在；当前资源值/字段单位/三端结果和失败恢复未实机核验。",
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-514",
+      "name": "查询日志片段",
+      "kind": "catalog",
+      "type": 514,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "TARGETED_SOURCE",
+        "status": "历史阻断已修；生产链存在，当前实机NOT_RUN",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "真实日志日期/跨年/授权读取与回调验收",
+        "排除敏感行和截断边界不能称完整原始日志"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CMD-515",
+      "name": "查询群名信息",
+      "kind": "catalog",
+      "type": 515,
+      "package": "A1/Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "TARGETED_SOURCE",
+        "status": "待逐行语义核验；历史状态不自动继承",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": "轻查询实现存在；未校准形态、目标归属及实际后台/回调仍待验。",
+      "currentPatch": "A1定向修复离线回归通过；原同名/目标/链歧义反例保留；完整范围和最终实机仍未验"
+    },
+    {
+      "id": "CMD-215",
+      "name": "创建防骚扰规则",
+      "kind": "additional",
+      "type": 215,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "TARGETED_SOURCE",
+        "status": "待定义，入口禁用",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "未实现",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "业务契约定义及明确纳入范围",
+        "所有入口全量动态反例本轮未重跑"
+      ],
+      "currentPatch": null,
+      "scope": "待定义，入口不可用；首发范围待用户裁决"
+    },
+    {
+      "id": "CMD-216",
+      "name": "修改防骚扰规则",
+      "kind": "additional",
+      "type": 216,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "TARGETED_SOURCE",
+        "status": "待定义，入口禁用",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "未实现",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "业务契约定义及明确纳入范围",
+        "所有入口全量动态反例本轮未重跑"
+      ],
+      "currentPatch": null,
+      "scope": "待定义，入口不可用；首发范围待用户裁决"
+    },
+    {
+      "id": "CMD-217",
+      "name": "删除防骚扰规则",
+      "kind": "additional",
+      "type": 217,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "TARGETED_SOURCE",
+        "status": "待定义，入口禁用",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "未实现",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "业务契约定义及明确纳入范围",
+        "所有入口全量动态反例本轮未重跑"
+      ],
+      "currentPatch": null,
+      "scope": "待定义，入口不可用；首发范围待用户裁决"
+    },
+    {
+      "id": "CMD-231",
+      "name": "语音通话",
+      "kind": "additional",
+      "type": 231,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "TARGETED_SOURCE",
+        "status": "待定义，入口禁用",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "未实现",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "业务契约定义及明确纳入范围",
+        "所有入口全量动态反例本轮未重跑"
+      ],
+      "currentPatch": null,
+      "scope": "待定义，入口不可用；首发范围待用户裁决"
+    },
+    {
+      "id": "CMD-232",
+      "name": "视频通话",
+      "kind": "additional",
+      "type": 232,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "TARGETED_SOURCE",
+        "status": "待定义，入口禁用",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "未实现",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "业务契约定义及明确纳入范围",
+        "所有入口全量动态反例本轮未重跑"
+      ],
+      "currentPatch": null,
+      "scope": "待定义，入口不可用；首发范围待用户裁决"
+    },
+    {
+      "id": "CMD-241",
+      "name": "未定义编号241",
+      "kind": "additional",
+      "type": 241,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "TARGETED_SOURCE",
+        "status": "待定义，入口禁用",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "未实现",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "业务契约定义及明确纳入范围",
+        "所有入口全量动态反例本轮未重跑"
+      ],
+      "currentPatch": null,
+      "scope": "待定义，入口不可用；首发范围待用户裁决"
+    },
+    {
+      "id": "CMD-242",
+      "name": "未定义编号242",
+      "kind": "additional",
+      "type": 242,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "TARGETED_SOURCE",
+        "status": "待定义，入口禁用",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "未实现",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "业务契约定义及明确纳入范围",
+        "所有入口全量动态反例本轮未重跑"
+      ],
+      "currentPatch": null,
+      "scope": "待定义，入口不可用；首发范围待用户裁决"
+    },
+    {
+      "id": "CMD-243",
+      "name": "二维码URL入群（个微）",
+      "kind": "additional",
+      "type": 243,
+      "package": "Q1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "TARGETED_SOURCE",
+        "status": "完整业务未实现；安全门存在",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "可信二维码/真实个微流程校准与生产端口",
+        "副作用另授权，当前不下载/入群"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-IDENTITY",
+      "name": "唯一设备身份",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-ROBOT",
+      "name": "业务机器人绑定",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-SESSION",
+      "name": "在线握手重连",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-CAPTURE",
+      "name": "持续消息采集",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "TARGETED_SOURCE",
+        "status": "生产生命周期/同意门已接；实际采集未校准关闭",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "真实页面/room reader/review与限定授权；未启用、未实机"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-CALLBACK",
+      "name": "消息与事件回调",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-ACCESSIBILITY",
+      "name": "无障碍权限",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-NOTIFICATION",
+      "name": "通知权限",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-OVERLAY",
+      "name": "悬浮控制权限",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-VERSION",
+      "name": "App和企微版本",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-CONFIG",
+      "name": "运行配置",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-COLDSTART",
+      "name": "冷启动和ANR",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-STOP",
+      "name": "停止恢复和执行代次",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-QUEUE",
+      "name": "排队TTL与故障恢复",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-OPENAPI",
+      "name": "OpenAPI认证授权",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-RECOVERY",
+      "name": "恢复历史与受控恢复",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-BACKUP",
+      "name": "数据库备份恢复",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-UPGRADE",
+      "name": "跨端升级回滚",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-LOCALRULE",
+      "name": "本地规则执行",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-LOGGING",
+      "name": "可观测日志",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-ADMIN-HOME",
+      "name": "后台工作台",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-ADMIN-DEVICES",
+      "name": "后台设备管理",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-ADMIN-TASKS",
+      "name": "后台任务创建与详情",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-ADMIN-QUEUES",
+      "name": "后台队列管理",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-ADMIN-APPROVALS",
+      "name": "后台审批",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-ADMIN-CRON",
+      "name": "后台定时任务",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-ADMIN-CALLBACKS",
+      "name": "后台回调配置记录",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-ADMIN-OBSERVABILITY",
+      "name": "后台执行日志与审计",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-ADMIN-APIUI",
+      "name": "后台OpenAPI管理页",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-ADMIN-SECURITYUI",
+      "name": "后台安全设置页",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    },
+    {
+      "id": "CAP-APPUI",
+      "name": "App整体可操作界面",
+      "kind": "nonCommand",
+      "type": null,
+      "package": "R2/A2/C1/U2/O1",
+      "historicalReview": {
+        "commit": "edae56ca1c824985cb9a3b5b408c095e6e988b8e",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "待逐行语义核验；不继承旧结论",
+        "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
+      },
+      "candidateState": "待核",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产接线及后续证据未逐项深核"
+      ],
+      "currentPatch": null
+    }
+  ]
+}

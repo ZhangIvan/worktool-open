@@ -33,7 +33,11 @@ func testRecent505Sender(t *testing.T, route string) {
 	s, db := newEventsServer(t)
 	now := time.Unix(1800000000, 0).UTC()
 	s.Now = func() time.Time { return now }
-	q, e := db.OpenSyntheticQueryRetention(ctx, sqlite.QueryRetentionOptions{CohortStart: now, Digest: func(b []byte) (string, error) { h := sha256.Sum256(b); return hex.EncodeToString(h[:]), nil }})
+	globalAtInsert := ""
+	if route == "global" {
+		globalAtInsert = "http://localhost/authorized"
+	}
+	q, e := db.OpenSyntheticQueryRetention(ctx, sqlite.QueryRetentionOptions{GlobalCallbackURL: globalAtInsert, CohortStart: now, Digest: func(b []byte) (string, error) { h := sha256.Sum256(b); return hex.EncodeToString(h[:]), nil }})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -41,6 +45,9 @@ func testRecent505Sender(t *testing.T, route string) {
 		t.Fatal(e)
 	}
 	ctx = queryPairFixture(t, db, "synthetic-device", "synthetic", now)
+	if route == "robot" || route == "frozen-url" {
+		bindRobotCallback(t, db, "synthetic", 11, "http://localhost/authorized")
+	}
 	e = db.InsertCommand(ctx, nil, sqlite.Command{CommandID: "retained", Target: "synthetic-device", CommandType: typ, Payload: `{}`, State: "running", CreatedAt: now})
 	if e == nil {
 		c, _, err := db.GetCommand(ctx, "retained")
@@ -72,9 +79,6 @@ func testRecent505Sender(t *testing.T, route string) {
 	}
 	if e = tx.Commit(); e != nil {
 		t.Fatal(e)
-	}
-	if route == "robot" || route == "frozen-url" {
-		bindRobotCallback(t, db, "synthetic", 11, "http://localhost/authorized")
 	}
 	calls := 0
 	client := &http.Client{Transport: recentRetentionTransport(func(r *http.Request) (*http.Response, error) {

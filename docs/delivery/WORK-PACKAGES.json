@@ -1,0 +1,236 @@
+{
+  "schemaVersion": 1,
+  "baselineCommit": "fc6725109048b6cd9adda21a4aff190fa69012b0",
+  "candidateBranch": "codex/delivery-candidate-20261111",
+  "release": "NOT_READY",
+  "statusMeaning": {
+    "REVIEW": "实现或计划待最终独审/证据",
+    "OFFLINE_PASS": "范围内离线完成，不是发布/实机通过",
+    "LIVE_GATED": "无当前具体现场额度，不阻止其他包",
+    "TODO": "尚未执行",
+    "IN_PROGRESS": "当前执行",
+    "NOT_READY": "门禁未通过"
+  },
+  "packages": [
+    {
+      "id": "BASE",
+      "stage": "G0",
+      "owner": "root",
+      "dependsOn": [],
+      "status": "OFFLINE_PASS",
+      "outcome": "统一候选、来源和阶段依赖审计通过；不代表功能验收",
+      "entry": "docs/delivery/EXECUTION-BASELINE.md",
+      "liveAcceptance": "NOT_RUN",
+      "evidence": [
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-evidence-20261111\\PLAN-ANDROID-ADMIN-PRE-AUDIT.txt"
+      ]
+    },
+    {
+      "id": "R1",
+      "stage": "G1",
+      "owner": "server",
+      "dependsOn": [
+        "BASE"
+      ],
+      "status": "OFFLINE_PASS",
+      "outcome": "503/505新命令冻结回调、迁移和降级防护",
+      "entry": "server/internal/store/sqlite/query_retention.go",
+      "liveAcceptance": "NOT_RUN",
+      "evidence": [
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-evidence-20261111\\server-final-targeted.log",
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-evidence-20261111\\f2-old-binary-downgrade.log",
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-evidence-20261111\\F2-SOURCE-MANIFEST.json"
+      ]
+    },
+    {
+      "id": "A1",
+      "stage": "G1",
+      "owner": "android",
+      "dependsOn": [
+        "BASE"
+      ],
+      "status": "OFFLINE_PASS",
+      "outcome": "507保留同名观察；512/515目标详情校验",
+      "entry": "android/feature/executor/src/main/java/cn/worktool/open/feature/executor/commands/GroupInfoQueryExecutors.kt",
+      "liveAcceptance": "NOT_RUN",
+      "evidence": [
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-evidence-20261111\\android-query-final-result.json"
+      ]
+    },
+    {
+      "id": "U1",
+      "stage": "G1",
+      "owner": "admin",
+      "dependsOn": [
+        "BASE"
+      ],
+      "status": "OFFLINE_PASS",
+      "outcome": "明确更新与新增/替换；404禁止隐式重建",
+      "entry": "admin/index.html",
+      "liveAcceptance": "NOT_RUN",
+      "evidence": [
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-evidence-20261111\\admin-callback-final.log",
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-evidence-20261111\\admin-ui-final.log"
+      ]
+    },
+    {
+      "id": "R2",
+      "stage": "G1",
+      "owner": "server",
+      "dependsOn": [
+        "R1"
+      ],
+      "status": "TODO",
+      "outcome": "会话/队列/TTL/停止/重启/持久ACK可靠性",
+      "entry": "docs/delivery/EXECUTION-BASELINE.md",
+      "liveAcceptance": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": "A2",
+      "stage": "G1",
+      "owner": "android",
+      "dependsOn": [
+        "A1"
+      ],
+      "status": "TODO",
+      "outcome": "冷启动ANR、权限/连接/身份与操作反馈",
+      "entry": "docs/delivery/EXECUTION-BASELINE.md",
+      "liveAcceptance": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": "Q1",
+      "stage": "G2",
+      "owner": "android+server",
+      "dependsOn": [
+        "BASE"
+      ],
+      "status": "IN_PROGRESS",
+      "outcome": "60指令逐项契约与生产链补差",
+      "entry": "docs/delivery/EXECUTION-BASELINE.md",
+      "liveAcceptance": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": "C1",
+      "stage": "G2",
+      "owner": "android+server",
+      "dependsOn": [
+        "BASE"
+      ],
+      "status": "TODO",
+      "outcome": "持续采集离线就绪：范围/校准接口/撤销与持久化反例；不含实机完成",
+      "entry": "docs/delivery/EXECUTION-BASELINE.md",
+      "liveAcceptance": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": "U2",
+      "stage": "G2",
+      "owner": "admin",
+      "dependsOn": [
+        "U1"
+      ],
+      "status": "TODO",
+      "outcome": "全页面真实操作与原设计验收",
+      "entry": "admin/index.html",
+      "liveAcceptance": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": "O1",
+      "stage": "G2",
+      "owner": "root",
+      "dependsOn": [
+        "R2"
+      ],
+      "status": "TODO",
+      "outcome": "自启动、监控、备份恢复与运维",
+      "entry": "docs/ops",
+      "liveAcceptance": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": "BUILD",
+      "stage": "G3",
+      "owner": "root",
+      "dependsOn": [
+        "R1",
+        "A1",
+        "U1"
+      ],
+      "status": "IN_PROGRESS",
+      "outcome": "本轮统一三端包；阶段完整通过仍依赖R2/A2/Q1/C1/U2/O1",
+      "entry": "docs/delivery/EXECUTION-BASELINE.md",
+      "liveAcceptance": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": "CALIBRATION",
+      "stage": "G4-subgate",
+      "owner": "root",
+      "dependsOn": [
+        "BUILD",
+        "C1"
+      ],
+      "status": "LIVE_GATED",
+      "outcome": "具体授权后一次窗口处置/校准子批；不依赖LIVE完成，失败停不重试",
+      "entry": "docs/delivery/EXECUTION-BASELINE.md",
+      "liveAcceptance": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": "LIVE",
+      "stage": "G4",
+      "owner": "root",
+      "dependsOn": [
+        "BUILD",
+        "R2",
+        "A2",
+        "Q1",
+        "C1",
+        "U2",
+        "O1",
+        "CALIBRATION"
+      ],
+      "status": "LIVE_GATED",
+      "outcome": "具体新授权后最终候选端到端/恢复/回滚",
+      "entry": "docs/delivery/EXECUTION-BASELINE.md",
+      "liveAcceptance": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": "RELEASE",
+      "stage": "G5",
+      "owner": "root",
+      "dependsOn": [
+        "LIVE"
+      ],
+      "status": "NOT_READY",
+      "outcome": "范围裁决、全门禁与发布签收",
+      "entry": "docs/delivery/EXECUTION-BASELINE.md",
+      "liveAcceptance": "NOT_RUN",
+      "evidence": []
+    }
+  ],
+  "undefinedCommands": [
+    215,
+    216,
+    217,
+    231,
+    232,
+    241,
+    242
+  ],
+  "scopeDecision": "用户尚未裁决是否排除七项；不能自行缩减发布",
+  "restrictions": [
+    "203 closed",
+    "robot unbound",
+    "no new live operation authorized",
+    "no historical replay",
+    "no push/main merge"
+  ],
+  "freezeSnapshotOnly": true,
+  "executionReceipt": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-evidence-20261111\\DELIVERY.json"
+}

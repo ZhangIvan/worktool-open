@@ -370,6 +370,10 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
 
     private val engine = SelectorEngine()
 
+    /** Null rejects ambiguous chain steps or incomplete bounded traversal. */
+    fun findAllUniqueChains(root: UiNode, selectorId: String): List<UiNode>? =
+        engine.resolveAllUniqueChains(root, def(selectorId))
+
     /** 按选择器 ID 解析定义（配置缺失该 ID 且无默认 = 规则错误，fail-fast）。 */
     fun def(id: String): SelectorDef =
         config?.selector(id) ?: DEFAULTS[id]

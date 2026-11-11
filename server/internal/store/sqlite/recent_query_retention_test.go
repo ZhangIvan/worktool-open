@@ -15,7 +15,7 @@ func recentRetentionFixture(t *testing.T) (*DB, *QueryRetention, time.Time) {
 	t.Helper()
 	db := openTestDB(t)
 	now := time.Date(2026, 11, 8, 1, 0, 0, 0, time.UTC)
-	q, e := db.OpenSyntheticQueryRetention(context.Background(), QueryRetentionOptions{CohortStart: now, Digest: func(b []byte) (string, error) { sum := sha256.Sum256(b); return hex.EncodeToString(sum[:]), nil }})
+	q, e := db.OpenSyntheticQueryRetention(context.Background(), QueryRetentionOptions{GlobalCallbackURL: "http://localhost/original", CohortStart: now, Digest: func(b []byte) (string, error) { sum := sha256.Sum256(b); return hex.EncodeToString(sum[:]), nil }})
 	if e != nil {
 		t.Fatal(e)
 	}

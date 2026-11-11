@@ -14,6 +14,8 @@ import (
 )
 
 type QueryRetentionOptions struct {
+	// Constructor-only505 fallback; frozen before command insertion, never from a later worker.
+	GlobalCallbackURL             string
 	Enable239                     bool
 	Enable514                     bool
 	Enable508                     bool
@@ -123,6 +125,9 @@ func (db *DB) openQueryRetention(ctx context.Context, o QueryRetentionOptions) (
 			return e
 		}
 		if _, e := tx.ExecContext(ctx, querySchema); e != nil {
+			return e
+		}
+		if _, e := tx.ExecContext(ctx, queryFrozenRouteDDLWithIfNotExists()); e != nil {
 			return e
 		}
 		for _, ddl := range queryEnrollmentGuards {
@@ -736,6 +741,14 @@ func (q *QueryRetention) AcquireRecipientPermit(ctx context.Context, id string, 
 			if !handled || recipient == "" {
 				return q.deferQueryRecipientTx(ctx, tx, id, now)
 			}
+		} else if r.Type == 503 || r.Type == 505 {
+			recipient, err = q.frozenOrdinaryQueryRecipientTx(ctx, tx, id, r.Type, owner)
+			if err != nil {
+				return err
+			}
+			if recipient == "" {
+				return q.deferQueryRecipientTx(ctx, tx, id, now)
+			}
 		} else if resolve != nil {
 			recipient, err = resolve(tx, owner.RobotID)
 			if err != nil {
@@ -960,6 +973,7 @@ func validateQueryRetentionSchema(ctx context.Context, tx *sql.Tx) error {
 		name := strings.SplitN(fields[5], "(", 2)[0]
 		expected[name] = ddl
 	}
+	expected["query_retention_route_v1"] = queryFrozenRouteDDL
 	for name, ddl := range queryEnrollmentGuards {
 		expected[name] = ddl
 	}
@@ -975,10 +989,14 @@ func validateQueryRetentionSchema(ctx context.Context, tx *sql.Tx) error {
 		return strings.TrimSpace(strings.Replace(s, " IF NOT EXISTS ", " ", 1))
 	}
 	count := 0
+	routePresent := false
 	for rows.Next() {
 		var name, ddl string
 		if err := rows.Scan(&name, &ddl); err != nil {
 			return err
+		}
+		if name == "query_retention_route_v1" {
+			routePresent = true
 		}
 		want, ok := expected[name]
 		if name == "query_retention_v1" {
@@ -997,7 +1015,7 @@ func validateQueryRetentionSchema(ctx context.Context, tx *sql.Tx) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if count != 0 && count != len(expected) {
+	if count != 0 && count != len(expected) && !(count == len(expected)-1 && !routePresent) {
 		return errors.New("partial query retention namespace; no automatic migration")
 	}
 	return nil

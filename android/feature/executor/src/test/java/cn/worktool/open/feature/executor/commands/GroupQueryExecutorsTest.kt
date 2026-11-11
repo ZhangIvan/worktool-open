@@ -175,6 +175,18 @@ class GroupQueryExecutorsTest {
     }
 
     @Test
+    fun `507 preserves same name rows and overlapping page observations`() {
+        val driver = customersWorld(listOf(listOf("same", "same"), listOf("same", "next")))
+        val report = CommandRunner(driver, gate).execute(CommandIntent.GetAllFriendInfo(),
+            ExecutorRegistry.of(GetAllFriendInfoExecutor(structured, timeouts = timeouts)))
+        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        // Fixture appends: first observation has two same names; second has three.
+        // No name-based identity merge, and no assertion of unique customers or true end.
+        assertEquals("[\"same\",\"same\",\"same\",\"same\",\"same\",\"next\"]",
+            structured.results.single().second["nameList"].toString())
+    }
+
+    @Test
     fun `507成功-我的客户分页全量推送nameList`() {
         val driver = customersWorld(
             listOf(

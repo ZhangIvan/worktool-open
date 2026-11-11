@@ -525,7 +525,7 @@ ok(sandbox.submitRouteDecision({}).kind === "invalid" && sandbox.submitRouteDeci
   ok(sandbox.deliveryNextAttemptText({ status: "pending", nextAttemptMs: Date.UTC(2026, 10, 4, 6, 0, 0) }).includes("2026-11-04"), "pending：显示真实计划时间");
   ok(sandbox.deliveryNextAttemptText({ status: "pending" }) === "等待调度", "pending 无计划：等待调度");
 }
-ok(sandbox.cbNextOp(404) === "POST" && sandbox.cbNextOp(200) === null && sandbox.cbNextOp(403) === null, "cbNextOp：PUT 404 才回退 POST（单保存按钮语义）");
+ok(sandbox.cbWriteMethod("update") === "PUT" && sandbox.cbWriteMethod("replace") === "POST" && sandbox.cbWriteMethod(404) === null, "回调保存方式由明确选择决定，不从404推断新增");
 {
   const n1 = sandbox.auditNarrative({ kind: "admin_command_submitted", subject: "cmd-9", detail: "target=dev-1 type=203 dryRun=false actor=admin-token:abcd1234 state=queued idemKey=k1" });
   ok(n1.action.includes("提交了指令任务"), "audit：kind → 中文动作");

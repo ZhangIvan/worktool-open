@@ -1,0 +1,27 @@
+[
+  {
+    "path": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\reliability\\DELIVERY.json",
+    "sha256": "b922284b23c07d1bdc9e40a84073a9722b6d7f83d32fc74ebf7bb0a77e7304fb",
+    "use": "historical scoped evidence; latest patch validity requires review"
+  },
+  {
+    "path": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\live-edae\\INDEX.json",
+    "sha256": "34a7ffe8be2f46fd5b697f4ba2b308dfa44ee9142d3d73dee61940d63bafb0c2",
+    "use": "historical scoped evidence; latest patch validity requires review"
+  },
+  {
+    "path": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json",
+    "sha256": "c61eb596020564b47ac6d9630071c302d5564710d3148b6b87580a13dda3a03f",
+    "use": "historical scoped evidence; latest patch validity requires review"
+  },
+  {
+    "path": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json",
+    "sha256": "d5847d4d54283031edcacf333670bceb7317a9c99797ee1fe72132a5012ca281",
+    "use": "historical scoped evidence; latest patch validity requires review"
+  },
+  {
+    "path": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\reliability\\FINAL-RELIABILITY-AUDIT.txt",
+    "sha256": "f34142857a587de853751335b61994f8f617661bd2d7afe45562dbf45a04d7f1",
+    "use": "historical scoped evidence; latest patch validity requires review"
+  }
+]

@@ -45,11 +45,11 @@ func (q *QueryRetention) enrollNewCommandTx(ctx context.Context, tx *sql.Tx, c C
 	}
 	var n, dn int
 	var bytes, deviceBytes int64
-	if err := tx.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(length(CAST(command_id AS BLOB))+length(CAST(target AS BLOB))+length(CAST(message_id AS BLOB))+length(CAST(owner_realm AS BLOB))+length(CAST(owner_incarnation AS BLOB))+length(CAST(owner_robot AS BLOB))+128+CASE WHEN type IN(239,508,514) THEN 4096 ELSE 0 END),0),COALESCE(sum(CASE WHEN target=? THEN 1 ELSE 0 END),0),COALESCE(sum(CASE WHEN target=? THEN length(CAST(command_id AS BLOB))+length(CAST(target AS BLOB))+length(CAST(message_id AS BLOB))+length(CAST(owner_realm AS BLOB))+length(CAST(owner_incarnation AS BLOB))+length(CAST(owner_robot AS BLOB))+128+CASE WHEN type IN(239,508,514) THEN 4096 ELSE 0 END ELSE 0 END),0) FROM query_retention_enrollment_v1`, c.Target, c.Target).Scan(&n, &bytes, &dn, &deviceBytes); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(length(CAST(command_id AS BLOB))+length(CAST(target AS BLOB))+length(CAST(message_id AS BLOB))+length(CAST(owner_realm AS BLOB))+length(CAST(owner_incarnation AS BLOB))+length(CAST(owner_robot AS BLOB))+128+CASE WHEN type IN(239,503,505,508,514) THEN 4096 ELSE 0 END),0),COALESCE(sum(CASE WHEN target=? THEN 1 ELSE 0 END),0),COALESCE(sum(CASE WHEN target=? THEN length(CAST(command_id AS BLOB))+length(CAST(target AS BLOB))+length(CAST(message_id AS BLOB))+length(CAST(owner_realm AS BLOB))+length(CAST(owner_incarnation AS BLOB))+length(CAST(owner_robot AS BLOB))+128+CASE WHEN type IN(239,503,505,508,514) THEN 4096 ELSE 0 END ELSE 0 END),0) FROM query_retention_enrollment_v1`, c.Target, c.Target).Scan(&n, &bytes, &dn, &deviceBytes); err != nil {
 		return err
 	}
 	size := int64(len(c.CommandID) + len(c.Target) + len(submitted.MessageID) + len(owner.Realm) + len(owner.Incarnation) + len(owner.RobotID) + 128)
-	if c.CommandType == 239 || c.CommandType == 508 || c.CommandType == 514 {
+	if c.CommandType == 239 || c.CommandType == 503 || c.CommandType == 505 || c.CommandType == 508 || c.CommandType == 514 {
 		size += 4096
 	}
 	if n >= q.options.MaxRows || dn >= q.options.MaxDeviceRows || bytes+size > q.options.MaxBytes || deviceBytes+size > q.options.MaxDeviceBytes {
@@ -77,6 +77,9 @@ func (q *QueryRetention) enrollNewCommandTx(ctx context.Context, tx *sql.Tx, c C
 	}
 	if c.CommandType == 503 && c.Target == q.options.global503Device && q.options.global503URL != "" {
 		_, err = tx.ExecContext(ctx, `INSERT INTO d2_runtime_503_grants_v1(command_id,recipient) VALUES(?,?)`, c.CommandID, q.options.global503URL)
+	}
+	if err == nil && (c.CommandType == 503 || c.CommandType == 505) {
+		err = q.freezeOrdinaryQueryRouteTx(ctx, tx, c, owner)
 	}
 	if err == nil && c.CommandType == 503 && q.options.durable503Receipts {
 		_, err = tx.ExecContext(ctx, `INSERT INTO query503_protocol_v1(command_id) VALUES(?)`, c.CommandID)

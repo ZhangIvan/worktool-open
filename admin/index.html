@@ -798,9 +798,8 @@ function deliveryNextAttemptText(l) {
   if (l.status === "pending") return l.nextAttemptMs > 0 ? fmtMs(l.nextAttemptMs) : "等待调度";
   return "不会自动重试";
 }
-// 回调保存单按钮（规格 S12：不让用户选 POST/PUT）：先 PUT（仅更新既有绑定），
-// 服务端 404 NOT_FOUND 时回退 POST 新增。返回要回退的操作或 null。
-function cbNextOp(status) { return status === 404 ? "POST" : null; }
+// Explicit user intent selects a single mutation. A missing update never becomes a create.
+function cbWriteMethod(mode) { return mode === "update" ? "PUT" : mode === "replace" ? "POST" : null; }
 // 审计叙述化（规格 S15：谁在什么时间对什么做了什么）。主体只取服务端已记录证据
 // （detail 内 actor= 键，值为 admin-token:<hash16> 展示后缀形式）；旧事件无主体
 // 记录时如实显示「未记录」，不回填 admin。
@@ -4301,8 +4300,10 @@ function renderCallbacks() {
     "<div class='kvrow'><span class='k'>投递重试</span><span class='v'>1s / 2s / 4s 共 4 次，失败转 dead（不再自动重试）</span></div>" +
     "<div class='kvrow'><span class='k'>接收器范围</span><span class='v'>默认仅 loopback；外网须部署侧放行并强制 TLS（SR-01/09）</span></div>" +
     "<div class='kvrow'><span class='k'>签名验签</span><span class='v'>由服务端出站实现管理（未提供用户级密钥配置）</span></div>" +
-    "<div class='row' style='margin-top:12px'><button id='cb-save' class='primary'>保存配置 →</button><button id='cb-recheck' class='mini'>读取绑定核对</button><span id='cb-write-status' role='status'></span>" +
-    "<span class='dim'>一个「保存」：新绑定自动新增，既有绑定自动更新（POST/PUT 差异不暴露）。</span></div></section>" +
+    "<label class='param'>保存方式<select id='cb-write-mode'><option value='update' selected>更新已有绑定（不存在则停止）</option><option value='replace'>新增或替换绑定（允许覆盖已有地址）</option></select></label>" +
+    "<p class='note'>每次成功保存（包括相同地址）都会更新接收授权版本，使使用旧版本的冻结回调失效；不会补投旧任务，也不能撤回在途请求。</p>" +
+    "<div class='row' style='margin-top:12px'><button id='cb-save' class='primary'>保存配置 →</button><button id='cb-recheck' class='mini'>读取绑定核对</button><button id='cb-accept-current' class='mini' disabled>接受当前设置并结束核对</button><span id='cb-write-status' role='status'></span>" +
+    "<span class='dim'>按所选方式保存；绑定不存在时不自动新建，请先读取核对。</span></div></section>" +
     "<div id='cb-groups'><div class='empty'>加载中…</div></div>" +
     "</div>" +
     "<div>" +
@@ -4323,6 +4324,7 @@ function renderCallbacks() {
     if (!current()) return;
     var w = CALLBACK_WRITE && CALLBACK_WRITE.auth === owner.auth ? CALLBACK_WRITE : null;
     owner.node.disabled = !!w;
+    $("cb-accept-current").disabled = !w || w.pending || !w.observed;
     $("cb-write-status").textContent = w ? (w.pending ? "保存处理中，请勿重复提交" : "保存结果待核对；只读核对，不自动重发") : "";
   }
   function selectedType() {
@@ -4358,6 +4360,7 @@ function renderCallbacks() {
   function load() {
     if (!current()) return;
     var read = ++owner.read;
+    var observedWrite = CALLBACK_WRITE, startedAfterUnknown = observedWrite && !observedWrite.pending;
     return Promise.all([
       request("GET", "/api/v1/admin/callbacks").catch(function () { return null; }),
       request("GET", "/api/v1/admin/devices").catch(function () { return null; })
@@ -4373,7 +4376,9 @@ function renderCallbacks() {
         return;
       }
       var w = CALLBACK_WRITE;
-      if (w && w.auth === owner.auth && !w.pending && cbs.some(function(c) { return c.robotId === w.body.robotId && c.type === w.body.type && c.callbackUrl === w.body.callBackUrl; })) CALLBACK_WRITE = null;
+      // A same-URL row cannot prove this mutation advanced its authorization version.
+      // Readback is observation only; it never clears an unknown write automatically.
+      if (w && w === observedWrite && w.auth === owner.auth && startedAfterUnknown && !w.pending) w.observed = true;
       writeState();
       var seen = {}, robots = [];
       devices.forEach(function (d) { if (d.robotId && !seen[d.robotId]) { seen[d.robotId] = 1; robots.push(d.robotId); } });
@@ -4435,16 +4440,25 @@ function renderCallbacks() {
     });
   }
   $("cb-recheck").onclick = function() { load(); };
+  $("cb-accept-current").onclick = function() {
+    var w = CALLBACK_WRITE;
+    if (!current() || !w || w.auth !== owner.auth || w.pending || !w.observed) return;
+    confirmBox("接受当前配置", "<p>原保存请求仍无独立确认。请核对刚读取的绑定列表；相同地址不证明授权版本已经更新。</p><p>此操作仅结束界面核对，不再次保存、不补投回调、不把原请求标成成功。后续保存是一次新的配置变更。</p>", "接受当前设置", function() {
+      if (!current() || CALLBACK_WRITE !== w || w.pending || !w.observed) return;
+      CALLBACK_WRITE = null; writeState();
+      okmsg("已接受当前配置；原请求结果仍未知，未重发任何写入");
+    });
+  };
   $("cb-save").onclick = function () {
     if (!current() || (CALLBACK_WRITE && CALLBACK_WRITE.auth === owner.auth)) return;
     var body = { robotId:$("cb-robot").value.trim(), type:selectedType(), callBackUrl:$("cb-url").value.trim() };
     if (!body.robotId || !body.callBackUrl) { banner("robotId 和接收器 URL 必填"); return; }
-    var write = {auth:owner.auth, body:body, pending:true}; CALLBACK_WRITE = write; writeState();
-    request("PUT", "/api/v1/admin/callbacks", body).catch(function(e) {
-      if (!current()) throw e;
-      if (cbNextOp(e && e.status) === "POST") return request("POST", "/api/v1/admin/callbacks", body);
-      throw e;
-    }).then(function() {
+    var method = cbWriteMethod($("cb-write-mode").value);
+    if (!method) { banner("请选择保存方式"); return; }
+    // Freeze the user's operation and payload once. A missing PUT target must
+    // never turn into a second POST that revives a concurrently deleted binding.
+    var write = {auth:owner.auth, body:body, method:method, pending:true}; CALLBACK_WRITE = write; writeState();
+    request(method, "/api/v1/admin/callbacks", body).then(function() {
       if (CALLBACK_WRITE === write) CALLBACK_WRITE = null;
       if (!current()) return;
       okmsg("绑定已保存；保存时探测通过，不代表未来投递成功"); setConn(true,"保存时探测通过");
@@ -4453,7 +4467,7 @@ function renderCallbacks() {
       // No automatic replay after an ambiguous mutation response. A matching readback can resolve it.
       if (e && e.status >= 400 && e.status < 500 && CALLBACK_WRITE === write) CALLBACK_WRITE = null;
       if (!current()) return;
-      banner(CALLBACK_WRITE === write ? "保存结果未知，请读取绑定核对；不要重复提交" : "保存被拒绝，请检查权限、地址及服务端策略");
+      banner(CALLBACK_WRITE === write ? "保存结果未知，请读取绑定核对；不要重复提交" : e && e.status === 404 ? "绑定不存在或已被删除；未新建，请读取绑定核对后决定是否新增" : "保存被拒绝，请检查权限、地址及服务端策略");
     }).then(function() { write.pending = false; if (current()) { writeState(); if (CALLBACK_WRITE === write) load(); } });
   };
   $("cb-test").onclick = function () {

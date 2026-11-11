@@ -22,6 +22,10 @@ func receipt503Fixture(t *testing.T) (*DB, *QueryRetention, context.Context, tim
 		t.Fatal(e)
 	}
 	now := time.Now().UTC()
+	// Runtime assembly has a callback registry even when no receiver is registered.
+	if _, e := db.Exec(ctx, `CREATE TABLE IF NOT EXISTS openapi_callbacks(id INTEGER PRIMARY KEY,robot_id TEXT NOT NULL,type INTEGER NOT NULL,callback_url TEXT NOT NULL,updated_ms INTEGER NOT NULL,UNIQUE(robot_id,type))`); e != nil {
+		t.Fatal(e)
+	}
 	ctx = queryRetentionOwnedDevice(t, db, "test503", now)
 	if e = db.InsertCommand(ctx, nil, Command{CommandID: "cmd", Target: "test503", CommandType: 503, Payload: `{"type":503}`, State: "running", CreatedAt: now}); e != nil {
 		t.Fatal(e)
@@ -148,6 +152,10 @@ func TestQuery503ReceiptSurvivesDatabaseReopen(t *testing.T) {
 		t.Fatal(e)
 	}
 	now := time.Now().UTC()
+	// Runtime assembly has a callback registry even when no receiver is registered.
+	if _, e := db.Exec(ctx, `CREATE TABLE IF NOT EXISTS openapi_callbacks(id INTEGER PRIMARY KEY,robot_id TEXT NOT NULL,type INTEGER NOT NULL,callback_url TEXT NOT NULL,updated_ms INTEGER NOT NULL,UNIQUE(robot_id,type))`); e != nil {
+		t.Fatal(e)
+	}
 	ctx = queryRetentionOwnedDevice(t, db, "test503", now)
 	if e = db.InsertCommand(ctx, nil, Command{CommandID: "cmd", Target: "test503", CommandType: 503, Payload: `{"type":503}`, State: "running", CreatedAt: now}); e != nil {
 		t.Fatal(e)

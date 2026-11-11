@@ -78,7 +78,7 @@ func (db *DB) OpenRuntimeQueryRetention(ctx context.Context, enabled bool, globa
 	if err != nil {
 		return nil, err
 	}
-	q, err := db.openQueryRetention(ctx, QueryRetentionOptions{Enable239: len(enable239) >= 1 && enable239[0], Enable514: len(enable239) >= 2 && enable239[1], Enable508: len(enable239) >= 3 && enable239[2], CohortStart: time.UnixMilli(cohort), durable503Receipts: true, global503Device: globalDevice, global503URL: globalURL, Digest: func(body []byte) (string, error) {
+	q, err := db.openQueryRetention(ctx, QueryRetentionOptions{GlobalCallbackURL: globalURL, Enable239: len(enable239) >= 1 && enable239[0], Enable514: len(enable239) >= 2 && enable239[1], Enable508: len(enable239) >= 3 && enable239[2], CohortStart: time.UnixMilli(cohort), durable503Receipts: true, global503Device: globalDevice, global503URL: globalURL, Digest: func(body []byte) (string, error) {
 		mac := hmac.New(sha256.New, key)
 		_, _ = mac.Write(body)
 		return hex.EncodeToString(mac.Sum(nil)), nil

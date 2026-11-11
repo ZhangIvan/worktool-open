@@ -26,7 +26,7 @@ import kotlinx.serialization.json.put
 
 /**
  * 指令 507 GET_ALL_FRIEND_INFO 获取全部好友信息（docs/10 B2，L0）：
- * 通讯录 →「我的客户」→ 分页去重采集全量名称 → nameList 推送
+ * 通讯录 →「我的客户」→ 分页保留观察到的重复显示名 → nameList 推送（非稳定身份或完整名单证明）
  * （采集范围=外部客户，不含内部同事；与 508 群聊列表对称）。
  */
 class GetAllFriendInfoExecutor(
@@ -45,6 +45,7 @@ class GetAllFriendInfoExecutor(
             containerSelector = WeworkSelectorIds.MY_CUSTOMERS_LIST_CONTAINER,
             itemSelector = WeworkSelectorIds.MY_CUSTOMERS_LIST_ITEM,
             what = "我的客户列表",
+            preserveRepeatedNames = true, // Same names and overlapping pages are observations, not identities.
         )
         return ExecutionPlan(
             commandType = commandType,

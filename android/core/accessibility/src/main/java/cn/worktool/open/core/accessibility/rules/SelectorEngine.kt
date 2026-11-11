@@ -13,6 +13,58 @@ import cn.worktool.open.core.accessibility.tree.UiNode
  */
 class SelectorEngine {
 
+    /** Opt-in bounded chain resolution. Null means ambiguity/unreadable/over budget;
+     * empty means no complete match. Uses tree positions, never value-based identity dedup.
+     * Existing resolveAll/resolveStrict behavior is deliberately unchanged.
+     */
+    fun resolveAllUniqueChains(root: UiNode, selector: SelectorDef): List<UiNode>? {
+        class Entry(val node: UiNode, val parent: Entry?) { val children = mutableListOf<Entry>() }
+        val entries = mutableListOf<Entry>()
+        fun visit(node: UiNode, parent: Entry?, depth: Int): Entry? {
+            if (depth > 64 || entries.size >= 5000) return null
+            val count = node.childCount
+            if (count !in 0..500) return null
+            val entry = Entry(node, parent)
+            entries.add(entry)
+            for (i in 0 until count) {
+                val child = node.childAt(i) ?: return null
+                entry.children.add(visit(child, entry, depth + 1) ?: return null)
+            }
+            if (node.childCount != count) return null
+            return entry
+        }
+        return runCatching {
+            if (selector.chain.size > 16 || visit(root, null, 0) == null) return null
+            val result = mutableListOf<UiNode>()
+            for (anchor in entries.filter { selector.match.matches(it.node) }) {
+                var current: Entry? = anchor
+                for (step in selector.chain) {
+                    val entry = current ?: break
+                    val candidates = when (step.relation) {
+                        ChainRelation.CHILD -> if (step.match != null)
+                            entry.children.filter { step.match.matches(it.node) }
+                        else listOfNotNull(step.index?.let { entry.children.getOrNull(it) })
+                        ChainRelation.SIBLING -> {
+                            val siblings = entry.parent?.children.orEmpty()
+                            if (step.match != null) siblings.filter { it !== entry && step.match.matches(it.node) }
+                            else {
+                                val offset = step.offset ?: 1
+                                if (offset == 0) return null
+                                val index = siblings.indexOf(entry)
+                                listOfNotNull(if (index < 0) null else siblings.getOrNull(index + offset))
+                            }
+                        }
+                    }
+                    if (step.relation == ChainRelation.CHILD && step.match == null && step.index == null) return null
+                    if (candidates.size > 1) return null
+                    current = candidates.singleOrNull()
+                }
+                current?.let { result.add(it.node) }
+            }
+            result
+        }.getOrNull()
+    }
+
     /** 解析选择器的全部命中（多锚点各产出一条；不做去重，同节点可能因多锚点重复出现）。 */
     fun resolveAll(root: UiNode, selector: SelectorDef): List<UiNode> {
         val anchors = preOrder(root).filter { selector.match.matches(it) }

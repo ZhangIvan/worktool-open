@@ -38,6 +38,7 @@ internal object CommonSteps {
         stepId: String = "open-conversation",
         maxScrolls: Int = 8,
         timeouts: StepTimeouts = StepTimeouts(),
+        requireUniqueVisibleMatch: Boolean = false,
     ): PlanStep = PlanStep(
         id = stepId,
         description = "在会话列表定位会话「$conversationName」并点击进入聊天页（含正反向滚动搜索与搜索框兜底）",
@@ -48,19 +49,29 @@ internal object CommonSteps {
                 "界面根节点不可得（无障碍服务未连接或前台无窗）",
             )
 
-        fun findTarget(r: UiNode?) = r?.let {
-            rules.findByText(it, conversationName)
+        var ambiguous = false
+        fun ambiguityFailure() = StepOutcome.Failure(
+            ExecutorErrorCodes.VERIFY_FAILED, "当前可见会话名称不唯一；停止且不选择首项",
+        )
+        fun findTarget(r: UiNode?): UiNode? = r?.let {
+            if (requireUniqueVisibleMatch) {
+                val matches = rules.findAll(it, WeworkSelectorIds.CONVERSATION_ITEM_NAME)
+                    .filter { n -> n.isVisibleToUser != false && n.text == conversationName }
+                if (matches.size > 1) ambiguous = true
+                matches.singleOrNull()
+            } else rules.findByText(it, conversationName)
                 ?: rules.find(it, WeworkSelectorIds.CONVERSATION_ITEM_NAME)
                     ?.takeIf { n -> n.text == conversationName }
         }
 
         var node = findTarget(root)
+        if (ambiguous) return@PlanStep ambiguityFailure()
         if (node == null) {
             val container = findConversationListContainer(root, rules)
             if (container != null) {
                 fun scrollSearch(direction: cn.worktool.open.core.accessibility.tree.ScrollDirection) {
                     var scrolls = 0
-                    while (node == null && scrolls < maxScrolls) {
+                    while (node == null && !ambiguous && scrolls < maxScrolls) {
                         if (!driver.scroll(container, direction)) break
                         scrolls += 1
                         node = findTarget(driver.currentRoot())
@@ -68,14 +79,17 @@ internal object CommonSteps {
                 }
                 // 先下滚（对齐原版 intoRoom 列表扫描），耗尽后上滚兜底（视口上方目标行）
                 scrollSearch(cn.worktool.open.core.accessibility.tree.ScrollDirection.FORWARD)
+                if (ambiguous) return@PlanStep ambiguityFailure()
                 if (node == null) {
                     scrollSearch(cn.worktool.open.core.accessibility.tree.ScrollDirection.BACKWARD)
+                    if (ambiguous) return@PlanStep ambiguityFailure()
                 }
             }
             if (node == null) {
                 // 滚动兜底耗尽 → 搜索框兜底（单发禁高频）；失败如实透出兜底环节错误码
                 val viaSearch = openConversationViaSearch(
                     rules, conversationName, timeouts, stepId = "$stepId-search-fallback",
+                    requireUniqueVisibleMatch = requireUniqueVisibleMatch,
                 ).action(driver)
                 return@PlanStep when (viaSearch) {
                     is StepOutcome.Paused -> viaSearch
@@ -116,6 +130,7 @@ internal object CommonSteps {
         conversationName: String,
         timeouts: StepTimeouts = StepTimeouts(),
         stepId: String = "open-conversation-via-search",
+        requireUniqueVisibleMatch: Boolean = false,
     ): PlanStep = PlanStep(
         id = stepId,
         description = "搜索兜底：回消息主页搜索「$conversationName」并点击结果进入聊天页",
@@ -152,12 +167,20 @@ internal object CommonSteps {
                 "输入会话名被界面拒绝",
             )
         }
+        var ambiguous = false
         val hit = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "搜索结果「$conversationName」") { root ->
-            rules.findAll(root, WeworkSelectorIds.SEARCH_RESULT_ITEM)
-                .firstOrNull { it.text == conversationName }
+            val matches = rules.findAll(root, WeworkSelectorIds.SEARCH_RESULT_ITEM)
+                .filter { it.text == conversationName && (!requireUniqueVisibleMatch || it.isVisibleToUser != false) }
+            if (requireUniqueVisibleMatch && matches.size > 1) {
+                ambiguous = true
+                root // Finish the wait immediately; this sentinel is never clicked.
+            } else if (requireUniqueVisibleMatch) matches.singleOrNull() else matches.firstOrNull()
         } ?: return@PlanStep StepOutcome.Failure(
             ExecutorErrorCodes.STEP_TIMEOUT,
             "搜索结果未在 ${timeouts.awaitNodeMs}ms 内出现「$conversationName」（无结果或结果形态漂移）",
+        )
+        if (ambiguous) return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.VERIFY_FAILED, "当前可见搜索结果不唯一；停止且不选择首项",
         )
         if (!driver.click(hit)) {
             return@PlanStep StepOutcome.Failure(

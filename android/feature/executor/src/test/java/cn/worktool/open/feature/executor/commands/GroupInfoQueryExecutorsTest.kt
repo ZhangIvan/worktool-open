@@ -45,8 +45,12 @@ class GroupInfoQueryExecutorsTest {
         groupName: String = "技术交流群",
         remark: String? = "技术交流群-南京",
         exitedMarker: Boolean = false,
+        navigationName: String? = null,
+        duplicateTitle: Boolean = false,
+        duplicateRemark: Boolean = false,
+        duplicateBareValue: Boolean = false,
     ): FakeUiDriver {
-        val listKey = remark ?: groupName // 会话定位键：有备注必须用备注名（通则）
+        val listKey = navigationName ?: remark ?: groupName // 会话定位键：有备注必须用备注名（通则）
         val home = HomeFixture(conversations = listOf(listKey, "其他群"))
         val chat = ChatFixture(title = listKey)
         val detail = GroupDetailFixture(
@@ -63,17 +67,90 @@ class GroupInfoQueryExecutorsTest {
                 fakeNode(text = it, resId = "com.tencent.wework:id/group_remark_value", cls = TEXT_VIEW),
             )
         }
+        // Production selector anchors on 群聊名称 then selects its sibling value.
+        // A bare second lm8 value is not a second matching title row.
+        if (duplicateTitle) settings.screen.root.add(fakeNode(cls = "android.view.ViewGroup") {
+            add(fakeNode(text = "群聊名称", resId = detail.titleLabelNode.viewIdResourceName, cls = TEXT_VIEW))
+            add(fakeNode(text = groupName, resId = detail.titleNode.viewIdResourceName, cls = TEXT_VIEW))
+        })
+        if (duplicateBareValue) settings.screen.root.add(fakeNode(text = groupName,
+            resId = detail.titleNode.viewIdResourceName, cls = TEXT_VIEW))
+        if (duplicateRemark) settings.screen.root.add(fakeNode(text = remark.orEmpty(),
+            resId = "com.tencent.wework:id/group_remark_value", cls = TEXT_VIEW))
         detail.ownerNode.let { settings.screen.root.add(it) }
         detail.announcementNode.let { settings.screen.root.add(it) }
         detail.memberContainer.let { settings.screen.root.add(it) }
         if (exitedMarker) {
             settings.screen.root.add(fakeNode(text = "无法在已退出的群聊中发送消息", cls = TEXT_VIEW))
         }
+        if (duplicateTitle || duplicateRemark) {
+            val rules = cn.worktool.open.feature.executor.runtime.WeworkScreenRules()
+            val selector = if (duplicateTitle)
+                cn.worktool.open.feature.executor.runtime.WeworkSelectorIds.SETTINGS_GROUP_NAME_TITLE
+            else cn.worktool.open.feature.executor.runtime.WeworkSelectorIds.SETTINGS_GROUP_REMARK_VALUE
+            assertEquals("fixture must expose two actual production selector matches", 2,
+                rules.findAll(settings.screen.root, selector).size)
+        }
         return FakeUiDriver(clock).apply {
             show(home.screen)
             onClick(home.screen, home.conversationNodes.getValue(listKey)) { push(chat.screen) }
             onClick(chat.screen, chat.titleNode) { push(settings.screen) }
         }
+    }
+
+    @Test
+    fun `512 and 515 reject one title anchor with two sibling values`() {
+        for (members in listOf(true, false)) {
+            val driver = groupWorld(duplicateBareValue = true)
+            val report = if (members) CommandRunner(driver, gate).execute(
+                CommandIntent.GetGroupMemberInfo("技术交流群-南京"),
+                ExecutorRegistry.of(GetGroupMemberInfoExecutor(structured, timeouts = timeouts)))
+            else CommandRunner(driver, gate).execute(CommandIntent.GetGroupNameInfo("技术交流群-南京"),
+                ExecutorRegistry.of(GetGroupNameInfoExecutor(structured, timeouts = timeouts)))
+            assertEquals("members=$members single anchor duplicate value", ExecutionStatus.FAILED, report.status)
+            assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
+            assertTrue(structured.results.isEmpty())
+        }
+    }
+
+    @Test
+    fun `512 and 515 reject mismatched detail without emitting`() {
+        for (members in listOf(true, false)) {
+            val driver = groupWorld(navigationName = "requested-other")
+            val report = if (members) CommandRunner(driver, gate).execute(
+                CommandIntent.GetGroupMemberInfo("requested-other"),
+                ExecutorRegistry.of(GetGroupMemberInfoExecutor(structured, timeouts = timeouts)))
+            else CommandRunner(driver, gate).execute(CommandIntent.GetGroupNameInfo("requested-other"),
+                ExecutorRegistry.of(GetGroupNameInfoExecutor(structured, timeouts = timeouts)))
+            assertEquals(ExecutionStatus.FAILED, report.status)
+            assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
+            assertTrue(structured.results.isEmpty())
+        }
+    }
+
+    @Test
+    fun `512 and 515 reject duplicate detail identity fields`() {
+        for (members in listOf(true, false)) for (title in listOf(true, false)) {
+            val driver = groupWorld(duplicateTitle = title, duplicateRemark = !title)
+            val report = if (members) CommandRunner(driver, gate).execute(
+                CommandIntent.GetGroupMemberInfo("技术交流群-南京"),
+                ExecutorRegistry.of(GetGroupMemberInfoExecutor(structured, timeouts = timeouts)))
+            else CommandRunner(driver, gate).execute(CommandIntent.GetGroupNameInfo("技术交流群-南京"),
+                ExecutorRegistry.of(GetGroupNameInfoExecutor(structured, timeouts = timeouts)))
+            assertEquals("members=$members duplicateTitle=$title", ExecutionStatus.FAILED, report.status)
+            assertEquals("members=$members duplicateTitle=$title", ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
+            assertTrue(structured.results.isEmpty())
+        }
+    }
+
+    @Test
+    fun `515 exited wrong detail remains failure`() {
+        val driver = groupWorld(exitedMarker = true, navigationName = "requested-other")
+        val report = CommandRunner(driver, gate).execute(CommandIntent.GetGroupNameInfo("requested-other"),
+            ExecutorRegistry.of(GetGroupNameInfoExecutor(structured, timeouts = timeouts)))
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
+        assertTrue(structured.results.isEmpty())
     }
 
     @Test
