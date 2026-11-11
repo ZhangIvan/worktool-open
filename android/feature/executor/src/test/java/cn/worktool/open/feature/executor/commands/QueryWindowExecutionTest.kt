@@ -11,6 +11,25 @@ import org.junit.Test
 
 /** Actual six executors/defaultFullBatch/runner/guard, with explicit synthetic window and UI APIs. */
 class QueryWindowExecutionTest {
+    @Test fun actualRunnerPreservesRefusalInventoryWithoutActionOrBody() {
+        val fake=FakeUiDriver();var actions=0;var reads=0
+        fake.onAfterAction={actions++}
+        val inventory=QueryWindowInventory.summarize(2,listOf(
+            WindowInventoryEntry(true,true,false,true),WindowInventoryEntry(true,false,true,false)),ActiveWindowOwner.TARGET)
+        val driver=object:UiDriver by fake,QueryWindowDriverFactory {
+            override fun openQueryWindowDriver()=QueryWindowGuard(fake,{
+                reads++;throw QueryWindowRejected(QueryWindowRejection.MULTIPLE_FOREGROUND_WINDOWS,inventory)
+            },{error("must not navigate")})
+        }
+        val raw=RecordingQuerySink();val structured=RecordingStructuredSink()
+        val report=CommandRunner(driver,FakePauseGate()).execute(CommandIntent.GetMyInfo(),
+            ExecutorRegistry.defaultFullBatch(testBindings(querySink=raw,structured=structured)))
+        assertEquals(ExecutionStatus.FAILED,report.status)
+        assertTrue(report.errorReason!!.contains("MULTIPLE_FOREGROUND_WINDOWS"))
+        assertTrue(report.errorReason!!.contains(inventory.diagnostic()))
+        assertEquals(1,reads);assertEquals(0,actions)
+        assertTrue(raw.results.isEmpty());assertTrue(structured.results.isEmpty())
+    }
     private class Observed(val fake: FakeUiDriver, val rejectedLabel: String? = null) : UiDriver by fake, QueryWindowDriverFactory {
         var trusted = true
         var observations = 0
