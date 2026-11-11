@@ -96,17 +96,21 @@ func (h *Hub) handleCaptureReceiptProbe(ctx context.Context, s *v2Session, env *
 }
 
 // sendCaptureReceiptMarker 经当前会话以 socketType=3 签名帧回发 C1 §2 marker
-//（复用 query503 durable confirmation 的发送机制：会话能力允许时自动加密）。
-// 发送失败仅记日志：接纳已持久化，重连探针仍是对账兜底路径。
+// （复用 query503 durable confirmation 的发送机制：会话能力允许时自动加密）。
+// payloadDigest 是 v1.1 §8 回执摘要（纯 SHA256 公式，路径内即时计算，与存储
+// 摘要/装配 provider 解耦）；body 已清理的探针应答为空 → 省略该字段（§8.4
+// 端侧「缺失/空 或 等于本地值」均可确认）。发送失败仅记日志：接纳已持久化，
+// 重连探针仍是对账兜底路径。
 func (h *Hub) sendCaptureReceiptMarker(s *v2Session, receipt *sqlite.CaptureAdmissionReceipt, commandID string) {
-	if receipt == nil || receipt.EventID == "" || receipt.PayloadDigest == "" || receipt.DataState == "" {
+	if receipt == nil || receipt.EventID == "" || receipt.DataState == "" {
 		return
 	}
-	ack, err := json.Marshal([]map[string]any{{
-		"type": 101, "captureReceipt": "admitted",
-		"eventId": receipt.EventID, "payloadDigest": receipt.PayloadDigest,
-		"dataState": receipt.DataState,
-	}})
+	item := map[string]any{"type": 101, "captureReceipt": "admitted", "eventId": receipt.EventID}
+	if receipt.PayloadDigest != "" {
+		item["payloadDigest"] = receipt.PayloadDigest
+	}
+	item["dataState"] = receipt.DataState
+	ack, err := json.Marshal([]map[string]any{item})
 	if err != nil {
 		h.Log.Printf("gateway: capture receipt marker encode failed: %v", err)
 		return

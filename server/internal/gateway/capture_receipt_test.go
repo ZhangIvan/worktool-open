@@ -3,11 +3,14 @@ package gateway_test
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -32,26 +35,35 @@ type captureReceiptEnv struct {
 }
 
 // newCaptureReceiptEnv assembles the existing real grant path (admin HTTP API,
-// never hand-inserted grants) plus an admitted capture event.
+// never hand-inserted grants) on the runtime retention assembly.
 func newCaptureReceiptEnv(t *testing.T) *captureReceiptEnv {
 	t.Helper()
 	a := newTestApp(t)
-	ctx := context.Background()
-	q, e := a.db.OpenRuntimeQueryRetention(ctx, true, "", "")
+	q, e := a.db.OpenRuntimeQueryRetention(context.Background(), true, "", "")
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e = q.ConfigureCapture(ctx, true, sqlite.CapturePolicy); e != nil {
+	return newCaptureReceiptEnvFor(t, a, q)
+}
+
+// newCaptureReceiptEnvFor completes the fixture (policy enable, real pairing,
+// bound robot + type11 receiver, authenticated grant) on an already-opened
+// retention assembly — used both for the runtime assembly and for synthetic
+// keyed-provider assemblies.
+func newCaptureReceiptEnvFor(t *testing.T, a *testApp, q *sqlite.QueryRetention) *captureReceiptEnv {
+	t.Helper()
+	ctx := context.Background()
+	if e := q.ConfigureCapture(ctx, true, sqlite.CapturePolicy); e != nil {
 		t.Fatal(e)
 	}
-	if e = a.apiSrv.EnableQueryRetention(q); e != nil {
+	if e := a.apiSrv.EnableQueryRetention(q); e != nil {
 		t.Fatal(e)
 	}
 	m := a.pairDevice(t)
 	bindPairingTestRobot(t, a, m.deviceID, "capture-robot")
 	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
 	t.Cleanup(receiver.Close)
-	if _, e = a.db.Exec(ctx, `INSERT INTO openapi_callbacks(robot_id,type,callback_url,created_ms,updated_ms)VALUES('capture-robot',11,?,1,1)`, receiver.URL); e != nil {
+	if _, e := a.db.Exec(ctx, `INSERT INTO openapi_callbacks(robot_id,type,callback_url,created_ms,updated_ms)VALUES('capture-robot',11,?,1,1)`, receiver.URL); e != nil {
 		t.Fatal(e)
 	}
 	adm := admin.New(admin.Deps{DB: a.db, QueryRetention: q})
@@ -108,20 +120,22 @@ func captureReceiptBody(t *testing.T) json.RawMessage {
 	return raw
 }
 
-// goldenCaptureReceiptDigest recomputes the frozen admission formula
-// independently: SHA-provider("incoming-text-snapshot-v1:"+canonical body)
-// where the canonical body is the server's struct-ordered serialization. The
-// golden value is logged for the W2/W6 cross-end vector review.
-func goldenCaptureReceiptDigest(t *testing.T, body json.RawMessage, digest func([]byte) (string, error)) string {
+// goldenCaptureReceiptDigest recomputes the client-side receipt formula
+// independently (contract v1.1 §8): plain SHA256 over the frozen prefix plus
+// the canonical body (the server's struct-ordered serialization — the exact
+// bytes a W2 client must hash). This must NOT depend on the assembled
+// retention provider: the receipt digest is decoupled from the stored
+// observation digest. The golden value is logged for the W2/W6 review.
+func goldenCaptureReceiptDigest(t *testing.T, body json.RawMessage) string {
 	t.Helper()
 	type header struct {
-		ScopeKind   string   `json:"scopeKind"`
-		Version     int      `json:"version"`
-		Semantics   string   `json:"semantics"`
-		ProfileID   string   `json:"profileId"`
-		ProfileHash string   `json:"profileHash"`
-		AppVersion  string   `json:"appVersion"`
-		ObservedAt  int64    `json:"observedAt"`
+		ScopeKind   string `json:"scopeKind"`
+		Version     int    `json:"version"`
+		Semantics   string `json:"semantics"`
+		ProfileID   string `json:"profileId"`
+		ProfileHash string `json:"profileHash"`
+		AppVersion  string `json:"appVersion"`
+		ObservedAt  int64  `json:"observedAt"`
 	}
 	type item struct {
 		Feature *int   `json:"feature"`
@@ -134,11 +148,11 @@ func goldenCaptureReceiptDigest(t *testing.T, body json.RawMessage, digest func(
 		Items    []item   `json:"itemMessageList"`
 	}
 	var parsed struct {
-		Type     int      `json:"type"`
-		RoomType int      `json:"roomType"`
-		Titles   []string `json:"titleList"`
+		Type     int       `json:"type"`
+		RoomType int       `json:"roomType"`
+		Titles   []string  `json:"titleList"`
 		Messages []message `json:"messageList"`
-		Capture  header   `json:"capture"`
+		Capture  header    `json:"capture"`
 	}
 	if e := json.Unmarshal(body, &parsed); e != nil {
 		t.Fatal(e)
@@ -147,16 +161,7 @@ func goldenCaptureReceiptDigest(t *testing.T, body json.RawMessage, digest func(
 	if e != nil {
 		t.Fatal(e)
 	}
-	d, e := digest(append([]byte("incoming-text-snapshot-v1:"), canonical...))
-	if e != nil {
-		t.Fatal(e)
-	}
-	return d
-}
-
-func plainSHA256(b []byte) (string, error) {
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:]), nil
+	return sqlite.CaptureReceiptDigest(canonical)
 }
 
 // sendEncryptedCaptureReceiptFrame sends an encryptType=2 signed frame (the
@@ -209,8 +214,10 @@ func readCaptureMarker(t *testing.T, c *deviceClient, sid string) captureMarkerI
 		if e != nil {
 			t.Fatal(e)
 		}
+		// payloadDigest may legitimately be empty/omitted (v1.1 §8: retained
+		// body already cleared) — callers assert its presence per case.
 		if json.Unmarshal(raw, &items) != nil || len(items) != 1 || env.SocketType != wire.SocketRawConfirm || meta.CommandID != "" ||
-			items[0].Type != 101 || items[0].CaptureReceipt != "admitted" || items[0].EventID == "" || items[0].PayloadDigest == "" || items[0].DataState == "" {
+			items[0].Type != 101 || items[0].CaptureReceipt != "admitted" || items[0].EventID == "" || items[0].DataState == "" {
 			t.Fatalf("wrong capture receipt marker socket=%d meta=%+v raw=%s", env.SocketType, meta, raw)
 		}
 		return items[0]
@@ -236,20 +243,25 @@ func TestCaptureReceiptAdmissionMarkerSignedWS(t *testing.T) {
 	sendEncryptedCaptureReceiptFrame(t, c, sid, wire.SocketMessageList, json.RawMessage("["+string(body)+"]"), func(m *wire.FrameMeta) { m.EventID = event })
 	marker := readCaptureMarker(t, c, sid)
 	rowDigest, rowState := observationRow(t, env.a, event)
-	if marker.EventID != event || marker.PayloadDigest != rowDigest || marker.DataState != rowState || rowState != "observed" {
+	if marker.EventID != event || marker.DataState != rowState || rowState != "observed" {
 		t.Fatalf("marker/row mismatch marker=%+v row=(%s,%s)", marker, rowDigest, rowState)
 	}
-	// Formula golden vector: same admission digest recomputed independently
-	// through the frozen prefix + canonical body (provider = the assembled
-	// runtime digest, exercised via the same provider function).
-	if want := goldenCaptureReceiptDigest(t, body, env.q.DigestBytes); marker.PayloadDigest != want {
-		t.Fatalf("admission digest formula drift: marker=%s golden=%s", marker.PayloadDigest, want)
+	// Receipt digest (v1.1 §8): pure client-side formula over the canonical
+	// body, decoupled from the stored observation digest — under this runtime
+	// assembly the stored digest is keyed/HMAC and must NOT be what the marker
+	// carries.
+	clientDigest := goldenCaptureReceiptDigest(t, body)
+	if marker.PayloadDigest != clientDigest {
+		t.Fatalf("receipt digest drift: marker=%s client-formula=%s", marker.PayloadDigest, clientDigest)
 	}
-	t.Logf("capture_receipt_v1 golden vector eventId=%s payloadDigest=%s", event, marker.PayloadDigest)
+	if marker.PayloadDigest == rowDigest {
+		t.Fatal("receipt digest still coupled to the keyed stored digest")
+	}
+	t.Logf("capture_receipt_v1 golden vector eventId=%s receiptDigest=%s storedDigest=%s", event, marker.PayloadDigest, rowDigest)
 	// Duplicate resend (same event, same body) re-answers with the same identity.
 	sendEncryptedCaptureReceiptFrame(t, c, sid, wire.SocketMessageList, json.RawMessage("["+string(body)+"]"), func(m *wire.FrameMeta) { m.EventID = event })
 	dup := readCaptureMarker(t, c, sid)
-	if dup.EventID != event || dup.PayloadDigest != rowDigest || dup.DataState != "observed" {
+	if dup.EventID != event || dup.PayloadDigest != clientDigest || dup.DataState != "observed" {
 		t.Fatalf("duplicate marker mismatch %+v", dup)
 	}
 }
@@ -262,12 +274,13 @@ func TestCaptureReceiptConflictMarkerThenClose(t *testing.T) {
 	sendEncryptedCaptureReceiptFrame(t, c, sid, wire.SocketMessageList, json.RawMessage("["+string(body)+"]"), func(m *wire.FrameMeta) { m.EventID = event })
 	first := readCaptureMarker(t, c, sid)
 	// Same (target,eventId) with a different body: the marker must still be
-	// answered with dataState=conflict and the ORIGINAL admission digest before
-	// the existing identity-conflict close.
+	// answered with dataState=conflict and, per v1.1 §8.3, the receipt digest
+	// of the CURRENT inbound (conflicting) body — not the original one —
+	// before the existing identity-conflict close.
 	conflicting := bytes.Replace(body, []byte("private-text"), []byte("divergent-text"), 1)
 	sendEncryptedCaptureReceiptFrame(t, c, sid, wire.SocketMessageList, json.RawMessage("["+string(conflicting)+"]"), func(m *wire.FrameMeta) { m.EventID = event })
 	conflict := readCaptureMarker(t, c, sid)
-	if conflict.EventID != event || conflict.DataState != "conflict" || conflict.PayloadDigest != first.PayloadDigest {
+	if conflict.EventID != event || conflict.DataState != "conflict" || conflict.PayloadDigest != goldenCaptureReceiptDigest(t, conflicting) || conflict.PayloadDigest == first.PayloadDigest {
 		t.Fatalf("conflict marker mismatch %+v vs first %+v", conflict, first)
 	}
 	c.expectClose(wire.CloseSeqOrEventID)
@@ -352,7 +365,7 @@ func TestCaptureReceiptProbeHitSilenceAndAfterRevoke(t *testing.T) {
 	}
 	probe(eventA, strings.Repeat("d4", 32)) // deliberately wrong digest: body is gone
 	revoked := readCaptureMarker(t, c, sid)
-	if revoked.EventID != eventA || revoked.DataState != "revoked" || revoked.PayloadDigest != admissionA.PayloadDigest {
+	if revoked.EventID != eventA || revoked.DataState != "revoked" || revoked.PayloadDigest != "" {
 		t.Fatalf("post-revoke probe mismatch %+v", revoked)
 	}
 }
@@ -510,5 +523,85 @@ func TestCaptureReceiptSchemaUnchangedByNewPaths(t *testing.T) {
 				t.Fatalf("schema drift at %v: %q -> %q", before[i], before[i][j], after[i][j])
 			}
 		}
+	}
+}
+
+// TestCaptureReceiptDigestDecoupledFromKeyedStorageProvider（合同 v1.1 §8.5）：
+// 显式 keyed HMAC 摘要 provider（与 OpenRuntimeQueryRetention 生产 provider
+// 同形）装配下——
+//   - admission marker 的回执摘要 == 端侧纯公式值（≠ 存储 HMAC 摘要）；
+//   - 活 body 探针以纯公式值命中，应答摘要同为纯公式值；
+//   - body 清理（撤销）后探针仍回 marker，payloadDigest 省略/为空；
+//   - 存储摘要/provider 完全不动（行内仍是 keyed 值）。
+func TestCaptureReceiptDigestDecoupledFromKeyedStorageProvider(t *testing.T) {
+	a := newTestApp(t)
+	ctx := context.Background()
+	// 引导持久普通 D2 runtime（ConfigureCapture 的前置）；其自身 provider 亦为
+	// keyed，本用例随后叠加显式构造的 keyed synthetic provider 模拟生产形态
+	//（cohort 沿用 runtime 已落的边界，不做回溯导入）。
+	if _, e := a.db.OpenRuntimeQueryRetention(ctx, true, "", ""); e != nil {
+		t.Fatal(e)
+	}
+	rows, e := a.db.QueryDump(ctx, `SELECT cohort_start FROM query_retention_config_v1 WHERE id=1`)
+	if e != nil || len(rows) != 1 {
+		t.Fatal(e)
+	}
+	cohort, e := strconv.ParseInt(rows[0][0], 10, 64)
+	if e != nil {
+		t.Fatal(e)
+	}
+	key := make([]byte, 32)
+	if _, e := rand.Read(key); e != nil { // 合成测试密钥，非任何真实凭据
+		t.Fatal(e)
+	}
+	q, e := a.db.OpenSyntheticQueryRetention(ctx, sqlite.QueryRetentionOptions{
+		CohortStart: time.UnixMilli(cohort),
+		Digest: func(b []byte) (string, error) {
+			mac := hmac.New(sha256.New, key)
+			mac.Write(b)
+			return hex.EncodeToString(mac.Sum(nil)), nil
+		},
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	env := newCaptureReceiptEnvFor(t, a, q)
+	c, sid := openPairingTestSession(t, env.a, env.m, 1)
+	body := captureReceiptBody(t)
+	event := wire.NewUUID()
+	sendEncryptedCaptureReceiptFrame(t, c, sid, wire.SocketMessageList, json.RawMessage("["+string(body)+"]"), func(m *wire.FrameMeta) { m.EventID = event })
+	admission := readCaptureMarker(t, c, sid)
+	clientDigest := goldenCaptureReceiptDigest(t, body)
+	rowDigest, rowState := observationRow(t, env.a, event)
+	if rowState != "observed" || rowDigest == clientDigest || len(rowDigest) != 64 {
+		t.Fatalf("fixture is not actually keyed: row=%s client=%s", rowDigest, clientDigest)
+	}
+	if admission.PayloadDigest != clientDigest || admission.PayloadDigest == rowDigest {
+		t.Fatalf("admission marker digest not decoupled: marker=%s client=%s row=%s", admission.PayloadDigest, clientDigest, rowDigest)
+	}
+	// 活 body 探针：以端侧纯公式值命中，应答摘要同为纯公式值。
+	probeList, _ := json.Marshal([]map[string]any{{"type": 904, "request": "capture_receipt_v1", "eventId": event, "payloadDigest": clientDigest}})
+	sendEncryptedCaptureReceiptFrame(t, c, sid, wire.SocketMessageList, probeList, nil)
+	hit := readCaptureMarker(t, c, sid)
+	if hit.EventID != event || hit.DataState != "observed" || hit.PayloadDigest != clientDigest || hit.PayloadDigest == rowDigest {
+		t.Fatalf("live-body probe digest not decoupled: %+v row=%s", hit, rowDigest)
+	}
+	// 撤销（body 清理）后：探针仍回 marker，payloadDigest 省略/空。
+	grants, e := env.a.db.QueryDump(context.Background(), `SELECT id FROM d2_message_capture_grants_v1 WHERE target=? AND revoked=0`, env.m.deviceID)
+	if e != nil || len(grants) != 1 {
+		t.Fatal(e)
+	}
+	if e = env.q.RevokeCaptureGrant(context.Background(), grants[0][0], time.Now().UTC()); e != nil {
+		t.Fatal(e)
+	}
+	clearedList, _ := json.Marshal([]map[string]any{{"type": 904, "request": "capture_receipt_v1", "eventId": event, "payloadDigest": clientDigest}})
+	sendEncryptedCaptureReceiptFrame(t, c, sid, wire.SocketMessageList, clearedList, nil)
+	cleared := readCaptureMarker(t, c, sid)
+	if cleared.EventID != event || cleared.DataState != "revoked" || cleared.PayloadDigest != "" {
+		t.Fatalf("cleared-body probe must omit the digest: %+v", cleared)
+	}
+	// 存储摘要/provider 未被触碰：行内摘要仍是 keyed 值。
+	if afterDigest, _ := observationRow(t, env.a, event); afterDigest != rowDigest {
+		t.Fatalf("stored digest changed: %s -> %s", rowDigest, afterDigest)
 	}
 }
