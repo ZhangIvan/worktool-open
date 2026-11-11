@@ -26,6 +26,7 @@ class LabStructureProbeCoreTest {
         val result=snapshot(root)
         assertEquals(2,result.lines().filter { it.isNotEmpty() }.size)
         assertTrue(result.contains("|false|true|false|9"))
+        assertTrue(snapshot(Node(resourceId="android:id/content")).contains("android:id/content"))
         assertFalse(result.contains("sha"));assertFalse(result.contains("description"))
         val accessors=StructureProbeNode::class.java.methods.map { it.name }
         assertFalse(accessors.contains("getText"));assertFalse(accessors.contains("getContentDescription"));assertFalse(accessors.contains("performAction"))

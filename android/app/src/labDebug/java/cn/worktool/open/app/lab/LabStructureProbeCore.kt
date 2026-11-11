@@ -21,7 +21,7 @@ internal object LabStructureProbeCore {
             val cls=n.className ?: throw StructureProbeRejected("UNREADABLE_METADATA")
             val id=n.resourceId
             if(!Regex("[A-Za-z0-9_.$]{1,160}").matches(cls) ||
-                (id!=null && !Regex("com[.]tencent[.]wework:id/[A-Za-z0-9_]{1,128}").matches(id)))throw StructureProbeRejected("UNSAFE_METADATA")
+                (id!=null && !Regex("(?:com[.]tencent[.]wework|android):id/[A-Za-z0-9_]{1,128}").matches(id)))throw StructureProbeRejected("UNSAFE_METADATA")
             val bounds=n.bounds;val children=n.childCount
             if(bounds.size!=4 || children !in 0..200)throw StructureProbeRejected("TREE_BUDGET")
             val length=n.textLength
