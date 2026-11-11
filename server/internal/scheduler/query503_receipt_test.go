@@ -13,6 +13,16 @@ import (
 func TestQuery503BreakerCountsOnlyFirstCommittedResult(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
+	// 基线清偿（2026-11-12）：ef54f33「close query callback safety gaps」在
+	// freezeOrdinaryQueryRouteTx 要求 durable503Receipts 装配下面必有回调注册表
+	//（query_frozen_route.go「query callback registry missing」守卫），同提交已为
+	// sqlite 包两处 503 夹具补建 openapi_callbacks（「Runtime assembly has a
+	// callback registry even when no receiver is registered」）但漏了本 scheduler
+	// 变体夹具——生产装配恒有该表（服务端 NewServeMux 装配面），此处按同型 DDL
+	// 补齐，判测试装配漂移非真缺陷。
+	if _, e := f.db.Exec(ctx, `CREATE TABLE IF NOT EXISTS openapi_callbacks(id INTEGER PRIMARY KEY,robot_id TEXT NOT NULL,type INTEGER NOT NULL,callback_url TEXT NOT NULL,updated_ms INTEGER NOT NULL,UNIQUE(robot_id,type))`); e != nil {
+		t.Fatal(e)
+	}
 	q, e := f.db.OpenRuntimeQueryRetention(ctx, true, "", "")
 	if e != nil {
 		t.Fatal(e)
