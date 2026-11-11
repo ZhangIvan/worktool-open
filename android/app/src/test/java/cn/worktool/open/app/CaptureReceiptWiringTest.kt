@@ -211,10 +211,24 @@ class CaptureReceiptWiringTest {
     private fun frames(t: FakeTransport): List<JsonObject> =
         synchronized(t.sent) { t.sent.toList() }.map { Json.parseToJsonElement(it).jsonObject }
 
-    /** 端侧发出的 capture_receipt_v1 探针帧。 */
+    /** 解密端侧加密帧（v1.2 §9-F02：探针 encryptType==2）载荷为单项 bean。 */
+    private fun decryptedSingleBean(frame: JsonObject): WeworkMessageBean {
+        val meta = frame["meta"]!!.jsonObject
+        val decrypted = crypto.decryptList(
+            frame["encryptedList"]!!.jsonPrimitive.content,
+            meta["seq"]!!.jsonPrimitive.content.toLong(),
+            meta["eventId"]!!.jsonPrimitive.content,
+            meta["ts"]!!.jsonPrimitive.content.toLong(),
+        )
+        return codec.beans(decrypted).single()
+    }
+
+    /** 端侧发出的 capture_receipt_v1 探针帧（加密形态，解密后按 request 过滤）。 */
     private fun captureProbeFrames(t: FakeTransport) = frames(t).filter { f ->
         f["socketType"]?.jsonPrimitive?.content == "2" &&
-            f["list"]?.jsonArray?.singleOrNull()?.jsonObject?.get("request")?.jsonPrimitive?.content == CaptureReceiptV1.PROBE_REQUEST
+            f["encryptType"]?.jsonPrimitive?.content == "2" &&
+            f["encryptedList"] != null &&
+            runCatching { decryptedSingleBean(f).extraString("request") == CaptureReceiptV1.PROBE_REQUEST }.getOrDefault(false)
     }
 
     /** 端侧发出的 capture observation 上报帧（socketType=2 加密单项 101：密文承载，无明文 list）。 */
@@ -326,6 +340,38 @@ class CaptureReceiptWiringTest {
         }
     }
 
+    // ---- ②c §9-F03 dataState 词表：revoked/expired 无摘要仍 CONFIRMED；未知值忽略不变态 ----
+
+    @Test
+    fun `marker dataState词表-revoked expired无摘要仍CONFIRMED-未知值忽略`() {
+        data class Case(val dataState: String?, val digest: String?, val expected: CaptureReceiptState, val label: String)
+        // v1.2 §9-F03：revoked/expired = 持久接纳发生过、body 已按撤销/过期清理（摘要缺省/空）→ 仍 CONFIRMED
+        val cases = listOf(
+            Case(CaptureReceiptV1.DATA_STATE_REVOKED, null, CaptureReceiptState.CONFIRMED, "revoked+摘要缺失"),
+            Case(CaptureReceiptV1.DATA_STATE_EXPIRED, "", CaptureReceiptState.CONFIRMED, "expired+摘要空串"),
+            Case(CaptureReceiptV1.DATA_STATE_REVOKED, "DIGEST", CaptureReceiptState.CONFIRMED, "revoked+摘要匹配"),
+            Case("pending", null, CaptureReceiptState.SENT, "未知dataState+摘要缺失"),
+            Case("garbage", "DIGEST", CaptureReceiptState.SENT, "未知dataState+摘要存在"),
+        )
+        for (case in cases) {
+            val transport = FakeTransport()
+            val journal = InMemoryJournalStore()
+            serverSequencer = SendSequencer()
+            val loop = newLoop(transport, journal)
+            loop.start()
+            val eventId = admitOne(transport, journal, loop)
+            val digest = journal.captureReceipt(eventId)!!.payloadDigest
+            val markerDigest = when (case.digest) {
+                null -> null
+                "DIGEST" -> digest
+                else -> case.digest
+            }
+            transport.serverMessage(captureMarkerFrame(eventId, markerDigest, case.dataState!!))
+            assertEquals("${case.label} → ${case.expected}", case.expected, journal.captureReceipt(eventId)!!.state)
+            loop.stop()
+        }
+    }
+
     // ---- ③ 冲突 marker → EXPIRED + 诊断（§8.3 一律、不依赖摘要比对），不重发、不再探针 ----
 
     @Test
@@ -387,13 +433,15 @@ class CaptureReceiptWiringTest {
         val probes = captureProbeFrames(transport)
         assertEquals("重连后恰一条无正文探针", 1, probes.size)
         val probe = probes.single()
-        val item = probe["list"]!!.jsonArray.single().jsonObject
-        assertEquals("904", item["type"]!!.jsonPrimitive.content)
-        assertEquals(CaptureReceiptV1.PROBE_REQUEST, item["request"]!!.jsonPrimitive.content)
-        assertEquals(eventId, item["eventId"]!!.jsonPrimitive.content)
-        assertEquals(digest, item["payloadDigest"]!!.jsonPrimitive.content)
-        assertNull("探针无 titleList 正文", item["titleList"])
-        assertNull("探针无 messageList 正文", item["messageList"])
+        assertEquals("v1.2 §9-F02：探针帧级加密（encryptType==2）", "2", probe["encryptType"]!!.jsonPrimitive.content)
+        assertNull("明文 list 为空（载荷全在密文内）", probe["list"])
+        val item = decryptedSingleBean(probe)
+        assertEquals(904, item.type)
+        assertEquals(CaptureReceiptV1.PROBE_REQUEST, item.extraString("request"))
+        assertEquals(eventId, item.extraString("eventId"))
+        assertEquals(digest, item.extraString("payloadDigest"))
+        assertNull("探针无 titleList 正文", item.extras["titleList"])
+        assertNull("探针无 messageList 正文", item.extras["messageList"])
 
         // 服务端沉默（旧服务端/未命中无响应）：state 不变仍 SENT，probe 已计 1 次
         val row = journal.captureReceipt(eventId)!!

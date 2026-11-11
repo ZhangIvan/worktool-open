@@ -149,7 +149,8 @@ class CaptureReceiptProtocolTest {
         val generation = session.queryOutputGeneration()
 
         val bean = captureBean(title = "标题<含>&U+2028\u2029")
-        val expectedPlaintext = codec.listElement(listOf(bean)).toString()
+        // v1.2 §9-F01：摘要输入 = 单 capture item 串（无数组包装）
+        val expectedItem = codec.listElement(listOf(bean)).single().toString()
         var digestFromHook: String? = null
         var eventIdFromHook: String? = null
         assertTrue(session.sendCapturedObservation(generation, bean, { true }) { eventId, digest ->
@@ -158,10 +159,11 @@ class CaptureReceiptProtocolTest {
             journal.recordCaptureReceipt(receipt(digest, eventId, now))
         })
 
-        // 冻结公式：SHA256("incoming-text-snapshot-v1:"+明文 list JSON) hex
-        assertEquals(CaptureReceiptV1.payloadDigestOf(expectedPlaintext), digestFromHook)
+        // 冻结公式：SHA256("incoming-text-snapshot-v1:"+单 item 明文) hex（golden fixture 口径）
+        assertEquals(CaptureReceiptV1.payloadDigestOf(expectedItem), digestFromHook)
 
-        // 旁路串 = 加密输入：解密实际上网密文，回流与独立序列化逐字节一致
+        // 口径证明：旁路单 item 串 = 解密密文（JsonArray）单元素的逐字节序列化
+        // （服务端 AdmitCapture 摘要输入 = 同一单 item 原始字节，禁止 Marshal 重排）
         val frame = Json.parseToJsonElement(transport.sent.last()).jsonObject
         assertEquals(2, frame["socketType"]!!.jsonPrimitive.content.toInt())
         assertEquals(2, frame["encryptType"]!!.jsonPrimitive.content.toInt())
@@ -173,7 +175,10 @@ class CaptureReceiptProtocolTest {
         val decrypted = crypto.decryptList(
             frame["encryptedList"]!!.jsonPrimitive.content, seq, eventId, ts,
         )
-        assertEquals(expectedPlaintext, decrypted.toString())
+        assertEquals("加密输入 = [单 item]（数组包装）",
+            "[$expectedItem]", decrypted.toString())
+        assertEquals("摘要口径 = 解密后的单 item（无包装）",
+            expectedItem, (decrypted as kotlinx.serialization.json.JsonArray).single().toString())
         // journal 落盘面无正文/密文（摘要之外只有身份）
         val row = journal.captureReceipt(eventId)!!
         assertFalse(row.payloadDigest.contains("标题"))
@@ -239,7 +244,7 @@ class CaptureReceiptProtocolTest {
     }
 
     @Test
-    fun `探针帧形状-socketType2 无 capture 正文`() {
+    fun `探针帧形状-socketType2 加密无 capture 正文`() {
         val now = 1_793_700_000_000L
         val journal = InMemoryJournalStore()
         val transport = FakeTransport()
@@ -252,8 +257,17 @@ class CaptureReceiptProtocolTest {
         assertTrue(session.sendCaptureReceiptProbe(originalEvent, digest))
         val frame = Json.parseToJsonElement(transport.sent.last()).jsonObject
         assertEquals("socketType=2", 2, frame["socketType"]!!.jsonPrimitive.content.toInt())
-        assertEquals("明文探针（无正文可保护，与 503 探针同构）", 0, frame["encryptType"]!!.jsonPrimitive.content.toInt())
-        val probe = codec.beans(frame["list"]!!).single()
+        // v1.2 §9-F02：探针帧级加密（encryptType==2，服务端帧级门禁；帧内仍无 capture 正文）
+        assertEquals("加密探针（F02）", 2, frame["encryptType"]!!.jsonPrimitive.content.toInt())
+        assertNull("明文 list 必须为空（载荷全在密文内）", frame["list"])
+        val meta = frame["meta"]!!.jsonObject
+        val decrypted = crypto.decryptList(
+            frame["encryptedList"]!!.jsonPrimitive.content,
+            meta["seq"]!!.jsonPrimitive.content.toLong(),
+            meta["eventId"]!!.jsonPrimitive.content,
+            meta["ts"]!!.jsonPrimitive.content.toLong(),
+        )
+        val probe = codec.beans(decrypted).single()
         assertEquals(904, probe.type)
         assertEquals(CaptureReceiptV1.PROBE_REQUEST, probe.extraString("request"))
         assertEquals(originalEvent, probe.extraString("eventId"))
@@ -261,28 +275,52 @@ class CaptureReceiptProtocolTest {
         assertNull("探针不携带任何 capture 正文（titleList/messageList）", probe.extras["titleList"])
         assertNull(probe.extras["messageList"])
         // 探针帧自身 meta.eventId 是新帧身份（不冒充原记录 eventId）
-        val probeMetaEventId = frame["meta"]!!.jsonObject["eventId"]!!.jsonPrimitive.content
+        val probeMetaEventId = meta["eventId"]!!.jsonPrimitive.content
         assertFalse(probeMetaEventId == originalEvent)
         session.stop()
     }
 
     @Test
-    fun `FrameBuilder 旁路默认关闭-暴露时不改序列化输出`() {
+    fun `FrameBuilder 旁路默认关闭-暴露时单item口径不改序列化输出`() {
         val builder = FrameBuilder(
             codec = codec, deviceToken = { Hex.decode(tokenHex) }, tokenVersion = { 1 },
             crypto = crypto, clock = { 1L }, sequencer = SendSequencer(),
         )
         val bean = captureBean()
         val plain = builder.build(socketType = 2, list = listOf(bean), encrypt = true)
-        assertNull("默认不暴露明文旁路", plain.plaintextListElement)
+        assertNull("默认不暴露明文旁路", plain.plaintextCaptureItem)
 
         val exposed = builder.build(socketType = 2, list = listOf(bean), encrypt = true, exposePlaintextList = true)
-        val expected = codec.listElement(listOf(bean)).toString()
-        assertEquals(expected, exposed.plaintextListElement)
+        // v1.2 §9-F01：旁路 = 单 capture item 串（无数组包装）
+        val expected = codec.listElement(listOf(bean)).single().toString()
+        assertEquals(expected, exposed.plaintextCaptureItem)
+        assertFalse("无数组包装", exposed.plaintextCaptureItem!!.startsWith("["))
         assertEquals("帧文本/协议摘要不受旁路影响（同载荷同 socketType）",
             plain.frame.socketType, exposed.frame.socketType)
         assertEquals(plain.frame.encryptType, exposed.frame.encryptType)
         assertEquals(FrameAuth.payloadDigestOfEncrypted(exposed.frame.encryptedList!!), exposed.payloadDigest)
-        assertEquals(64, CaptureReceiptV1.payloadDigestOf(exposed.plaintextListElement!!).length)
+        assertEquals(64, CaptureReceiptV1.payloadDigestOf(exposed.plaintextCaptureItem!!).length)
+    }
+
+    /**
+     * F01 双端共享 golden 向量（合同 v1.2 §9-F01）。
+     * 常量**逐字节复制**自服务端 worktree 共享 fixture：
+     *   protocol/fixtures/capture-receipt-golden.json（W3 建；root 已以独立脚本对
+     * fixture / W2 内嵌常量 / 公式重算三方做逐字节一致性核验 MATCH）。
+     * plaintext = 加密前单 capture item JSON 原始字节（无数组包装/无空白）；
+     * expectedDigest = hex(SHA256("incoming-text-snapshot-v1:" + plaintext))。
+     */
+    @Test
+    fun `共享golden向量-摘要公式逐字节对齐`() {
+        val plaintext = "{\"type\":101,\"roomType\":1,\"titleList\":[\"golden-sample-title\"]," +
+            "\"messageList\":[{\"sender\":0,\"textType\":1,\"nameList\":[\"golden-sample-name\"]," +
+            "\"itemMessageList\":[{\"feature\":0,\"text\":\"golden header\"},{\"feature\":2,\"text\":\"golden final text\"}]}]," +
+            "\"capture\":{\"scopeKind\":\"display_title_class\",\"version\":1,\"semantics\":\"visible_incoming_text_snapshot\"," +
+            "\"profileId\":\"golden-sample-profile\",\"profileHash\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"," +
+            "\"appVersion\":\"1.2.3(400)\",\"observedAt\":1760000000000}}"
+        val expectedDigest = "96a6499fa6315b3beefe019246a14bcae53c752390a3c64e54e337f33fcaec7d"
+        assertFalse("口径：单 item 串，无最外层数组包装", plaintext.startsWith("["))
+        assertEquals("W2 公式输出必须与共享 fixture 期望值逐字节一致（F01）",
+            expectedDigest, CaptureReceiptV1.payloadDigestOf(plaintext))
     }
 }

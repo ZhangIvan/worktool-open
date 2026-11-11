@@ -147,6 +147,16 @@ object CaptureReceiptV1 {
     const val DATA_STATE_OBSERVED = "observed"
     const val DATA_STATE_CONFLICT = "conflict"
 
+    /** v1.2 §9-F03 词表：revoked/expired = 服务端持久接纳发生过、body 已按撤销/过期清理。 */
+    const val DATA_STATE_REVOKED = "revoked"
+    const val DATA_STATE_EXPIRED = "expired"
+
+    /**
+     * v1.2 §9-F03 冻结词表：dataState 属于本集合且（摘要匹配或缺省/空）→ CONFIRMED；
+     * conflict → EXPIRED；其余未知值 → 忽略不变态。
+     */
+    val CONFIRMING_DATA_STATES = setOf(DATA_STATE_OBSERVED, DATA_STATE_REVOKED, DATA_STATE_EXPIRED)
+
     /** 单设备保留行数上限（FIFO 先淘汰最旧，含 CONFIRMED）。 */
     const val MAX_ROWS = 512
 

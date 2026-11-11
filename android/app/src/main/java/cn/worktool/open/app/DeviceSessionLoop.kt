@@ -843,7 +843,10 @@ class DeviceSessionLoop(
      * - eventId 匹配且（payloadDigest 缺失/空 **或** 等于本地自算值）→ CONFIRMED
      *   （§8.4：服务端 body 已被撤销/过期清理时省略摘要字段，端侧不得因摘要缺失拒确认）；
      * - dataState=conflict → 一律 EXPIRED + 诊断留痕（不依赖摘要比对，§8.3）；
-     * - 摘要存在且不匹配/无记录/未知形状 → 静默忽略（状态不变）；
+     * - **v1.2 §9-F03 词表冻结**：dataState ∈ {observed, revoked, expired} 且摘要
+     *   匹配或缺失/空 → CONFIRMED（revoked/expired = 服务端持久接纳发生过、body
+     *   已按撤销/过期清理——§3 探针应答形态）；conflict → EXPIRED；
+     * - 摘要存在且不匹配、无记录、其余未知 dataState 值 → 静默忽略（状态不变）；
      * - 沉默（无响应）不进入本分支，state 保持 SENT（探针语义，§3）。
      * 绝不回发任何帧（防确认乒乓）。
      */
@@ -858,7 +861,7 @@ class DeviceSessionLoop(
             onEvent?.invoke("capture 确认帧身份字段缺失 → 忽略（状态不变）")
             return
         }
-        // §8.4：摘要缺失/空 = 服务端 body 已清理（仍证明持久接纳发生过），不据此拒确认
+        // §8.4/§9-F03：摘要缺失/空 = 服务端 body 已清理（撤销/过期），仍证明持久接纳发生过
         val digest = marker.extraString("payloadDigest")?.takeIf { it.isNotEmpty() }
         val dataState = marker.extraString("dataState")
         val existing = journal.captureReceipt(eventId)
@@ -869,13 +872,14 @@ class DeviceSessionLoop(
                 journal.expireCaptureReceipt(eventId, clock())
                 onEvent?.invoke("capture 冲突 marker（服务端有分歧记录）→ EXPIRED，不重发 event=${eventId.take(8)}…")
             }
-            dataState == CaptureReceiptV1.DATA_STATE_OBSERVED && digest != null && existing.payloadDigest != digest ->
+            // §9-F03：observed/revoked/expired 同确认规则（摘要匹配或缺省/空 → CONFIRMED）
+            dataState != null && dataState in CaptureReceiptV1.CONFIRMING_DATA_STATES && digest != null && existing.payloadDigest != digest ->
                 onEvent?.invoke("capture 确认帧 digest 不匹配 → 忽略（状态不变）event=${eventId.take(8)}…")
-            dataState == CaptureReceiptV1.DATA_STATE_OBSERVED -> {
+            dataState != null && dataState in CaptureReceiptV1.CONFIRMING_DATA_STATES -> {
                 // 摘要缺失/空 → 以本地自算值确认；摘要匹配 → 同值确认
                 val confirmed = journal.confirmCaptureReceipt(eventId, existing.payloadDigest, clock())
                 onEvent?.invoke(
-                    if (confirmed) "capture 服务端持久接纳已确认 event=${eventId.take(8)}…"
+                    if (confirmed) "capture 服务端持久接纳已确认 event=${eventId.take(8)}…（dataState=$dataState）"
                     else "capture 确认帧重复/已终态 → 幂等忽略 event=${eventId.take(8)}…",
                 )
             }
