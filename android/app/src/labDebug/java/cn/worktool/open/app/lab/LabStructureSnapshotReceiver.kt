@@ -27,10 +27,11 @@ import java.util.concurrent.atomic.AtomicReference
 class LabStructureSnapshotReceiver:BroadcastReceiver() {
     override fun onReceive(context:Context,intent:Intent) {
         val result=goAsync()
-        val nonce=intent.getStringExtra("nonce")
-        val valid=intent.action==ACTION && nonce!=null && Regex("[0-9a-f]{32}").matches(nonce) &&
-            intent.extras?.keySet()==setOf("nonce")
-        val request=Request(context.applicationContext,if(valid)nonce!! else "invalid",valid,result)
+        val nonce=runCatching {
+            val value=intent.getStringExtra("nonce")
+            value?.takeIf { intent.action==ACTION && Regex("[0-9a-f]{32}").matches(it) && intent.extras?.keySet()==setOf("nonce") }
+        }.getOrNull()
+        val request=Request(context.applicationContext,nonce ?: "invalid",nonce!=null,result)
         // One coalescing request slot, one capture result slot, at most one capture. No unbounded queue.
         request.armTimeout()
         requests.getAndSet(request)?.finish("SUPERSEDED")
@@ -54,8 +55,9 @@ class LabStructureSnapshotReceiver:BroadcastReceiver() {
         }
         fun finish(code:String) { if(finished.compareAndSet(false,true)) {
             timer?.cancel(false)
-            pending.resultCode=if(code=="OK" && !expired)-1 else 0
-            pending.resultData="$code:$nonce";pending.finish()
+            val effective=if(expired)"TIMEOUT" else code
+            pending.resultCode=if(effective=="OK")-1 else 0
+            pending.resultData="$effective:$nonce";pending.finish()
         } }
     }
     private data class Completion(val request:Request,val ticket:StructureProbeGate.Ticket,val code:String,val structure:String?)
