@@ -1313,7 +1313,13 @@
       "remaining": [
         "真实页面/room reader/review与限定授权；未启用、未实机"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "currentOfflineSlice": {
+        "base": "96e4eba9",
+        "scope": "本轮修复校准记录不可用/变化时本地撤销失效；生产校准审批仍为空，真实持续采集未验",
+        "source": "docs/delivery/R2-STARTUP-CAPTURE-SUBMISSION.md",
+        "receipt": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json"
+      }
     },
     {
       "id": "CAP-CALLBACK",
@@ -1453,7 +1459,13 @@
       "remaining": [
         "生产接线及后续证据未逐项深核"
       ],
-      "currentPatch": "A2-SAFE配置读取/保存失败闭门及同代次执行离线回归通过；通用UI读取和真实冷启动ANR仍未验，不能宣布整项完成"
+      "currentPatch": "A2-SAFE配置读取/保存失败闭门及同代次执行离线回归通过；通用UI读取和真实冷启动ANR仍未验，不能宣布整项完成",
+      "currentOfflineSlice": {
+        "base": "96e4eba9",
+        "scope": "本轮将首次设置读盘、目录解析及版本查询接入有界后台准备，失败显式重试；真实ANR及完整启动权限场景未验",
+        "source": "docs/delivery/R2-STARTUP-CAPTURE-SUBMISSION.md",
+        "receipt": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json"
+      }
     },
     {
       "id": "CAP-STOP",
@@ -1493,7 +1505,13 @@
       "remaining": [
         "生产接线及后续证据未逐项深核"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "currentOfflineSlice": {
+        "base": "96e4eba9",
+        "scope": "本轮修复普通派发业务年龄刷新，真实本地WS+SQLite故障回归；设备断电和全故障矩阵未验",
+        "source": "docs/delivery/R2-STARTUP-CAPTURE-SUBMISSION.md",
+        "receipt": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json"
+      }
     },
     {
       "id": "CAP-OPENAPI",
@@ -1673,7 +1691,13 @@
       "remaining": [
         "生产接线及后续证据未逐项深核"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "currentOfflineSlice": {
+        "base": "96e4eba9",
+        "scope": "本轮修复提交函数并发防重、过期页面回包与确认草稿一致性；真实浏览器业务未验",
+        "source": "docs/delivery/R2-STARTUP-CAPTURE-SUBMISSION.md",
+        "receipt": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json"
+      }
     },
     {
       "id": "CAP-ADMIN-QUEUES",

@@ -80,12 +80,13 @@
       "dependsOn": [
         "R1"
       ],
-      "status": "REVIEW",
+      "status": "IN_PROGRESS",
       "outcome": "会话/队列/TTL/停止/重启/持久ACK可靠性",
-      "entry": "docs/delivery/EXECUTION-BASELINE.md",
+      "entry": "docs/delivery/R2-STARTUP-CAPTURE-SUBMISSION.md",
       "liveAcceptance": "NOT_RUN",
       "evidence": [
-        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-evidence-20261111\\R2-RELIABILITY-PRECHECK.txt"
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-evidence-20261111\\R2-RELIABILITY-PRECHECK.txt",
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json"
       ]
     },
     {
@@ -114,9 +115,11 @@
       ],
       "status": "IN_PROGRESS",
       "outcome": "启动/权限/错误流程离线准备；安全配置子包单列，真实ANR验收归G4",
-      "entry": "docs/delivery/EXECUTION-BASELINE.md",
+      "entry": "docs/delivery/R2-STARTUP-CAPTURE-SUBMISSION.md",
       "liveAcceptance": "NOT_RUN",
-      "evidence": []
+      "evidence": [
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json"
+      ]
     },
     {
       "id": "Q1",
@@ -138,11 +141,13 @@
       "dependsOn": [
         "BASE"
       ],
-      "status": "TODO",
+      "status": "IN_PROGRESS",
       "outcome": "持续采集离线就绪：范围/校准接口/撤销与持久化反例；不含实机完成",
-      "entry": "docs/delivery/EXECUTION-BASELINE.md",
+      "entry": "docs/delivery/R2-STARTUP-CAPTURE-SUBMISSION.md",
       "liveAcceptance": "NOT_RUN",
-      "evidence": []
+      "evidence": [
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json"
+      ]
     },
     {
       "id": "U2",
@@ -151,11 +156,13 @@
       "dependsOn": [
         "U1"
       ],
-      "status": "TODO",
+      "status": "IN_PROGRESS",
       "outcome": "全页面真实操作与原设计验收",
-      "entry": "admin/index.html",
+      "entry": "docs/delivery/R2-STARTUP-CAPTURE-SUBMISSION.md",
       "liveAcceptance": "NOT_RUN",
-      "evidence": []
+      "evidence": [
+        "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json"
+      ]
     },
     {
       "id": "O1",
@@ -252,5 +259,5 @@
     "no push/main merge"
   ],
   "freezeSnapshotOnly": true,
-  "executionReceipt": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-evidence-20261111\\DELIVERY.json"
+  "executionReceipt": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json"
 }

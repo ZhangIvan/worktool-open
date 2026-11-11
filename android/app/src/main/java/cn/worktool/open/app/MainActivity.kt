@@ -61,6 +61,12 @@ class MainActivity : Activity() {
     private lateinit var commandAdapter: CommandListAdapter
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private data class PreparedUi(val settings: AppSettings, val credentials: AndroidKeystoreCredentialStore,
+        val catalog: List<CommandCatalog.FixtureEntry>, val version: String)
+    private val preparation = BackgroundPreparation<PreparedUi>(ActivityPreparationWorker) { action -> mainHandler.post(action) }
+    private var activityStarted = false
+    private var uiReady = false
+    private var installedVersion = ""
 
     /** D1 启动加载状态机（onStart 后台解密在途去重 + 路由判定的单测锚点）。 */
     private val startupLoad = StartupLoadCoordinator()
@@ -134,10 +140,46 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        settings = AppSettings(this)
-        credentialStore = AndroidKeystoreCredentialStore(this)
+        prepareUi()
+    }
 
-        // Render first; Keystore-backed route selection is applied by onStart's worker.
+    private fun prepareUi() {
+        val panel = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER
+            setPadding(32, 32, 32, 32)
+        }
+        val message = TextView(this).apply { text = "正在加载本机设置与功能目录…" }
+        val retry = Button(this).apply { text = "重试加载"; visibility = View.GONE }
+        panel.addView(message); panel.addView(retry)
+        setContentView(panel)
+        retry.setOnClickListener { prepareUi() }
+        val app = applicationContext
+        preparation.start(load = {
+            val loadedSettings = AppSettings(app).also { it.prepareForUi() }
+            PreparedUi(loadedSettings, AndroidKeystoreCredentialStore(app),
+                CommandCatalog.parseFixture(app.assets.open(CATALOG_FIXTURE_ASSET).use { it.readBytes().toString(Charsets.UTF_8) }),
+                AppInfo.installedVersion(app))
+        }) { result ->
+            if (isFinishing || isDestroyed) return@start
+            val loaded = result.getOrNull()
+            if (loaded == null) {
+                message.text = "本机设置或功能目录加载失败。账号与配对未更改，请重试加载。"
+                retry.visibility = View.VISIBLE
+                return@start
+            }
+            settings = loaded.settings
+            credentialStore = loaded.credentials
+            catalogFixtureEntries = loaded.catalog
+            installedVersion = loaded.version
+            bindPreparedUi()
+            uiReady = true
+            if (activityStarted) loadSessionData()
+        }
+    }
+
+    private fun bindPreparedUi() {
+        // Preference disk read, catalog parsing and package query have completed off the UI thread.
         setContentView(R.layout.activity_main)
         findViewById<Button>(R.id.main_btn_recovery).setOnClickListener {
             startActivity(Intent(this, RecoveryHistoryActivity::class.java))
@@ -171,6 +213,11 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        activityStarted = true
+        if (uiReady) loadSessionData()
+    }
+
+    private fun loadSessionData() {
         if (credentialChangeBusy || ::runtime.isInitialized.not()) return // 未配对路由已 finish
         // D1（2026-11-10）：credentialStore.load()（AndroidKeystore AES-GCM 解密，硬件
         // keystore 往返）与 PackageManager 企微版本查询移后台 Thread——onStart 每次回
@@ -259,6 +306,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        activityStarted = false
         startupLoad.invalidate()
         if (::runtime.isInitialized) runtime.cancelPendingStart(startupOwner)
         super.onStop()
@@ -266,6 +314,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        preparation.close()
         // BP-5/SP-2：会话生命周期归 SessionForegroundService（前台服务常驻），Activity
         // 销毁**不再**停止会话（离开界面/熄屏后机器人仍在线）。显式停止只在：断开配对/
         // 修改 server（设置页）/ 902 凭据撤销。进程被系统回收时服务自愈重启见
@@ -501,12 +550,7 @@ class MainActivity : Activity() {
     // ---- 指令 tab：目录 / 待执行 分段（docs/16 U3）----
 
     private fun bindCommandsTab() {
-        // D2+P3：目录 fixture 从 APK assets 读入并解析一次（小文件一次性读，非每 tick）。
-        // 资产随构建打包 + 测试锁三份字节一致；缺/损坏 = fail-loud（目录页凭空缺行
-        // 比崩溃更难发现，见 CommandCatalog.parseFixture 契约）。
-        catalogFixtureEntries = CommandCatalog.parseFixture(
-            assets.open(CATALOG_FIXTURE_ASSET).use { it.readBytes().toString(Charsets.UTF_8) },
-        )
+        // Catalog was validated on the preparation worker; failure leaves the explicit retry screen.
         commandAdapter = CommandListAdapter()
         commandAdapter.refresh(runtime.snapshotOutcomeByType())
         commandListView = findViewById(R.id.main_command_list)
@@ -671,7 +715,7 @@ class MainActivity : Activity() {
         renderSettingsServer()
         // 关于（版本 + License + 致谢）：版本取实际安装包（含 Lab 后缀）
         findViewById<TextView>(R.id.main_about_body).text =
-            getString(R.string.about_body, AppInfo.installedVersion(this))
+            getString(R.string.about_body, installedVersion)
 
         findViewById<Button>(R.id.main_btn_change_server).setOnClickListener { confirmChangeServer() }
         findViewById<Button>(R.id.main_btn_unpair).setOnClickListener { confirmUnpair() }

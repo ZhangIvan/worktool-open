@@ -5,6 +5,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CaptureConsentTest {
+    @Test fun revocationSurvivesMissingChangedOrThrowingReviewAndPreservesOtherGrants() {
+        for(mode in listOf("missing","changed","throws")) {
+            var state="original"
+            val other="d".repeat(32)
+            val c=CaptureConsent("synthetic-device-pair-endpoint",{ scope ->
+                if(scope.id==other || state=="original") review
+                else when(state) { "missing"->null;"changed"->"e".repeat(64);else->error("review unavailable") }
+            },{time},{mono},{(++seq).toString(16).padStart(32,'0')})
+            val n=c.begin(1)!!.second;c.receive(1,reply(n,listOf(scope(),scope(other))))
+            assertTrue(c.decide(1,id,true));assertTrue(c.decide(1,other,true))
+            state=mode
+            assertTrue(c.decide(1,id,false))
+            state="original"
+            assertFalse(c.rows(1).single { it.id==id }.approved)
+            assertTrue(c.rows(1).single { it.id==other }.approved)
+        }
+    }
     private var time=1793664000000L;private var mono=1000L;private var seq=0
     private val id="a".repeat(32);private val review="b".repeat(64)
     private fun scope(grant:String=id,end:Long=time+60000)=buildJsonObject {

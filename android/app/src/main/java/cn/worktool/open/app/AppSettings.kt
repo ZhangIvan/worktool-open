@@ -17,6 +17,15 @@ class AppSettings(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    /** Await initial disk read and validate UI-consumed types on the preparation worker. */
+    internal fun prepareForUi() {
+        prefs.all
+        serverAddress; logEnabled; dryRunEnabled; suppressNoticeEnabled; logReportEnabled
+        runtimeWindowEnabled; runtimeWindowStartMinute; runtimeWindowEndMinute
+        floatWindowEnabled; skipExpiredEnabled; expiredTtlHours; retryCount
+        guideSkipAccessibility; guideSkipBattery; guideSkipMiui
+    }
+
     /** 配对时输入的 server 基址（wss://host[:port] 规范形态）。 */
     var serverAddress: String?
         get() = prefs.getString(K_SERVER, null)

@@ -1055,6 +1055,21 @@ func (s *v2Session) flushBatch(ctx context.Context, h *Hub) (int, error) {
 			list = canonical
 		} else {
 			payload := withEpoch(cmd.Payload, epoch)
+			// Business age belongs to the persisted command, not the fresh signed
+			// transport frame or a caller-supplied timestamp. Android's enabled
+			// expiry gate reads payload.ts before frame.meta.ts.
+			var original map[string]json.RawMessage
+			if e := json.Unmarshal(payload, &original); e != nil || original == nil {
+				buildErr = errors.New("ordinary command payload must be object")
+				break
+			}
+			original["ts"] = json.RawMessage(strconv.FormatInt(cmd.CreatedAt.UnixMilli(), 10))
+			original["originalCreatedAt"] = original["ts"]
+			payload, err = json.Marshal(original)
+			if err != nil {
+				buildErr = err
+				break
+			}
 			if h.queryRetention != nil {
 				durable, e := h.queryRetention.UsesQuery503Receipts(ctx, cmd.CommandID)
 				if e != nil {

@@ -7,14 +7,14 @@ const html=fs.readFileSync(new URL('../admin/index.html',import.meta.url),'utf8'
 function source(name){const start=html.indexOf('function '+name+'(');assert.ok(start>=0);return html.slice(start,html.indexOf('\nfunction ',start+1));}
 const settle=async()=>{for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r));};
 function harness(){
- const nodes=new Map();for(const id of ['send-go','send-dryrun','send-confirm','send-gate','send-notewarn','send-result','send-summary','send-actor'])nodes.set(id,{innerHTML:'',value:'',checked:true});
+ const nodes=new Map();for(const id of ['send-go','send-dryrun','send-confirm','send-gate','send-notewarn','send-result','send-summary','send-actor','send-dryresult'])nodes.set(id,{innerHTML:'',value:'',checked:true});
  const requests=[], messages=[];let rotations=0;
- const ctx={CAT:{byType:{}},WIZ:{deviceId:'synthetic-lab',type:502,submitting:false,submitOutcome:'',devicesStale:false,manual:false},
+ const ctx={AUTH_REVISION:0,CAT:{byType:{}},WIZ:{deviceId:'synthetic-lab',type:502,submitting:false,submitOutcome:'',devicesStale:false,manual:false},
   $:id=>nodes.get(id),ico:()=>'',esc:String,currentEntry:()=>({type:502,name:'query',risk:'L0'}),currentPayload:()=>({v:{type:502}}),currentDevice:()=>({online:true,status:'active'}),missingRequired:()=>[],TYPED_FORMS:{},wizardGate:()=>({blocked:false,reasons:[]}),markSteps:()=>{},riskPill:()=>'',objCount:()=>0,
   buildBody:()=>({target:'synthetic-lab',type:502,idempotencyKey:'same-key'}),idemKey:()=> 'same-key',idemDone:()=>rotations++,renderApprovalCard:()=>{},okmsg:msg=>messages.push(msg),banner:msg=>messages.push(msg),location:{hash:'#/tasks-send'},
   api:(method,path,body)=>new Promise((resolve,reject)=>requests.push({method,path,body,resolve,reject})),
  };
- vm.createContext(ctx);for(const name of ['queryBindingReason','commandUnavailableReason','submitRouteDecision','submissionSummaryNote','updateGate','doSubmit','submitWithApproval'])vm.runInContext(source(name),ctx);
+ vm.createContext(ctx);for(const name of ['queryBindingReason','commandUnavailableReason','submitRouteDecision','submissionSummaryNote','updateGate','captureSubmissionView','doDry','doSubmit','submitWithApproval'])vm.runInContext(source(name),ctx);
  return {ctx,nodes,requests,messages,rotations:()=>rotations};
 }
 for(const route of ['ordinary','approval'])for(const failure of ['timeout','network','500','unrecognized']){
@@ -79,3 +79,50 @@ for(const type of [239,508,514]) {
  h.ctx.WIZ.devices=[{deviceId:'different',robotId:'bound'}];h.ctx.submitWithApproval();assert.equal(h.requests.length,0);
 }
 console.log('PASS trusted binding readiness on actual query creation/approval; no automatic binding or request');
+
+// Function-entry guards cover repeated callbacks, not merely disabled button styling.
+for (const route of ['ordinary','dry']) {
+ const h=harness();
+ if(route==='ordinary'){h.ctx.doSubmit();h.ctx.doSubmit();h.ctx.doDry();}
+ else{h.ctx.doDry();h.ctx.doDry();h.ctx.doSubmit();}
+ assert.equal(h.requests.length,1,'one in-flight request across real/dry routes');
+ h.requests[0].reject(new Error('synthetic timeout'));await settle();
+ assert.equal(h.requests.length,1,'settlement does not retry');
+}
+console.log('PASS real/dry function-level single flight');
+
+for (const route of ['ordinary','approval','dry']) for (const changed of ['auth','auth-aba','view','route']) {
+ const h=harness();
+ if(route==='approval'){h.ctx.WIZ.approval={approvalId:'approval-one'};h.ctx.WIZ.lastBody={target:'synthetic-lab',type:502,payload:{type:502}};h.ctx.submitWithApproval();}
+ else if(route==='dry')h.ctx.doDry();else h.ctx.doSubmit();
+ if(changed==='auth')h.ctx.AUTH_REVISION++;
+ if(changed==='auth-aba')h.ctx.AUTH_REVISION+=2;
+ if(changed==='view')h.nodes.set('send-go',{innerHTML:'replacement'});
+ if(changed==='route')h.ctx.location.hash='#/devices';
+ const beforeHash=h.ctx.location.hash, beforeMessages=h.messages.length;
+ h.requests[0].resolve({commandId:'stale-command',dryRunReport:{synthetic:true}});await settle();
+ assert.equal(h.rotations(),0,'stale success does not rotate unresolved idempotency key');
+ assert.equal(h.ctx.location.hash,beforeHash,'stale success does not navigate another view');
+ assert.equal(h.messages.length,beforeMessages,'stale response cannot claim success to new identity/view');
+ assert.equal(h.ctx.CURRENT_CMD_ID,undefined);
+ assert.equal(h.ctx.WIZ.submitting,false,'settles original in-flight state');
+ assert.equal(h.requests.length,1);
+ if(route!=='dry')assert.equal(h.ctx.WIZ.submitOutcome,'unknown');
+}
+console.log('PASS actual submission callbacks fenced by auth revision and view identity');
+
+for (const changed of ['draft','auth','view','repeat']) {
+ const h=harness(), confirmations=[];
+ h.ctx.currentEntry=()=>({type:502,name:'synthetic L2',risk:'L2'});
+ h.ctx.confirmBox=(title,html,label,ok)=>confirmations.push(ok);
+ h.ctx.doSubmit();assert.equal(h.requests.length,0);
+ if(changed==='draft')h.ctx.buildBody=()=>({target:'different',type:502,idempotencyKey:'same-key'});
+ if(changed==='auth')h.ctx.AUTH_REVISION++;
+ if(changed==='view')h.nodes.set('send-go',{innerHTML:'new view'});
+ confirmations[0]();
+ if(changed==='repeat'){
+   assert.equal(h.requests.length,1);h.requests[0].resolve({commandId:'once'});await settle();
+   confirmations[0]();assert.equal(h.requests.length,1,'consumed confirmation cannot send again');
+ }else assert.equal(h.requests.length,0,'stale L2 confirmation never sends');
+}
+console.log('PASS L2 confirmation uses frozen draft and current view/identity, consumes once');

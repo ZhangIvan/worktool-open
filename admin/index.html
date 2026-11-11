@@ -2661,12 +2661,21 @@ function buildBody(dry) {
   body.idempotencyKey = idemKey(dry ? "dry" : "real");
   return body;
 }
+function captureSubmissionView() {
+  var revision = AUTH_REVISION, anchor = $("send-go"), hash = location.hash;
+  return function () {
+    return revision === AUTH_REVISION && anchor === $("send-go") && hash === location.hash;
+  };
+}
 function doDry() {
+  if (WIZ.submitting) return;
+  var current = captureSubmissionView();
   var body = buildBody(true);
   if (!body) return;
   WIZ.submitting = true; updateGate();
   $("send-dryresult").innerHTML = "<div class='empty'>干跑模拟中…（服务端将创建模拟记录并推进模拟事件，不触达真实设备）</div>";
-  api("POST", "/api/v1/admin/commands", body).then(function (j) {
+  api("POST", "/api/v1/admin/commands", body, undefined, current).then(function (j) {
+    if (!current()) return;
     idemDone("dry"); // 干跑受理成功：轮换干跑键（下一次干跑是新模拟）
     WIZ.dryReport = (j.dryRunReport !== undefined && j.dryRunReport !== null) ? j.dryRunReport : null;
     $("send-dryresult").innerHTML =
@@ -2676,19 +2685,32 @@ function doDry() {
     okmsg("干跑完成：模拟记录已产生（未触达真实设备）");
     markSteps();
   }).catch(function (e) {
+    if (!current()) return;
     $("send-dryresult").innerHTML = "<div class='warnbox'>干跑未完成：" + esc((e && e.message) || "") +
       "（幂等键保留——重试复用同键；若为超时，模拟记录可能已在服务端产生，先到「任务中心」核对再重试）</div>";
-  }).then(function () { WIZ.submitting = false; updateGate(); });
+  }).then(function () { WIZ.submitting = false; if (current()) updateGate(); });
 }
 function doSubmit() {
+  if (WIZ.submitting) return;
+  var current = captureSubmissionView();
   var entry = currentEntry();
   var body = buildBody(false);
   if (!body) return;
+  var frozenBody = JSON.stringify(body);
+  var confirmationConsumed = false;
   var proceed = function () {
+    if (confirmationConsumed || WIZ.submitting || !current()) return;
+    confirmationConsumed = true;
+    var refreshedBody = buildBody(false);
+    if (!refreshedBody || JSON.stringify(refreshedBody) !== frozenBody) {
+      banner("提交内容已变化，未发送旧确认；请重新核对当前草稿后确认。");
+      return;
+    }
     WIZ.submitOutcome = "unknown"; // A sent request can be accepted even when its response is lost.
     WIZ.submitting = true; updateGate();
     $("send-result").innerHTML = "<div class='empty'>正在提交…（响应前防重复；超时后结果待确认，重试复用同一幂等键）</div>";
-    api("POST", "/api/v1/admin/commands", body).then(function (j) {
+    api("POST", "/api/v1/admin/commands", body, undefined, current).then(function (j) {
+      if (!current()) return;
       var dec = submitRouteDecision(j);
       if (dec.kind === "approval") {
         WIZ.submitOutcome = "approval";
@@ -2711,11 +2733,12 @@ function doSubmit() {
         $("send-result").innerHTML = "<div class='warnbox'>响应无法识别（无 commandId 且非待审批），结果待确认。请先到「任务中心」核对记录，不要盲目重发；幂等键保留。</div>";
       }
     }).catch(function (e) {
+      if (!current()) return;
       $("send-result").innerHTML = "<div class='warnbox'>提交未完成：" + esc((e && e.message) || "") +
         "（网络异常/超时/5xx 时结果待确认——请先到「任务中心」核对是否已受理；不要盲目重发；幂等键保留）</div>";
     }).then(function () {
       WIZ.submitting = false;
-      if ($("send-gate")) updateGate();
+      if (current() && $("send-gate")) updateGate();
     });
   };
   if (entry && entry.risk === "L2") {
@@ -2779,6 +2802,7 @@ function showApprovalStatus(hit) {
 function submitWithApproval() {
   var a = WIZ.approval, b = WIZ.lastBody;
   if (!a || !b || WIZ.submitting) return;
+  var current = captureSubmissionView();
   var unavailable = commandUnavailableReason(b.type, CAT.byType[b.type]);
   if (unavailable) { banner(unavailable); return; }
   var device = (WIZ.devices || []).filter(function(d) { return d.deviceId === b.target; })[0];
@@ -2789,7 +2813,8 @@ function submitWithApproval() {
   api("POST", "/api/v1/admin/commands", {
     target: b.target, type: b.type, payload: b.payload, dryRun: false, actor: b.actor,
     approvalId: a.approvalId, idempotencyKey: idemKey("real")
-  }).then(function (j) {
+  }, undefined, current).then(function (j) {
+    if (!current()) return;
     var dec = submitRouteDecision(j);
     if (dec.kind === "task") {
       WIZ.submitOutcome = "accepted";
@@ -2802,8 +2827,9 @@ function submitWithApproval() {
       banner("携审批号提交结果待确认：响应未确认 commandId。请先到「任务中心」核对记录及审批状态，不要盲目重发；幂等键保留。");
     }
   }).catch(function (e) {
+    if (!current()) return;
     banner("携审批号提交结果待确认：" + (e && e.message ? e.message : "") + "（请先到「任务中心」核对记录，不要盲目重发；幂等键保留）");
-  }).then(function () { WIZ.submitting = false; if ($("send-gate")) updateGate(); });
+  }).then(function () { WIZ.submitting = false; if (current() && $("send-gate")) updateGate(); });
 }
 
 /* ============ 任务工作区 · 任务轨迹（S09 唯一事实入口） ============

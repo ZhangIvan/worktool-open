@@ -42,7 +42,10 @@ internal class CaptureConsent(
     private val reviewFor:(CaptureScope)->String?,private val wall:()->Long,
     private val monotonic:()->Long,private val nonce:()->String={java.util.UUID.randomUUID().toString().replace("-","")},
 ) {
-    private val approvals=mutableMapOf<String,Long>()
+    private data class Approval(val fingerprint:String,val expiresAt:Long)
+    // Grant IDs locate local decisions even when the current review is unavailable or changed.
+    // The full fingerprint remains mandatory for every read/renewal authorization.
+    private val approvals=mutableMapOf<String,Approval>()
     private var scopes=emptyList<CaptureScope>()
     private var active=false;private var generation:Long?=null;private var leaseEnd=0L
     private var pending:String?=null;private var requestAt=0L;private var nextAt=0L
@@ -95,7 +98,7 @@ internal class CaptureConsent(
             if(incoming.isEmpty()){approvals.clear();stop("服务器范围为空，已撤销本地读取资格");return}
             scopes=incoming
             val validFingerprints=incoming.mapNotNull { scope->reviewFor(scope)?.let { scope.fingerprint(identity,it) } }.toSet()
-            approvals.keys.retainAll(validFingerprints)
+            approvals.entries.removeAll { it.value.fingerprint !in validFingerprints }
             leaseEnd=requestAt+minOf(10000L,incoming.minOf { it.expiresAt-server })
             check(monotonic()<leaseEnd)
             status="范围已同步；仍需本机明确同意，显示标题类包含同名会话"
@@ -109,15 +112,16 @@ internal class CaptureConsent(
     @Synchronized fun rows(current:Long?):List<CaptureConsentRow> {
         if(!live(current))return emptyList()
         return scopes.map { s->val r=reviewFor(s);CaptureConsentRow(s.id,s.title,s.expiresAt,r!=null,
-            r!=null && approvals[s.fingerprint(identity,r)]==s.expiresAt,s.string("profileId"),s.string("appVersion")) }
+            r!=null && approvals[s.id]==Approval(s.fingerprint(identity,r),s.expiresAt),s.string("profileId"),s.string("appVersion")) }
     }
     /** Explicit local action; never persisted or carried across disconnect/stop/restart. */
     @Synchronized fun decide(current:Long?,id:String,allow:Boolean,freshReview:(CaptureScope)->String?=reviewFor):Boolean {
         val scope=scopes.singleOrNull { it.id==id } ?: return false
-        val review=reviewFor(scope) ?: return !allow
+        if(!allow) { approvals.remove(id);return true }
+        val review=reviewFor(scope) ?: return false
         val fp=scope.fingerprint(identity,review)
-        if(allow) { if(!live(current) || freshReview(scope)!=review)return false;approvals[fp]=scope.expiresAt }
-        else approvals.remove(fp)
+        if(!live(current) || freshReview(scope)!=review)return false
+        approvals[id]=Approval(fp,scope.expiresAt)
         return true
     }
     @Synchronized fun revokeAll() { approvals.clear();stop("本机已撤销所有采集同意") }
@@ -125,7 +129,7 @@ internal class CaptureConsent(
         if(!live(current))return false
         val matches=scopes.filter { it.string("profileId")==a.profileId && it.string("profileHash")==i.assetSha256 &&
             it.string("appVersion")=="${i.versionName}(${i.versionCode})" && it.title==a.title && it.roomType==a.roomType }
-        return matches.singleOrNull()?.let { s->reviewFor(s)?.let { r->r==a.reviewRecordSha256 && approvals[s.fingerprint(identity,r)]==s.expiresAt } }==true
+        return matches.singleOrNull()?.let { s->reviewFor(s)?.let { r->r==a.reviewRecordSha256 && approvals[s.id]==Approval(s.fingerprint(identity,r),s.expiresAt) } }==true
     }
     @Synchronized fun allowsBean(current:Long?,bean:WeworkMessageBean):Boolean {
         if(!live(current))return false
@@ -133,6 +137,6 @@ internal class CaptureConsent(
         val title=(bean.extras["titleList"] as? JsonArray)?.singleOrNull()?.jsonPrimitive?.content ?: return false
         return scopes.singleOrNull { it.title==title && it.roomType==bean.roomType &&
             it.raw["profileId"]==c["profileId"] && it.raw["profileHash"]==c["profileHash"] && it.raw["appVersion"]==c["appVersion"] }
-            ?.let { s->reviewFor(s)?.let { approvals[s.fingerprint(identity,it)]==s.expiresAt } }==true
+            ?.let { s->reviewFor(s)?.let { approvals[s.id]==Approval(s.fingerprint(identity,it),s.expiresAt) } }==true
     }
 }
