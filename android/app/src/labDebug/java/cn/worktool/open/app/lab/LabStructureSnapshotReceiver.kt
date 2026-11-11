@@ -170,7 +170,8 @@ class LabStructureSnapshotReceiver:BroadcastReceiver() {
         private fun selectedRoot(service:WorkToolAccessibilityService,budget:()->Unit):Pair<AccessibilityNodeInfo,Int> {
             budget();val windows=service.windows.orEmpty();budget()
             val metadata=windows.map { w->budget();listOf(w.isActive,w.isFocused,w.type==AccessibilityWindowInfo.TYPE_APPLICATION) to w }
-            if(metadata.count { it.first[2] }!=1) {
+            val applicationCount=metadata.count { it.first[2] }
+            if(applicationCount!=1) {
                 // Diagnostic-only metadata read. Never select or traverse a root after this rejection.
                 budget()
                 val activeRead=runCatching { service.rootInActiveWindow }
@@ -178,7 +179,7 @@ class LabStructureSnapshotReceiver:BroadcastReceiver() {
                 val active=activeRead.getOrNull()
                 val owner=runCatching { if(activeRead.isFailure)ActiveWindowOwner.UNKNOWN else if(active==null)ActiveWindowOwner.MISSING else if(active.packageName?.toString()==LabStructureProbeCore.PACKAGE)ActiveWindowOwner.TARGET else ActiveWindowOwner.OTHER }.getOrDefault(ActiveWindowOwner.UNKNOWN)
                 val activeId=runCatching { active?.windowId }.getOrNull()
-                val inventory=windowRejectionInventory(windows,owner,activeId,budget)
+                val inventory=windowRejectionInventory(windows,owner,activeId,budget,triggerApplications=applicationCount)
                 throw StructureProbeRejected("APPLICATION_WINDOW_AMBIGUOUS",inventory)
             }
             val foreground=metadata.filter { it.first[0] || it.first[1] }

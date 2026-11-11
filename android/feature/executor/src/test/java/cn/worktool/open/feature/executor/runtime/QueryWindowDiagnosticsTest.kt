@@ -9,8 +9,9 @@ class QueryWindowDiagnosticsTest {
     private val good = QueryWindowFacts(true, 1, 1, true, true, true, 1, true, true, 1)
     @Test fun inventoryDoesNotTurnExtraApplicationsIntoTrustedOwners() {
         val entries=listOf(WindowInventoryEntry(true,true,true,true), WindowInventoryEntry(true,false,false,false))
-        val inventory=QueryWindowInventory.summarize(2,entries,ActiveWindowOwner.TARGET)
+        val inventory=QueryWindowInventory.summarize(2,entries,ActiveWindowOwner.TARGET, triggerApplications=0)
         assertTrue(inventory.diagnostic().contains("application=2"))
+        assertTrue(inventory.diagnostic().contains("phase=POST_REJECTION;triggerApplications=0"))
         assertTrue(inventory.diagnostic().contains("foreground=1"))
         assertTrue(inventory.diagnostic().contains("otherOwners=UNKNOWN"))
         assertTrue(QueryWindowInventory.summarize(33,List(32){entries[0]},ActiveWindowOwner.UNKNOWN).diagnostic().contains("complete=false"))

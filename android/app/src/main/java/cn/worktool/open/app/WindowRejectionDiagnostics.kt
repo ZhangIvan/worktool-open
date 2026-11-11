@@ -5,7 +5,7 @@ import cn.worktool.open.feature.executor.runtime.*
 
 /** Best effort on rejection only. Never read window roots, titles, text or arbitrary package names. */
 internal fun windowRejectionInventory(windows: List<AccessibilityWindowInfo>, owner: ActiveWindowOwner,
-    activeId: Int?, budget: () -> Unit = {}): QueryWindowInventory {
+    activeId: Int?, budget: () -> Unit = {}, triggerApplications: Int? = null): QueryWindowInventory {
     val entries = mutableListOf<WindowInventoryEntry>()
     for (window in windows.take(QueryWindowInventory.LIMIT)) {
         budget()
@@ -14,5 +14,5 @@ internal fun windowRejectionInventory(windows: List<AccessibilityWindowInfo>, ow
             catch (_: Exception) { break }
         entries.add(entry)
     }
-    return QueryWindowInventory.summarize(windows.size, entries, owner)
+    return QueryWindowInventory.summarize(windows.size, entries, owner, triggerApplications)
 }
