@@ -23,15 +23,27 @@ object AppInfo {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: VERSION,
         )
 
-    /** hello clientVersion 边界收敛：非空、长度 ≤32（服务端 spec 冻结规则）。 */
+    /** 服务端 Go len(string) 限制 UTF-8 字节；不截断 Unicode 码点。 */
     fun sanitizeClientVersion(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return VERSION
-        return if (trimmed.length <= MAX_CLIENT_VERSION_CHARS) trimmed
-        else trimmed.take(MAX_CLIENT_VERSION_CHARS)
+        val result = StringBuilder()
+        var index = 0
+        var bytes = 0
+        while (index < trimmed.length) {
+            val point = Character.codePointAt(trimmed, index)
+            if (point in 0xD800..0xDFFF) return VERSION
+            val text = String(Character.toChars(point))
+            val size = text.toByteArray(Charsets.UTF_8).size
+            if (bytes + size > MAX_CLIENT_VERSION_CHARS) break
+            result.append(text)
+            bytes += size
+            index += Character.charCount(point)
+        }
+        return result.toString().ifEmpty { VERSION }
     }
 
-    /** 服务端 hello 校验上限（protocol spec：clientVersion 1~32 字符）。 */
+    /** 保留常量名；实际上为服务端 hello 的 32 UTF-8 字节上限。 */
     const val MAX_CLIENT_VERSION_CHARS: Int = 32
 
     /** applicationId，与 AndroidManifest/build.gradle.kts 保持一致。 */
