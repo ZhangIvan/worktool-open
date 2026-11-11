@@ -1063,7 +1063,8 @@ func (s *Server) handleCallbackTest(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleCallbackLogs GET /api/v1/admin/callbacks/logs（outbox 投递日志：成功/
-// 失败/重试次数；?status=pending|delivered|dead 过滤，分页）。
+// 失败/重试次数；?status=pending|delivered|dead 过滤、?commandId= 精确过滤，
+// 可组合，分页）。
 func (s *Server) handleCallbackLogs(w http.ResponseWriter, r *http.Request) {
 	if s.requireAdmin(w, r) == nil {
 		return
@@ -1074,16 +1075,27 @@ func (s *Server) handleCallbackLogs(w http.ResponseWriter, r *http.Request) {
 	// http_status：最近一次投递的 HTTP 响应码（outbox.http_status，迁移 v4）；
 	// NULL（传输错误/未投递/skipped）→ JSON null——区分「无响应」与状态码 0。
 	query := `SELECT id, COALESCE(command_id,''), kind, status, attempts, COALESCE(last_error,''), next_attempt, created_at, updated_at, http_status FROM outbox`
+	var conds []string
 	var args []any
 	if st := strings.TrimSpace(r.URL.Query().Get("status")); st != "" {
 		switch st {
 		case "pending", "delivered", "dead":
-			query += ` WHERE status = ?`
+			conds = append(conds, `status = ?`)
 			args = append(args, st)
 		default:
 			(&adminError{http.StatusBadRequest, "INVALID_STATUS", "status 须为 pending|delivered|dead"}).write(w)
 			return
 		}
+	}
+	// commandId 精确匹配（W4 缺口 B2）：按指令排查回调投递史；空参 = 不过滤
+	//（与 status 同规则，不把「无指令行」误当过滤条件）。command_id 可为
+	// NULL（非指令回调），COALESCE 口径下空串不等于任何真实 commandId。
+	if cid := r.URL.Query().Get("commandId"); cid != "" {
+		conds = append(conds, `command_id = ?`)
+		args = append(args, cid)
+	}
+	if len(conds) > 0 {
+		query += ` WHERE ` + strings.Join(conds, ` AND `)
 	}
 	query += ` ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`
 	args = append(args, limit, offset)
