@@ -99,9 +99,9 @@ func (db *DB) MutateAuthorizedAdminCallback(ctx context.Context, adminHash, op, 
 		var e error
 		switch op {
 		case "bind":
-			res, e = tx.ExecContext(ctx, `INSERT INTO openapi_callbacks(robot_id,type,callback_url,created_ms,updated_ms) VALUES(?,?,?,?,?) ON CONFLICT(robot_id,type) DO UPDATE SET callback_url=excluded.callback_url,updated_ms=excluded.updated_ms`, robotID, typ, callbackURL, now.UnixMilli(), now.UnixMilli())
+			res, e = tx.ExecContext(ctx, `INSERT INTO openapi_callbacks(robot_id,type,callback_url,created_ms,updated_ms) VALUES(?,?,?,?,?) ON CONFLICT(robot_id,type) DO UPDATE SET callback_url=excluded.callback_url,updated_ms=MAX(openapi_callbacks.updated_ms+1,excluded.updated_ms)`, robotID, typ, callbackURL, now.UnixMilli(), now.UnixMilli())
 		case "update":
-			res, e = tx.ExecContext(ctx, `UPDATE openapi_callbacks SET callback_url=?,updated_ms=? WHERE robot_id=? AND type=?`, callbackURL, now.UnixMilli(), robotID, typ)
+			res, e = tx.ExecContext(ctx, `UPDATE openapi_callbacks SET callback_url=?,updated_ms=MAX(updated_ms+1,?) WHERE robot_id=? AND type=?`, callbackURL, now.UnixMilli(), robotID, typ)
 		case "delete":
 			res, e = tx.ExecContext(ctx, `DELETE FROM openapi_callbacks WHERE robot_id=? AND type=?`, robotID, typ)
 		}

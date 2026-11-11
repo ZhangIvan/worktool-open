@@ -961,7 +961,8 @@ type adminCallbackBindRequest struct {
 // application/json 应答探测（硬性）；Deps.AllowNonLoopbackCallbacks 显式放行
 // 后可绑外网（部署侧强制 TLS，SR-01）。
 func (s *Server) handleCallbacksBind(w http.ResponseWriter, r *http.Request, op string) {
-	if s.requireAdmin(w, r) == nil {
+	auth := s.requireAdmin(w, r)
+	if auth == nil {
 		return
 	}
 	var req adminCallbackBindRequest
@@ -997,34 +998,18 @@ func (s *Server) handleCallbacksBind(w http.ResponseWriter, r *http.Request, op 
 			"回调地址校验未通过（目标接口须以 200 + application/json 应答，3s 超时）"}).write(w)
 		return
 	}
-	if op == "update" {
-		existing, err := s.db.QueryDump(ctx,
-			`SELECT id FROM openapi_callbacks WHERE robot_id = ? AND type = ?`, req.RobotID, req.Type)
-		if err != nil {
-			s.storeError(w, err)
-			return
-		}
-		if len(existing) == 0 {
-			(&adminError{http.StatusNotFound, "NOT_FOUND",
-				fmt.Sprintf("robot=%s type=%d 未登记绑定（PUT 仅更新；新绑定用 POST）", req.RobotID, req.Type)}).write(w)
-			return
-		}
-	}
-	now := s.now().UTC()
-	if _, err := s.db.Exec(ctx, `
-INSERT INTO openapi_callbacks(robot_id, type, callback_url, created_ms, updated_ms) VALUES (?,?,?,?,?)
-ON CONFLICT(robot_id, type) DO UPDATE SET callback_url=excluded.callback_url, updated_ms=excluded.updated_ms`,
-		req.RobotID, req.Type, req.CallbackURL, now.UnixMilli(), now.UnixMilli()); err != nil {
-		s.storeError(w, err)
+	// Probe performs network I/O; recheck authority and PUT existence in the
+	// writer transaction that commits both mutation and audit.
+	if _, err := s.db.MutateAuthorizedAdminCallback(ctx, auth.TokenHash, op, req.RobotID, req.Type, req.CallbackURL, s.now().UTC()); err != nil {
+		s.writeAdminMutationError(w, err)
 		return
 	}
-	_ = s.db.InsertAudit(ctx, nil, "admin_callback_"+op, req.RobotID,
-		fmt.Sprintf("type=%d url=%s", req.Type, req.CallbackURL), now)
 	writeJSON(w, http.StatusOK, map[string]any{"robotId": req.RobotID, "type": req.Type, "callbackUrl": req.CallbackURL, "op": op})
 }
 
 func (s *Server) handleCallbacksDelete(w http.ResponseWriter, r *http.Request) {
-	if s.requireAdmin(w, r) == nil {
+	auth := s.requireAdmin(w, r)
+	if auth == nil {
 		return
 	}
 	q := r.URL.Query()
@@ -1040,17 +1025,11 @@ func (s *Server) handleCallbacksDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	res, err := s.db.Exec(ctx, `DELETE FROM openapi_callbacks WHERE robot_id = ? AND type = ?`, robotID, typ)
+	deleted, err := s.db.MutateAuthorizedAdminCallback(ctx, auth.TokenHash, "delete", robotID, typ, "", s.now().UTC())
 	if err != nil {
-		s.storeError(w, err)
+		s.writeAdminMutationError(w, err)
 		return
 	}
-	deleted, _ := res.RowsAffected()
-	if deleted == 0 {
-		(&adminError{http.StatusNotFound, "NOT_FOUND", fmt.Sprintf("robot=%s type=%d 未登记绑定", robotID, typ)}).write(w)
-		return
-	}
-	_ = s.db.InsertAudit(ctx, nil, "admin_callback_delete", robotID, fmt.Sprintf("type=%d", typ), s.now().UTC())
 	writeJSON(w, http.StatusOK, map[string]any{"robotId": robotID, "type": typ, "deleted": deleted})
 }
 

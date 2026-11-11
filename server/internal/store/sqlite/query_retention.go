@@ -714,7 +714,7 @@ func (q *QueryRetention) AcquireRecipientPermit(ctx context.Context, id string, 
 				return err
 			}
 			if r.Type != 503 || recipient == "" || resolve == nil {
-				return nil
+				return q.deferQueryRecipientTx(ctx, tx, id, now)
 			}
 		}
 
@@ -725,7 +725,7 @@ func (q *QueryRetention) AcquireRecipientPermit(ctx context.Context, id string, 
 				return err
 			}
 			if recipient == "" {
-				return nil
+				return q.deferQueryRecipientTx(ctx, tx, id, now)
 			}
 		} else if r.Type == 239 {
 			var handled bool
@@ -734,7 +734,7 @@ func (q *QueryRetention) AcquireRecipientPermit(ctx context.Context, id string, 
 				return err
 			}
 			if !handled || recipient == "" {
-				return nil
+				return q.deferQueryRecipientTx(ctx, tx, id, now)
 			}
 		} else if resolve != nil {
 			recipient, err = resolve(tx, owner.RobotID)
@@ -742,7 +742,7 @@ func (q *QueryRetention) AcquireRecipientPermit(ctx context.Context, id string, 
 				return err
 			}
 			if recipient == "" {
-				return nil
+				return q.deferQueryRecipientTx(ctx, tx, id, now)
 			}
 		}
 
@@ -860,6 +860,15 @@ func (q *QueryRetention) RecoverInflight(ctx context.Context, now time.Time) err
 	})
 }
 
+// An unavailable recipient is not a send attempt. Defer only the next eligibility
+// check so an old blocked page cannot monopolize the bounded candidate queue.
+// No body/ownership/grant/permit/state is changed, and an unknown inflight result
+// never enters this path. Due sorts this persistent deadline before admission age.
+func (q *QueryRetention) deferQueryRecipientTx(ctx context.Context, tx *sql.Tx, id string, now time.Time) error {
+	_, err := tx.ExecContext(ctx, `UPDATE query_retention_v1 SET next_attempt=? WHERE command_id=? AND delivery_state IN ('pending','retry')`, now.Add(time.Second).UnixMilli(), id)
+	return err
+}
+
 // Due returns bounded bodyless candidates. Acquisition rechecks config/expiry in
 // a write transaction; listing is not permission to send.
 func (q *QueryRetention) Due(ctx context.Context, now time.Time, limit int) (out []string, e error) {
@@ -870,7 +879,7 @@ func (q *QueryRetention) Due(ctx context.Context, now time.Time, limit int) (out
 		if err := q.SweepTx(ctx, tx, now); err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT command_id FROM query_retention_v1 WHERE type<>508 AND delivery_state IN ('pending','retry') AND next_attempt<=? ORDER BY first_admit,command_id LIMIT ?`, now.UnixMilli(), limit)
+		rows, err := tx.QueryContext(ctx, `SELECT command_id FROM query_retention_v1 WHERE type<>508 AND delivery_state IN ('pending','retry') AND next_attempt<=? ORDER BY next_attempt,first_admit,command_id LIMIT ?`, now.UnixMilli(), limit)
 		if err != nil {
 			return err
 		}

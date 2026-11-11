@@ -488,6 +488,8 @@ func (s *Server) handleCallbacksWrite(w http.ResponseWriter, r *http.Request, op
 			return
 		}
 	}
+	// updated_ms is also a frozen-recipient generation. Same-clock updates must
+	// advance it so A -> B -> A cannot revive a revoked callback grant.
 	now := s.Now().UTC().UnixMilli()
 	tx, err := s.DB.Tx(ctx)
 	if err != nil {
@@ -497,7 +499,7 @@ func (s *Server) handleCallbacksWrite(w http.ResponseWriter, r *http.Request, op
 	_, err = tx.ExecContext(ctx, `
 INSERT INTO openapi_callbacks(robot_id, type, callback_url, created_ms, updated_ms)
 VALUES (?,?,?,?,?)
-ON CONFLICT(robot_id, type) DO UPDATE SET callback_url=excluded.callback_url, updated_ms=excluded.updated_ms`,
+ON CONFLICT(robot_id, type) DO UPDATE SET callback_url=excluded.callback_url, updated_ms=MAX(openapi_callbacks.updated_ms+1,excluded.updated_ms)`,
 		robotID, body.Type, body.CallbackURL, now, now)
 	if err != nil {
 		_ = tx.Rollback()
