@@ -944,7 +944,7 @@ var FIELD_DRIFT_TYPES = {
   218: "专用表单按冻结契约补齐 objectName（文件名）与 fileType（image/audio/video/*，只开放冻结值）——资源可达性/域白名单未验证，先干跑预检",
   223: "目录登记 corpName；端侧读取 objectName（企业名称）——契约统一前先干跑验证",
   225: "目录登记 groupName+selectList；端侧读取 targetRoom+memberName（或 friend.name），变更走 markName/tagList 至少一项——selectList 未被端侧读取",
-  226: "目录将 originalContent 称为消息 ID；端侧按原文内容定位——ID/原文语义未冻结前结果可能失败，先干跑验证",
+  226: "契约已冻结（裁决 A-226）：titleList=目标会话 + originalContent=待撤回消息原文文本（按原文定位，不是消息 ID）；端侧按原文定位首个命中气泡长按撤回并校验「撤回了一条消息」系统提示，2 分钟撤回窗由 verify 步守护——同原文多消息时定位首个命中（既有行为，如实登记）",
   227: "专用表单：titleList（来源）+messageList（逐行 originalContent 定位，textType 默认 0）+nameList（接收方）——originTitle 幻影字段不提供",
   228: "专用表单与 227 同构（合并转发模式）：是否合并成功以端侧回执为准，不因模式选中就显示合并完成",
   229: "专用表单：weworkMessageList（每行 receivedContent/fileUrl 至少其一。注意：仅 fileUrl 的文件类行端侧当前按格记败 fail-closed——文件发送通道待 218 面真机取证接入）+nameList（本指令无 titleList）——目录旧 titleList+receivedContent 形态已废弃",
