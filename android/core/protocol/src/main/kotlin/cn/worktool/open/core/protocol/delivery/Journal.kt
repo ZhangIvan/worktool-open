@@ -87,6 +87,117 @@ interface JournalStore {
 
     /** 清理已过期记录（start 时机会性调用，防表无限增长）。 */
     fun pruneQuery503Receipts(now: Long) {}
+
+    // ---- capture_receipt_v1 持久接纳记账（C1 车道，2026-11-11 冻结合同 §1/§3/§5-W2）----
+    // 缺省 no-op/空/false（接口向后兼容）：未覆写的实现 = 无 capture 持久接纳记账能力，
+    // 上层（DeviceSessionLoop）只在 capture 活动路径调用，未捕获/未授权零行为变化。
+
+    /**
+     * 落盘一条 capture 持久接纳记录（**先落盘 PENDING 后 ws.send**——调用序由
+     * ProtocolClient.sendCapturedObservation 的 beforeWire 回调保证）。同 eventId
+     * 已存在且身份一致（payloadDigest/target/endpoint 相同）= 幂等 true；身份
+     * 不一致 = false（冲突，不得发送）。记录时执行 24h 过期清扫与 ≤512 行 FIFO
+     * 裁剪（合同 §1 上限）。**绝不记录正文/密文**——只存身份与摘要。
+     */
+    fun recordCaptureReceipt(entry: CaptureReceiptEntry): Boolean = false
+
+    /** ws.send 返回 true 后标记 SENT（wire_accepted=1；本地发送返回 ≠ 服务端持久接纳）。 */
+    fun markCaptureSent(eventId: String, now: Long): Boolean = false
+
+    /**
+     * 服务端持久接纳确认：**eventId + payloadDigest 全字段匹配**且未过期、
+     * 非 EXPIRED/CONFIRMED 的记录才置 CONFIRMED（合同 §2）。任一不匹配/无记录
+     * → false（伪造、旧会话、digest 分歧一律拒绝）。幂等：已 CONFIRMED → false。
+     */
+    fun confirmCaptureReceipt(eventId: String, payloadDigest: String, now: Long): Boolean = false
+
+    /**
+     * 冲突 marker 消费（合同 §2 dataState=conflict）：显式置 EXPIRED（服务端有
+     * 分歧记录，端侧不重发）。仅 PENDING/SENT 可迁移。
+     */
+    fun expireCaptureReceipt(eventId: String, now: Long): Boolean = false
+
+    /**
+     * 24h 过期清扫（合同 §1）：PENDING/SENT 且 expires_at<=now 的行置 EXPIRED。
+     * journal 打开时与每次记录时调用。返回本次迁移行数（诊断/测试面）。
+     */
+    fun expireSweepCaptureReceipts(now: Long): Int = 0
+
+    /** SENT 且未过期的记录（重连 probe 输入；PENDING 未上网不探针、EXPIRED 不再探针）。 */
+    fun captureReceipts(now: Long): List<CaptureReceiptEntry> = emptyList()
+
+    /** 单条查询（诊断/测试面）。 */
+    fun captureReceipt(eventId: String): CaptureReceiptEntry? = null
+
+    /** probe 尝试计数 +1；SENT 且 attempts < [maxAttempts] 才 true（合同 §3 上限）。 */
+    fun bumpCaptureProbe(eventId: String, maxAttempts: Int): Boolean = false
+}
+
+/** capture_receipt_v1 冻结契约常量（C1 合同 §1/§2/§3；双端 golden 向量单一来源）。 */
+object CaptureReceiptV1 {
+    /** 服务端 AdmitCapture 摘要前缀（message_capture.go:393 冻结，不得新造公式）。 */
+    const val DIGEST_PREFIX = "incoming-text-snapshot-v1:"
+
+    /** 904 探针 request 字符串（与 query503_receipt_v1 同信封、不同 request）。 */
+    const val PROBE_REQUEST = "capture_receipt_v1"
+
+    /** §2 marker 身份字段与值。 */
+    const val MARKER_FIELD = "captureReceipt"
+    const val MARKER_ADMITTED = "admitted"
+    const val DATA_STATE_OBSERVED = "observed"
+    const val DATA_STATE_CONFLICT = "conflict"
+
+    /** 单设备保留行数上限（FIFO 先淘汰最旧，含 CONFIRMED）。 */
+    const val MAX_ROWS = 512
+
+    /** 单条记录探针次数上限（每 hello_ack 一轮）。 */
+    const val PROBE_MAX_ATTEMPTS = 3
+
+    /** 同一记录两次探针的最小间隔。 */
+    const val PROBE_MIN_INTERVAL_MILLIS = 30_000L
+
+    /** 记录有效期（超期 EXPIRED 不再探针）。 */
+    const val RECORD_TTL_MILLIS = 24L * 3_600_000L
+
+    /** 冻结摘要公式：SHA256([DIGEST_PREFIX] + 明文 list JSON 字节) 的 hex。 */
+    fun payloadDigestOf(plaintextListJson: String): String =
+        cn.worktool.open.core.protocol.crypto.Digests.sha256Hex(DIGEST_PREFIX + plaintextListJson)
+}
+
+/** capture receipt 状态机：PENDING →（ws.send true）SENT →（匹配 marker）CONFIRMED；任一路径可 → EXPIRED。 */
+enum class CaptureReceiptState { PENDING, SENT, CONFIRMED, EXPIRED }
+
+/**
+ * capture_receipt_v1 记录（C1 合同 §1）。**只存确认身份与摘要，不保存正文/密文/
+ * title/messageList 任何内容**（合同 §0 非目标）。[target]/[endpoint] 承载作用域
+ * （跨配对/换端点失效，消费方必须比对）；[grantId] 端侧无服务端 grant 标识，恒空串
+ * （合同 §1 列名占位，服务端 grant id 在 AdmitCapture 内部生成，端侧发送时不可知）。
+ */
+data class CaptureReceiptEntry(
+    /** 原实际发送帧的 eventId（探针查询键 + marker 匹配键）。 */
+    val eventId: String,
+    /** 原配对设备（跨配对失效）。 */
+    val target: String,
+    /** SHA256("incoming-text-snapshot-v1:"+明文 list JSON) hex（[CaptureReceiptV1.payloadDigestOf]）。 */
+    val payloadDigest: String,
+    val profileId: String,
+    /** 端侧恒空串（服务端 grant id 端侧不可知；列保留对齐合同 §1）。 */
+    val grantId: String = "",
+    val scopeKind: String,
+    /** 原端点 baseUrl（跨端点失效）。 */
+    val endpoint: String,
+    /** 有效期（= 落盘时刻 + [CaptureReceiptV1.RECORD_TTL_MILLIS]；FIFO 淘汰序基准）。 */
+    val expiresAt: Long,
+    val sentAt: Long = 0,
+    /** ws.send 返回 true（本地出向接纳观测面，≠ 服务端持久接纳）。 */
+    val wireAccepted: Boolean = false,
+    val confirmedAt: Long = 0,
+    val state: CaptureReceiptState = CaptureReceiptState.PENDING,
+    val probeAttempts: Int = 0,
+) {
+    fun confirmed(): Boolean = confirmedAt > 0
+    fun sent(): Boolean = sentAt > 0
+    fun expired(now: Long): Boolean = now >= expiresAt
 }
 
 /** 503 持久确认相位（服务端 query503_receipt_v1 契约：body=查询正文，result=真实执行回执）。 */
@@ -250,6 +361,85 @@ class InMemoryJournalStore : JournalStore {
 
     private fun keyOf(entry: Query503ReceiptEntry) = "${entry.commandId}|${entry.phase.name}"
 
+    // ---- capture_receipt_v1（与 SQLite 实现同语义；snapshot 一并拷贝模拟跨重启）----
+
+    /** 插入序 = expires_at 序（单调时钟；同刻并列按插入序，SQLite 侧 rowid 兜底）。 */
+    private val captureReceiptRows = LinkedHashMap<String, CaptureReceiptEntry>()
+
+    override fun recordCaptureReceipt(entry: CaptureReceiptEntry): Boolean = synchronized(lock) {
+        // 每次记录时清扫（合同 §1）：now 按冻结 TTL 自标准 expiresAt 反推。
+        expireSweepCaptureReceiptsLocked(entry.expiresAt - CaptureReceiptV1.RECORD_TTL_MILLIS)
+        val existing = captureReceiptRows[entry.eventId]
+        val recorded = when {
+            existing == null -> { captureReceiptRows[entry.eventId] = entry; true }
+            existing.payloadDigest == entry.payloadDigest && existing.target == entry.target &&
+                existing.endpoint == entry.endpoint -> true // 幂等（保留原状态，不回退）
+            else -> false // 身份冲突：不得发送
+        }
+        // FIFO ≤512：先淘汰最旧（含 CONFIRMED；合同 §1）
+        while (captureReceiptRows.size > CaptureReceiptV1.MAX_ROWS) {
+            captureReceiptRows.remove(captureReceiptRows.entries.first().key)
+        }
+        recorded
+    }
+
+    override fun markCaptureSent(eventId: String, now: Long): Boolean = synchronized(lock) {
+        val entry = captureReceiptRows[eventId] ?: return@synchronized false
+        if (entry.state != CaptureReceiptState.PENDING || entry.sentAt != 0L) return@synchronized false
+        captureReceiptRows[eventId] = entry.copy(state = CaptureReceiptState.SENT, sentAt = now, wireAccepted = true)
+        true
+    }
+
+    override fun confirmCaptureReceipt(eventId: String, payloadDigest: String, now: Long): Boolean =
+        synchronized(lock) {
+            val entry = captureReceiptRows[eventId] ?: return@synchronized false
+            if (entry.payloadDigest != payloadDigest ||
+                entry.state !in setOf(CaptureReceiptState.PENDING, CaptureReceiptState.SENT) ||
+                entry.expired(now) || entry.confirmedAt > 0
+            ) return@synchronized false
+            captureReceiptRows[eventId] = entry.copy(state = CaptureReceiptState.CONFIRMED, confirmedAt = now)
+            true
+        }
+
+    override fun expireCaptureReceipt(eventId: String, now: Long): Boolean = synchronized(lock) {
+        val entry = captureReceiptRows[eventId] ?: return@synchronized false
+        if (entry.state !in setOf(CaptureReceiptState.PENDING, CaptureReceiptState.SENT)) return@synchronized false
+        captureReceiptRows[eventId] = entry.copy(state = CaptureReceiptState.EXPIRED)
+        true
+    }
+
+    override fun expireSweepCaptureReceipts(now: Long): Int = synchronized(lock) {
+        expireSweepCaptureReceiptsLocked(now)
+    }
+
+    private fun expireSweepCaptureReceiptsLocked(now: Long): Int {
+        var migrated = 0
+        for ((id, entry) in captureReceiptRows) {
+            if (entry.state in setOf(CaptureReceiptState.PENDING, CaptureReceiptState.SENT) && entry.expired(now)) {
+                captureReceiptRows[id] = entry.copy(state = CaptureReceiptState.EXPIRED)
+                migrated++
+            }
+        }
+        return migrated
+    }
+
+    override fun captureReceipts(now: Long): List<CaptureReceiptEntry> = synchronized(lock) {
+        captureReceiptRows.values.filter {
+            it.state == CaptureReceiptState.SENT && !it.expired(now)
+        }
+    }
+
+    override fun captureReceipt(eventId: String): CaptureReceiptEntry? = synchronized(lock) {
+        captureReceiptRows[eventId]
+    }
+
+    override fun bumpCaptureProbe(eventId: String, maxAttempts: Int): Boolean = synchronized(lock) {
+        val entry = captureReceiptRows[eventId] ?: return@synchronized false
+        if (entry.state != CaptureReceiptState.SENT || entry.probeAttempts >= maxAttempts) return@synchronized false
+        captureReceiptRows[eventId] = entry.copy(probeAttempts = entry.probeAttempts + 1)
+        true
+    }
+
     /** 深拷贝快照（模拟崩溃后重启重读 SQLite）。 */
     fun snapshot(): InMemoryJournalStore {
         val copy = InMemoryJournalStore()
@@ -259,6 +449,7 @@ class InMemoryJournalStore : JournalStore {
             copy.inboundTypes.putAll(inboundTypes)
             copy.epoch = epoch
             copy.query503.putAll(query503.mapValues { it.value.copy() })
+            copy.captureReceiptRows.putAll(captureReceiptRows.mapValues { it.value.copy() })
         }
         return copy
     }

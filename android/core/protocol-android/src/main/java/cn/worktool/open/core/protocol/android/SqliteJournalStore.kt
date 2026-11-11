@@ -7,6 +7,9 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import cn.worktool.open.core.protocol.delivery.CaptureReceiptEntry
+import cn.worktool.open.core.protocol.delivery.CaptureReceiptState
+import cn.worktool.open.core.protocol.delivery.CaptureReceiptV1
 import cn.worktool.open.core.protocol.delivery.JournalEntry
 import cn.worktool.open.core.protocol.delivery.JournalState
 import cn.worktool.open.core.protocol.delivery.JournalStore
@@ -219,6 +222,128 @@ class SqliteJournalStore(context: Context, dbName: String = "worktool_protocol_j
         }
     }
 
+    // ---- capture_receipt_v1 持久接纳记账（C1 车道，schema v3；与 InMemoryJournalStore 同语义，2026-11-11）----
+    // 写入面**只含身份与摘要**（合同 §0/§1：绝不记录 bean/title/messageList/密文）；
+    // SQL 常量化（companion const）供纯 JVM 契约测试静态断言列清单，无需 Android 运行时。
+
+    override fun recordCaptureReceipt(entry: CaptureReceiptEntry): Boolean = synchronized(helper) {
+        val db = helper.writableDatabase
+        // 每次记录时清扫（合同 §1）：now 按冻结 TTL 自标准 expiresAt 反推。
+        db.execSQL(CAPTURE_RECEIPT_EXPIRE_SWEEP, arrayOf((entry.expiresAt - CaptureReceiptV1.RECORD_TTL_MILLIS).toString()))
+        db.execSQL(
+            CAPTURE_RECEIPT_INSERT,
+            arrayOf(
+                entry.eventId, entry.target, entry.payloadDigest, entry.profileId, entry.grantId,
+                entry.scopeKind, entry.endpoint, entry.expiresAt,
+            ),
+        )
+        // FIFO ≤512：先淘汰最旧（含 CONFIRMED；合同 §1）
+        db.execSQL(CAPTURE_RECEIPT_FIFO_TRIM)
+        // 身份一致性：同 eventId 已存在且 digest/target/endpoint 不同 = 冲突（不得发送）
+        db.rawQuery(
+            "SELECT payload_digest, target, endpoint FROM capture_receipt WHERE event_id = ?",
+            arrayOf(entry.eventId),
+        ).use { c ->
+            c.moveToFirst() &&
+                c.getString(0) == entry.payloadDigest && c.getString(1) == entry.target && c.getString(2) == entry.endpoint
+        }
+    }
+
+    override fun markCaptureSent(eventId: String, now: Long): Boolean = synchronized(helper) {
+        val values = ContentValues().apply {
+            put("state", CaptureReceiptState.SENT.name)
+            put("sent_at", now)
+            put("wire_accepted", 1)
+        }
+        helper.writableDatabase.update(
+            "capture_receipt", values,
+            "event_id = ? AND state = 'PENDING' AND sent_at = 0", arrayOf(eventId),
+        ) > 0
+    }
+
+    override fun confirmCaptureReceipt(eventId: String, payloadDigest: String, now: Long): Boolean =
+        synchronized(helper) {
+            val values = ContentValues().apply {
+                put("state", CaptureReceiptState.CONFIRMED.name)
+                put("confirmed_at", now)
+            }
+            // 全字段匹配（eventId+payloadDigest）+ 未过期 + 非终态才推进（伪造/digest 分歧一律 0 行）
+            helper.writableDatabase.update(
+                "capture_receipt", values,
+                "event_id = ? AND payload_digest = ? AND state IN ('PENDING','SENT') AND expires_at > ? AND confirmed_at = 0",
+                arrayOf(eventId, payloadDigest, now.toString()),
+            ) > 0
+        }
+
+    override fun expireCaptureReceipt(eventId: String, now: Long): Boolean = synchronized(helper) {
+        val values = ContentValues().apply { put("state", CaptureReceiptState.EXPIRED.name) }
+        helper.writableDatabase.update(
+            "capture_receipt", values,
+            "event_id = ? AND state IN ('PENDING','SENT')", arrayOf(eventId),
+        ) > 0
+    }
+
+    override fun expireSweepCaptureReceipts(now: Long): Int = synchronized(helper) {
+        val values = ContentValues().apply { put("state", CaptureReceiptState.EXPIRED.name) }
+        helper.writableDatabase.update(
+            "capture_receipt", values,
+            "state IN ('PENDING','SENT') AND expires_at <= ?", arrayOf(now.toString()),
+        )
+    }
+
+    override fun captureReceipts(now: Long): List<CaptureReceiptEntry> = synchronized(helper) {
+        val out = mutableListOf<CaptureReceiptEntry>()
+        helper.readableDatabase.query(
+            "capture_receipt", CAPTURE_RECEIPT_COLUMNS,
+            "state = 'SENT' AND expires_at > ?", arrayOf(now.toString()),
+            null, null, "expires_at ASC, rowid ASC",
+        ).use { cursor ->
+            while (cursor.moveToNext()) out += cursorToCaptureEntry(cursor)
+        }
+        out
+    }
+
+    override fun captureReceipt(eventId: String): CaptureReceiptEntry? = synchronized(helper) {
+        helper.readableDatabase.query(
+            "capture_receipt", CAPTURE_RECEIPT_COLUMNS,
+            "event_id = ?", arrayOf(eventId),
+            null, null, null,
+        ).use { cursor -> if (cursor.moveToFirst()) cursorToCaptureEntry(cursor) else null }
+    }
+
+    override fun bumpCaptureProbe(eventId: String, maxAttempts: Int): Boolean = synchronized(helper) {
+        // 先读后写（execSQL 无受影响行数）：SENT 且未超上限才 +1（超限 false = 停止探测）
+        val current = helper.readableDatabase.rawQuery(
+            "SELECT probe_attempts, state FROM capture_receipt WHERE event_id = ?",
+            arrayOf(eventId),
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) to c.getString(1) else null }
+        if (current == null || current.second != CaptureReceiptState.SENT.name || current.first >= maxAttempts) {
+            return@synchronized false
+        }
+        helper.writableDatabase.execSQL(
+            "UPDATE capture_receipt SET probe_attempts = probe_attempts + 1 WHERE event_id = ?",
+            arrayOf(eventId),
+        )
+        true
+    }
+
+    private fun cursorToCaptureEntry(cursor: android.database.Cursor): CaptureReceiptEntry = CaptureReceiptEntry(
+        eventId = cursor.getString(0),
+        target = cursor.getString(1),
+        payloadDigest = cursor.getString(2),
+        profileId = cursor.getString(3),
+        grantId = cursor.getString(4),
+        scopeKind = cursor.getString(5),
+        endpoint = cursor.getString(6),
+        expiresAt = cursor.getLong(7),
+        sentAt = cursor.getLong(8),
+        wireAccepted = cursor.getInt(9) != 0,
+        confirmedAt = cursor.getLong(10),
+        state = runCatching { CaptureReceiptState.valueOf(cursor.getString(11)) }
+            .getOrDefault(CaptureReceiptState.EXPIRED),
+        probeAttempts = cursor.getInt(12),
+    )
+
     private fun cursorToEntry(cursor: android.database.Cursor): Query503ReceiptEntry = Query503ReceiptEntry(
         commandId = cursor.getString(0),
         phase = runCatching { Query503Phase.valueOf(cursor.getString(1)) }.getOrDefault(Query503Phase.BODY),
@@ -256,12 +381,16 @@ class SqliteJournalStore(context: Context, dbName: String = "worktool_protocol_j
             )
             db.execSQL("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
             createQuery503ReceiptTable(db)
+            createCaptureReceiptTable(db)
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
             // v2（2026-11-09 503 闭环）：新增 query503_receipt 表（只存确认身份，
-            // 不存第二份正文）；v1 表不动、无数据迁移。
+            // 不存第二份正文）；v3（2026-11-11 C1）：新增 capture_receipt 表（只存
+            // 身份与摘要，绝不存正文/密文）。均只增表，旧表不动、无数据迁移
+            // （旧 binary 拒绝新 schema 是门禁，由服务端迁移测试覆盖）。
             if (oldVersion < 2) createQuery503ReceiptTable(db)
+            if (oldVersion < 3) createCaptureReceiptTable(db)
         }
 
         private fun createQuery503ReceiptTable(db: SQLiteDatabase) {
@@ -283,8 +412,56 @@ class SqliteJournalStore(context: Context, dbName: String = "worktool_protocol_j
             )
         }
 
-        companion object {
-            const val SCHEMA_VERSION = 2
+        private fun createCaptureReceiptTable(db: SQLiteDatabase) {
+            db.execSQL(CAPTURE_RECEIPT_DDL)
         }
+    }
+
+    companion object {
+        const val SCHEMA_VERSION = 3
+
+        /**
+         * capture_receipt DDL（C1 合同 §1 列清单，主键 event_id）。**只含身份与摘要
+         * 字段**——无任何正文/密文载体列。const 常量：纯 JVM 契约测试可静态断言，
+         * 不实例化 Android 依赖。
+         */
+        const val CAPTURE_RECEIPT_DDL =
+            """CREATE TABLE IF NOT EXISTS capture_receipt (
+                event_id TEXT PRIMARY KEY,
+                target TEXT NOT NULL,
+                payload_digest TEXT NOT NULL,
+                profile_id TEXT NOT NULL,
+                grant_id TEXT NOT NULL,
+                scope_kind TEXT NOT NULL,
+                endpoint TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                sent_at INTEGER NOT NULL DEFAULT 0,
+                wire_accepted INTEGER NOT NULL DEFAULT 0,
+                confirmed_at INTEGER NOT NULL DEFAULT 0,
+                state TEXT NOT NULL CHECK(state IN ('PENDING','SENT','CONFIRMED','EXPIRED')),
+                probe_attempts INTEGER NOT NULL DEFAULT 0
+            )"""
+
+        /** INSERT 列清单（同样只含身份与摘要；写序=PENDING 先落盘后 ws.send）。 */
+        const val CAPTURE_RECEIPT_INSERT =
+            "INSERT OR IGNORE INTO capture_receipt(" +
+                "event_id,target,payload_digest,profile_id,grant_id,scope_kind,endpoint,expires_at," +
+                "sent_at,wire_accepted,confirmed_at,state,probe_attempts" +
+                ") VALUES (?,?,?,?,?,?,?,?,0,0,0,'PENDING',0)"
+
+        /** FIFO ≤512：先淘汰最旧（expires_at 序，含 CONFIRMED；合同 §1）。 */
+        const val CAPTURE_RECEIPT_FIFO_TRIM =
+            "DELETE FROM capture_receipt WHERE event_id NOT IN (" +
+                "SELECT event_id FROM capture_receipt ORDER BY expires_at ASC, rowid ASC LIMIT ${CaptureReceiptV1.MAX_ROWS})"
+
+        /** 24h 过期清扫：PENDING/SENT → EXPIRED（journal 打开时与每次记录时）。 */
+        const val CAPTURE_RECEIPT_EXPIRE_SWEEP =
+            "UPDATE capture_receipt SET state = 'EXPIRED' WHERE state IN ('PENDING','SENT') AND expires_at <= ?"
+
+        /** 读取列序（[cursorToCaptureEntry] 下标一一对应）。 */
+        val CAPTURE_RECEIPT_COLUMNS = arrayOf(
+            "event_id", "target", "payload_digest", "profile_id", "grant_id", "scope_kind",
+            "endpoint", "expires_at", "sent_at", "wire_accepted", "confirmed_at", "state", "probe_attempts",
+        )
     }
 }
