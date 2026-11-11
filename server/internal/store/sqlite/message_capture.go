@@ -365,11 +365,17 @@ type CaptureAdmissionReceipt struct {
 	DataState     string
 }
 
-// CaptureReceiptDigest is the C1 v1.1 §8 receipt digest: pure
-// hex(SHA256("incoming-text-snapshot-v1:"+body)), computed on the fly in the
-// marker/probe paths ONLY. It is never persisted, never gates admission, and
-// does not touch options.Digest or the stored observation digest (which stays
-// keyed/HMAC in runtime assembly). Client sides can always recompute it.
+// CaptureReceiptDigest is the C1 v1.1 §8 / v1.2 §9-F01 receipt digest: pure
+// hex(SHA256("incoming-text-snapshot-v1:"+body)) over the RAW decrypted body
+// byte string (admission: the current GCM-decrypted item bytes; probe: the
+// stored body string as-is). Computed on the fly in the marker/probe paths
+// ONLY; never persisted, never gates admission, and never fed a re-marshaled
+// or re-ordered serialization — struct re-marshal differences (array wrapper,
+// key order, HTML escaping) would make the value permanently unequal. It does
+// not touch options.Digest or the stored observation digest (keyed/HMAC in
+// runtime assembly). Client sides recompute it over their own pre-encryption
+// bytes; protocol/fixtures/capture-receipt-golden.json is the shared
+// cross-end vector (contract v1.2 §9 F01).
 func CaptureReceiptDigest(body []byte) string {
 	sum := sha256.Sum256(append([]byte("incoming-text-snapshot-v1:"), body...))
 	return hex.EncodeToString(sum[:])
@@ -392,9 +398,13 @@ func (q *QueryRetention) AdmitCapture(ctx context.Context, target, event string,
 	if len(body) > q.options.MaxBodyBytes {
 		return false, false, nil, ErrQueryRetentionFull
 	}
-	// Receipt digest over this admission's just-decrypted canonical body
-	// (contract v1.1 §8: conflict markers use the current inbound body's value).
-	receiptDigest := CaptureReceiptDigest(body)
+	// Receipt digest over the RAW decrypted inbound bytes exactly as received
+	// (contract v1.2 §9 F01): admission and conflict markers hash the current
+	// GCM-decrypted body byte string; json.Marshal re-ordering is forbidden on
+	// this path. The canonical body stays reserved for the STORED digest (and
+	// stored body) path only. A duplicate resends the same bytes, so its
+	// marker re-derives the same value.
+	receiptDigest := CaptureReceiptDigest(raw)
 	err = q.transaction(ctx, func(tx *sql.Tx) error {
 		receipt = nil
 		if e := q.sweepCaptureTx(ctx, tx, now); e != nil {

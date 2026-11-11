@@ -82,6 +82,19 @@ func TestCommandListInlinesExecFailureSummary(t *testing.T) {
 			wantCalls: 3,
 		},
 		{
+			// F06：最新一条 exec_result 原值口径——先失败后成功 → null（成功
+			// 码 0 显式清空此前失败码，不残留旧失败码）。
+			name:     "failure then success resets errorCode to null",
+			commands: [][]string{commandRow("cmd-recover", "succeeded")},
+			outbox: [][]string{
+				outboxRow("cmd-recover", "exec_result", "first failure", execResult(101002)),
+				outboxRow("cmd-recover", "exec_result", "", execResult(0)),
+			},
+			wantCode:  map[string]*int{"cmd-recover": nil},
+			wantErr:   map[string]string{"cmd-recover": "first failure"},
+			wantCalls: 3,
+		},
+		{
 			name:      "non exec_result kinds contribute delivery error only",
 			commands:  [][]string{commandRow("cmd-cb", "succeeded")},
 			outbox:    [][]string{outboxRow("cmd-cb", "event_callback", "receiver 502", `{"kind":"report"}`)},

@@ -508,10 +508,12 @@ type commandItem struct {
 	CreatedAtMs   int64  `json:"createdAtMs"`
 	TerminalAtMs  int64  `json:"terminalAtMs"`
 	TerminalState string `json:"terminalState"`
-	// exec 失败原因汇总（W4 缺口 B1）：列表一次批量取回，消除后台工作台为
-	// 失败原因逐条调详情的 N+1。errorCode = 最新一条 exec_result 回执载荷里的
-	// 设备失败码（成功码 0 与无回执 → null，不伪造）；lastError = 该指令全部
-	// outbox 行里最新一条非空回调投递错误（含取消回执 101018 的投递错误）。
+	// exec 失败原因汇总（W4 缺口 B1；F06 语义修订）：列表一次批量取回，消除
+	// 后台工作台为失败原因逐条调详情的 N+1。errorCode = 最新一条 exec_result
+	// 回执载荷里设备执行码的**原值映射**：非 0 → 该码；0（成功）与无回执 →
+	// null（后成功覆盖前失败，不残留旧失败码，不伪造）；lastError = 该指令
+	// 全部 outbox 行里最新一条非空回调投递错误（含取消回执 101018 的投递
+	// 错误）。
 	ErrorCode *int   `json:"errorCode"`
 	LastError string `json:"lastError"`
 }
@@ -622,9 +624,15 @@ FROM commands` + where + ` ORDER BY created_at DESC, command_id LIMIT ? OFFSET ?
 				var payload struct {
 					ErrorCode *int `json:"errorCode"`
 				}
-				if json.Unmarshal([]byte(row[3]), &payload) == nil && payload.ErrorCode != nil && *payload.ErrorCode != 0 {
-					code := *payload.ErrorCode
-					items[i].ErrorCode = &code
+				// F06：最新一条 exec_result 的码原值口径——携带数字码的行参
+				// 与「最新」竞争（升序遍历后行覆盖），成功码 0 显式清空此前
+				// 失败码（→ null），不携带码/解析失败的行不改变已有值。
+				if json.Unmarshal([]byte(row[3]), &payload) == nil && payload.ErrorCode != nil {
+					items[i].ErrorCode = nil
+					if *payload.ErrorCode != 0 {
+						code := *payload.ErrorCode
+						items[i].ErrorCode = &code
+					}
 				}
 			}
 		}

@@ -1,0 +1,6 @@
+{
+  "note": "C1 capture_receipt_v1 shared golden vector (contract v1.2 section 9, finding F01). plaintext is the exact pre-encryption raw capture item JSON byte string (single line, no array wrapper, no whitespace); expectedDigest = hex(SHA256(\"incoming-text-snapshot-v1:\" + plaintext)). The receipt digest is computed over these raw decrypted bytes - never over a re-marshaled/reordered form. This file is the constant source for W2 (Android) tests as well; root integration verifies fixture, W2 embedded constant and an independent formula recomputation byte-for-byte agree.",
+  "formula": "hex(SHA256(\"incoming-text-snapshot-v1:\" + plaintext))",
+  "plaintext": "{\"type\":101,\"roomType\":1,\"titleList\":[\"golden-sample-title\"],\"messageList\":[{\"sender\":0,\"textType\":1,\"nameList\":[\"golden-sample-name\"],\"itemMessageList\":[{\"feature\":0,\"text\":\"golden header\"},{\"feature\":2,\"text\":\"golden final text\"}]}],\"capture\":{\"scopeKind\":\"display_title_class\",\"version\":1,\"semantics\":\"visible_incoming_text_snapshot\",\"profileId\":\"golden-sample-profile\",\"profileHash\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"appVersion\":\"1.2.3(400)\",\"observedAt\":1760000000000}}",
+  "expectedDigest": "96a6499fa6315b3beefe019246a14bcae53c752390a3c64e54e337f33fcaec7d"
+}
