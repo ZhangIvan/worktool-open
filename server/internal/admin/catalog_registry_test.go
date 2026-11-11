@@ -135,6 +135,45 @@ func TestCatalogExamplesPassPrevalidate(t *testing.T) {
 	}
 }
 
+// TestCatalogExample226RecallOriginalContentFrozen（2026-11-12 裁决 A-226）：226
+// 撤回消息的 originalContent 语义已冻结为「待撤回消息原文文本」（端侧
+// RecallMessageExecutor.kt stepsFor 按原文 locateBubble 定位气泡长按撤回并校验
+// 系统提示——企微 UI 自动化无 messageId 可读面，字段名本义即原文）。本测试为
+// 反例守卫：断言 226 example 经 compat 必填预校验通过，且 originalContent 值为
+// 合成原文值——一旦回退为 messageId 语义示例（如「被撤回消息ID」）即失败，防
+// 文档漂移复发。同原文多消息定位首个命中为既有行为（不改），2 分钟撤回窗由端侧
+// verify 步守护；零协议字段变更（required/kind 不动）。
+func TestCatalogExample226RecallOriginalContentFrozen(t *testing.T) {
+	var entry *adminCommandEntry
+	for i := range adminCommandCatalog {
+		if adminCommandCatalog[i].Type == 226 {
+			entry = &adminCommandCatalog[i]
+			break
+		}
+	}
+	if entry == nil {
+		t.Fatalf("目录缺 226 条目")
+	}
+	// 正例：冻结形态的 example 须过 prevalidate（titleList+originalContent 双必填）。
+	if err := compat.ValidateRequired(226, entry.Example); err != nil {
+		t.Fatalf("226 example 未过 prevalidate: %v", err)
+	}
+	var ex map[string]any
+	if err := json.Unmarshal([]byte(entry.Example), &ex); err != nil {
+		t.Fatalf("226 example 非法 JSON: %v", err)
+	}
+	got, _ := ex["originalContent"].(string)
+	if got != "待撤回消息原文" {
+		t.Fatalf("226 originalContent 须为合成原文值「待撤回消息原文」（裁决 A-226 冻结原文语义），got %q", got)
+	}
+	// 反例：messageId 语义值（旧漂移形态）不得再入 example。
+	for _, legacy := range []string{"被撤回消息ID", "messageId", "消息ID"} {
+		if strings.Contains(got, legacy) {
+			t.Fatalf("226 originalContent 含旧 messageId 语义值 %q（裁决 A-226 已冻结为原文语义）", legacy)
+		}
+	}
+}
+
 // TestCatalogRiskMatchesClassifyRisk：风险级逐条 = scheduler.ClassifyRisk（单一
 // 事实源口径；目录漂移 = 管理台展示与提交管线实际分级不一致）。
 func TestCatalogRiskMatchesClassifyRisk(t *testing.T) {
