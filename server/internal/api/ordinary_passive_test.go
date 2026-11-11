@@ -36,7 +36,7 @@ const passiveEvent = `[{"type":105,"friendName":"local-test"}]`
 func TestOrdinaryPassiveAtomicDuplicateAndWire(t *testing.T) {
 	s, db, ctx, r, w := passiveFixture(t)
 	for i := 0; i < 2; i++ {
-		h, d, c, e := s.HandleOrdinaryPassiveFrame(ctx, "passive-device", "", "event", "digest", json.RawMessage(passiveEvent))
+		h, d, c, _, e := s.HandleOrdinaryPassiveFrame(ctx, "passive-device", "", "event", "digest", json.RawMessage(passiveEvent))
 		if !h || d != (i == 1) || c || e != nil {
 			t.Fatal(h, d, c, e)
 		}
@@ -62,7 +62,7 @@ func TestOrdinaryPassiveAtomicRollback(t *testing.T) {
 			if _, e := db.Exec(ctx, "CREATE TRIGGER passive_abort BEFORE INSERT ON "+table+" BEGIN SELECT RAISE(ABORT,'test'); END"); e != nil {
 				t.Fatal(e)
 			}
-			h, _, _, e := s.HandleOrdinaryPassiveFrame(ctx, "passive-device", "", "event", "digest", json.RawMessage(passiveEvent))
+			h, _, _, _, e := s.HandleOrdinaryPassiveFrame(ctx, "passive-device", "", "event", "digest", json.RawMessage(passiveEvent))
 			if !h || e == nil {
 				t.Fatal("failure not surfaced")
 			}
@@ -72,7 +72,7 @@ func TestOrdinaryPassiveAtomicRollback(t *testing.T) {
 			if _, e = db.Exec(ctx, "DROP TRIGGER passive_abort"); e != nil {
 				t.Fatal(e)
 			}
-			if _, _, _, e = s.HandleOrdinaryPassiveFrame(ctx, "passive-device", "", "event", "digest", json.RawMessage(passiveEvent)); e != nil {
+			if _, _, _, _, e = s.HandleOrdinaryPassiveFrame(ctx, "passive-device", "", "event", "digest", json.RawMessage(passiveEvent)); e != nil {
 				t.Fatal(e)
 			}
 			if passiveCount(t, db, "outbox") != "1" {
@@ -98,7 +98,7 @@ func TestOrdinaryPassiveRevocationAndLegacyNoFallback(t *testing.T) {
 					t.Fatal(e)
 				}
 			} else {
-				if _, _, _, e := s.HandleOrdinaryPassiveFrame(ctx, "passive-device", "", "event", "digest", json.RawMessage(passiveEvent)); e != nil {
+				if _, _, _, _, e := s.HandleOrdinaryPassiveFrame(ctx, "passive-device", "", "event", "digest", json.RawMessage(passiveEvent)); e != nil {
 					t.Fatal(e)
 				}
 				q := `UPDATE devices SET robot_id='another' WHERE device_id='passive-device'`
@@ -122,16 +122,16 @@ func TestOrdinaryPassiveRevocationAndLegacyNoFallback(t *testing.T) {
 }
 func TestOrdinaryPassiveMissingOwnerMixedAndMessageMetadata(t *testing.T) {
 	s, db, ctx, r, w := passiveFixture(t)
-	if _, _, _, e := s.HandleOrdinaryPassiveFrame(context.Background(), "passive-device", "", "missing", "digest", json.RawMessage(passiveEvent)); e == nil {
+	if _, _, _, _, e := s.HandleOrdinaryPassiveFrame(context.Background(), "passive-device", "", "missing", "digest", json.RawMessage(passiveEvent)); e == nil {
 		t.Fatal("untrusted owner")
 	}
-	if _, _, _, e := s.HandleOrdinaryPassiveFrame(ctx, "passive-device", "", "mixed", "digest", json.RawMessage(`[{"type":105,"friendName":"x"},{"type":503}]`)); e == nil {
+	if _, _, _, _, e := s.HandleOrdinaryPassiveFrame(ctx, "passive-device", "", "mixed", "digest", json.RawMessage(`[{"type":105,"friendName":"x"},{"type":503}]`)); e == nil {
 		t.Fatal("mixed admitted")
 	}
 	if passiveCount(t, db, "inbound_events") != "0" {
 		t.Fatal("refused remembered")
 	}
-	if _, _, _, e := s.HandleOrdinaryPassiveFrame(ctx, "passive-device", "", "message", "digest", json.RawMessage(`[{"type":101,"roomType":1,"subMessageList":[{"private":"never-on-wire"}]}]`)); e == nil || !strings.Contains(e.Error(), "CONTINUOUS_MESSAGE_BODY_UNSUPPORTED") {
+	if _, _, _, _, e := s.HandleOrdinaryPassiveFrame(ctx, "passive-device", "", "message", "digest", json.RawMessage(`[{"type":101,"roomType":1,"subMessageList":[{"private":"never-on-wire"}]}]`)); e == nil || !strings.Contains(e.Error(), "CONTINUOUS_MESSAGE_BODY_UNSUPPORTED") {
 		t.Fatal("unsupported private body must be explicit", e)
 	}
 	deliverAll(t, w)
@@ -143,7 +143,7 @@ func TestOrdinaryPassiveMissingOwnerMixedAndMessageMetadata(t *testing.T) {
 func TestOrdinaryPassiveRetryRestartAndConflict(t *testing.T) {
 	s, db, ctx, r, w := passiveFixture(t)
 	r.failFirst = 1
-	if _, _, _, e := s.HandleOrdinaryPassiveFrame(ctx, "passive-device", "", "event", "digest", json.RawMessage(passiveEvent)); e != nil {
+	if _, _, _, _, e := s.HandleOrdinaryPassiveFrame(ctx, "passive-device", "", "event", "digest", json.RawMessage(passiveEvent)); e != nil {
 		t.Fatal(e)
 	}
 	if e := w.DeliverDue(ctx); e != nil {
@@ -164,7 +164,7 @@ func TestOrdinaryPassiveRetryRestartAndConflict(t *testing.T) {
 	if r.attempts() != 2 || r.gotBodies[0] != r.gotBodies[1] {
 		t.Fatal("retry changed payload")
 	}
-	h, d, c, e := s.HandleOrdinaryPassiveFrame(ctx, "passive-device", "", "event", "changed", json.RawMessage(passiveEvent))
+	h, d, c, _, e := s.HandleOrdinaryPassiveFrame(ctx, "passive-device", "", "event", "changed", json.RawMessage(passiveEvent))
 	if !h || !d || !c || e != nil {
 		t.Fatal("event conflict", h, d, c, e)
 	}

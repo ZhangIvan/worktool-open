@@ -351,24 +351,34 @@ func parseCaptureBody(raw json.RawMessage, now time.Time) (v captureBody, canoni
 	canonical, err = json.Marshal(v)
 	return
 }
-func (q *QueryRetention) AdmitCapture(ctx context.Context, target, event string, raw json.RawMessage, now time.Time) (duplicate, conflict bool, err error) {
+// CaptureAdmissionReceipt is the durable admission identity a capturing
+// session may be told about (C1 capture_receipt_v1). It carries identity and
+// digest only: never title, name or any snapshot text.
+type CaptureAdmissionReceipt struct {
+	EventID       string
+	PayloadDigest string
+	DataState     string
+}
+
+func (q *QueryRetention) AdmitCapture(ctx context.Context, target, event string, raw json.RawMessage, now time.Time) (duplicate, conflict bool, receipt *CaptureAdmissionReceipt, err error) {
 	if !q.captureEnabled {
-		return false, false, ErrCaptureDisabled
+		return false, false, nil, ErrCaptureDisabled
 	}
 	if target == "" || event == "" || len(target) > 256 || !captureToken.MatchString(event) {
-		return false, false, ErrCaptureApproval
+		return false, false, nil, ErrCaptureApproval
 	}
 	if e := q.Sweep(ctx, now); e != nil {
-		return false, false, e
+		return false, false, nil, e
 	}
 	v, body, e := parseCaptureBody(raw, now)
 	if e != nil {
-		return false, false, e
+		return false, false, nil, e
 	}
 	if len(body) > q.options.MaxBodyBytes {
-		return false, false, ErrQueryRetentionFull
+		return false, false, nil, ErrQueryRetentionFull
 	}
 	err = q.transaction(ctx, func(tx *sql.Tx) error {
+		receipt = nil
 		if e := q.sweepCaptureTx(ctx, tx, now); e != nil {
 			return e
 		}
@@ -394,15 +404,17 @@ func (q *QueryRetention) AdmitCapture(ctx context.Context, target, event string,
 		if e != nil {
 			return e
 		}
-		var old, oldRealm, oldIncarnation, oldRobot string
-		e = tx.QueryRowContext(ctx, `SELECT o.digest,g.realm,g.incarnation,g.robot FROM d2_message_capture_observations_v1 o JOIN d2_message_capture_grants_v1 g ON g.id=o.grant_id WHERE o.target=? AND o.event_id=?`, target, event).Scan(&old, &oldRealm, &oldIncarnation, &oldRobot)
+		var old, oldState, oldRealm, oldIncarnation, oldRobot string
+		e = tx.QueryRowContext(ctx, `SELECT o.digest,o.data_state,g.realm,g.incarnation,g.robot FROM d2_message_capture_observations_v1 o JOIN d2_message_capture_grants_v1 g ON g.id=o.grant_id WHERE o.target=? AND o.event_id=?`, target, event).Scan(&old, &oldState, &oldRealm, &oldIncarnation, &oldRobot)
 		if e == nil {
 			if oldRealm != expected.Realm || oldIncarnation != expected.Incarnation || oldRobot != expected.RobotID {
 				return ErrCaptureApproval
 			}
 			duplicate = true
+			receipt = &CaptureAdmissionReceipt{EventID: event, PayloadDigest: old, DataState: oldState}
 			if old != digest {
 				conflict = true
+				receipt = &CaptureAdmissionReceipt{EventID: event, PayloadDigest: old, DataState: "conflict"}
 				_, e = tx.ExecContext(ctx, `UPDATE d2_message_capture_observations_v1 SET body='',data_state='conflict',delivery_state=CASE WHEN delivery_state='delivered' THEN delivery_state ELSE 'suppressed' END WHERE target=? AND event_id=?`, target, event)
 				return e
 			}
@@ -479,9 +491,52 @@ func (q *QueryRetention) AdmitCapture(ctx context.Context, target, event string,
 			expires = until
 		}
 		_, e = tx.ExecContext(ctx, `INSERT INTO d2_message_capture_observations_v1(target,event_id,grant_id,digest,body,observed_at,received_at,body_expires,message_count,data_state,delivery_state,policy_version)VALUES(?,?,?,?,?,?,?,?,?,'observed','pending',?)`, target, event, grant, digest, string(body), v.Capture.ObservedAt, now.UnixMilli(), expires, len(v.Messages), cfg.Version)
+		if e == nil {
+			receipt = &CaptureAdmissionReceipt{EventID: event, PayloadDigest: digest, DataState: "observed"}
+		}
 		return e
 	})
+	if err != nil {
+		receipt = nil
+	}
 	return
+}
+
+// CaptureReceiptProbe answers the C1 capture_receipt_v1 reconnect
+// reconciliation probe. It is deliberately SELECT-only: no sweep, no TTL or
+// permission change, no new dedup row. A missing (target,event_id) stays
+// silent (unknown); when the retained body was already cleared by
+// revocation/expiry/conflict cleanup the digest comparison is skipped and the
+// marker still proves the durable admission happened, with the row's actual
+// data_state. A present body requires an exact digest match before any answer.
+func (q *QueryRetention) CaptureReceiptProbe(ctx context.Context, target, event, digest string) (bool, *CaptureAdmissionReceipt, error) {
+	if q.poisoned.Load() || target == "" || len(target) > 256 || !captureToken.MatchString(event) || !captureHash.MatchString(digest) {
+		return false, nil, nil
+	}
+	tx, err := q.db.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return false, nil, err
+	}
+	defer tx.Rollback()
+	var exists int
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name='d2_message_capture_observations_v1' AND type='table'`).Scan(&exists); err != nil {
+		return false, nil, err
+	}
+	if exists == 0 {
+		return false, nil, nil
+	}
+	var stored, dataState, body string
+	err = tx.QueryRowContext(ctx, `SELECT digest,data_state,body FROM d2_message_capture_observations_v1 WHERE target=? AND event_id=?`, target, event).Scan(&stored, &dataState, &body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil, nil
+	}
+	if err != nil {
+		return false, nil, err
+	}
+	if body != "" && stored != digest {
+		return false, nil, nil
+	}
+	return true, &CaptureAdmissionReceipt{EventID: event, PayloadDigest: stored, DataState: dataState}, nil
 }
 func (q *QueryRetention) sweepCaptureTx(ctx context.Context, tx *sql.Tx, now time.Time) error {
 	var exists int

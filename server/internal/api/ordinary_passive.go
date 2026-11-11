@@ -54,10 +54,14 @@ func (s *Server) passiveRouteTx(ctx context.Context, tx *sql.Tx, target string) 
 
 // Only new authenticated passive socket2 frames enter this transaction. There is
 // no replay/backfill of earlier unowned rows and no claim of client receipt ACK.
-func (s *Server) HandleOrdinaryPassiveFrame(ctx context.Context, target, commandID, eventID, digest string, list json.RawMessage) (handled, dup, conflict bool, err error) {
+// The returned capture receipt is non-nil only when a capture-v1 admission was
+// durably persisted (new observation, duplicate or conflict disposition): the
+// gateway may echo it as the C1 capture_receipt_v1 marker. Ordinary passive
+// events never produce one.
+func (s *Server) HandleOrdinaryPassiveFrame(ctx context.Context, target, commandID, eventID, digest string, list json.RawMessage) (handled, dup, conflict bool, receipt *sqlite.CaptureAdmissionReceipt, err error) {
 	items, e := (&wire.Envelope{List: list}).ListItems()
 	if e != nil {
-		return false, false, false, e
+		return false, false, false, nil, e
 	}
 	passive := 0
 	for _, item := range items {
@@ -67,12 +71,12 @@ func (s *Server) HandleOrdinaryPassiveFrame(ctx context.Context, target, command
 			_ = json.Unmarshal(item, &shape)
 			if _, nested := shape["messageList"]; nested {
 				if len(items) != 1 || commandID != "" {
-					return true, false, false, errPassiveAdmission
+					return true, false, false, nil, errPassiveAdmission
 				}
 				if s.QueryRetention == nil {
-					return true, false, false, sqlite.ErrCaptureDisabled
+					return true, false, false, nil, sqlite.ErrCaptureDisabled
 				}
-				dup, conflict, e := s.QueryRetention.AdmitCapture(ctx, target, eventID, item, s.Now().UTC())
+				dup, conflict, receipt, e := s.QueryRetention.AdmitCapture(ctx, target, eventID, item, s.Now().UTC())
 				if e != nil && s.Log != nil {
 					code := "INVALID_OR_UNAVAILABLE"
 					switch {
@@ -85,10 +89,13 @@ func (s *Server) HandleOrdinaryPassiveFrame(ctx context.Context, target, command
 					}
 					s.Log.Printf("api/capture: rejected code=%s (no body logged)", code)
 				}
-				return true, dup, conflict, e
+				if e != nil {
+					receipt = nil
+				}
+				return true, dup, conflict, receipt, e
 			}
 			if _, nested := shape["subMessageList"]; nested {
-				return true, false, false, errors.New("CONTINUOUS_MESSAGE_BODY_UNSUPPORTED: legacy subMessageList is not capture-v1")
+				return true, false, false, nil, errors.New("CONTINUOUS_MESSAGE_BODY_UNSUPPORTED: legacy subMessageList is not capture-v1")
 			}
 		}
 		if typ >= 101 && typ <= 105 {
@@ -96,41 +103,41 @@ func (s *Server) HandleOrdinaryPassiveFrame(ctx context.Context, target, command
 		}
 	}
 	if passive == 0 {
-		return false, false, false, nil
+		return false, false, false, nil, nil
 	}
 	if passive != len(items) || commandID != "" {
-		return true, false, false, errPassiveAdmission
+		return true, false, false, nil, errPassiveAdmission
 	}
 	if s.DB.ImmutableRobotOwnershipEnabled() {
-		return true, false, false, sqlite.ErrEventProvenanceCandidate
+		return true, false, false, nil, sqlite.ErrEventProvenanceCandidate
 	}
 	tx, e := s.DB.Tx(ctx)
 	if e != nil {
-		return true, false, false, e
+		return true, false, false, nil, e
 	}
 	defer tx.Rollback()
 	// Capture and recheck only the server-authenticated owner, never a body robotId.
 	route, e := s.passiveRouteTx(ctx, tx, target)
 	if e != nil {
-		return true, false, false, e
+		return true, false, false, nil, e
 	}
-	var previous, receipt string
-	e = tx.QueryRowContext(ctx, `SELECT payload_digest,receipt FROM inbound_events WHERE device_id=? AND event_id=?`, target, eventID).Scan(&previous, &receipt)
+	var previous, priorReceipt string
+	e = tx.QueryRowContext(ctx, `SELECT payload_digest,receipt FROM inbound_events WHERE device_id=? AND event_id=?`, target, eventID).Scan(&previous, &priorReceipt)
 	if e == nil {
 		if previous != digest {
-			return true, true, true, nil
+			return true, true, true, nil, nil
 		}
-		if receipt != passiveReceipt {
-			return true, false, false, errPassiveAdmission
+		if priorReceipt != passiveReceipt {
+			return true, false, false, nil, errPassiveAdmission
 		}
-		return true, true, false, nil
+		return true, true, false, nil, nil
 	}
 	if !errors.Is(e, sql.ErrNoRows) {
-		return true, false, false, e
+		return true, false, false, nil, e
 	}
 	cfg, e := s.eventCallbackSettingsTx(ctx, tx)
 	if e != nil {
-		return true, false, false, e
+		return true, false, false, nil, e
 	}
 	scoped := context.WithValue(ctx, passiveAdmissionKey{}, &passiveAdmission{tx: tx, route: route, config: cfg})
 	now := s.Now().UTC()
@@ -138,22 +145,22 @@ func (s *Server) HandleOrdinaryPassiveFrame(ctx context.Context, target, command
 		// Nested message bodies were explicitly refused before opening this transaction.
 		// Only the existing event fields and bodyless 101 report metadata are admitted.
 		if _, e = s.HandleDeviceEvent(scoped, target, item); e != nil {
-			return true, false, false, e
+			return true, false, false, nil, e
 		}
 		if wire.ListItemType(item) == 101 && cfg.PushEventCallback {
 			body := map[string]any{"kind": "report", "deviceId": target, "reportType": 101, "at": now.UnixMilli()}
 			if _, e = s.enqueuePassiveTx(scoped, tx, "report", target, body, route, now); e != nil {
-				return true, false, false, e
+				return true, false, false, nil, e
 			}
 		}
 	}
 	if _, e = tx.ExecContext(ctx, `INSERT INTO inbound_events(device_id,event_id,payload_digest,receipt,at) VALUES(?,?,?,?,?)`, target, eventID, digest, passiveReceipt, now.UnixMilli()); e != nil {
-		return true, false, false, e
+		return true, false, false, nil, e
 	}
 	if e = tx.Commit(); e != nil {
-		return true, false, false, e
+		return true, false, false, nil, e
 	}
-	return true, false, false, nil
+	return true, false, false, nil, nil
 }
 
 func (s *Server) enqueuePassiveTx(ctx context.Context, tx *sql.Tx, kind, target string, body map[string]any, route passiveRoute, now time.Time) (bool, error) {

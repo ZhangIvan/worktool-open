@@ -89,7 +89,7 @@ func TestCaptureAdminGrantTransportDedupAndExplicitBody(t *testing.T) {
 	body := captureBodyFixture()
 	list := json.RawMessage("[" + string(body) + "]")
 	for i, event := range []string{"event-a", "event-a", "event-b"} {
-		handled, dup, conflict, e := f.s.HandleOrdinaryPassiveFrame(f.ctx, "capture-device", "", event, "transport-digest", list)
+		handled, dup, conflict, _, e := f.s.HandleOrdinaryPassiveFrame(f.ctx, "capture-device", "", event, "transport-digest", list)
 		if e != nil || !handled || conflict || dup != (i == 1) {
 			t.Fatal(handled, dup, conflict, e)
 		}
@@ -165,7 +165,7 @@ func TestCaptureRevocationOwnerReceiverCloseExpiry(t *testing.T) {
 					t.Fatal(e)
 				}
 			}
-			_, _, e := f.q.AdmitCapture(f.ctx, "capture-device", "event-a", body, time.Now())
+			_, _, _, e := f.q.AdmitCapture(f.ctx, "capture-device", "event-a", body, time.Now())
 			if mode == "rollback" {
 				if e == nil || passiveCount(t, f.db, "d2_message_capture_observations_v1") != "0" {
 					t.Fatal("failed transaction partial state")
@@ -203,7 +203,7 @@ func TestCaptureRevocationOwnerReceiverCloseExpiry(t *testing.T) {
 				now = now.Add(2 * time.Hour)
 			case "conflict":
 				changed := strings.Replace(string(body), "private-text", "changed-text", 1)
-				dup, conflict, err := f.q.AdmitCapture(f.ctx, "capture-device", "event-a", []byte(changed), now)
+				dup, conflict, _, err := f.q.AdmitCapture(f.ctx, "capture-device", "event-a", []byte(changed), now)
 				if err != nil || !dup || !conflict {
 					t.Fatal("conflict not recorded", err)
 				}
@@ -254,7 +254,7 @@ func TestCaptureIgnoresCallbackReplyAndUnknownRecovery(t *testing.T) {
 		t.Fatal(res.Code, res.Body.String())
 	}
 	f.w.SetReplyPipeline(scheduler.New(f.db, statemachine.Default()))
-	if _, _, e = f.q.AdmitCapture(f.ctx, "capture-device", "sent", captureBodyFixture(), time.Now()); e != nil {
+	if _, _, _, e = f.q.AdmitCapture(f.ctx, "capture-device", "sent", captureBodyFixture(), time.Now()); e != nil {
 		t.Fatal(e)
 	}
 	if e = f.w.DeliverDue(f.ctx); e != nil {
@@ -263,7 +263,7 @@ func TestCaptureIgnoresCallbackReplyAndUnknownRecovery(t *testing.T) {
 	if calls != 1 || passiveCount(t, f.db, "commands") != "0" {
 		t.Fatal("reply produced business action")
 	}
-	if _, _, e = f.q.AdmitCapture(f.ctx, "capture-device", "uncertain", captureBodyFixture(), time.Now()); e != nil {
+	if _, _, _, e = f.q.AdmitCapture(f.ctx, "capture-device", "uncertain", captureBodyFixture(), time.Now()); e != nil {
 		t.Fatal(e)
 	}
 	permit, ok, e := f.q.AcquireCapture(f.ctx, "capture-device", "uncertain", time.Now())
@@ -322,7 +322,7 @@ func TestCaptureDisabledAndUnapprovedShapes(t *testing.T) {
 			if mode == "mixed" {
 				raw = []byte("[" + string(body) + `,{"type":105,"friendName":"x"}]`)
 			}
-			handled, _, _, e := f.s.HandleOrdinaryPassiveFrame(ctx, "capture-device", "", "bad-"+mode, "digest", raw)
+			handled, _, _, _, e := f.s.HandleOrdinaryPassiveFrame(ctx, "capture-device", "", "bad-"+mode, "digest", raw)
 			if !handled || e == nil {
 				t.Fatal("unapproved accepted", mode)
 			}
@@ -334,7 +334,7 @@ func TestCaptureDisabledAndUnapprovedShapes(t *testing.T) {
 	if e := f.q.ConfigureCapture(f.ctx, false, ""); e != nil {
 		t.Fatal(e)
 	}
-	if _, _, e := f.q.AdmitCapture(f.ctx, "capture-device", "disabled", body, time.Now()); e == nil {
+	if _, _, _, e := f.q.AdmitCapture(f.ctx, "capture-device", "disabled", body, time.Now()); e == nil {
 		t.Fatal("disabled accepted")
 	}
 }
@@ -344,7 +344,7 @@ func TestCaptureSharedCapacityAndApprovalAuditRollback(t *testing.T) {
 	if _, e := f.db.Exec(f.ctx, `WITH RECURSIVE n(x) AS(SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<100) INSERT INTO query_retention_v1(command_id,target,type,mode,policy_version,first_admit,body_expires,data_state,delivery_state,body,digest,ready) SELECT 'budget-'||x,'capture-device',503,'B',1,?,?,'provisional','waiting','{}','synthetic-budget',0 FROM n`, now.UnixMilli(), now.Add(time.Hour).UnixMilli()); e != nil {
 		t.Fatal(e)
 	}
-	if _, _, e := f.q.AdmitCapture(f.ctx, "capture-device", "over-budget", captureBodyFixture(), now); !errors.Is(e, sqlite.ErrQueryRetentionFull) {
+	if _, _, _, e := f.q.AdmitCapture(f.ctx, "capture-device", "over-budget", captureBodyFixture(), now); !errors.Is(e, sqlite.ErrQueryRetentionFull) {
 		t.Fatal("shared device budget not enforced", e)
 	}
 	if passiveCount(t, f.db, "d2_message_capture_observations_v1") != "0" {
@@ -379,7 +379,7 @@ func TestCaptureGlobalDisableRequiresNewScope(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	if _, _, e := f.q.AdmitCapture(f.ctx, "capture-device", "new-after-close", captureBodyFixture(), time.Now()); !errors.Is(e, sqlite.ErrCaptureApproval) {
+	if _, _, _, e := f.q.AdmitCapture(f.ctx, "capture-device", "new-after-close", captureBodyFixture(), time.Now()); !errors.Is(e, sqlite.ErrCaptureApproval) {
 		t.Fatal("closed scope revived", e)
 	}
 	grants, e := f.q.CaptureGrants(f.ctx, "capture-device", time.Now())
