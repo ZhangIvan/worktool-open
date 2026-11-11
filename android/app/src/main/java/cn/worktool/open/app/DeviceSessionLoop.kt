@@ -12,6 +12,7 @@ import cn.worktool.open.core.protocol.ProtocolClient
 import cn.worktool.open.core.protocol.session.SessionCrypto
 import cn.worktool.open.core.protocol.V2Frame
 import cn.worktool.open.core.protocol.WeworkMessageBean
+import cn.worktool.open.core.protocol.delivery.CaptureReceiptV1
 import cn.worktool.open.core.protocol.delivery.InboundCommandGate
 import cn.worktool.open.core.protocol.delivery.JournalStore
 import cn.worktool.open.core.protocol.delivery.Query503Phase
@@ -235,6 +236,12 @@ class DeviceSessionLoop(
     private val captureBoundary=Any()
     internal fun <T> withCaptureBoundary(action:()->T):T=synchronized(captureBoundary){action()}
 
+    /**
+     * capture receipt 探针 30s 间隔计时（C1 合同 §3；合同 §1 列清单无 last_probe
+     * 列 → 进程内内存面，跨重启丢失后由 ≤3 次上限与 TTL 兜底）。stop 清空。
+     */
+    private val captureProbeTiming=HashMap<String,Long>()
+
     private val session: ProtocolClient.V2Session = ProtocolClient.V2Session(
         reliableMode = reliableMode,
         captureBoundary = captureBoundary,
@@ -277,7 +284,10 @@ class DeviceSessionLoop(
     private val sendAuthorityLock = Any()
 
     // Preparation may block on SQLite. Runtime performs it before publishing the loop.
-    internal fun prepareStart() { journal.pruneQuery503Receipts(clock()) }
+    internal fun prepareStart() {
+        journal.pruneQuery503Receipts(clock())
+        journal.expireSweepCaptureReceipts(clock()) // C1 合同 §1：journal 打开时 24h 过期清扫
+    }
 
     fun start() { prepareStart(); startPrepared() }
 
@@ -312,6 +322,7 @@ class DeviceSessionLoop(
         reliableResume?.cancel()
         executionQueue.shutdown() // 积压任务丢弃（不自动重跑；台账如实登记 UNKNOWN）
         session.stop()
+        synchronized(captureProbeTiming) { captureProbeTiming.clear() }
         onEvent?.invoke("执行回路停止")
     }
 
@@ -334,6 +345,10 @@ class DeviceSessionLoop(
         // probe 同为 hello_ack 后发送）；旧 DONE/旧任务/历史 a18125cf 无持久确认
         // 记录，天然不参与，绝不复活或补投。
         if (reliableMode == null) probePendingQuery503Receipts()
+        // C1 capture_receipt_v1 重连只读对账（合同 §3/§4）：hello_ack 后仅对 SENT 且
+        // 未过期记录发一轮**不含正文**的 904 探针（与 503 探针同信封、不同 request）。
+        // 服务端命中回 §2 marker、未命中沉默（UNKNOWN，state 不变）；EXPIRED 后不再探针。
+        if (reliableMode == null) probePendingCaptureReceipts()
     }
 
     /** 重连只读对账：未确认 503 记录 → probe（原配对/端点作用域内、未过期、未超次）。 */
@@ -353,6 +368,37 @@ class DeviceSessionLoop(
             onEvent?.invoke(
                 "503 receipt probe 已入队（只读查询，不补投正文）commandId=${record.commandId} " +
                     "phase=${record.phase.wireName} event=${record.eventId.take(8)}… admitted=$sent",
+            )
+        }
+    }
+
+    /**
+     * capture receipt 重连只读对账（C1 合同 §3，复用 503 探针 sweep 调度样式）：
+     * 仅 hello_ack 后一轮；每行 ≤[CaptureReceiptV1.PROBE_MAX_ATTEMPTS] 次、间隔
+     * ≥[CaptureReceiptV1.PROBE_MIN_INTERVAL_MILLIS]（进程内计时，合同 §1 列清单
+     * 无 last_probe 列）；沉默不变态（保持 SENT）；EXPIRED 后不再探针。
+     */
+    private fun probePendingCaptureReceipts() {
+        val now = clock()
+        journal.captureReceipts(now).forEach { record ->
+            // 作用域闸：跨配对/跨端点一律停止（记录保留，不探测）。
+            if (record.target != credentials.deviceId || record.endpoint != baseUrl) {
+                onEvent?.invoke("capture receipt 作用域不符（跨配对/端点）→ 不探测 event=${record.eventId.take(8)}…")
+                return@forEach
+            }
+            val lastProbeAt = synchronized(captureProbeTiming) { captureProbeTiming[record.eventId] }
+            if (lastProbeAt != null && now - lastProbeAt < CaptureReceiptV1.PROBE_MIN_INTERVAL_MILLIS) {
+                onEvent?.invoke("capture receipt 探针间隔不足 30s → 本轮跳过 event=${record.eventId.take(8)}…")
+                return@forEach
+            }
+            if (!journal.bumpCaptureProbe(record.eventId, CaptureReceiptV1.PROBE_MAX_ATTEMPTS)) {
+                onEvent?.invoke("capture receipt 探针次数用尽/已终态 → 保持现状 event=${record.eventId.take(8)}…")
+                return@forEach
+            }
+            val sent = session.sendCaptureReceiptProbe(record.eventId, record.payloadDigest)
+            if (sent) synchronized(captureProbeTiming) { captureProbeTiming[record.eventId] = now }
+            onEvent?.invoke(
+                "capture receipt probe 已入队（只读查询，不补投正文）event=${record.eventId.take(8)}… sent=$sent",
             )
         }
     }
@@ -394,6 +440,16 @@ class DeviceSessionLoop(
                 ?.takeIf { it.type == MessageTypes.GET_MY_INFO && it.extraString("queryReceipt") != null }
             if (ackMarker != null) {
                 handleQuery503AckMarker(frame.meta.commandId, ackMarker)
+                return
+            }
+            // capture_receipt_v1 ACK marker（C1 合同 §2：{type:101, captureReceipt:
+            // "admitted", eventId, payloadDigest, dataState}，服务端 AdmitCapture
+            // 成功后经当前会话签名帧回发）——全字段匹配才 CONFIRMED、冲突→EXPIRED、
+            // 不匹配/未知形状静默忽略，不回发任何帧（防乒乓）。
+            val captureMarker = ackBeans.singleOrNull()
+                ?.takeIf { it.type == 101 && it.extraString(CAPTURE_RECEIPT_MARKER_FIELD) != null }
+            if (captureMarker != null) {
+                handleCaptureAckMarker(captureMarker)
                 return
             }
             onEvent?.invoke(
@@ -778,6 +834,56 @@ class DeviceSessionLoop(
             onEvent?.invoke("503 result durable receipt confirmed; execution outcome is independent commandId=$commandId")
         } else {
             onEvent?.invoke("503 body 服务端持久接纳确认 commandId=$commandId event=${eventId.take(8)}…")
+        }
+        // 不回发任何帧（防确认乒乓）
+    }
+
+    /**
+     * capture_receipt_v1 ACK marker 消费（C1 合同 §2 + §8 v1.1 修订；帧已经当前会话验签）：
+     * - eventId 匹配且（payloadDigest 缺失/空 **或** 等于本地自算值）→ CONFIRMED
+     *   （§8.4：服务端 body 已被撤销/过期清理时省略摘要字段，端侧不得因摘要缺失拒确认）；
+     * - dataState=conflict → 一律 EXPIRED + 诊断留痕（不依赖摘要比对，§8.3）；
+     * - **v1.2 §9-F03 词表冻结**：dataState ∈ {observed, revoked, expired} 且摘要
+     *   匹配或缺失/空 → CONFIRMED（revoked/expired = 服务端持久接纳发生过、body
+     *   已按撤销/过期清理——§3 探针应答形态）；conflict → EXPIRED；
+     * - 摘要存在且不匹配、无记录、其余未知 dataState 值 → 静默忽略（状态不变）；
+     * - 沉默（无响应）不进入本分支，state 保持 SENT（探针语义，§3）。
+     * 绝不回发任何帧（防确认乒乓）。
+     */
+    private fun handleCaptureAckMarker(marker: WeworkMessageBean) {
+        if (loopStopped || !session.canPublishQueryOutput(session.queryOutputGeneration())) return
+        if (marker.extraString(CAPTURE_RECEIPT_MARKER_FIELD) != CaptureReceiptV1.MARKER_ADMITTED) {
+            onEvent?.invoke("capture 确认帧 marker 值非法 → 忽略（状态不变）")
+            return
+        }
+        val eventId = marker.extraString("eventId")
+        if (eventId.isNullOrEmpty()) {
+            onEvent?.invoke("capture 确认帧身份字段缺失 → 忽略（状态不变）")
+            return
+        }
+        // §8.4/§9-F03：摘要缺失/空 = 服务端 body 已清理（撤销/过期），仍证明持久接纳发生过
+        val digest = marker.extraString("payloadDigest")?.takeIf { it.isNotEmpty() }
+        val dataState = marker.extraString("dataState")
+        val existing = journal.captureReceipt(eventId)
+        when {
+            existing == null ->
+                onEvent?.invoke("capture 确认帧无匹配记录 → 忽略（状态不变）event=${eventId.take(8)}…")
+            dataState == CaptureReceiptV1.DATA_STATE_CONFLICT -> {
+                journal.expireCaptureReceipt(eventId, clock())
+                onEvent?.invoke("capture 冲突 marker（服务端有分歧记录）→ EXPIRED，不重发 event=${eventId.take(8)}…")
+            }
+            // §9-F03：observed/revoked/expired 同确认规则（摘要匹配或缺省/空 → CONFIRMED）
+            dataState != null && dataState in CaptureReceiptV1.CONFIRMING_DATA_STATES && digest != null && existing.payloadDigest != digest ->
+                onEvent?.invoke("capture 确认帧 digest 不匹配 → 忽略（状态不变）event=${eventId.take(8)}…")
+            dataState != null && dataState in CaptureReceiptV1.CONFIRMING_DATA_STATES -> {
+                // 摘要缺失/空 → 以本地自算值确认；摘要匹配 → 同值确认
+                val confirmed = journal.confirmCaptureReceipt(eventId, existing.payloadDigest, clock())
+                onEvent?.invoke(
+                    if (confirmed) "capture 服务端持久接纳已确认 event=${eventId.take(8)}…（dataState=$dataState）"
+                    else "capture 确认帧重复/已终态 → 幂等忽略 event=${eventId.take(8)}…",
+                )
+            }
+            else -> onEvent?.invoke("capture 确认帧 dataState 未知（$dataState）→ 忽略（状态不变）")
         }
         // 不回发任何帧（防确认乒乓）
     }
@@ -1356,8 +1462,44 @@ class DeviceSessionLoop(
     internal fun captureScopeGeneration():Long? = if(loopStopped)null else session.captureScopeGeneration()
     internal fun requestCaptureScope(generation:Long,nonce:String,authorized:()->Boolean={true})=
         !loopStopped && session.sendCaptureScopeProbe(generation,nonce,authorized)
-    internal fun admitLeasedObservation(generation:Long,bean:WeworkMessageBean,authorized:()->Boolean)=
-        !loopStopped && bean.type==101 && session.sendCapturedObservation(generation,bean,authorized)
+    /**
+     * capture observation 上报（C1 capture_receipt_v1 写序，合同 §1）：
+     * **先落盘 PENDING（含冻结公式摘要）后 ws.send**；发送返回 true 再标记 SENT
+     * （wire_accepted=1）。记录只含身份与摘要——绝不记录 bean/title/messageList/密文。
+     * beforeWire 落盘失败 → 不上网（fail-closed，admit 返回 false = 现行
+     * 「本地发送通道拒绝；不缓存、不补投」语义，未捕获/未授权路径零行为变化）。
+     */
+    internal fun admitLeasedObservation(generation:Long,bean:WeworkMessageBean,authorized:()->Boolean):Boolean {
+        if(loopStopped||bean.type!=101)return false
+        var recordedEventId:String?=null
+        val accepted=session.sendCapturedObservation(generation,bean,authorized) { eventId,captureDigest ->
+            recordCaptureReceipt(bean,eventId,captureDigest)
+            recordedEventId=eventId
+        }
+        val persisted = recordedEventId
+        if(accepted&&persisted!=null)journal.markCaptureSent(persisted,clock())
+        return accepted
+    }
+
+    /** PENDING 落盘（capture 头字段只取身份：profileId/scopeKind；服务端 grant id 端侧不可知恒空）。 */
+    private fun recordCaptureReceipt(bean:WeworkMessageBean,eventId:String,captureDigest:String) {
+        val captureHeader=bean.extras["capture"] as? JsonObject
+        val profileId=(captureHeader?.get("profileId") as? JsonPrimitive)?.content ?: ""
+        val scopeKind=(captureHeader?.get("scopeKind") as? JsonPrimitive)?.content ?: ""
+        val recorded=journal.recordCaptureReceipt(
+            cn.worktool.open.core.protocol.delivery.CaptureReceiptEntry(
+                eventId=eventId,
+                target=credentials.deviceId,
+                payloadDigest=captureDigest,
+                profileId=profileId,
+                grantId="", // 服务端 AdmitCapture 内部生成 grant id，端侧发送时不可知（合同 §1 列占位）
+                scopeKind=scopeKind,
+                endpoint=baseUrl,
+                expiresAt=clock()+CAPTURE_RECEIPT_TTL_MILLIS,
+            ),
+        )
+        check(recorded) { "capture receipt identity conflict" } // 冲突 = 不得发送（fail-closed）
+    }
 
     internal fun observationGeneration(): Long? {
         val generation = session.queryOutputGeneration()
@@ -1405,5 +1547,13 @@ class DeviceSessionLoop(
 
         /** 单条 503 记录 probe 次数上限（每 hello_ack 一轮；超限保持 UNKNOWN 不再探测）。 */
         const val QUERY503_PROBE_MAX_ATTEMPTS = 16
+
+        // ---- capture_receipt_v1（C1 合同 §1/§2/§3；上限/间隔常量单一来源 = CaptureReceiptV1）----
+
+        /** capture 记录有效期 = 合同冻结 TTL（24h；超期 EXPIRED 不再探针）。 */
+        const val CAPTURE_RECEIPT_TTL_MILLIS = CaptureReceiptV1.RECORD_TTL_MILLIS
+
+        /** §2 marker 身份字段名（bean extras 键）。 */
+        const val CAPTURE_RECEIPT_MARKER_FIELD = CaptureReceiptV1.MARKER_FIELD
     }
 }

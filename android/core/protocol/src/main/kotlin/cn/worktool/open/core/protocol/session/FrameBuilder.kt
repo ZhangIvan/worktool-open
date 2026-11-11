@@ -45,6 +45,19 @@ class FrameBuilder(
          * 单 bean 哈希或解密重编码后的假定值替代实际 wire digest。
          */
         val payloadDigest: String,
+        /**
+         * 只读旁路（C1 capture_receipt_v1；口径修订=合同 v1.2 §9-F01，2026-11-11）：
+         * [build] 以 `exposePlaintextList = true` 构造时携带**明文 list 中单
+         * capture item 的 JSON 原始字节串（无数组包装、无空白）**——即服务端
+         * AdmitCapture 摘要输入的同一字节口径（服务端 = GCM 解密 body 的单 item
+         * 串，禁止 Marshal 重排）。供调用方按冻结公式
+         * SHA256("incoming-text-snapshot-v1:"+item) 计算 capture 回执摘要（与共享
+         * golden fixture `protocol/fixtures/capture-receipt-golden.json` 逐字节对齐，
+         * root 三方核验）。capture 帧恒单元素 list；非单元素要求旁路 = 构造失败
+         * （fail-closed，不猜取哪个元素）。默认 null：不请求旁路的路径序列化
+         * 输出与内存面零变化。
+         */
+        val plaintextCaptureItem: String? = null,
     )
 
     /**
@@ -55,6 +68,9 @@ class FrameBuilder(
      *   重算 HMAC）。原样重发旧帧文本会被网关 ts±30s（4403）/nonce 5min（4402）/
      *   seq 严格递增（4405+903）拒收；python 规范客户端重放即此形态
      *   （test/e2e/run_cross_e2e.py send_exec_result）。null = 新帧新 eventId。
+     * @param exposePlaintextList 只读旁路开关（C1）：true = [BuiltFrame.plaintextCaptureItem]
+     *   携带明文 list 单 capture item JSON 串（v1.2 §9-F01 口径）。不改变帧序列化
+     *   输出（text/frame/digest 均不受影响）。
      */
     fun build(
         socketType: Int,
@@ -64,6 +80,7 @@ class FrameBuilder(
         encrypt: Boolean = false,
         replayEventId: String? = null,
         reliablePayload: kotlinx.serialization.json.JsonArray? = null,
+        exposePlaintextList: Boolean = false,
     ): BuiltFrame {
         require(reliablePayload == null || (encrypt && crypto != null && replayEventId == null)) { "Reliable attempts require encryption and fresh identity" }
         val eventId = replayEventId ?: UUID.randomUUID().toString()
@@ -73,6 +90,16 @@ class FrameBuilder(
         val token = deviceToken()
 
         val listElement = reliablePayload ?: codec.listElement(list)
+        // 旁路（v1.2 §9-F01）：单 capture item 原始字节串（无数组包装）。JsonElement
+        // 树的默认编码 = SessionCrypto.encryptList 内部同一形态，故 item 串是
+        // encryptList 输入串去掉最外层数组括号的逐字节子串（capture 帧恒单元素）。
+        val plaintextBypass = if (exposePlaintextList) {
+            val single = listElement.singleOrNull()
+                ?: error("capture receipt digest bypass requires a single-item list")
+            single.toString()
+        } else {
+            null
+        }
         val encryptedList: String?
         val payloadDigest: String
         if (encrypt && crypto != null) {
@@ -102,7 +129,7 @@ class FrameBuilder(
             encryptedList = encryptedList,
             encryptType = if (encryptedList == null) 0 else 2,
         )
-        return BuiltFrame(frame, codec.encodeV2(frame), eventId, payloadDigest)
+        return BuiltFrame(frame, codec.encodeV2(frame), eventId, payloadDigest, plaintextCaptureItem = plaintextBypass)
     }
 
     /**

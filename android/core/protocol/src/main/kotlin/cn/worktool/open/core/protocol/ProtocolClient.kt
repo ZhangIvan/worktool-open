@@ -413,7 +413,20 @@ object ProtocolClient {
             if(attempted && !accepted)retireUncertainQuerySend(generation)
             accepted
         }
-        fun sendCapturedObservation(generation:Long,bean:WeworkMessageBean,authorized:()->Boolean):Boolean = synchronized(reliableLock) {
+        fun sendCapturedObservation(
+            generation:Long,
+            bean:WeworkMessageBean,
+            authorized:()->Boolean,
+            /**
+             * C1 capture_receipt_v1 写序钩子（合同 §1 + v1.2 §9-F01：先落盘 PENDING
+             * 后 ws.send）：非空时在 ws.send **之前**（构造/授权之后）以帧 eventId +
+             * 冻结公式摘要 SHA256("incoming-text-snapshot-v1:"+明文单 capture item
+             * JSON 原始字节（无数组包装，= 服务端 AdmitCapture 同一口径）) 调用；
+             * 抛异常 = 落盘失败 → 本帧不上网（fail-closed）并退役该连接代次。
+             * null（缺省）= 既有路径零变化。
+             */
+            beforeWire:((eventId:String,captureDigest:String)->Unit)?=null,
+        ):Boolean = synchronized(reliableLock) {
             if(reliableMode!=null || activeCrypto==null || !canPublishQueryOutput(generation))return@synchronized false
             var attempted=false
             val accepted=synchronized(captureBoundary) {
@@ -421,12 +434,48 @@ object ProtocolClient {
                     attempted=true
                     // Capture boundary remains held through transport admission; revocation cannot overtake it.
                     try {
-                        val built=builder.build(socketType=MessageTypes.SOCKET_MESSAGE_LIST,apiSend=0,commandId="",list=listOf(bean),encrypt=true)
+                        val built=builder.build(socketType=MessageTypes.SOCKET_MESSAGE_LIST,apiSend=0,commandId="",list=listOf(bean),encrypt=true,exposePlaintextList=beforeWire!=null)
+                        if(beforeWire!=null) {
+                            val plaintext=built.plaintextCaptureItem ?: error("plaintext capture item bypass unavailable")
+                            beforeWire(built.eventId,cn.worktool.open.core.protocol.delivery.CaptureReceiptV1.payloadDigestOf(plaintext))
+                        }
                         if(authorized())ws.send(built.text) else false
                     } catch(_:Exception) { false }
                 }
             }
             if(attempted && !accepted)retireUncertainQuerySend(generation)
+            accepted
+        }
+
+        /**
+         * capture_receipt_v1 重连只读对账探针（C1 合同 §3 + v1.2 §9-F02）：socketType=2
+         * 单项 {type:904, request:'capture_receipt_v1', eventId, payloadDigest}——
+         * 与 query503_receipt_v1 探针同信封、不同 request 字符串，**不含 capture 正文**：
+         * 只读查询服务端持久接纳，命中回 §2 marker、未命中无响应（沉默 = UNKNOWN
+         * 不改变本地 state）。**帧级 encrypt=true**（encryptType=2，与 sendCaptureScopeProbe
+         * 同型先例；服务端维持帧级 EncryptType==2 检查）；无加密会话不可探针。
+         * 探针自身 meta.commandId 留空（capture 上报无指令号）。
+         */
+        fun sendCaptureReceiptProbe(originalEventId: String, payloadDigest: String): Boolean = synchronized(reliableLock) {
+            if (reliableMode != null || queue == null || activeCrypto == null || !canPublishQueryOutput(queryConnectionGeneration)) return@synchronized false
+            val generation = queryConnectionGeneration
+            val probe = WeworkMessageBean(
+                type = MessageTypes.JOURNAL_REPLAY,
+                extras = buildJsonObject {
+                    put("request", cn.worktool.open.core.protocol.delivery.CaptureReceiptV1.PROBE_REQUEST)
+                    put("eventId", originalEventId)
+                    put("payloadDigest", payloadDigest)
+                },
+            )
+            val built = builder.build(
+                socketType = MessageTypes.SOCKET_MESSAGE_LIST,
+                apiSend = 0,
+                commandId = "",
+                list = listOf(probe),
+                encrypt = true, // v1.2 §9-F02：探针帧加密（无正文，但帧级 EncryptType==2 为服务端门禁）
+            )
+            val accepted = try { ws.send(built.text) } catch (_: Exception) { false }
+            if (!accepted) retireUncertainQuerySend(generation)
             accepted
         }
 
