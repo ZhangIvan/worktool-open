@@ -51,3 +51,33 @@ test('guards reject exported, disabled, explicit class and copied synthetic regr
  assert.equal(syntheticConsumer('MessageCaptureReviewValidator.validate(bytes)'),true);
  assert.equal(manifestSafe('<!-- historical P0cSnapshotReceiver --> <application/>'),true);
 });
+
+test('replacement probe exists only in LabDebug and requires system DUMP permission',()=>{
+ const variant=path.join(root,'android','app','src','labDebug');
+ const manifest=path.join(variant,'AndroidManifest.xml');
+ const xml=fs.readFileSync(manifest,'utf8');
+ const receiver=xml.match(/<receiver\b[^>]*LabStructureSnapshotReceiver[^>]*>[\s\S]*?<\/receiver>/)?.[0];
+ assert.ok(receiver);
+ assert.match(receiver,/android:permission="android\.permission\.DUMP"/);
+ assert.match(receiver,/android:exported="true"/);
+ assert.equal((receiver.match(/<action\b/g)||[]).length,1);
+ assert.match(receiver,/cn\.worktool\.open\.app\.lab\.action\.STRUCTURE_SNAPSHOT/);
+ for(const f of trackedSources){if(f!==manifest)assert.ok(!fs.readFileSync(f,'utf8').includes('LabStructureSnapshotReceiver'),path.relative(root,f));}
+ for(const f of appFiles.filter(f=>/\.(kt|java)$/.test(f))){
+  if(!fs.readFileSync(f,'utf8').includes('class LabStructureSnapshotReceiver'))continue;
+  assert.ok(f.startsWith(variant+path.sep),'receiver must not enter another variant');
+ }
+ assert.doesNotMatch(xml,/<uses-permission[^>]*DUMP/,'caller permission is not granted to the app');
+});
+
+test('read-only probe has no action, private text hash or arbitrary target channel',()=>{
+ const dir=path.join(root,'android','app','src','labDebug','java','cn','worktool','open','app','lab');
+ const source=fs.readFileSync(path.join(dir,'LabStructureSnapshotReceiver.kt'),'utf8');
+ assert.doesNotMatch(source,/performAction\s*\(|dispatchGesture\s*\(|ACTION_SET_TEXT|ACTION_CLICK|MessageDigest|MessageDigest|sendReport\s*\(/);
+ assert.equal((source.match(/intent\.getStringExtra\(/g)||[]).length,1);
+ assert.match(source,/intent\.getStringExtra\("nonce"\)/);
+ assert.doesNotMatch(source,/interactiveRoots\s*\(/,'must not acquire roots from unrelated windows');
+ assert.match(source,/android\.util\.AtomicFile/);
+ assert.match(source,/QueryWindowPolicy\.rejection/);
+ assert.match(source,/armTimeout\(\)/);
+});
