@@ -1,0 +1,53 @@
+// Offline source-surface guard only. Merged-manifest/APK inspection and device state are separate.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import test from 'node:test';
+const root=fileURLToPath(new URL('../',import.meta.url));
+function walk(dir){return fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>{
+ if(e.isDirectory() && new Set(['build','.gradle','.git','.kotlin','node_modules']).has(e.name))return [];
+ const f=path.join(dir,e.name);return e.isDirectory()?walk(f):[f];
+});}
+function manifestSafe(text){
+ const xml=text.replace(/<!--[\s\S]*?-->/g,'');
+ return !/P0cSnapshotReceiver|cn\.worktool\.open\.app\.action\.P0C_/i.test(xml);
+}
+function sourceSafe(text){return !/\b(?:class|object)\s+P0cSnapshotReceiver\b/.test(text);}
+function code(text){return text.replace(/\/\*[\s\S]*?\*\//g,'').replace(/\/\/[^\r\n]*/g,'');}
+function syntheticConsumer(text){return /\bMessageRoomReader\s*\.\s*(?:readRoom|asApprovedReadRoom|asApprovedReadRoomForTest)\s*\(|\bRoomPageStructure\s*\.\s*SYNTHETIC_UNCALIBRATED|\bMessageCaptureReviewValidator\s*\.\s*validate\s*\(/.test(code(text));}
+// Inspect checked-in source sets of every Android module, including variant manifests.
+const trackedSources=[];
+for(const module of walk(path.join(root,'android')).filter(f=>path.basename(f)==='AndroidManifest.xml' && f.includes(`${path.sep}src${path.sep}`) && !f.includes(`${path.sep}build${path.sep}`)))trackedSources.push(module);
+const appFiles=walk(path.join(root,'android','app','src'));
+test('no temporary calibration receiver or action in any source manifest',()=>{
+ assert.ok(trackedSources.length>=2,'must inspect real variant/module source manifests');
+ for(const f of trackedSources)assert.ok(manifestSafe(fs.readFileSync(f,'utf8')),path.relative(root,f));
+});
+test('temporary receiver implementation is absent from Android source variants',()=>{
+ const sources=walk(path.join(root,'android')).filter(f=>/\.(?:kt|java)$/.test(f) && f.includes(`${path.sep}src${path.sep}`) && !f.includes(`${path.sep}build${path.sep}`));
+ assert.ok(sources.length>0);
+ for(const f of sources){assert.notEqual(path.basename(f).replace(/\.(kt|java)$/,''),'P0cSnapshotReceiver',path.relative(root,f));assert.ok(sourceSafe(fs.readFileSync(f,'utf8')),path.relative(root,f));}
+});
+test('production calibration registry remains empty and returns before package access',()=>{
+ const f=path.join(root,'android','app','src','main','java','cn','worktool','open','app','MessageCollectionProfiles.kt');
+ const src=code(fs.readFileSync(f,'utf8'));
+ assert.match(src,/private\s+val\s+PRODUCTION_APPROVALS\s*=\s*emptyList<ApprovedMessageTextProfile>\(\)/);
+ assert.equal((src.match(/\bPRODUCTION_APPROVALS\s*=/g)||[]).length,1);
+ const start=src.indexOf('private fun reviewedProductionProfile');assert.ok(start>=0);
+ const method=src.slice(start);const empty=method.search(/if\s*\(PRODUCTION_APPROVALS\.isEmpty\(\)\)\s*return null/);
+ const packageRead=method.indexOf('context.packageManager');assert.ok(empty>=0 && packageRead>empty,'empty registry must stop before querying installed app');
+});
+test('offline P1 reader and review validator have no production consumer',()=>{
+ const definitions=new Set(['MessageRoomReader.kt','MessageCaptureReviewValidator.kt']);
+ const candidates=appFiles.filter(f=>/\.(kt|java)$/.test(f) && !/(?:^|[\\/])(?:test|androidTest|testFixtures)(?:[\\/])/.test(f));
+ for(const f of candidates){if(definitions.has(path.basename(f)))continue;assert.ok(!syntheticConsumer(fs.readFileSync(f,'utf8')),path.relative(root,f));}
+});
+test('guards reject exported, disabled, explicit class and copied synthetic regressions',()=>{
+ for(const exported of ['true','false'])assert.equal(manifestSafe(`<receiver android:name=".P0cSnapshotReceiver" android:exported="${exported}"/>`),false);
+ assert.equal(manifestSafe('<action android:name="cn.worktool.open.app.action.P0C_CLICK_HASH"/>'),false);
+ assert.equal(sourceSafe('class P0cSnapshotReceiver : BroadcastReceiver() {}'),false);
+ assert.equal(syntheticConsumer('val reader = MessageRoomReader.asApprovedReadRoom(RoomPageStructure.SYNTHETIC_UNCALIBRATED.copy())'),true);
+ assert.equal(syntheticConsumer('MessageCaptureReviewValidator.validate(bytes)'),true);
+ assert.equal(manifestSafe('<!-- historical P0cSnapshotReceiver --> <application/>'),true);
+});
