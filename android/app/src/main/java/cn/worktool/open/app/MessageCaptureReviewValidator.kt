@@ -187,9 +187,9 @@ internal object MessageCaptureReviewValidator {
     private fun classifyHash(value: String): ReviewFileRejection? = when {
         value.isBlank() -> ReviewFileRejection.PLACEHOLDER_HASH
         value.lowercase() in PLACEHOLDER_WORDS -> ReviewFileRejection.PLACEHOLDER_HASH
-        // F-8 修复（独审）：短周期循环检测泛化到任意周期 ≤8——"ab"×32、"cafebabe"×8、
-        // "0123456789abcdef" 循环等全部命中（真实 SHA-256 含 64 hex 字符、其最小周期
-        // 为 64 的概率 ≈ 1-64/16^64，可忽略误伤）；全同字符即周期 1 特例。
+        // Only a heuristic for periods <=8 (e.g. "ab" or "cafebabe"). Period 16 is not
+        // rejected by this rule. Passing hash shape checks does not prove evidence exists
+        // or authorize calibration; trusted evidence bytes must be checked independently.
         value.length == 64 && hasShortCycle(value.lowercase(), maxCycle = 8) -> ReviewFileRejection.PLACEHOLDER_HASH
         !HASH_FORMAT.matches(value) -> ReviewFileRejection.INVALID_FIELD_FORMAT
         else -> null

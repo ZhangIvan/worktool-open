@@ -188,9 +188,11 @@ internal object MessageRoomReader {
     ): (UiNode) -> VerifiedRoom? = { root -> (readRoom(root, spec) as? RoomReadResult.Verified)?.room }
 
     fun asApprovedReadRoom(spec: RoomPageStructure): (UiNode) -> VerifiedRoom? {
-        require(spec !== RoomPageStructure.SYNTHETIC_UNCALIBRATED) {
+        require(spec != RoomPageStructure.SYNTHETIC_UNCALIBRATED) {
             "未校准合成 RoomPageStructure 禁止用于生产 readRoom（须传入 CALIBRATION-C/D 批准结构）"
         }
+        // Rejecting a known synthetic value is not evidence of calibration. The caller must
+        // independently bind real page/reader evidence and approval; production remains disabled.
         return { root -> (readRoom(root, spec) as? RoomReadResult.Verified)?.room }
     }
 

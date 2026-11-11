@@ -195,4 +195,9 @@ class MessageRoomReaderTest {
         } catch (_: IllegalArgumentException) {
         }
     }
+
+    @org.junit.Test(expected = IllegalArgumentException::class)
+    fun productionBridgeAlsoRejectsAnEqualCopyOfSyntheticSpec() {
+        MessageRoomReader.asApprovedReadRoom(RoomPageStructure.SYNTHETIC_UNCALIBRATED.copy())
+    }
 }
