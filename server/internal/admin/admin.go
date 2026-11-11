@@ -150,6 +150,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	amux.HandleFunc("GET /api/v1/admin/catalog", s.handleCatalog)
 	amux.HandleFunc("POST /api/v1/admin/callbacks/test", s.handleCallbackTest)
 	amux.HandleFunc("GET /api/v1/admin/callbacks/logs", s.handleCallbackLogs)
+	// W4 缺口 B3：服务端构建身份（version/revision/buildTime；未注入 = unknown）。
+	amux.HandleFunc("GET /api/v1/admin/server-version", s.handleServerVersion)
 	amux.HandleFunc("GET /api/v1/admin/logs/executions", s.handleExecutionLogs)
 	amux.HandleFunc("GET /api/v1/admin/logs/audit", s.handleAuditLogs)
 	// 审计导出（审计导出车道，2026-11-05）：jsonl/csv 分页流式全量导出。
