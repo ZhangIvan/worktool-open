@@ -303,24 +303,24 @@ class CaptureReceiptProtocolTest {
     }
 
     /**
-     * F01 双端共享 golden 向量（合同 v1.2 §9-F01）。
+     * F01/F09 双端共享 golden 向量（合同 v1.2 §9-F01 → **v1.3 §10.3 同步**）。
      * 常量**逐字节复制**自服务端 worktree 共享 fixture：
-     *   protocol/fixtures/capture-receipt-golden.json（W3 建；root 已以独立脚本对
-     * fixture / W2 内嵌常量 / 公式重算三方做逐字节一致性核验 MATCH）。
-     * plaintext = 加密前单 capture item JSON 原始字节（无数组包装/无空白）；
+     *   protocol/fixtures/capture-receipt-golden.json（W3 建；v1.3 按 F09 裁决
+     * 重生成为 **W2 生产形态字节**——Kotlin 声明键序（itemMessageList 先于
+     * nameList；capture 头 version,semantics,scopeKind,… 序）、kotlinx 无 HTML
+     * 转义、字面 `<` 锚定与 Go canonical 形态的差异；root 已对
+     * fixture / W2 内嵌常量 / 公式重算三方逐字节核验 MATCH，本批以脚本再复核
+     * 内嵌常量与 fixture 文件逐字节相等）。
+     * plaintext = 加密前单 capture item JSON 原始字节（512 字节、无数组包装/无空白）；
      * expectedDigest = hex(SHA256("incoming-text-snapshot-v1:" + plaintext))。
      */
     @Test
     fun `共享golden向量-摘要公式逐字节对齐`() {
-        val plaintext = "{\"type\":101,\"roomType\":1,\"titleList\":[\"golden-sample-title\"]," +
-            "\"messageList\":[{\"sender\":0,\"textType\":1,\"nameList\":[\"golden-sample-name\"]," +
-            "\"itemMessageList\":[{\"feature\":0,\"text\":\"golden header\"},{\"feature\":2,\"text\":\"golden final text\"}]}]," +
-            "\"capture\":{\"scopeKind\":\"display_title_class\",\"version\":1,\"semantics\":\"visible_incoming_text_snapshot\"," +
-            "\"profileId\":\"golden-sample-profile\",\"profileHash\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"," +
-            "\"appVersion\":\"1.2.3(400)\",\"observedAt\":1760000000000}}"
-        val expectedDigest = "96a6499fa6315b3beefe019246a14bcae53c752390a3c64e54e337f33fcaec7d"
+        val plaintext = """{"type":101,"roomType":1,"titleList":["golden-sample-title"],"messageList":[{"sender":0,"textType":1,"itemMessageList":[{"feature":0,"text":"golden < header"},{"feature":2,"text":"golden < final text"}],"nameList":["golden-sample-name"]}],"capture":{"version":1,"semantics":"visible_incoming_text_snapshot","scopeKind":"display_title_class","profileId":"golden-sample-profile","profileHash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","appVersion":"1.2.3(400)","observedAt":1760000000000}}"""
+        val expectedDigest = "48dc0c8fdf1cfd4c2e670be4775dd827a5be593d189c548dc56e980adf555712"
         assertFalse("口径：单 item 串，无最外层数组包装", plaintext.startsWith("["))
-        assertEquals("W2 公式输出必须与共享 fixture 期望值逐字节一致（F01）",
+        assertTrue("W2 生产形态锚定：字面 < 未被 HTML 转义（v1.3 §10.3）", plaintext.contains("golden < header"))
+        assertEquals("W2 公式输出必须与共享 fixture 期望值逐字节一致（F01/F09）",
             expectedDigest, CaptureReceiptV1.payloadDigestOf(plaintext))
     }
 }
