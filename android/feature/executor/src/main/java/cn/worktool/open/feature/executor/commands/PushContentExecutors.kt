@@ -103,6 +103,20 @@ class PushFileExecutor(
                 ?: return@guardedStep flow.failAsGuarded(ExecutorErrorCodes.NODE_NOT_FOUND, "发送按钮缺失")
             flow.record(CommonSteps.clickOrReject(driver, send, "发送"))
         },
+        // C1 批 B（204 已冻结模式同型）：发送≠上屏——核验文件消息（objectName 锚点）
+        // 出现在当前会话可见列表；不成立 = 显式 VERIFY_FAILED（218 配额前置语义不变）。
+        flow.guardedStep("verify-file-$target", "校验文件消息已上屏") { driver ->
+            val appeared = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "文件上屏") { root ->
+                rules.findTextContains(root, intent.objectName)
+            }
+            if (appeared == null) {
+                flow.failTarget(
+                    ExecutorErrorCodes.VERIFY_FAILED,
+                    "文件发送后未见上屏（objectName=${intent.objectName}）",
+                )
+            }
+            StepOutcome.Success
+        },
         PlanStep(id = "finish-$target", description = "记录「$target」格结果") { _ ->
             flow.finishTarget()
             StepOutcome.Success

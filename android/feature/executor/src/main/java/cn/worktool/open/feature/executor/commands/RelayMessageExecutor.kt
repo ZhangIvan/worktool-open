@@ -96,6 +96,20 @@ class RelayMessageExecutor(
                     ?: return@guardedStep flow.failAsGuarded(ExecutorErrorCodes.NODE_NOT_FOUND, "转发确认按钮缺失")
                 flow.record(CommonSteps.clickOrReject(driver, confirm, "转发确认"))
             },
+            // C1 批 B（204 已冻结模式同型）：确认≠上屏——发送后核验转发正文出现在
+            // 当前会话可见列表（findTextContains 冻结判据）；不成立 = 显式 VERIFY_FAILED。
+            flow.guardedStep("verify-relay-$target", "校验转发消息已在接收会话上屏") { driver ->
+                val appeared = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "转发上屏") { root ->
+                    rules.findTextContains(root, intent.quotedContent)
+                }
+                if (appeared == null) {
+                    flow.failTarget(
+                        ExecutorErrorCodes.VERIFY_FAILED,
+                        "转发确认后未见消息上屏（接收人=$receiver，原文长度=${intent.quotedContent.length}）",
+                    )
+                }
+                StepOutcome.Success
+            },
             cn.worktool.open.feature.executor.exec.PlanStep(id = "finish-$target", description = "记录「$target」格结果") { _ ->
                 flow.finishTarget()
                 StepOutcome.Success

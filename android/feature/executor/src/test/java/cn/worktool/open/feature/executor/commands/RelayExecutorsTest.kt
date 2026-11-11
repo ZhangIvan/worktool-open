@@ -37,8 +37,10 @@ class RelayExecutorsTest {
     private val quotedSender = "甲仑"
     private val quotedContent = "美团"
 
-    /** 205 世界：源群含甲仑发的「美团」；转发面板含接收人「仑哥」。 */
-    private fun relayWorld(receivers: List<String> = listOf("仑哥")): FakeUiDriver {
+    /** 205 世界：源群含甲仑发的「美团」；转发面板含接收人「仑哥」。
+     *  confirmedDelivered=true：确认后进入接收人会话且转发消息已上屏（正例）；
+     *  false：确认后进入接收人会话但消息未上屏（批 B 反例：发送≠上屏）。 */
+    private fun relayWorld(receivers: List<String> = listOf("仑哥"), confirmedDelivered: Boolean = true): FakeUiDriver {
         val home = HomeFixture(conversations = listOf("美团小程序转发群", "其他群"))
         val chat = RichChatFixture(title = "美团小程序转发群", bubbles = listOf(quotedSender to quotedContent))
         val menu = MessageMenuFixture(items = setOf("转发"))
@@ -51,7 +53,13 @@ class RelayExecutorsTest {
             picker.receiverNodes.values.forEach { r ->
                 onClick(picker.screen, r) { /* 勾选接收人（停留面板） */ }
             }
-            onClick(picker.screen, picker.confirmNode!!) { pop() }
+            // 确认转发后进入接收人会话（企微转发确认后的常见落位；JVM 逐接收人
+            // 独立流建模=单接收人场景）；上屏与否由 confirmedDelivered 控制批 B 正反例。
+            val receiverChat = RichChatFixture(
+                title = receivers.firstOrNull() ?: "仑哥",
+                bubbles = if (confirmedDelivered) listOf(quotedSender to quotedContent) else emptyList(),
+            )
+            onClick(picker.screen, picker.confirmNode!!) { push(receiverChat.screen) }
         }
     }
 
@@ -87,6 +95,22 @@ class RelayExecutorsTest {
         val outcome = sink.batches.single().second.single()
         assertTrue(!outcome.succeeded)
         assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, outcome.errorCode)
+    }
+
+    /** C1 批 B 反例：确认后接收会话未见转发正文 → VERIFY_FAILED（旧代码止于 confirm 冒充成功）。 */
+    @Test
+    fun `205负例-确认后未上屏记败`() {
+        val driver = relayWorld(confirmedDelivered = false)
+        val registry = ExecutorRegistry.of(RelayMessageExecutor(sink, timeouts = timeouts))
+        val report = CommandRunner(driver, gate).execute(relayIntent(), registry)
+
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        val outcome = sink.batches.single().second.single()
+        assertTrue("发送后列表无该消息必须失败", !outcome.succeeded)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, outcome.errorCode)
+        assertTrue("失败原因=发送后未见上屏", outcome.reason.orEmpty().contains("未见消息上屏"))
+        assertTrue("确认动作确实发生过（失败归因于后验，不是未执行）",
+            driver.actionLog.any { it.startsWith("click") && it.contains("relay_picker_confirm") })
     }
 
     @Test
