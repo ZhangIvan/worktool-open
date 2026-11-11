@@ -626,7 +626,16 @@ function stateRowHtml(kind, span, msg, errNameArg) {
   var cls = (kind === "error" || kind === "timeout") ? "errline" : "dim";
   var extra = "";
   if (kind === "loading") extra = "<span class='slowhint' hidden>（加载时间较长，仍在等待服务器响应…）</span>";
-  if (kind === "error") extra = "：服务端返回 " + esc(errNameArg || "错误") + "——可点「刷新」重试";
+  if (kind === "error") {
+    // U2 批1：401/403 在行内持久区分（横幅会被后续成功请求清空，行状态不能）：
+    // 401=管理凭据失效/无效（expired），403=凭据有效但无管理权限（denied）。
+    var auth = {
+      "401": "鉴权失效（401）——管理令牌无效或已过期，请点顶栏「会话」检查",
+      "403": "无权限（403）——当前令牌缺少管理权限，不能读取此页数据"
+    }[errNameArg];
+    extra = auth ? "：" + auth + "——可点「刷新」重试"
+      : "：服务端返回 " + esc(errNameArg || "错误") + "——可点「刷新」重试";
+  }
   if (kind === "timeout") extra = "：服务器 20s 未响应——可点「刷新」重试";
   return "<tr><td colspan='" + span + "' class='" + cls + "'>" + label + extra + "</td></tr>";
 }
