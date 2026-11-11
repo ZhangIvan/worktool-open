@@ -391,19 +391,24 @@ func (q *QueryRetention) AdmitCapture(ctx context.Context, target, event string,
 	if e := q.Sweep(ctx, now); e != nil {
 		return false, false, nil, e
 	}
-	v, body, e := parseCaptureBody(raw, now)
+	// Validation (and field extraction) still parses the raw bytes, but the
+	// stored body is the RAW decrypted item byte string itself (contract v1.3
+	// §10.1/F08): no canonical json.Marshal re-ordering is persisted anymore.
+	// The canonical form is used only transiently inside parseCaptureBody for
+	// schema validation; storage digest, stored body, admission receipt digest
+	// and the probe all share the same raw-byte basis from here on.
+	v, _, e := parseCaptureBody(raw, now)
 	if e != nil {
 		return false, false, nil, e
 	}
-	if len(body) > q.options.MaxBodyBytes {
+	if len(raw) > q.options.MaxBodyBytes {
 		return false, false, nil, ErrQueryRetentionFull
 	}
 	// Receipt digest over the RAW decrypted inbound bytes exactly as received
 	// (contract v1.2 §9 F01): admission and conflict markers hash the current
 	// GCM-decrypted body byte string; json.Marshal re-ordering is forbidden on
-	// this path. The canonical body stays reserved for the STORED digest (and
-	// stored body) path only. A duplicate resends the same bytes, so its
-	// marker re-derives the same value.
+	// this path. A duplicate resends the same bytes, so its marker re-derives
+	// the same value.
 	receiptDigest := CaptureReceiptDigest(raw)
 	err = q.transaction(ctx, func(tx *sql.Tx) error {
 		receipt = nil
@@ -428,7 +433,9 @@ func (q *QueryRetention) AdmitCapture(ctx context.Context, target, event string,
 		if !found || current != expected {
 			return ErrCaptureApproval
 		}
-		digest, e := q.options.Digest(append([]byte("incoming-text-snapshot-v1:"), body...))
+		// Stored digest formula unchanged, but taken over the STORED string,
+		// which since v1.3 §10.1 is the raw decrypted byte string itself.
+		digest, e := q.options.Digest(append([]byte("incoming-text-snapshot-v1:"), raw...))
 		if e != nil {
 			return e
 		}
@@ -509,7 +516,7 @@ func (q *QueryRetention) AdmitCapture(ctx context.Context, target, event string,
 			deviceCount += mdr
 			deviceTotal += mdb
 		}
-		size := int64(len(body) + len(target) + len(event) + len(digest) + 512)
+		size := int64(len(raw) + len(target) + len(event) + len(digest) + 512)
 		if count >= q.options.MaxRows || deviceCount >= q.options.MaxDeviceRows || total+size > q.options.MaxBytes || deviceTotal+size > q.options.MaxDeviceBytes {
 			return ErrQueryRetentionFull
 		}
@@ -518,7 +525,7 @@ func (q *QueryRetention) AdmitCapture(ctx context.Context, target, event string,
 		if until < expires {
 			expires = until
 		}
-		_, e = tx.ExecContext(ctx, `INSERT INTO d2_message_capture_observations_v1(target,event_id,grant_id,digest,body,observed_at,received_at,body_expires,message_count,data_state,delivery_state,policy_version)VALUES(?,?,?,?,?,?,?,?,?,'observed','pending',?)`, target, event, grant, digest, string(body), v.Capture.ObservedAt, now.UnixMilli(), expires, len(v.Messages), cfg.Version)
+		_, e = tx.ExecContext(ctx, `INSERT INTO d2_message_capture_observations_v1(target,event_id,grant_id,digest,body,observed_at,received_at,body_expires,message_count,data_state,delivery_state,policy_version)VALUES(?,?,?,?,?,?,?,?,?,'observed','pending',?)`, target, event, grant, digest, string(raw), v.Capture.ObservedAt, now.UnixMilli(), expires, len(v.Messages), cfg.Version)
 		if e == nil {
 			receipt = &CaptureAdmissionReceipt{EventID: event, PayloadDigest: receiptDigest, DataState: "observed"}
 		}

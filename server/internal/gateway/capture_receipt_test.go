@@ -35,6 +35,8 @@ var captureReceiptGoldenFixturePath = filepath.Join("..", "..", "..", "protocol"
 
 // TestCaptureReceiptGoldenFixtureVector：回执摘要公式对共享 fixture 的原始
 // 字节串逐字节恒等（不经过任何 json.Marshal 重排/结构体反序列化）。
+// §10.4 纪律：测试内的 W2 形态 builder 与 fixture 字节逐字节对齐（同固定
+// observedAt 下必须重现同一串），防止两边各自漂移。
 func TestCaptureReceiptGoldenFixtureVector(t *testing.T) {
 	raw, e := os.ReadFile(captureReceiptGoldenFixturePath)
 	if e != nil {
@@ -50,9 +52,17 @@ func TestCaptureReceiptGoldenFixtureVector(t *testing.T) {
 	if got := sqlite.CaptureReceiptDigest([]byte(fixture.Plaintext)); got != fixture.ExpectedDigest {
 		t.Fatalf("golden vector mismatch: formula=%s fixture=%s", got, fixture.ExpectedDigest)
 	}
+	if builder := string(w2CaptureReceiptBodyAt(t, 1760000000000)); builder != fixture.Plaintext {
+		t.Fatalf("W2-form builder drifted from the fixture bytes:\nbuilder=%s\nfixture=%s", builder, fixture.Plaintext)
+	}
 }
 
-const captureReceiptProfile = "local-profile"
+// 与共享 golden fixture（W2 生产形态样本）一致的固定样本值：测试内 W2 形态
+// builder 用同值重现 fixture 字节（§10.4 对齐纪律）；grant 也按同值创建。
+const captureReceiptProfile = "golden-sample-profile"
+const captureReceiptHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+const captureReceiptAppVersion = "1.2.3(400)"
+const captureReceiptTitle = "golden-sample-title"
 
 type captureReceiptEnv struct {
 	a     *testApp
@@ -113,31 +123,32 @@ func newCaptureReceiptEnvFor(t *testing.T, a *testApp, q *sqlite.QueryRetention)
 	}
 	var info map[string]any
 	json.Unmarshal(r.Body.Bytes(), &info)
-	approval, _ := json.Marshal(map[string]any{"target": m.deviceID, "policy": sqlite.CapturePolicy, "allowVisibleSnapshots": true, "scopeKind": "display_title_class", "allowSameTitleRooms": true, "approvalRef": "capture-receipt-local-approval", "validUntil": time.Now().Add(time.Hour).UnixMilli(), "expectedOwner": info["expectedOwner"], "expectedCallback": info["expectedCallback"], "profileId": captureReceiptProfile, "profileHash": strings.Repeat("a1", 32), "appVersion": captureReceiptAppVersion, "roomType": 1, "title": "private-title"})
+	approval, _ := json.Marshal(map[string]any{"target": m.deviceID, "policy": sqlite.CapturePolicy, "allowVisibleSnapshots": true, "scopeKind": "display_title_class", "allowSameTitleRooms": true, "approvalRef": "capture-receipt-local-approval", "validUntil": time.Now().Add(time.Hour).UnixMilli(), "expectedOwner": info["expectedOwner"], "expectedCallback": info["expectedCallback"], "profileId": captureReceiptProfile, "profileHash": captureReceiptHash, "appVersion": captureReceiptAppVersion, "roomType": 1, "title": captureReceiptTitle})
 	if r = call("POST", "/api/v1/admin/message-observations/grants", approval); r.Code != 201 {
 		t.Fatal(r.Code, r.Body.String())
 	}
 	return &captureReceiptEnv{a: a, m: m, q: q, token: token}
 }
 
-const captureReceiptAppVersion = "5.0.13(84802)"
-
-// captureReceiptBody builds one canonical-shape capture-v1 snapshot body.
+// captureReceiptBody builds the SAME logical snapshot in a NON-W2 form (Go
+// map serialization: alphabetical key order + HTML escaping of '<'). Its
+// parsed content matches the W2 sample exactly while its bytes differ — used
+// to prove the raw-byte storage/digest paths never re-serialize.
 func captureReceiptBody(t *testing.T) json.RawMessage {
 	t.Helper()
 	sender, featureHeader, featureFinal := 0, 0, 2
 	raw, e := json.Marshal(map[string]any{
-		"type": 101, "roomType": 1, "titleList": []string{"private-title"},
+		"type": 101, "roomType": 1, "titleList": []string{captureReceiptTitle},
 		"messageList": []any{map[string]any{
-			"sender": sender, "textType": 1, "nameList": []string{"private-name"},
+			"sender": sender, "textType": 1, "nameList": []string{"golden-sample-name"},
 			"itemMessageList": []any{
-				map[string]any{"feature": featureHeader, "text": "header"},
-				map[string]any{"feature": featureFinal, "text": "private-text"},
+				map[string]any{"feature": featureHeader, "text": "golden < header"},
+				map[string]any{"feature": featureFinal, "text": "golden < final text"},
 			},
 		}},
 		"capture": map[string]any{
 			"version": 1, "scopeKind": "display_title_class", "semantics": "visible_incoming_text_snapshot",
-			"profileId": captureReceiptProfile, "profileHash": strings.Repeat("a1", 32),
+			"profileId": captureReceiptProfile, "profileHash": captureReceiptHash,
 			"appVersion": captureReceiptAppVersion, "observedAt": time.Now().UnixMilli(),
 		},
 	})
@@ -147,56 +158,67 @@ func captureReceiptBody(t *testing.T) json.RawMessage {
 	return raw
 }
 
-// canonicalCaptureReceiptBody builds the item serialized in the server's
-// struct field order, i.e. its raw bytes equal the stored canonical body.
-// This models a compliant W2 client per the shared golden fixture contract
-// (v1.2 §9 F01): such a client's own pre-encryption bytes are byte-identical
-// to what the server stores, so admission marker, stored-body probe and the
-// client's local digest all agree.
-func canonicalCaptureReceiptBody(t *testing.T) json.RawMessage {
+// w2CaptureReceiptBodyAt serializes exactly like the W2 production client
+// (contract v1.3 §10.3/§10.4 discipline): Kotlin declaration order — the
+// messageList item puts itemMessageList BEFORE nameList and the capture
+// header starts version,semantics,scopeKind — kotlinx.serialization-style no
+// HTML escaping, and a literal '<' in the final text to anchor the escaping
+// difference. §10.4: test client models must use this form (or the fixture
+// bytes themselves); self-invented canonical shapes are forbidden. Since
+// v1.3 §10.1 the server stores these raw bytes verbatim, so admission
+// marker, stored-body probe and the client's local digest all share them.
+func w2CaptureReceiptBodyAt(t *testing.T, observedAt int64) json.RawMessage {
 	t.Helper()
 	sender, featureHeader, featureFinal := 0, 0, 2
-	type header struct {
-		ScopeKind   string `json:"scopeKind"`
+	type w2Item struct {
+		Feature *int   `json:"feature"`
+		Text    string `json:"text"`
+	}
+	type w2Message struct {
+		Sender   *int     `json:"sender"`
+		TextType int      `json:"textType"`
+		Items    []w2Item `json:"itemMessageList"`
+		Names    []string `json:"nameList"`
+	}
+	type w2Header struct {
 		Version     int    `json:"version"`
 		Semantics   string `json:"semantics"`
+		ScopeKind   string `json:"scopeKind"`
 		ProfileID   string `json:"profileId"`
 		ProfileHash string `json:"profileHash"`
 		AppVersion  string `json:"appVersion"`
 		ObservedAt  int64  `json:"observedAt"`
 	}
-	type item struct {
-		Feature *int   `json:"feature"`
-		Text    string `json:"text"`
-	}
-	type message struct {
-		Sender   *int     `json:"sender"`
-		TextType int      `json:"textType"`
-		Names    []string `json:"nameList"`
-		Items    []item   `json:"itemMessageList"`
-	}
-	raw, e := json.Marshal(struct {
-		Type     int       `json:"type"`
-		RoomType int       `json:"roomType"`
-		Titles   []string  `json:"titleList"`
-		Messages []message `json:"messageList"`
-		Capture  header    `json:"capture"`
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if e := enc.Encode(struct {
+		Type     int         `json:"type"`
+		RoomType int         `json:"roomType"`
+		Titles   []string    `json:"titleList"`
+		Messages []w2Message `json:"messageList"`
+		Capture  w2Header    `json:"capture"`
 	}{
-		Type: 101, RoomType: 1, Titles: []string{"private-title"},
-		Messages: []message{{
-			Sender: &sender, TextType: 1, Names: []string{"private-name"},
-			Items: []item{{Feature: &featureHeader, Text: "header"}, {Feature: &featureFinal, Text: "private-text"}},
+		Type: 101, RoomType: 1, Titles: []string{captureReceiptTitle},
+		Messages: []w2Message{{
+			Sender: &sender, TextType: 1,
+			Items: []w2Item{{Feature: &featureHeader, Text: "golden < header"}, {Feature: &featureFinal, Text: "golden < final text"}},
+			Names: []string{"golden-sample-name"},
 		}},
-		Capture: header{
-			ScopeKind: "display_title_class", Version: 1, Semantics: "visible_incoming_text_snapshot",
-			ProfileID: captureReceiptProfile, ProfileHash: strings.Repeat("a1", 32),
-			AppVersion: captureReceiptAppVersion, ObservedAt: time.Now().UnixMilli(),
+		Capture: w2Header{
+			Version: 1, Semantics: "visible_incoming_text_snapshot", ScopeKind: "display_title_class",
+			ProfileID: captureReceiptProfile, ProfileHash: captureReceiptHash,
+			AppVersion: captureReceiptAppVersion, ObservedAt: observedAt,
 		},
-	})
-	if e != nil {
+	}); e != nil {
 		t.Fatal(e)
 	}
-	return raw
+	return bytes.TrimSpace(buf.Bytes())
+}
+
+func w2CaptureReceiptBody(t *testing.T) json.RawMessage {
+	t.Helper()
+	return w2CaptureReceiptBodyAt(t, time.Now().UnixMilli())
 }
 
 // sendEncryptedCaptureReceiptFrame sends an encryptType=2 signed frame (the
@@ -270,8 +292,8 @@ func observationRow(t *testing.T, a *testApp, event string) (digest, dataState s
 	return rows[0][0], rows[0][1]
 }
 
-// observationBody returns the retained stored body byte string (the server's
-// canonical serialization) for F01 raw-vs-stored assertions.
+// observationBody returns the retained stored body byte string — since
+// v1.3 §10.1/F08 this is the RAW decrypted item bytes verbatim.
 func observationBody(t *testing.T, a *testApp, event string) string {
 	t.Helper()
 	rows, e := a.db.QueryDump(context.Background(), `SELECT body FROM d2_message_capture_observations_v1 WHERE event_id=?`, event)
@@ -284,9 +306,9 @@ func observationBody(t *testing.T, a *testApp, event string) string {
 func TestCaptureReceiptAdmissionMarkerSignedWS(t *testing.T) {
 	env := newCaptureReceiptEnv(t)
 	c, sid := openPairingTestSession(t, env.a, env.m, 1)
-	// Deliberately NON-canonical raw bytes (map serialization = alphabetical
-	// key order, differing from the server's struct order): the marker digest
-	// must still follow the client's exact pre-encryption bytes.
+	// Deliberately NON-W2 raw bytes (Go map serialization: alphabetical key
+	// order + HTML escaping — same parsed content, different bytes than the
+	// W2 form): every raw-byte path must follow the client's exact bytes.
 	body := captureReceiptBody(t)
 	event := wire.NewUUID()
 	sendEncryptedCaptureReceiptFrame(t, c, sid, wire.SocketMessageList, json.RawMessage("["+string(body)+"]"), func(m *wire.FrameMeta) { m.EventID = event })
@@ -295,19 +317,20 @@ func TestCaptureReceiptAdmissionMarkerSignedWS(t *testing.T) {
 	if marker.EventID != event || marker.DataState != rowState || rowState != "observed" {
 		t.Fatalf("marker/row mismatch marker=%+v row=(%s,%s)", marker, rowDigest, rowState)
 	}
-	// F01（v1.2 §9）：回执摘要 = 端侧可复算的纯公式 over **当次发送的原始
-	// 字节**。此处原始串与服务器存储/重排后的 canonical 串键序不同——若服
-	// 务端在任何一侧做了 json.Marshal 重排，下面的两个断言必然失败。
+	// F01（v1.2 §9）：回执摘要 = 纯公式 over **当次发送的原始字节**。
 	clientDigest := sqlite.CaptureReceiptDigest(body)
 	if marker.PayloadDigest != clientDigest {
 		t.Fatalf("receipt digest drift: marker=%s client-raw-formula=%s", marker.PayloadDigest, clientDigest)
 	}
-	storedCanonical := observationBody(t, env.a, event)
-	if storedCanonical == string(body) {
-		t.Fatal("fixture lost its non-canonical property; F01 proof is vacuous")
+	// F08（v1.3 §10.1）：存储 body = 原始字节逐字入库（无 canonical 重排），
+	// 且探针口径的存储串摘要与 marker 摘要同源。若服务端在任何一侧做了
+	// json.Marshal 重排，存储串将不等于发送字节，断言即失败。
+	stored := observationBody(t, env.a, event)
+	if stored != string(body) {
+		t.Fatalf("stored body is not the raw decrypted bytes (F08 violation):\nstored=%s\nsent  =%s", stored, body)
 	}
-	if marker.PayloadDigest == sqlite.CaptureReceiptDigest([]byte(storedCanonical)) {
-		t.Fatal("admission marker digest was computed over re-marshaled bytes (F01 violation)")
+	if marker.PayloadDigest != sqlite.CaptureReceiptDigest([]byte(stored)) {
+		t.Fatal("marker digest and stored-body digest disagree on the same byte basis")
 	}
 	// Decoupling from the keyed/HMAC stored observation digest still holds.
 	if marker.PayloadDigest == rowDigest {
@@ -333,7 +356,11 @@ func TestCaptureReceiptConflictMarkerThenClose(t *testing.T) {
 	// answered with dataState=conflict and, per v1.1 §8.3, the receipt digest
 	// of the CURRENT inbound (conflicting) body — not the original one —
 	// before the existing identity-conflict close.
-	conflicting := bytes.Replace(body, []byte("private-text"), []byte("divergent-text"), 1)
+	// map 形态 body 中 '<' 被 Go 序列化转义为 \u003c，按实际字节替换。
+	conflicting := bytes.Replace(body, []byte("golden \\u003c final text"), []byte("divergent final text"), 1)
+	if string(conflicting) == string(body) {
+		t.Fatal("conflicting body replacement did not match any bytes")
+	}
 	sendEncryptedCaptureReceiptFrame(t, c, sid, wire.SocketMessageList, json.RawMessage("["+string(conflicting)+"]"), func(m *wire.FrameMeta) { m.EventID = event })
 	conflict := readCaptureMarker(t, c, sid)
 	// F01（v1.2 §9 §8.3）：conflict marker 回执摘要 = 当次入站（冲突帧）原始
@@ -351,11 +378,11 @@ func TestCaptureReceiptProbeHitSilenceAndAfterRevoke(t *testing.T) {
 	env := newCaptureReceiptEnv(t)
 	// Original session admits two observations, then the device "reconnects".
 	c, sid := openPairingTestSession(t, env.a, env.m, 1)
-	body := canonicalCaptureReceiptBody(t)
+	body := w2CaptureReceiptBody(t)
 	eventA, eventB := wire.NewUUID(), wire.NewUUID()
 	sendEncryptedCaptureReceiptFrame(t, c, sid, wire.SocketMessageList, json.RawMessage("["+string(body)+"]"), func(m *wire.FrameMeta) { m.EventID = eventA })
 	admissionA := readCaptureMarker(t, c, sid)
-	bodyB := canonicalCaptureReceiptBody(t)
+	bodyB := w2CaptureReceiptBody(t)
 	sendEncryptedCaptureReceiptFrame(t, c, sid, wire.SocketMessageList, json.RawMessage("["+string(bodyB)+"]"), func(m *wire.FrameMeta) { m.EventID = eventB })
 	admissionB := readCaptureMarker(t, c, sid)
 	_ = admissionB
@@ -413,13 +440,18 @@ func TestCaptureReceiptProbeHitSilenceAndAfterRevoke(t *testing.T) {
 		}
 	}
 	// Revoke clears the body: the probe still proves the durable admission
-	// happened, digest comparison skipped (contract §3), dataState follows the row.
+	// happened, digest comparison skipped (contract §3), dataState follows the
+	// row. §10.5(d) sweep anchor: the cleanup path erases the RAW-stored body
+	// (JSON-transparent; no string equality involved anywhere).
 	rows, e := env.a.db.QueryDump(context.Background(), `SELECT id FROM d2_message_capture_grants_v1 WHERE target=? AND revoked=0`, env.m.deviceID)
 	if e != nil || len(rows) != 1 {
 		t.Fatal(e)
 	}
 	if e = env.q.RevokeCaptureGrant(context.Background(), rows[0][0], time.Now().UTC()); e != nil {
 		t.Fatal(e)
+	}
+	if observationBody(t, env.a, eventA) != "" {
+		t.Fatal("revocation sweep did not clear the raw-stored body")
 	}
 	probe(eventA, strings.Repeat("d4", 32)) // deliberately wrong digest: body is gone
 	revoked := readCaptureMarker(t, c, sid)
@@ -428,10 +460,74 @@ func TestCaptureReceiptProbeHitSilenceAndAfterRevoke(t *testing.T) {
 	}
 }
 
+// TestCaptureReceiptLegacyCanonicalRowConflictsConservatively（合同 v1.3
+// §10.2 已知边界锚定）：v1.3 之前入库的历史行为 canonical 重排串（存储摘要
+// 亦基于 canonical）。跨版本重放同 (target,eventId) 的**原始字节**帧时，字
+// 节差异会被误判为 conflict——保守失败：不清伪数据、body 逻辑擦除、回
+// dataState=conflict marker（端侧按 §2 记 EXPIRED 收口）、不重写历史行摘要。
+func TestCaptureReceiptLegacyCanonicalRowConflictsConservatively(t *testing.T) {
+	env := newCaptureReceiptEnv(t)
+	ctx := context.Background()
+	c, sid := openPairingTestSession(t, env.a, env.m, 1)
+	// W2 生产形态帧（原始字节）——v1.3 服务端按原始字节入库。
+	body := w2CaptureReceiptBody(t)
+	event := wire.NewUUID()
+	sendEncryptedCaptureReceiptFrame(t, c, sid, wire.SocketMessageList, json.RawMessage("["+string(body)+"]"), func(m *wire.FrameMeta) { m.EventID = event })
+	admission := readCaptureMarker(t, c, sid)
+	storedRaw := observationBody(t, env.a, event)
+	if storedRaw != string(body) {
+		t.Fatal("precondition: v1.3 row must store the raw bytes")
+	}
+	// 把该行改写成「v1.3 之前的 legacy 形态」：body=Go canonical 重排串
+	//（json.Marshal：结构体键序 + HTML 转义），digest=对 canonical 串取的
+	// keyed 存储摘要（历史行的真实口径）。schema/其余列不动（§10.2 不重写
+	// 历史行）。
+	var legacy any
+	if e := json.Unmarshal(body, &legacy); e != nil {
+		t.Fatal(e)
+	}
+	canonical, e := json.Marshal(legacy)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if canonical == nil || string(canonical) == storedRaw {
+		t.Fatal("canonical re-marshal unexpectedly equals the W2 raw bytes; boundary test is vacuous")
+	}
+	legacyDigest, e := env.q.DigestBytes(append([]byte("incoming-text-snapshot-v1:"), canonical...))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = env.a.db.Exec(ctx, `UPDATE d2_message_capture_observations_v1 SET body=?,digest=? WHERE event_id=?`, string(canonical), legacyDigest, event); e != nil {
+		t.Fatal(e)
+	}
+	// 重放同 eventId 的同一原始字节帧：digest(raw) ≠ 行内 legacy digest
+	//（canonical 口径）→ 字节差异被保守误判为 conflict（§10.2 已知行为）。
+	// 内容其实相同——这正是该边界的本质：误判不损数据、不伪造，端侧按 §2
+	// conflict 语义 EXPIRED 收口。
+	sendEncryptedCaptureReceiptFrame(t, c, sid, wire.SocketMessageList, json.RawMessage("["+string(body)+"]"), func(m *wire.FrameMeta) { m.EventID = event })
+	conflict := readCaptureMarker(t, c, sid)
+	if conflict.EventID != event || conflict.DataState != "conflict" || conflict.PayloadDigest != sqlite.CaptureReceiptDigest(body) {
+		t.Fatalf("legacy-boundary conflict marker mismatch %+v", conflict)
+	}
+	// 与原 admission 同一入站字节 → 同一回执摘要（§8.3：conflict 取当次入站）。
+	if conflict.PayloadDigest != admission.PayloadDigest {
+		t.Fatal("conflict marker must carry the current inbound raw digest (same bytes as the original admission)")
+	}
+	c.expectClose(wire.CloseSeqOrEventID)
+	// 保守收口：body 擦除、data_state=conflict、历史行 digest 不被重写。
+	digestAfter, stateAfter := observationRow(t, env.a, event)
+	if stateAfter != "conflict" || observationBody(t, env.a, event) != "" {
+		t.Fatalf("conservative close-out missing: state=%s body-present=%v", stateAfter, observationBody(t, env.a, event) != "")
+	}
+	if digestAfter != legacyDigest {
+		t.Fatal("legacy row digest must not be rewritten across the boundary")
+	}
+}
+
 func TestCaptureReceiptProbeIsSelectOnly(t *testing.T) {
 	env := newCaptureReceiptEnv(t)
 	c, sid := openPairingTestSession(t, env.a, env.m, 1)
-	body := canonicalCaptureReceiptBody(t)
+	body := w2CaptureReceiptBody(t)
 	event := wire.NewUUID()
 	sendEncryptedCaptureReceiptFrame(t, c, sid, wire.SocketMessageList, json.RawMessage("["+string(body)+"]"), func(m *wire.FrameMeta) { m.EventID = event })
 	admission := readCaptureMarker(t, c, sid)
@@ -464,7 +560,7 @@ func TestCaptureReceiptMarkerSendFailureDoesNotAffectAdmission(t *testing.T) {
 	if n, e := env.a.hub.DispatchQueued(context.Background(), env.m.deviceID); e != nil || n != 1 {
 		t.Fatal("dispatch", n, e)
 	}
-	body := canonicalCaptureReceiptBody(t)
+	body := w2CaptureReceiptBody(t)
 	event := wire.NewUUID()
 	sendEncryptedCaptureReceiptFrame(t, c, sid, wire.SocketMessageList, json.RawMessage("["+string(body)+"]"), func(m *wire.FrameMeta) { m.EventID = event })
 	c.conn.Close() // marker send now fails; the admission must already be durable
@@ -484,11 +580,11 @@ func TestCaptureReceiptMarkerSendFailureDoesNotAffectAdmission(t *testing.T) {
 func TestCaptureReceiptProbeRejectsPlainAndNonOwnerShapes(t *testing.T) {
 	env := newCaptureReceiptEnv(t)
 	c, sid := openPairingTestSession(t, env.a, env.m, 1)
-	body := canonicalCaptureReceiptBody(t)
+	body := w2CaptureReceiptBody(t)
 	event, other := wire.NewUUID(), wire.NewUUID()
 	sendEncryptedCaptureReceiptFrame(t, c, sid, wire.SocketMessageList, json.RawMessage("["+string(body)+"]"), func(m *wire.FrameMeta) { m.EventID = event })
 	admission := readCaptureMarker(t, c, sid)
-	bodyB := canonicalCaptureReceiptBody(t)
+	bodyB := w2CaptureReceiptBody(t)
 	sendEncryptedCaptureReceiptFrame(t, c, sid, wire.SocketMessageList, json.RawMessage("["+string(bodyB)+"]"), func(m *wire.FrameMeta) { m.EventID = other })
 	admissionB := readCaptureMarker(t, c, sid)
 	// Plaintext probe frame (encryptType 0) is consumed silently: no marker, no
@@ -625,7 +721,7 @@ func TestCaptureReceiptDigestDecoupledFromKeyedStorageProvider(t *testing.T) {
 	}
 	env := newCaptureReceiptEnvFor(t, a, q)
 	c, sid := openPairingTestSession(t, env.a, env.m, 1)
-	body := canonicalCaptureReceiptBody(t)
+	body := w2CaptureReceiptBody(t)
 	event := wire.NewUUID()
 	sendEncryptedCaptureReceiptFrame(t, c, sid, wire.SocketMessageList, json.RawMessage("["+string(body)+"]"), func(m *wire.FrameMeta) { m.EventID = event })
 	admission := readCaptureMarker(t, c, sid)

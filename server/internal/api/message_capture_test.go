@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+
 	"cn.worktool.open/server/internal/admin"
 	"cn.worktool.open/server/internal/scheduler"
 	"cn.worktool.open/server/internal/statemachine"
@@ -112,6 +114,19 @@ func TestCaptureAdminGrantTransportDedupAndExplicitBody(t *testing.T) {
 	res = f.call(t, "GET", "/api/v1/admin/message-observations/event-a/body?target=capture-device", "", f.token)
 	if res.Code != 200 || !strings.Contains(res.Body.String(), "private-text") || res.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("explicit body", res.Code)
+	}
+	// §10.5(a)（v1.3）：admin body 端点为 JSON 透明消费——响应中的 body 必须
+	// 与发送的原始 item 字节逐字相等（v1.3 起存储即原始字节，非 canonical
+	// 重排串；该 fixture 的 map 序串 ≠ Go canonical 序，可作有效区分）。
+	var obs struct {
+		EventID string          `json:"eventId"`
+		Body    json.RawMessage `json:"body"`
+	}
+	if e := json.Unmarshal(res.Body.Bytes(), &obs); e != nil || obs.EventID != "event-a" {
+		t.Fatal("body endpoint shape", e)
+	}
+	if !bytes.Equal(bytes.TrimSpace(obs.Body), bytes.TrimSpace(body)) {
+		t.Fatalf("admin body endpoint returned non-raw bytes:\ngot  =%s\nwant =%s", obs.Body, body)
 	}
 	for _, path := range []string{"/api/v1/admin/message-observations?target=capture-device", "/api/v1/admin/message-observations/event-a/body?target=capture-device"} {
 		if res = f.call(t, "GET", path, "", ""); res.Code != 401 {
