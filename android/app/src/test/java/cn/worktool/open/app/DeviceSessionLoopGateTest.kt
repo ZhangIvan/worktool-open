@@ -176,6 +176,7 @@ class DeviceSessionLoopGateTest {
                     put("receivedContent", JsonPrimitive("x"))
                     put("epoch", JsonPrimitive(1))
                     if (type == 503) put("queryReceiptVersion", JsonPrimitive(1))
+                    if (type == 508) put("queryResultVersion", JsonPrimitive(1))
                     // U4：载荷 ts = 指令原创建时间（server flushQueued 注入点；帧 meta.ts
                     // 恒新鲜——FrameVerifier ±30s 冻结规则，TTL 判定源不可用帧时间戳）
                     payloadTs?.let { put("ts", JsonPrimitive(it)) }
@@ -1200,6 +1201,11 @@ class DeviceSessionLoopGateTest {
                         executions++
                         if (type == 502) raw.onQueryResult(type,
                             cn.worktool.open.feature.executor.query.QueryResult.FriendList(listOf("private-synthetic")))
+                        else if (type == 508) structured.onStructuredResult(501, buildJsonObject {
+                            put("queryResultVersion", 1); put("resultItemIndex", 0)
+                            put("groupName", "synthetic-group"); put("groupOwner", "synthetic-owner")
+                            put("groupAnnouncement", ""); put("nameList", kotlinx.serialization.json.JsonArray(emptyList()))
+                        })
                         else structured.onStructuredResult(type, buildJsonObject { put("synthetic", "frozen") })
                         trusted = false // The post-step guard must convert this apparent success to failure.
                     }))
@@ -1217,6 +1223,27 @@ class DeviceSessionLoopGateTest {
             assertTrue(!terminal.contains("private-synthetic"))
             loop.stop()
         }
+    }
+
+    @Test fun query508RejectsRequestTypeAsBodyInsteadOfOwned501() {
+        val wire = FakeTransport()
+        var executions = 0
+        val loop = newLoop(wire, InMemoryJournalStore(), ExecutorRegistry.of(ownedExecutor(508, {})),
+            cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(), mutableListOf(),
+            queryFactory = { _, structured -> ExecutorRegistry.of(ownedExecutor(508, {
+                executions++
+                structured.onStructuredResult(508, buildJsonObject { put("synthetic", "wrong-body-type") })
+            })) })
+        loop.start(); wire.serverMessage(helloAckText(serverBuilder(now)))
+        wire.serverMessage(commandFrame(serverBuilder(now), "11111111-aaaa-4bbb-8ccc-000000000092", type = 508))
+        assertEquals(1, executions)
+        assertEquals(0, wire.sent.count { it.contains("\"socketType\":2") })
+        val terminal = wire.sent.last { it.contains("\"socketType\":3") }
+        val result = codec.beans(Json.parseToJsonElement(terminal).jsonObject["list"]!!).single()
+        assertEquals(ExecutorErrorCodes.STEP_ERROR, result.errorCode)
+        assertTrue(result.errorReason.orEmpty().contains("Query output has no active matching execution owner"))
+        assertFalse(terminal.contains("wrong-body-type"))
+        loop.stop()
     }
 
     @Test fun queryWindowDiagnosticReachesSameCommandFailureWithoutBusinessOrRetry() {

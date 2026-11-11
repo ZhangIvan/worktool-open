@@ -362,9 +362,25 @@ class ReliableCommandSessionTest {
         val pause=object: PauseManager { override fun isPaused()=paused;override fun pauseSource()="synthetic" }
         val r=running(store,effects,pause);deliver(r)
         val old=r.scheduler.tasks.first { it.first==1000L }.second
-        r.loop.start() // Same already-open session, new resume ownership; no network reconnect.
+        r.loop.stop()
+        val replacement=running(store,effects,pause) // A new loop owns the recovered deferred record.
         paused=false;old();assertEquals(0,effects.get())
-        r.scheduler.tick(1000);assertEquals(1,effects.get());r.loop.stop()
+        r.scheduler.tick(1000);assertEquals(0,effects.get())
+        replacement.scheduler.tick(1000);assertEquals(1,effects.get())
+        old();replacement.scheduler.tick(1000);assertEquals(1,effects.get())
+        replacement.loop.stop()
+    }
+    @Test fun repeatedStartOnLiveLoopIsIdempotentAndDoesNotRetireCurrentResume() {
+        val store=Store(scope);val effects=AtomicInteger();var paused=true
+        val pause=object: PauseManager { override fun isPaused()=paused;override fun pauseSource()="synthetic" }
+        val r=running(store,effects,pause);deliver(r)
+        val tasks=r.scheduler.tasks.toList();val sent=r.wire.sent.size
+        r.loop.start()
+        assertEquals(tasks,r.scheduler.tasks);assertEquals(sent,r.wire.sent.size)
+        assertEquals(0,effects.get())
+        paused=false;r.scheduler.tick(1000);assertEquals(1,effects.get())
+        r.loop.start();r.scheduler.tick(1000);assertEquals(1,effects.get())
+        r.loop.stop()
     }
     @Test fun stopFromAnotherThreadFencesRemainingRecoveredClaims() {
         val store=Store(scope);val effects=AtomicInteger();var paused=true

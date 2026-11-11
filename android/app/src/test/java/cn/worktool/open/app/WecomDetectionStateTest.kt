@@ -62,7 +62,16 @@ class WecomDetectionStateTest {
         // （阻塞调用不再落主线程；查询仍随每次 onStart 刷新）。
         val backgroundBlock = start.substringAfter("Thread {").substringBefore("}.start()")
         assertTrue(backgroundBlock.contains("WecomCompatCheck.readInstalledResult(packageManager)"))
-        assertTrue(start.contains("wecomResult = wecom"))
+        assertTrue(backgroundBlock.contains("CredentialCommitAuthority.snapshot(credentialStore) to WecomCompatCheck.readInstalledResult(packageManager)"))
+        val applied = backgroundBlock.substringAfter("mainHandler.post {")
+        val assignment = applied.indexOf("wecomResult = data.second")
+        assertTrue("Typed background result must update UI", assignment >= 0)
+        val beforeAssignment = applied.substring(0, assignment)
+        assertTrue("Stale startup/endpoint results must be rejected before applying", beforeAssignment.contains("startupLoad.markApplied(ticket, settings.serverAddress)"))
+        assertTrue(beforeAssignment.contains("isFinishing || isDestroyed"))
+        assertTrue(beforeAssignment.contains("val data = loaded.getOrNull()"))
+        assertTrue(beforeAssignment.contains("if (data == null)"))
+        assertTrue(beforeAssignment.contains("return@post"))
         assertFalse(source.contains("readInstalledVersion("))
         assertFalse(source.contains("Verdict.UNVERIFIED, WecomCompatCheck.Verdict.UNKNOWN"))
         for ((verdict, resource) in listOf("UNKNOWN" to "unknown", "QUERY_DENIED" to "query_denied",
