@@ -119,4 +119,82 @@ class RecallMessageExecutorTest {
         assertEquals(0, sink.batches.size)
         assertTrue(dry.plannedSteps.isNotEmpty())
     }
+
+    // ---- 裁决 A-226 characterization（2026-11-12 冻结：originalContent=待撤回消息原文文本）----
+    // 端侧零代码变更：以下用例锚定既有实现行为，防契约回漂。
+
+    /** 锚定①：按**原文文本**定位气泡，非任何 ID——文档漂移形态的 messageId 值不命中。 */
+    @Test
+    fun `锚定-原文文本定位-messageId值不命中`() {
+        val (driver, _, _) = world(withMessage = true) // 气泡原文「你好~」在屏
+        val drifted = intent().copy(originalContent = "被撤回消息ID") // 文档漂移 example 原值（A-226 查证）
+        val report = CommandRunner(driver, gate).execute(drifted, registry)
+
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        val outcome = sink.batches.single().second.single()
+        assertTrue(!outcome.succeeded)
+        assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, outcome.errorCode)
+        assertEquals(0, driver.actionLog.count { it.startsWith("longclick") })
+    }
+
+    /** 锚定②：同原文多消息 → 定位**首个命中**气泡（既有行为，A-226 如实登记不改）。 */
+    @Test
+    fun `锚定-同原文多消息定位首个命中`() {
+        val home = HomeFixture(conversations = listOf("测试群007", "其他群"))
+        val chat = RichChatFixture(
+            title = "测试群007",
+            bubbles = listOf("机器人" to "你好~", "机器人" to "你好~"), // 同原文两条
+        )
+        // 撤回能力只挂在**首条**气泡上：第二条走「长按菜单无撤回项」分支（STEP_TIMEOUT）。
+        val menuFirst = MessageMenuFixture(items = setOf("撤回"))
+        val menuSecond = MessageMenuFixture(items = emptySet())
+        val recallNotice = fakeNode(text = "机器人撤回了一条消息", cls = TEXT_VIEW)
+        val driver = FakeUiDriver(clock).apply {
+            show(home.screen)
+            onClick(home.screen, home.conversationNodes.getValue("测试群007")) { push(chat.screen) }
+            onClick(chat.screen, chat.bubbleNodes[0]) { push(menuFirst.screen) }
+            onClick(chat.screen, chat.bubbleNodes[1]) { push(menuSecond.screen) }
+            menuFirst.itemNodes["撤回"]?.let { recall ->
+                onClick(menuFirst.screen, recall) {
+                    chat.screen.root.add(recallNotice)
+                    pop()
+                }
+            }
+        }
+
+        val report = CommandRunner(driver, gate).execute(intent(), registry)
+
+        // 命中首条 = 成功路径（若实现改取第二条，此处将因无撤回菜单而 FAILED——行为锚定）。
+        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertTrue("撤回提示上屏（首条气泡被撤回）", recallNotice.parent != null)
+        assertTrue(sink.batches.single().second.single().succeeded)
+        assertEquals("仅一次长按（单个目标单次定位撤回）", 1, driver.actionLog.count { it.startsWith("longclick") })
+    }
+
+    /** 锚定③：撤回点击后系统提示未上屏 → 后验失败 = VERIFY_FAILED 语义。 */
+    @Test
+    fun `锚定-撤回提示未上屏记VERIFY_FAILED`() {
+        val home = HomeFixture(conversations = listOf("测试群007", "其他群"))
+        val chat = RichChatFixture(
+            title = "测试群007",
+            bubbles = listOf("机器人" to "你好~"),
+        )
+        val menu = MessageMenuFixture(items = setOf("撤回"))
+        val driver = FakeUiDriver(clock).apply {
+            show(home.screen)
+            onClick(home.screen, home.conversationNodes.getValue("测试群007")) { push(chat.screen) }
+            chat.bubbleNodes.forEach { bubble -> onClick(chat.screen, bubble) { push(menu.screen) } }
+            menu.itemNodes["撤回"]?.let { recall ->
+                onClick(menu.screen, recall) { pop() } // 点击撤回成功但**系统提示永不上屏**
+            }
+        }
+
+        val report = CommandRunner(driver, gate).execute(intent(), registry)
+
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        val outcome = sink.batches.single().second.single()
+        assertTrue(!outcome.succeeded)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, outcome.errorCode)
+        assertTrue(outcome.reason.orEmpty().contains("撤回提示"))
+    }
 }
