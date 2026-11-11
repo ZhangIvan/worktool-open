@@ -1,8 +1,9 @@
 /* U2 批1 后台六状态补齐回归（Node VM / 合成 DOM，非浏览器验收）。
- * 覆盖三项修复的正例与反例：
- *  A. 工作台失败行原因（homeFailureReasonText 纯函数 + 真实 detail API 读取）
+ * 覆盖修复的正例与反例：
+ *  A. 工作台失败行原因：homeFailureReasonFromList（W6 F04 主路径 = W3 B1 列表内联
+ *     字段 errorCode/lastError）+ homeFailureReasonText（旧服务端回退 = 详情 results）
  *  B. 列表状态行 401/403 持久区分（stateRowHtml：鉴权失效 vs 无权限）
- *  C. 工作台待处理面板读取超时 ≠ 读取失败
+ *  C. 工作台待处理面板读取超时 ≠ 读取失败；内联字段→零详情请求、字段缺失→回退
  * 断言对象是当前 checkout 的 admin/index.html 实源。
  */
 import assert from "node:assert/strict";
@@ -147,7 +148,7 @@ async function test(name, run) {
   catch (error) { failed++; console.error("FAIL " + name + "\n" + error.stack); }
 }
 
-/* ---------- A. homeFailureReasonText：只认 exec_result 证据，缺失如实标注 ---------- */
+/* ---------- A. homeFailureReasonFromList（W6 F04 主路径）与 homeFailureReasonText（回退） ---------- */
 const failedCommand = state => ({ commandId: "cmd-failed000000001", state: state || "failed" });
 await test("A1 failed + exec_result errorCode 201010 renders code and meaning", async () => {
   const { sandbox } = plainHarness();
@@ -187,6 +188,27 @@ await test("A7 non-numeric errorCode strings are not treated as receipts", async
   const text = sandbox.homeFailureReasonText(failedCommand(), [{ kind: "exec_result", payload: { errorCode: "boom" } }]);
   assert.ok(text.includes("未随回执记录"), text);
 });
+await test("A8 inline list path: numeric errorCode renders the code line", async () => {
+  const { sandbox } = plainHarness();
+  const text = sandbox.homeFailureReasonFromList(201010, "");
+  assert.ok(text.includes("errorCode 201010") && text.includes("企微拉起失败"), text);
+});
+await test("A9 inline list path: null errorCode with lastError uses the delivery error", async () => {
+  const { sandbox } = plainHarness();
+  const text = sandbox.homeFailureReasonFromList(null, "receiver 502");
+  assert.ok(text.includes("回执错误") && text.includes("receiver 502"), text);
+});
+await test("A10 inline list path: null/empty evidence stays honestly unrecorded", async () => {
+  const { sandbox } = plainHarness();
+  const text = sandbox.homeFailureReasonFromList(null, "");
+  assert.ok(text.includes("未随回执记录") && !text.includes("errorCode"), text);
+});
+await test("A11 inline list path: 0 and non-numeric codes are not failure reasons", async () => {
+  const { sandbox } = plainHarness();
+  assert.ok(sandbox.homeFailureReasonFromList(0, "").includes("未随回执记录"));
+  const bad = sandbox.homeFailureReasonFromList("boom", "");
+  assert.ok(bad.includes("未随回执记录") && !bad.includes("boom"), bad);
+});
 
 /* ---------- B. stateRowHtml：401/403 行内持久区分，不依赖会被清空的横幅 ---------- */
 await test("B1 401 row carries durable auth-expired wording, not permission wording", async () => {
@@ -222,9 +244,12 @@ await test("B5 setState paints the 401 row into a live element", async () => {
   assert.ok(el("hm-recent").innerHTML.includes("鉴权失效（401）"), el("hm-recent").innerHTML);
 });
 
-/* ---------- C. 工作台 harness：失败原因读取与超时/失败文案 ---------- */
+/* ---------- C. 工作台 harness：失败原因内联主路径/旧服务端回退与超时/失败文案 ---------- */
 const now = 1794000000000;
+// 旧服务端列表形状（W3 B1 之前）：无 errorCode/lastError 键 → 前端回退逐条详情。
 const recentFailed = id => ({ commandId: id, target: "dev-synth-failed", type: 203, state: "failed", terminalState: "failed", riskClass: "L1", dryRun: false, createdAtMs: now });
+// W3 B1 新列表形状：恒带 errorCode（null=无失败回执码）与 lastError（""=无投递错误）。
+const recentFailedInline = (id, errorCode, lastError) => ({ ...recentFailed(id), errorCode, lastError });
 const recentOther = (id, state) => ({ commandId: id, target: "dev-synth-other", type: 503, state, terminalState: state, riskClass: "L0", dryRun: false, createdAtMs: now });
 const failedDetail = (id, results, state) => ({
   command: { commandId: id, target: "dev-synth-failed", type: 203, payload: '{"type":203}', state: state || "failed", riskClass: "L1", dryRun: false, createdAtMs: now, dispatchedAtMs: now, ackDeadlineMs: 0, terminalAtMs: now + 1, terminalState: state || "failed", epoch: 1, seq: 1 },
@@ -285,7 +310,7 @@ function homeHarness() {
     sandbox, requests, forbidden, timers, resolveSources,
     stubDetail(commandId) { const pending = deferred(); details.set("/api/v1/admin/commands/" + commandId, pending); return pending; },
     detailCalls() { return requests.filter(r => /^\/api\/v1\/admin\/commands\/[^/]+$/.test(r.path)); },
-    reasonCells() { return (ids.get("hm-recent")?.querySelectorAll("[data-hmfr]")) || []; },
+    reasonCells() { return (ids.get("hm-recent")?.querySelectorAll(".cell-sub")) || []; },
     el(id) { const el = ids.get(id); assert.ok(el, `actual home element ${id} exists`); return el; },
     deferAuxiliary() { auxiliary = { overview: deferred(), recent: deferred() }; return auxiliary; },
     prepare() { current = Object.fromEntries(Object.keys(emptySources()).map(key => [key, deferred()])); return current; },
@@ -299,25 +324,53 @@ function homeHarness() {
   };
 }
 
-await test("C1 failed recent row fetches the real detail API and paints the reason", async () => {
+await test("C1 inline list fields paint the failure reason with zero detail requests", async () => {
   const h = homeHarness(); await settle();
   const id = "cmd-u2failaaaaaaaaaa1";
+  const p = h.start({ total: 1, offset: 0, count: 1, commands: [recentFailedInline(id, 201010, "")] });
+  await h.resolveSources(p);
+  const cells = h.reasonCells();
+  assert.equal(cells.length, 1);
+  assert.ok(cells[0].textContent.includes("errorCode 201010") && cells[0].textContent.includes("企微拉起失败"), cells[0].textContent);
+  assert.equal(h.detailCalls().length, 0, "inline fields must not trigger per-row detail reads");
+  assert.ok(h.el("hm-recent").innerHTML.includes("tasks-current?id=" + id), "row keeps the task-track link");
+  h.safe();
+});
+await test("C1b inline null errorCode falls back to the inline lastError", async () => {
+  const h = homeHarness(); await settle();
+  const p = h.start({ total: 1, offset: 0, count: 1, commands: [recentFailedInline("cmd-u2failaaaaaaaaaa1b", null, "receiver 502")] });
+  await h.resolveSources(p);
+  assert.ok(h.reasonCells()[0].textContent.includes("receiver 502"), h.reasonCells()[0].textContent);
+  assert.equal(h.detailCalls().length, 0);
+  h.safe();
+});
+await test("C1c inline fields with no evidence stay honestly unrecorded, still zero details", async () => {
+  const h = homeHarness(); await settle();
+  const p = h.start({ total: 1, offset: 0, count: 1, commands: [recentFailedInline("cmd-u2failaaaaaaaaaa1c", null, "")] });
+  await h.resolveSources(p);
+  const text = h.reasonCells()[0].textContent;
+  assert.ok(text.includes("未随回执记录") && !text.includes("errorCode"), text);
+  assert.equal(h.detailCalls().length, 0);
+  h.safe();
+});
+await test("C2 missing inline fields (old server) fall back to one real detail read", async () => {
+  const h = homeHarness(); await settle();
+  const id = "cmd-u2failaaaaaaaaaa2";
   const detail = h.stubDetail(id);
   const p = h.start({ total: 1, offset: 0, count: 1, commands: [recentFailed(id)] });
   await settle();
-  assert.equal(h.detailCalls().length, 1, "exactly one detail read for the single failed row");
+  assert.equal(h.detailCalls().length, 1, "legacy list shape keeps the detail fallback");
   assert.equal(h.detailCalls()[0].method, "GET");
   const cells = h.reasonCells();
-  assert.equal(cells.length, 1); assert.ok(cells[0].textContent.includes("读取中"), cells[0].textContent);
+  assert.ok(cells[0].textContent.includes("读取中"), cells[0].textContent);
   detail.resolve(response(failedDetail(id, [{ kind: "exec_result", payload: { errorCode: 201010 }, lastError: "", attempts: 1, status: "dead", createdAtMs: now }])));
   await settle();
   assert.ok(cells[0].textContent.includes("errorCode 201010") && cells[0].textContent.includes("企微拉起失败"), cells[0].textContent);
-  assert.ok(h.el("hm-recent").innerHTML.includes("tasks-current?id=" + id), "row keeps the task-track link");
   await h.resolveSources(p); h.safe();
 });
-await test("C2 detail read failure paints the honest fallback, never an invented reason", async () => {
+await test("C2b fallback detail read failure paints the honest fallback, never an invented reason", async () => {
   const h = homeHarness(); await settle();
-  const id = "cmd-u2failaaaaaaaaaa2";
+  const id = "cmd-u2failaaaaaaaaaa2b";
   const detail = h.stubDetail(id);
   const p = h.start({ total: 1, offset: 0, count: 1, commands: [recentFailed(id)] });
   await settle();
@@ -329,16 +382,17 @@ await test("C2 detail read failure paints the honest fallback, never an invented
   assert.ok(h.el("hm-recent").innerHTML.includes("失败"), "state pill still shows failed");
   await h.resolveSources(p); h.safe();
 });
-await test("C3 non-failed recent rows trigger no detail reads", async () => {
+await test("C3 non-failed rows and inline-failed rows trigger no detail reads", async () => {
   const h = homeHarness(); await settle();
-  const p = h.start({ total: 3, offset: 0, count: 3, commands: [
+  const p = h.start({ total: 4, offset: 0, count: 4, commands: [
     recentOther("cmd-u2okaaaaaaaaaaa01", "succeeded"),
     recentOther("cmd-u2queueaaaaaaaaa02", "queued"),
     recentOther("cmd-u2unkaaaaaaaaaaa03", "execution_unknown"),
+    recentFailedInline("cmd-u2failaaaaaaaaaa3x", 201002, ""),
   ] });
   await h.resolveSources(p);
-  assert.equal(h.reasonCells().length, 0);
-  assert.equal(h.detailCalls().length, 0, "no N+1 detail reads for non-failed rows");
+  assert.equal(h.detailCalls().length, 0, "no detail reads: non-failed rows never read, inline-failed rows are served by the list");
+  assert.ok(h.reasonCells()[0].textContent.includes("201002"), h.reasonCells()[0].textContent);
   h.safe();
 });
 await test("C4 a late detail response cannot paint into a replaced render", async () => {

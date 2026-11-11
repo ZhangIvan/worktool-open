@@ -1154,10 +1154,24 @@ function topoSvg(items) {
   }).join("");
   return "<svg class='topo-lines' viewBox='0 0 100 100' preserveAspectRatio='none' aria-hidden='true'>" + lines + "</svg>";
 }
-// U2 批1（纯函数，回归对象见 test/admin_home_failure_reason.spec.mjs）：工作台失败行
-// 原因文本。只认详情 results 中 exec_result 的 payload.errorCode（数字且 ≠0）与
-// lastError；都缺就如实说未记录，不用状态/猜测编造原因。详情状态已不是失败时，
-// 提示以任务轨迹为准（列表快照可能滞后）。
+// U2 批1 + W6 F04（纯函数，回归对象见 test/admin_u2_batch1_admin_states.spec.mjs）：
+// 工作台失败行原因文本。主路径 = 列表内联字段（W3 B1：GET /commands 列表项
+// errorCode/lastError——errorCode 为最新 exec_result 的设备失败码，成功码 0 与
+// 无回执均为 null；lastError 为最新非空投递错误）；仅旧服务端（列表项两键均缺）
+// 回退逐条详情。只认 errorCode（数字且 ≠0）与 lastError 为失败证据；都缺就如实
+// 说未记录，不用状态/猜测编造原因。
+function homeFailureCodeLine(code) {
+  return "失败原因：errorCode " + code + " · " + (ERR_MEANING[code] || "未登记错误码（以协议文档为准）");
+}
+function homeFailureReasonFromList(errorCode, lastError) {
+  var code = Number(errorCode);
+  if (errorCode !== undefined && errorCode !== null && isFinite(code) && code !== 0)
+    return homeFailureCodeLine(code);
+  if (lastError) return "失败原因（回执错误）：" + lastError;
+  return "失败原因未随回执记录——打开任务轨迹核对终态事件";
+}
+// 旧服务端回退路径：详情 results 中 exec_result 的 payload.errorCode 与 lastError。
+// 详情状态已不是失败时，提示以任务轨迹为准（列表快照可能滞后）。
 function homeFailureReasonText(command, results) {
   var c = command || {}, rows = Array.isArray(results) ? results : [];
   if (typeof c.state === "string" && c.state && c.state !== "failed")
@@ -1166,15 +1180,14 @@ function homeFailureReasonText(command, results) {
     var r = rows[i];
     if (r && r.kind === "exec_result" && r.payload && typeof r.payload === "object" &&
         r.payload.errorCode !== undefined && Number(r.payload.errorCode) !== 0 && isFinite(Number(r.payload.errorCode))) {
-      var code = Number(r.payload.errorCode);
-      return "失败原因：errorCode " + code + " · " + (ERR_MEANING[code] || "未登记错误码（以协议文档为准）");
+      return homeFailureCodeLine(Number(r.payload.errorCode));
     }
   }
   for (var k = 0; k < rows.length; k++) {
     var r2 = rows[k];
     if (r2 && r2.kind === "exec_result" && r2.lastError) return "失败原因（回执错误）：" + r2.lastError;
   }
-  return "失败原因未随回执记录——打开任务轨迹核对终态事件";
+  return homeFailureReasonFromList(null, "");
 }
 function renderHome() {
   var homeRender = ++HOME_RENDER;
@@ -1260,11 +1273,18 @@ function renderHome() {
       if (c.state === "execution_unknown") next = "<a href='#/tasks-current?id=" + encodeURIComponent(c.commandId) + "'>核对回执</a>";
       else if (c.state === "queued") next = "<a href='#/tasks-current?id=" + encodeURIComponent(c.commandId) + "'>查看轨迹</a>";
       else next = "<a href='#/tasks-current?id=" + encodeURIComponent(c.commandId) + "'>详情</a>";
-      // U2 批1（工作台失败原因）：列表接口不含错误码——失败行先占位，再逐条读
-      // 详情补原因；读取失败/超时或无回执时如实标注，不编造原因，也不阻塞其余行。
-      var reason = c.state === "failed"
-        ? "<div class='cell-sub' data-hmfr='" + esc(c.commandId) + "'>失败原因读取中…</div>"
-        : "";
+      // U2 批1 + W6 F04（工作台失败原因）：主路径 = W3 B1 列表内联字段
+      // （errorCode/lastError），失败原因随列表一次取回，零额外请求；仅当列表项
+      // 两键均缺（旧服务端）才回退逐条详情 GET /commands/{id}，此时保留原兜底
+      // 语义（读取失败/超时或无回执如实标注，不编造原因，不阻塞其余行）。
+      var reason = "";
+      if (c.state === "failed") {
+        if (c && typeof c === "object" && "errorCode" in c && "lastError" in c) {
+          reason = "<div class='cell-sub'>" + esc(homeFailureReasonFromList(c.errorCode, c.lastError)) + "</div>";
+        } else {
+          reason = "<div class='cell-sub' data-hmfr='" + esc(c.commandId) + "'>失败原因读取中…</div>";
+        }
+      }
       return "<tr><td><span class='cell-main'>" + esc(shortIdPlain(c.commandId)) + "</span> · " + typeCell(c.type) + "</td>" +
         "<td class='mono'>" + esc(shortIdPlain(c.target)) + "</td><td>" + stPill(c.state) + reason + "</td>" +
         "<td>" + next + "</td></tr>";
