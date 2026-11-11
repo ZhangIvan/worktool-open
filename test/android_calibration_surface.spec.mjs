@@ -81,3 +81,22 @@ test('read-only probe has no action, private text hash or arbitrary target chann
  assert.match(source,/QueryWindowPolicy\.rejection/);
  assert.match(source,/armTimeout\(\)/);
 });
+
+
+test('owner metadata stays private to Lab and cannot approve the rejected window',()=>{
+ const dir=path.join(root,'android','app','src','labDebug','java','cn','worktool','open','app','lab');
+ const receiver=code(fs.readFileSync(path.join(dir,'LabStructureSnapshotReceiver.kt'),'utf8'));
+ const model=code(fs.readFileSync(path.join(dir,'LabWindowOwnership.kt'),'utf8'));
+ assert.match(receiver,/if\(applicationCount!=1\)/);
+ assert.match(receiver,/throw StructureProbeRejected\("APPLICATION_WINDOW_AMBIGUOUS",inventory,ownership\)/);
+ assert.match(receiver,/code=="APPLICATION_WINDOW_AMBIGUOUS" && ownership!=null/);
+ assert.match(receiver,/put\("acceptanceProof",false\)/);
+ const refresh=receiver.slice(receiver.indexOf('override fun currentFacts()'),receiver.indexOf('override fun rootFacts()'));
+ assert.match(refresh,/service\.windows/);assert.match(refresh,/matches\.singleOrNull\(\)/);
+ assert.match(refresh,/WorkToolAccessibilityService\.instance === service/);
+ assert.ok(receiver.indexOf('windows.size>LabWindowOwnership.WINDOW_LIMIT')<receiver.indexOf('val metadata=windows.map'));
+ assert.doesNotMatch(model,/getChild|childCount|contentDescription|performAction|dispatchGesture|sendReport|https?:/);
+ for(const f of appFiles.filter(f=>f.includes(`${path.sep}main${path.sep}`) && /\.(kt|java)$/.test(f))){
+  const source=fs.readFileSync(f,'utf8');assert.doesNotMatch(source,/LabWindowOwnership|privatePackageName|OwnershipReport/,path.relative(root,f));
+ }
+});

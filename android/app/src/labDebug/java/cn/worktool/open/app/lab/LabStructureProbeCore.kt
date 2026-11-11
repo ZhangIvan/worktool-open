@@ -9,7 +9,7 @@ internal interface StructureProbeNode {
 }
 internal fun structureProbeDeadlineExpired(started:Long,now:Long)=now-started !in 0..2000
 
-internal class StructureProbeRejected(val code:String, val inventory:cn.worktool.open.feature.executor.runtime.QueryWindowInventory? = null):RuntimeException(code)
+internal class StructureProbeRejected(val code:String, val inventory:cn.worktool.open.feature.executor.runtime.QueryWindowInventory? = null, val ownership:OwnershipReport? = null):RuntimeException(code)
 internal object LabStructureProbeCore {
     const val PACKAGE="com.tencent.wework"
     fun snapshot(root:StructureProbeNode,window:Int,clock:()->Long,current:()->Boolean,started:Long=clock()):String {
