@@ -31,9 +31,9 @@ class RichChatFixture(
         clickable = true,
     )
 
-    /** 气泡正文节点（长按/定位锚点）。 */
+    /** 气泡正文节点（长按/定位锚点；定位主径=findByText，`ith` 已归发送按钮——G5 2026-11-12）。 */
     val bubbleNodes: List<FakeExecutorNode> = bubbles.map { (sender, content) ->
-        fakeNode(text = content, resId = "com.tencent.wework:id/ith", cls = TEXT_VIEW, clickable = true)
+        fakeNode(text = content, cls = TEXT_VIEW, clickable = true)
     }
 
     private val messageList: FakeExecutorNode = fakeNode(cls = VIEW_GROUP, scrollable = true) {
@@ -55,7 +55,8 @@ class RichChatFixture(
         }
 
     val sendNode: FakeExecutorNode = fakeNode(
-        resId = "com.tencent.wework:id/chat_send_btn",
+        // 旧校准族 ith（G5 2026-11-12 复核沿用，待 live 复验）。
+        resId = "com.tencent.wework:id/ith",
         cls = TEXT_VIEW,
         clickable = true,
     )
@@ -129,7 +130,7 @@ class MultiSelectFixture(
     modes: Set<String> = setOf("逐条转发", "合并转发"),
 ) {
     val messageNodes: Map<String, FakeExecutorNode> = messages.associateWith {
-        fakeNode(text = it, resId = "com.tencent.wework:id/ith", cls = TEXT_VIEW, clickable = true)
+        fakeNode(text = it, cls = TEXT_VIEW, clickable = true)
     }
 
     val modeNodes: Map<String, FakeExecutorNode> = modes.associateWith {

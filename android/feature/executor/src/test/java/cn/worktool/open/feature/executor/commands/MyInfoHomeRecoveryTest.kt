@@ -48,7 +48,8 @@ class MyInfoHomeRecoveryTest {
         val home = HomeFixture(conversations = emptyList())
         val me = MePageFixture()
         me.screen.root.add(home.screen.root)
-        me.screen.root.add(me.meTab)
+        // G5 校准：Tab 定位以底栏容器 ibe 限定——「我」Tab 须在底栏内可命中。
+        (home.screen.root.children.last() as FakeExecutorNode).add(me.meTab)
         val driver = FakeUiDriver().apply { show(me.screen) }
         assertEquals(ExecutionStatus.SUCCEEDED, run(driver).status)
         assertFalse(driver.actionLog.contains("back"))

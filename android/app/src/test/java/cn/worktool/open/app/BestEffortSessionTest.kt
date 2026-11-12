@@ -406,7 +406,7 @@ class BestEffortSessionTest {
             }
             override val contentDescription: String? = null
             override val viewIdResourceName get() = "com.tencent.wework:id/" + when(kind) {
-                "title" -> "o6j"; "input" -> "iu5"; "send" -> "chat_send_btn"; else -> "other"
+                "title" -> "o6j"; "input" -> "iu5"; "send" -> "ith"; else -> "other"
             }
             override val className get() = if(kind == "input") "android.widget.EditText" else "android.widget.TextView"
             override val isClickable get() = kind == "send"

@@ -222,13 +222,18 @@ class ProductionExecutorRegistryTest {
             val m = defaults.def(id).match
             return Node(m.resourceId, value ?: m.text, m.className, m.contentDesc)
         }
-        private val home = Node(children = mutableListOf(node(WeworkSelectorIds.CONTACTS_TAB)))
+        // G5 校准 2026-11-12：Tab 定位以底栏容器 ibe 限定——合成主界面树按校准结构建模。
+        private val me = node(WeworkSelectorIds.ME_TAB)
+        private val bottomBar = Node(
+            viewIdResourceName = "com.tencent.wework:id/ibe",
+            className = "android.widget.LinearLayout",
+            children = mutableListOf(node(WeworkSelectorIds.CONTACTS_TAB), me),
+        )
+        private val home = Node(children = mutableListOf(bottomBar))
         private val profile = Node(children = mutableListOf(node(WeworkSelectorIds.ME_NAME, name)))
         private var root = home
         init {
-            val me = node(WeworkSelectorIds.ME_TAB)
             me.action = { clicks++; root = profile; true }
-            home.children.add(me)
             if (!omitCorp) profile.children.add(node(WeworkSelectorIds.ME_CORP, corp))
         }
         override fun openQueryWindowDriver() = QueryWindowGuard(this, {

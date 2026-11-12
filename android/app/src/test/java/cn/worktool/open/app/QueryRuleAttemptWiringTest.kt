@@ -123,8 +123,11 @@ class QueryRuleAttemptWiringTest {
             add(Node("corp-$label", "synthetic:profile-corp", windowId = 2))
         }
         val home: Node = Node(className = "android.view.ViewGroup").apply {
-            add(Node("通讯录"))
-            add(Node("我", clickAction = { root = profile; true }))
+            // G5 校准 2026-11-12：Tab 定位以底栏容器 ibe 限定（合成树按校准结构建模）。
+            add(Node(viewIdResourceName = "com.tencent.wework:id/ibe", className = "android.widget.LinearLayout").apply {
+                add(Node("通讯录"))
+                add(Node("我", clickAction = { root = profile; true }))
+            })
         }
         var root: Node = home
         var elapsed = 0L

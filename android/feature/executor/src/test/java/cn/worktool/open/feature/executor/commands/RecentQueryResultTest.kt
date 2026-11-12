@@ -13,15 +13,20 @@ class RecentQueryResultTest {
         duplicateTitle: Boolean = false, loading: Boolean = false, tabId: Boolean = true) {
         val root = fakeNode(cls = VIEW_GROUP) {
             add(fakeNode(text = title, resId = "com.tencent.wework:id/o6j"))
-            add(fakeNode(text = "消息", resId = if (tabId) "com.tencent.wework:id/ibi" else null))
-            add(fakeNode(text = "通讯录"))
+            // G5 校准 2026-11-12：Tab 定位以底栏容器 `ibe` 限定（顶栏 o6j「消息」与 Tab 同文）。
+            add(
+                fakeNode(cls = "android.widget.LinearLayout", resId = "com.tencent.wework:id/ibe") {
+                    add(fakeNode(text = "消息", resId = if (tabId) "com.tencent.wework:id/ibi" else null))
+                    add(fakeNode(text = "通讯录"))
+                },
+            )
             if (duplicateTitle) add(fakeNode(text = title, resId = "com.tencent.wework:id/o6j"))
             if (container) add(fakeNode(cls = "androidx.recyclerview.widget.RecyclerView", resId = "com.tencent.wework:id/db5") {
-                names.forEach { add(fakeNode(text = it, resId = "com.tencent.wework:id/ibi")) }
+                names.forEach { add(fakeNode(text = it, resId = "com.tencent.wework:id/n45")) }
                 if (loading) add(fakeNode(cls = "android.widget.ProgressBar"))
             })
             if (duplicateContainer) add(fakeNode(cls = "androidx.recyclerview.widget.RecyclerView", resId = "com.tencent.wework:id/db5"))
-            outside.forEach { add(fakeNode(text = it, resId = "com.tencent.wework:id/ibi")) }
+            outside.forEach { add(fakeNode(text = it, resId = "com.tencent.wework:id/n45")) }
         }
         val sink = RecordingStructuredSink()
         val driver = FakeUiDriver().apply { show(FakeScreen("synthetic-home", root)) }

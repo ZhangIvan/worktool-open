@@ -41,7 +41,8 @@ class HomeFixture(
         if (withContactsTab) fakeNode(text = "通讯录", cls = TEXT_VIEW, clickable = true) else null
     val plusButton: FakeExecutorNode? =
         if (withPlusButton) {
-            fakeNode(resId = "com.tencent.wework:id/home_create_plus", cls = "android.widget.ImageView", clickable = true)
+            // G5 校准 2026-11-12（WeCom 5.0.13(84802)）：顶栏「+」= TextView `o70`。
+            fakeNode(resId = "com.tencent.wework:id/o70", cls = TEXT_VIEW, clickable = true)
         } else {
             null
         }
@@ -57,11 +58,11 @@ class HomeFixture(
             null
         }
 
-    /** 会话名 → 名称节点（点击进入聊天页的锚点；可点击=点击被界面接受）。 */
+    /** 会话名 → 名称节点（点击进入聊天页的锚点；G5 校准 2026-11-12：标题 `n45`——`ibi` 为时间/底栏 Tab 标签）。 */
     val conversationNodes: Map<String, FakeExecutorNode> = conversations.associateWith { name ->
         fakeNode(
             text = name,
-            resId = "com.tencent.wework:id/ibi",
+            resId = "com.tencent.wework:id/n45",
             cls = TEXT_VIEW,
             clickable = true,
         )
@@ -85,8 +86,10 @@ class HomeFixture(
             add(conversationList)
             plusButton?.let { add(it) }
             searchEntryNode?.let { add(it) }
+            // G5 校准 2026-11-12（WeCom 5.0.13(84802)）：底栏容器 `ibe`（LinearLayout），
+            // Tab 定位经 WeworkScreenRules.bottomBarTab 以此容器限定范围。
             add(
-                fakeNode(cls = VIEW_GROUP) {
+                fakeNode(cls = "android.widget.LinearLayout", resId = "com.tencent.wework:id/ibe") {
                     add(messageTab)
                     contactsTab?.let { add(it) }
                 },
@@ -168,8 +171,9 @@ class ChatFixture(
 
     val sendNode: FakeExecutorNode? =
         if (withSendButton) {
+            // 旧校准族 ith（G5 2026-11-12 复核沿用，待 live 复验）。
             fakeNode(
-                resId = "com.tencent.wework:id/chat_send_btn",
+                resId = "com.tencent.wework:id/ith",
                 cls = TEXT_VIEW,
                 clickable = sendClickable,
             )
@@ -482,6 +486,13 @@ class ContactsFixture(
             newFriendsEntry?.let { add(it) }
             groupChatEntry?.let { add(it) }
             friendList?.let { add(it) } ?: add(fakeNode(text = "张三", cls = TEXT_VIEW))
+            // G5 校准 2026-11-12（02-contacts dump）：通讯录页同有底栏 `ibe`（消息/通讯录 Tab）。
+            add(
+                fakeNode(cls = "android.widget.LinearLayout", resId = "com.tencent.wework:id/ibe") {
+                    add(fakeNode(text = "消息", cls = TEXT_VIEW, clickable = true))
+                    add(fakeNode(text = "通讯录", cls = TEXT_VIEW, clickable = true))
+                },
+            )
         },
     )
 }

@@ -202,7 +202,7 @@ class ScreenEvidenceTextSendTest {
         assertEquals(SendObservation.UNKNOWN, observed?.observation)
         assertTrue(observed?.reason.orEmpty().contains("draft preserved"))
         assertEquals("草稿保留", intent().content, chat.inputNode.textValue)
-        assertTrue("发送按钮未被点击", driver.actionLog.none { it.contains("chat_send_btn") })
+        assertTrue("发送按钮未被点击", driver.actionLog.none { it.contains("com.tencent.wework:id/ith") })
         assertTrue("无消息上屏（不称发送）", chat.messageTexts().isEmpty())
     }
 
