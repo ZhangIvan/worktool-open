@@ -842,11 +842,17 @@ paths:
     delete:
       tags: [compat-queue]
       operationId: clearCommandQueue
-      summary: 清空队列（handleQueueClear；上游 304 语义，逐条 101018 取消回执）
+      summary: 清空队列（handleQueueClear；上游 304 语义，逐条 101018 取消回执同事务原子）
       description: |
         L2 审批门（REV-SRV-05）：与 304 经 /commands 提交同门——未携 X-WT-Approval-Id
         回 202 登记待审批（data 携 approvalId）；携已决议（approved + 参数指纹一致 +
         独立 approver）审批号方执行。一次性审批在执行前原子消费。admin scope 豁免。
+        Q7 同构（W6-AUDIT-P3 LOW-1）：逐条取消复用 CancelQueuedWithReceipt 原语
+        （E04 状态迁移+事件+审计+墓碑+101018 回执同事务——取消成功 ⟺ 回执存在，
+        事务失败整条回滚保持 queued，可重试）；单条失败不中断批次，HTTP 200 携带
+        逐条机读结果。契约面纯增量兼容：既有字段 operationId/cleared/commandIds
+        语义不变（cleared=成功取消条数），新增 attempted/skipped/failed/results/
+        truncated（与 admin clears 形态对齐）。
       security:
         - bearerToken: []
       parameters:
@@ -855,7 +861,7 @@ paths:
         - $ref: '#/components/parameters/ApprovalIdHeader'
       responses:
         '200':
-          description: 已清空（每条被清指令落 101018 回执，仅回执通道）
+          description: 已清空（逐条原子取消：成功条 ⟺ 恰一条 101018 回执；部分失败不中断，results 逐条机读）
           content:
             application/json:
               schema:
@@ -867,6 +873,16 @@ paths:
                   operationId: 6f1c2b34-0000-4000-8000-00000000e005
                   cleared: 1
                   commandIds: [6f1c2b34-0000-4000-8000-00000000c003]
+                  attempted: 2
+                  skipped: 0
+                  failed: 1
+                  results:
+                    - commandId: 6f1c2b34-0000-4000-8000-00000000c003
+                      status: cancelled
+                    - commandId: 6f1c2b34-0000-4000-8000-00000000c004
+                      status: failed
+                      error: 'synthetic storage failure'
+                  truncated: false
         '202':
           description: 101006 待审批（未携审批号；决议后携 X-WT-Approval-Id 重试）
           content:
@@ -949,6 +965,10 @@ paths:
       description: |
         L2 审批门（REV-SRV-05）：305 未登记分级表按 L2 fail-closed，与 304 同门；
         审批指纹绑定到具体 commandID（防「审批 A 清 B」）。被清指令落 101018 回执。
+        Q7 同构（W6-AUDIT-P3 LOW-1）：取消+101018 回执同事务原子提交
+        （CancelQueuedWithReceipt）——回执写失败整条回滚保持 queued（无「已取消
+        无回执」中间态），恢复后携新审批重试可成功；快照后并发迁出归 409/101012
+        （与前置状态检查同语义）。响应形状不变。
       security:
         - bearerToken: []
       parameters:
