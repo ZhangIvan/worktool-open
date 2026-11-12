@@ -69,9 +69,10 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "生产启用需 reliableMode 会话装配决策（设计门，非缺陷）",
+        "live 后验实测归现场批"
       ],
-      "currentPatch": null
+      "currentPatch": "G5：ScreenEvidenceTextSend 证据适配器（durable-claim 铸造+上屏后验 204 同构，LOCAL_SENT 不承诺送达）；生产装配 reliableMode 未启用→默认 101004 阻断语义原样（W6 实证）——生产启用待 reliable 会话滚动决策"
     },
     {
       "id": "CMD-204",
@@ -1379,7 +1380,7 @@
       "remaining": [
         "生产接线及后续证据未逐项深核"
       ],
-      "currentPatch": null
+      "currentPatch": "；G5：5.0.13(84802) 主界面选择器校准（真机脱敏取证）——底部 Tab 文本锚定(ibe 容器+MatchSpec)/通讯录 hlo 族/搜索入口结构兜底(o6j-o70 相对几何)/m0f 搜索输入；聊天输入/发送沿用旧校准待 live 复验"
     },
     {
       "id": "CAP-NOTIFICATION",
