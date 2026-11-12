@@ -16,7 +16,7 @@ function harness(){
 }
 const target='device-a',grant='a'.repeat(32),ref='review-a';
 const context=()=>({target,enabled:true,policy:'incoming-text-snapshot-24h-v1',maxValidUntil:1800000000000+86400000,expectedOwner:{realm:'realm',incarnation:'incarnation',robotId:'robot'},expectedCallback:{id:1,version:2}});
-const row=(more={})=>({target,grantId:grant,approvalRef:'old-ref',revoked:false,validUntil:1800000000000,profileId:'profile',appVersion:'test(1)',...more});
+const row=(more={})=>({target,grantId:grant,approvalRef:'old-ref',revoked:false,approvedAt:1800000000000,validUntil:1800000000000+3600000,profileId:'profile',appVersion:'test(1)',...more});
 function fields(h){for(const [id,v] of Object.entries({'ca-target':target,'ca-profile':'profile','ca-profile-hash':'b'.repeat(64),'ca-version':'test(1)','ca-title':'<private-title>','ca-ref':ref,'ca-room':'1','ca-minutes':'15'}))h.get(id).value=v;h.get('ca-visible').checked=true;h.get('ca-same').checked=true;h.get('ca-ref').oninput();}
 function load(h){h.get('ca-target').value=target;h.get('ca-load').onclick();return h.requests.slice(-2);}
 async function ready(h,rows=[]){fields(h);const r=load(h);r[0].resolve(context());r[1].resolve({target,items:rows});await tick();}
@@ -34,6 +34,23 @@ function choose(h){h.get('ca-choice').value=grant;h.get('ca-choice').onchange();
 }
 {
  const h=harness();fields(h);const req=load(h);h.clock(31001);req[0].resolve(context());req[1].resolve({target,items:[]});await tick();assert.equal(h.get('ca-preview').disabled,true,'30s measured from request, not receipt');preview(h);assert.equal(h.confirms.length,0);
+}
+{
+ // G5 negative: server without the observation flag answers 503 QUERY_RETENTION_DISABLED; honest not-enabled empty state, nothing fabricated.
+ const h=harness();fields(h);const req=load(h);
+ const gone=()=>Object.assign(new Error('503'),{status:503,serverCode:'QUERY_RETENTION_DISABLED'});
+ req[0].reject(gone());req[1].reject(gone());await tick();
+ assert.match(h.get('ca-status').textContent,/服务端未启用/);assert.match(h.get('ca-rows').innerHTML,/未伪造数据/);
+ assert.equal(h.get('ca-preview').disabled,true);assert.equal(h.get('ca-revoke').disabled,true);assert.equal(h.requests.length,2);
+ h.get('ca-preview').onclick();assert.equal(h.confirms.length,0,'no confirmation offered while disabled');
+}
+{
+ // G5 negative: retention on but observations off -> context responds 200 enabled:false; create precheck refuses honestly.
+ const h=harness();fields(h);const req=load(h);
+ req[0].resolve({target,enabled:false,policy:'incoming-text-snapshot-24h-v1'});req[1].resolve({target,items:[]});await tick();
+ assert.match(h.get('ca-context').textContent,/未启用/);assert.equal(h.get('ca-preview').disabled,true);
+ h.get('ca-preview').onclick();assert.equal(h.confirms.length,0);
+ assert.match(h.get('ca-rows').innerHTML,/暂无审批记录/);
 }
 for(const fence of ['target','auth','route','rerender']){
  const h=harness();fields(h);const req=load(h);

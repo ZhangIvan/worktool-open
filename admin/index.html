@@ -3244,7 +3244,7 @@ function renderMessageObservations() {
   host.innerHTML = wsTabs("obs", "obs-messages") + pageHead({eyebrow:"MESSAGE OBSERVATIONS",title:"消息观察",sub:"查看已受控保存的页面观察；不会开启采集、绑定机器人或重发任务"}) +
     "<section class='card' id='mo-panel'><div class='row'><label>设备 ID <input id='mo-target' maxlength='256' placeholder='输入 zcode 设备 ID'></label><button class='mini' id='mo-load'>查询记录</button></div>" +
     "<p id='mo-status'>输入设备后查询。当前采集与审批状态尚未读取。</p><p class='note'>这些记录是当时可见的入站纯文本快照，不等于新消息、完整历史或语义去重后的消息。同名会话不能仅凭标题区分，范围审批也不代表唯一会话身份。列表不展示会话名、发言人及正文。</p>" +
-    "<p class='note'>观察正文最多保存 24 小时；授权到期或撤销会提前清除。查询结果的保留模式不改变这里的期限。</p>" +
+    "<p class='note'>观察正文最多保存 24 小时；授权到期或撤销会提前清除。查询结果的保留模式不改变这里的期限。所有时间为 UTC 存储、按浏览器本地时区展示（含偏移量）。</p>" +
     "<div id='mo-rows'></div><div class='row'><button class='mini' id='mo-prev' disabled>上一页记录</button><button class='mini' id='mo-next' disabled>下一页记录</button></div>" +
     "<label>本页观察 <select id='mo-choice' disabled><option value=''>尚未选择</option></select></label><button class='mini' id='mo-body' disabled>主动查看所选正文</button><pre class='json' id='mo-content'></pre>" +
     "<p><a href='#/capture-approvals'>管理采集范围审批</a> · <a href='#/robots'>查看机器人登记与绑定</a> · <a href='#/int-callbacks'>查看可信回调配置</a> · <a href='#/devices'>查看设备状态</a></p></section>";
@@ -3272,8 +3272,20 @@ function renderMessageObservations() {
       $("mo-rows").innerHTML = items.length ? "<table><thead><tr><th>观察事件</th><th>设备观察时间</th><th>服务端接纳时间</th><th>条目数</th><th>数据状态</th><th>回调状态</th><th>到期时间</th></tr></thead><tbody>" + items.map(function(x) { return "<tr><td class='mono'>" + esc(x.eventId) + "</td><td>" + esc(fmtMs(x.observedAt)) + "</td><td>" + esc(fmtMs(x.receivedAt)) + "</td><td>" + x.messageCount + "</td><td>" + esc(queryRetentionState(x.dataState)) + "</td><td>" + esc(queryRetentionState(x.deliveryState)) + "</td><td>" + esc(fmtMs(x.bodyExpires)) + "</td></tr>"; }).join("") + "</tbody></table>" : "<p>没有可列出的受控记录，不能据此判断没有新消息。</p>";
       $("mo-choice").innerHTML = "<option value=''>— 选择本页观察 —</option>" + items.map(function(x) { return "<option value='" + esc(x.eventId) + "'" + (x.bodyAvailable ? "" : " disabled") + ">" + esc(x.eventId) + (x.bodyAvailable ? "" : "（正文不可用）") + "</option>"; }).join("");
       $("mo-choice").value = "";
-    }).catch(function() { if (live() && read === generation) { clearRows(); $("mo-status").textContent = "读取失败、无权限或候选接口不可用，采集状态未知；不会自动重试或下发任务。"; } })
-      .then(function() { if (live() && read === generation) { busy = false; controls(); } });
+    }).catch(function(error) {
+      if (!live() || read !== generation) return;
+      clearRows();
+      // G5：服务端未启用的两种形态都兜住——列表 404（旧服务端/无此路由）与
+      // 200 空+policyState=disabled（见上方成功分支）。两者都如实显示未启用空态，不伪造记录。
+      if (error && error.status === 404) {
+        $("mo-rows").innerHTML = "<p>服务端未启用消息观察（列表 404）；没有可显示的受控记录，未伪造数据。</p>";
+        $("mo-status").textContent = "服务端未启用消息观察或不含此接口（404）；未列出任何记录，不会自动重试或下发任务。";
+      } else if (error && (error.status === 401 || error.status === 403)) {
+        $("mo-status").textContent = "读取被拒绝（" + error.status + (error.status === 401 ? "，管理令牌无效或已过期" : "，当前令牌缺少管理权限") + "）；采集状态未知；不会自动重试或下发任务。";
+      } else {
+        $("mo-status").textContent = "读取失败或候选接口不可用，采集状态未知；不会自动重试或下发任务。";
+      }
+    }).then(function() { if (live() && read === generation) { busy = false; controls(); } });
   }
   $("mo-target").oninput = function() { if (!live()) return; ++generation; busy = false; offset = 0; clearRows(); controls(); $("mo-status").textContent = "设备已更改，请重新查询；旧正文已清除。"; };
   $("mo-load").onclick = function() { load(0); };
@@ -3282,13 +3294,30 @@ function renderMessageObservations() {
   $("mo-choice").onchange = function() { if (!live()) return; clearBody(); controls(); };
   $("mo-body").onclick = function() {
     if (!live() || busy || bodyBusy) return; var item = selected(); if (!item || !item.bodyAvailable) return;
-    var eventId = item.eventId, requested = target, read = ++bodyGeneration; bodyBusy = true; $("mo-content").textContent = "读取正文中"; controls();
-    api("GET", "/api/v1/admin/message-observations/" + encodeURIComponent(eventId) + "/body?target=" + encodeURIComponent(requested), undefined, undefined, live).then(function(row) {
-      if (!live() || read !== bodyGeneration) return;
-      if (!row || row.eventId !== eventId || row.deviceId !== requested) throw new Error("Observation body ownership mismatch");
-      $("mo-content").textContent = row.body && row.bodyAvailable === true ? prettyJSON(row.body) : "正文不可用：" + queryRetentionState(row.dataState);
-    }).catch(function() { if (live() && read === bodyGeneration) $("mo-content").textContent = "正文读取失败，旧正文已清除；不会重发或补投。"; })
-      .then(function() { if (live() && read === bodyGeneration) { bodyBusy = false; controls(); } });
+    var eventId = item.eventId, requested = target, receivedAt = item.receivedAt, expiresAt = item.bodyExpires;
+    // G5：观察正文是敏感面（会话显示标题+可见文本，可能含个人信息与旧消息），
+    // 必须显式二次确认后才发起读取；确认前不发任何请求。
+    confirmBox("查看观察正文（敏感内容）",
+      "<p>将读取事件 <span class='mono'>" + esc(eventId) + "</span> 的受控正文：包含会话显示标题、发言人名称与可见文本，可能涉及个人信息，也可能包含旧消息或重复内容。</p>" +
+      "<p>服务端接纳时间：" + esc(fmtMs(receivedAt)) + "；正文目标到期：" + esc(fmtMs(expiresAt)) + "（UTC 存储，本地时区展示）。到期、撤销或冲突后正文会被清除，读取将显示不可用。</p>" +
+      "<p>本次查看不会开启采集、绑定机器人或重发任务。</p>",
+      "确认查看正文", function() {
+      if (!live() || busy || bodyBusy) return;
+      var again = selected(); if (!again || again.eventId !== eventId || !again.bodyAvailable) { $("mo-content").textContent = "所选观察已变化，未读取；请重新选择。"; return; }
+      var read = ++bodyGeneration; bodyBusy = true; $("mo-content").textContent = "读取正文中"; controls();
+      api("GET", "/api/v1/admin/message-observations/" + encodeURIComponent(eventId) + "/body?target=" + encodeURIComponent(requested), undefined, undefined, live).then(function(row) {
+        if (!live() || read !== bodyGeneration) return;
+        if (!row || row.eventId !== eventId || row.deviceId !== requested) throw new Error("Observation body ownership mismatch");
+        $("mo-content").textContent = row.body && row.bodyAvailable === true ? prettyJSON(row.body) : "正文不可用：" + queryRetentionState(row.dataState);
+      }).catch(function(error) {
+        if (!live() || read !== bodyGeneration) return;
+        // G5：404（未找到/接口未启用）、无权限、超时与其余失败逐态区分，均不显示旧正文、不自动重试。
+        if (error && error.status === 404) $("mo-content").textContent = "未找到该观察（404）：记录可能已过保留期清理，或服务端未启用正文接口；不显示旧正文，不自动重试。";
+        else if (error && (error.status === 401 || error.status === 403)) $("mo-content").textContent = "读取被拒绝（" + error.status + "）：管理凭据无效或缺少权限；不显示旧正文，不自动重试。";
+        else if (error && error.timeout) $("mo-content").textContent = "正文读取超时，结果未知；不自动重试，不显示旧正文。";
+        else $("mo-content").textContent = "正文读取失败，旧正文已清除；不会重发或补投。";
+      }).then(function() { if (live() && read === bodyGeneration) { bodyBusy = false; controls(); } });
+    });
   };
   controls();
 }
@@ -3307,6 +3336,7 @@ function renderCaptureApprovals() {
   var host=$("view"), revision=AUTH_REVISION, hash=location.hash;
   host.innerHTML=wsTabs("config","capture-approvals")+pageHead({eyebrow:"CAPTURE CONSENT",title:"采集范围审批",sub:"服务端接纳范围与手机本地同意分别管理；本页不会绑定机器人或开启手机采集"})+
     "<section class='card' id='ca-panel'><div class='row'><label>设备 ID <input id='ca-target' maxlength='256'></label><button class='mini' id='ca-load'>读取条件与审批记录</button></div><p id='ca-status'>输入设备后读取；不自动创建任何授权。</p><div id='ca-context'></div><div id='ca-rows'></div>"+
+    "<p class='note'>授权列表是安全元数据：校准规则、企微版本、引用、批准/到期时间与撤销标记；会话类型与显示标题仅在创建审批时录入，服务端列表不回传（撤销后即清除），因此此处不展示、也不代填。时间为 UTC 存储、按浏览器本地时区展示（含偏移量）。</p>"+
     "<label>已有审批 <select id='ca-choice'><option value=''>尚未选择</option></select></label><button class='mini' id='ca-revoke' disabled>撤销所选审批</button></section>"+
     "<section class='card'><h3>新建服务端接纳范围</h3><p class='note'>只使用已审核校准包的信息。审批后手机仍须具备对应校准，并由使用者在手机上明确同意。未校准、离线或授权过期时不应采集。</p>"+
     "<div class='row'><label>校准规则标识 <input id='ca-profile' maxlength='128'></label><label>规则文件 SHA256 <input id='ca-profile-hash' maxlength='64'></label><label>企微版本 <input id='ca-version' placeholder='校准记录中的版本名称(版本号)'></label></div>"+
@@ -3334,18 +3364,27 @@ function renderCaptureApprovals() {
     Promise.allSettled([api("GET",base+"/context?target="+encodeURIComponent(requested),undefined,undefined,live),api("GET",base+"?target="+encodeURIComponent(requested),undefined,undefined,live)]).then(function(results){
       if(!live()||read!==generation)return;
       var list=results[1].status==="fulfilled"?results[1].value:null;
+      // G5：服务端未启用（未开 -enable-query-retention / -enable-message-observations）时，
+      // 授权接口返回 503 QUERY_RETENTION_DISABLED（或旧服务端 404）。如实显示未启用空态，不伪造记录。
+      var listReason=results[1].status==="rejected"?results[1].reason:null;
+      if(!list&&listReason&&(listReason.status===503&&listReason.serverCode==="QUERY_RETENTION_DISABLED"||listReason.status===404)){
+        $("ca-context").textContent="服务端未启用消息观察（"+listReason.status+" "+(listReason.serverCode||"NOT_FOUND")+"）；接纳条件不可读。";
+        $("ca-rows").innerHTML="<p>服务端未启用消息观察（"+listReason.status+"）；没有审批记录可显示，未伪造数据。不能创建或撤销授权。</p>";
+        $("ca-status").textContent="服务端未启用消息观察；无审批记录，不会自动重试、创建或撤销。";
+        return;
+      }
       if(!list||list.target!==requested||!Array.isArray(list.items)||list.items.length>1000)throw new Error("Invalid approval list");
       var seen=Object.create(null);
-      if(!list.items.every(function(x){if(!x||x.target!==requested||!/^[a-f0-9]{32}$/.test(x.grantId)||seen[x.grantId]||typeof x.revoked!=="boolean"||typeof x.approvalRef!=="string"||!Number.isSafeInteger(x.validUntil)||["title","body","messageList","receiverURL"].some(function(k){return k in x;}))return false;seen[x.grantId]=true;return true;}))throw new Error("Invalid approval scope");
+      if(!list.items.every(function(x){if(!x||x.target!==requested||!/^[a-f0-9]{32}$/.test(x.grantId)||seen[x.grantId]||typeof x.revoked!=="boolean"||typeof x.approvalRef!=="string"||!Number.isSafeInteger(x.approvedAt)||!Number.isSafeInteger(x.validUntil)||["title","body","messageList","receiverURL"].some(function(k){return k in x;}))return false;seen[x.grantId]=true;return true;}))throw new Error("Invalid approval scope");
       rows=list.items;loaded=true;
       var cfg=results[0].status==="fulfilled"?results[0].value:null;
       if(cfg&&cfg.target===requested){context=cfg;contextAt=requestedAt;}
       $("ca-context").textContent=context&&context.enabled===true&&context.expectedOwner ? "当前机器人："+context.expectedOwner.robotId+"；回调记录："+(context.expectedCallback?context.expectedCallback.id:"未知") : "接纳条件未齐备或未启用；不能创建新审批，已有记录仍可核查与撤销。";
-      $("ca-rows").innerHTML=rows.length?"<table><thead><tr><th>审批 ID</th><th>引用</th><th>校准规则</th><th>企微版本</th><th>到期</th><th>状态</th></tr></thead><tbody>"+rows.map(function(x){return "<tr><td>"+esc(x.grantId)+"</td><td>"+esc(x.approvalRef)+"</td><td>"+esc(x.profileId)+"</td><td>"+esc(x.appVersion)+"</td><td>"+esc(fmtMs(x.validUntil))+"</td><td>"+(x.revoked?"已撤销/失效":"记录未标记撤销；当前有效性及手机同意另行核对")+"</td></tr>";}).join("")+"</tbody></table>":"<p>暂无审批记录；未创建授权。</p>";
+      $("ca-rows").innerHTML=rows.length?"<table><thead><tr><th>审批 ID</th><th>引用</th><th>校准规则</th><th>企微版本</th><th>批准时间</th><th>到期</th><th>状态</th></tr></thead><tbody>"+rows.map(function(x){return "<tr><td>"+esc(x.grantId)+"</td><td>"+esc(x.approvalRef)+"</td><td>"+esc(x.profileId)+"</td><td>"+esc(x.appVersion)+"</td><td>"+esc(fmtMs(x.approvedAt))+"</td><td>"+esc(fmtMs(x.validUntil))+"</td><td>"+(x.revoked?"已撤销/失效":"记录未标记撤销；当前有效性及手机同意另行核对")+"</td></tr>";}).join("")+"</tbody></table>":"<p>暂无审批记录；未创建授权。</p>";
       $("ca-choice").innerHTML="<option value=''>— 选择已有审批 —</option>"+rows.map(function(x){return "<option value='"+x.grantId+"'"+(x.revoked?" disabled":"")+">"+esc(x.approvalRef)+" · "+x.grantId+"</option>";}).join("");$("ca-choice").value="";
       rows.forEach(function(x){if(CAPTURE_GRANT_ATTEMPTS[key(x.approvalRef)])CAPTURE_GRANT_ATTEMPTS[key(x.approvalRef)]="recorded";});
       $("ca-status").textContent="已读取记录。新审批只允许在当前条件请求发起后 30 秒内确认；不自动开启手机采集。";
-    }).catch(function(){if(live()&&read===generation){clear();$("ca-status").textContent="读取失败或范围不符，状态未知；不会自动重试或创建审批。";}}).then(function(){if(live()&&read===generation){loading=false;controls();}});
+    }).catch(function(error){if(live()&&read===generation){clear();$("ca-status").textContent=error&&(error.status===401||error.status===403)?"读取被拒绝（"+error.status+(error.status===401?"，管理令牌无效或已过期":"，当前令牌缺少管理权限")+"）；授权记录状态未知；不会自动重试或创建审批。":"读取失败或范围不符，状态未知；不会自动重试或创建审批。";}}).then(function(){if(live()&&read===generation){loading=false;controls();}});
   }
   $("ca-load").onclick=load;
   $("ca-target").oninput=function(){if(!live())return;++generation;loading=false;clear();controls();$("ca-status").textContent="设备已变更，请重新读取；原请求不会用于新目标。";};
@@ -3367,7 +3406,7 @@ function renderCaptureApprovals() {
   $("ca-revoke").onclick=function(){
     var row=chosen();if(!live()||loading||mutating||!row||row.revoked||CAPTURE_GRANT_ATTEMPTS[key("revoke:"+row.grantId)])return;
     var read=generation,id=row.grantId,requestTarget=target;
-    confirmBox("撤销此范围审批","<p>设备："+esc(requestTarget)+"；审批："+esc(id)+"；引用："+esc(row.approvalRef)+"</p><p>清除受控正文并停止未发回调。已发送的数据不能收回；手机读取资格须随同步租约失效，不能把服务端响应当成手机已停止证明。</p>","撤销此审批",function(){
+    confirmBox("撤销此范围审批","<p>设备："+esc(requestTarget)+"；审批："+esc(id)+"；引用："+esc(row.approvalRef)+"</p><p>撤销会清除受控正文并停止未发回调；已获得发送许可的在途回调无法撤回，已发送的 HTTP 数据不能收回。手机读取资格须随同步租约失效，不能把服务端响应当成手机已停止证明。此操作不可恢复，需重新走审批才能再建范围。</p>","撤销此审批",function(){
       if(!live()||read!==generation||target!==requestTarget||mutating||!chosen()||chosen().grantId!==id)return;
       var attempt=key("revoke:"+id);if(CAPTURE_GRANT_ATTEMPTS[attempt])return;CAPTURE_GRANT_ATTEMPTS[attempt]="unknown";mutating=true;controls();
       api("DELETE","/api/v1/admin/message-observations/grants/"+encodeURIComponent(id),undefined,undefined,live).then(function(result){if(!live()||read!==generation)return;if(!result||result.grantId!==id||result.revoked!==true)throw new Error("Revocation response mismatch");row.revoked=true;CAPTURE_GRANT_ATTEMPTS[attempt]="revoked";$("ca-status").textContent="服务端撤销已确认；请重新读取记录。手机状态仍需核对，不重发任务。";}).catch(function(){if(live()&&read===generation)$("ca-status").textContent="撤销结果不明，先读取原审批记录，不自动重试。";}).then(function(){if(live()){mutating=false;context=null;controls();}});
