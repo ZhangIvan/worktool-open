@@ -32,6 +32,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -923,6 +924,229 @@ class DeviceSessionLoopGateTest {
         assertEquals(1, wire.sent.count { it.contains("\"socketType\":3") })
         assertTrue(wire.sent.indexOfFirst { it.contains("\"socketType\":3") } < wire.sent.indexOfLast { it.contains("\"socketType\":2") })
         loop.stop()
+    }
+
+    // ---- W2D（查询推送终态顺序一致性；W2-3 513 修复向同竞态面全量对齐）----
+
+    /** W2D 反例回归载体：指令步内推送后仍有后续步（复现「执行中推送先行」形态）。 */
+    private fun immediatePushExecutor(type: Int, publishType: Int, pushes: Int, marker: String = "239"): (StructuredResultSink) -> CommandExecutor = { sink ->
+        object : CommandExecutor {
+            override val commandType = type
+            override fun riskLevel(intent: CommandIntent) = RiskLevel.L0
+            fun emit(index: Int) = sink.onStructuredResult(publishType, buildJsonObject {
+                put("resultItemIndex", index)
+                put("synthetic", "w2d-$type")
+                if (publishType == 504 && type == 239) put("extraText", marker)
+            })
+            override fun buildPlan(intent: CommandIntent): ExecutionPlan = ExecutionPlan(type, RiskLevel.L0, "synthetic", "synthetic", listOf(
+                PlanStep("emit", "执行中推送（终态尚未产生）") {
+                    repeat(pushes - 1) { emit(it) }
+                    StepOutcome.success()
+                },
+                PlanStep("tail", "推送后的后续步（拉开推送与终态的间隔）") {
+                    if (pushes > 0) emit(pushes - 1)
+                    StepOutcome.success()
+                },
+            ))
+        }
+    }
+
+    private fun queryCommandFrame(builder: cn.worktool.open.core.protocol.session.FrameBuilder, commandId: String, type: Int,
+        extras: Map<String, kotlinx.serialization.json.JsonElement> = emptyMap(),
+    ): String = builder.build(
+        socketType = MessageTypes.SOCKET_MESSAGE_LIST,
+        commandId = commandId,
+        apiSend = 1,
+        list = listOf(WeworkMessageBean(type = type, roomType = 1, extras = buildMap {
+            put("epoch", JsonPrimitive(1))
+            extras.forEach { (k, v) -> put(k, v) }
+        })),
+    ).text
+
+    @Test
+    fun `W2D counterexample immediate structured family terminal precedes push on wire`() {
+        // 反例回归（W2D 全量盘点）：与 513 同竞态面的「执行期即时推送」族——原时序
+        // 「执行中 socket2 推送先行、执行后 socket3 终态后发」，两帧间隔含整段 UI
+        // 执行——连接在两帧之间断开即「推送已达而终态帧缺席」→ 服务端 ACK 死线迁
+        // execution_unknown。修复后断言：同一 FIFO 队列上网序恒为终态先于推送。
+        // 覆盖 214/239→504（别名通道，携 extraText=239 源标记）/306/504/505/511/
+        // 512/515（513 已由 W2-3 测试覆盖；506/507 为 commit 缓冲族，见专项登记测试）。
+        val group = { JsonPrimitive("synthetic-group") }
+        val cases = listOf(
+            Triple(214, mapOf("groupName" to group()), 214),
+            Triple(239, mapOf("newGroupName" to group()), 504),
+            Triple(306, emptyMap<String, kotlinx.serialization.json.JsonPrimitive>(), 306),
+            Triple(504, mapOf("groupName" to group()), 504),
+            Triple(505, emptyMap<String, kotlinx.serialization.json.JsonPrimitive>(), 505),
+            Triple(511, mapOf("objectName" to JsonPrimitive("2026-11-05")), 511),
+            Triple(512, mapOf("groupName" to group()), 512),
+            Triple(515, mapOf("groupName" to group()), 515),
+        )
+        for ((index, case) in cases.withIndex()) {
+            val (type, extras, pushType) = case
+            val wire = FakeTransport()
+            val published = mutableListOf<kotlinx.serialization.json.JsonObject>()
+            val baseFactory = immediatePushExecutor(type, pushType, pushes = 1)
+            val factory: (StructuredResultSink) -> CommandExecutor = { sink ->
+                baseFactory(object : StructuredResultSink {
+                    override fun onStructuredResult(commandType: Int, payload: kotlinx.serialization.json.JsonObject) {
+                        published.add(payload)
+                        sink.onStructuredResult(commandType, payload)
+                    }
+                })
+            }
+            val loop = newLoop(wire, InMemoryJournalStore(), ExecutorRegistry.of(factory(StructuredResultSink { _, _ -> error("unbound") })),
+                cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(), mutableListOf(),
+                queryFactory = { _, sink -> ExecutorRegistry.of(factory(sink)) })
+            loop.start()
+            wire.serverMessage(helloAckText(serverBuilder(now)))
+            val cid = "11111111-aaaa-4bbb-8ccc-0000000000e$index"
+            wire.serverMessage(queryCommandFrame(serverBuilder(now), cid, type, extras))
+            val firstResult = wire.sent.indexOfFirst { it.contains("\"socketType\":3") }
+            val firstPush = wire.sent.indexOfFirst { it.contains("\"socketType\":2") }
+            assertTrue("type=$type 终态回执索引($firstResult)必须先于结构化推送索引($firstPush)", firstResult >= 0 && firstPush > firstResult)
+            assertEquals("type=$type 推送恰好一次", 1, wire.sent.count { it.contains("\"socketType\":2") })
+            val push = codec.beans(Json.parseToJsonElement(wire.sent[firstPush]).jsonObject["list"]!!).single()
+            assertEquals("type=$type 推送载荷指令号", pushType, push.type)
+            assertEquals("type=$type 推送携带提交侧指令号", cid,
+                Json.parseToJsonElement(wire.sent[firstPush]).jsonObject["meta"]!!.jsonObject["commandId"]!!.jsonPrimitive.content)
+            assertEquals("type=$type 发布载荷恰好一份", 1, published.size)
+            // 239 别名通道源标记在发布载荷层保留（线上 extraText 字段经 bean 序列化
+            // KNOWN_KEYS 投影为类型化字段——既有线缆形态，与本顺序车道无关）。
+            if (type == 239) assertEquals("239", published.single()["extraText"]!!.jsonPrimitive.content)
+            val terminal = codec.beans(Json.parseToJsonElement(wire.sent[firstResult]).jsonObject["list"]!!).single()
+            assertEquals("type=$type 终态成功", 0, terminal.errorCode)
+            loop.stop()
+        }
+    }
+
+    @Test
+    fun `W2D counterexample 508 incremental items flushed after terminal in FIFO order`() {
+        // 508 v1（窗口最宽路径）：滚动逐群读取期间多次 501 项推送。修复后：全部项
+        // 在终态回执接纳后按原 resultItemIndex 顺序冲刷（FIFO 保序、不丢不重），
+        // emittedItemCount 计数语义不变（按发布时点已接纳发射计数）。
+        val wire = FakeTransport()
+        val factory = immediatePushExecutor(508, 501, pushes = 3)
+        val loop = newLoop(wire, InMemoryJournalStore(), ExecutorRegistry.of(factory(StructuredResultSink { _, _ -> error("unbound") })),
+            cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(), mutableListOf(),
+            queryFactory = { _, sink -> ExecutorRegistry.of(factory(sink)) })
+        loop.start()
+        wire.serverMessage(helloAckText(serverBuilder(now)))
+        val cid = "11111111-aaaa-4bbb-8ccc-0000000000e8"
+        wire.serverMessage(queryCommandFrame(serverBuilder(now), cid, 508, mapOf("queryResultVersion" to JsonPrimitive(1))))
+        val firstResult = wire.sent.indexOfFirst { it.contains("\"socketType\":3") }
+        val firstPush = wire.sent.indexOfFirst { it.contains("\"socketType\":2") }
+        assertTrue("终态回执必须先于首个 501 项推送", firstResult >= 0 && firstPush > firstResult)
+        val pushes = wire.sent.filter { it.contains("\"socketType\":2") }
+        assertEquals("三项增量推送全部送达", 3, pushes.size)
+        assertEquals("FIFO 保序：resultItemIndex 递增不乱序",
+            listOf(0, 1, 2), pushes.map { codec.beans(Json.parseToJsonElement(it).jsonObject["list"]!!).single().extras["resultItemIndex"]!!.jsonPrimitive.int })
+        assertEquals("推送均携带提交侧指令号", listOf(cid, cid, cid),
+            pushes.map { Json.parseToJsonElement(it).jsonObject["meta"]!!.jsonObject["commandId"]!!.jsonPrimitive.content })
+        val terminal = codec.beans(Json.parseToJsonElement(wire.sent[firstResult]).jsonObject["list"]!!).single()
+        assertEquals(0, terminal.errorCode)
+        assertEquals("emittedItemCount 按已接纳发射计数", 3,
+            Json.parseToJsonElement(terminal.metaJson!!).jsonObject["query508"]!!.jsonObject["emittedItemCount"]!!.jsonPrimitive.int)
+        loop.stop()
+    }
+
+    @Test
+    fun `W2D fault injection refused family push replays after reconnect with terminal first`() {
+        // 故障注入（W2-3 513 注入用例的泛化车道复刻，512 代表）：终态接纳后推送
+        // 上网被拒 → 重连 flushPending 同 eventId 幂等重建重放；终态唯一且恒先行
+        // （无重试轰炸/不重发新任务）。
+        val wire = FakeTransport().apply { uncertainReportSend = true }
+        val factory = immediatePushExecutor(512, 512, pushes = 1)
+        val loop = newLoop(wire, InMemoryJournalStore(), ExecutorRegistry.of(factory(StructuredResultSink { _, _ -> error("unbound") })),
+            cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(), mutableListOf(),
+            queryFactory = { _, sink -> ExecutorRegistry.of(factory(sink)) })
+        loop.start()
+        wire.serverMessage(helloAckText(serverBuilder(now)))
+        wire.serverMessage(queryCommandFrame(serverBuilder(now), "11111111-aaaa-4bbb-8ccc-0000000000e9", 512, mapOf("groupName" to JsonPrimitive("synthetic-group"))))
+        val firstResult = wire.sent.indexOfFirst { it.contains("\"socketType\":3") }
+        val firstPush = wire.sent.indexOfFirst { it.contains("\"socketType\":2") }
+        assertTrue("终态回执必须先于推送首投", firstResult >= 0 && firstPush > firstResult)
+        assertEquals(1, wire.sent.count { it.contains("\"socketType\":3") })
+        wire.uncertainReportSend = false
+        wire.serverMessage(helloAckText(serverBuilder(now), seq = 3, nonce = "7e3b98e90a47796c8e86633fddac8d91"))
+        val pushes = wire.sent.filter { it.contains("\"socketType\":2") }
+        assertEquals("首投留痕 + 同 eventId 重放 = 2 条记录", 2, pushes.size)
+        fun eventIdOf(text: String) =
+            Json.parseToJsonElement(text).jsonObject["meta"]!!.jsonObject["eventId"]!!.jsonPrimitive.content
+        assertEquals("重放必须同 eventId（幂等重建，非新任务）", eventIdOf(pushes[0]), eventIdOf(pushes[1]))
+        assertEquals(512, codec.beans(Json.parseToJsonElement(pushes[1]).jsonObject["list"]!!).single().type)
+        assertEquals(1, wire.sent.count { it.contains("\"socketType\":3") })
+        assertTrue(wire.sent.indexOfFirst { it.contains("\"socketType\":3") } < wire.sent.indexOfLast { it.contains("\"socketType\":2") })
+        loop.stop()
+    }
+
+    @Test
+    fun `W2D naturally safe raw query family rides terminal with no independent socket2 push`() {
+        // 天然安全路径顺序断言（防回退）：501/502/509 查询结果只随终态回执 rawMsg
+        // 上网（无独立 socket2 推送轨道）——不存在「推送先于终态」窗口，断言其
+        // 不蜕变出独立推送帧。
+        for (type in listOf(501, 502, 509)) {
+            val wire = FakeTransport()
+            val loop = newLoop(wire, InMemoryJournalStore(), ExecutorRegistry.of(ownedExecutor(type, {})),
+                cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(), mutableListOf(),
+                queryFactory = { sink, _ -> ExecutorRegistry.of(ownedExecutor(type, {
+                    sink.onQueryResult(type, when (type) {
+                        501 -> cn.worktool.open.feature.executor.query.QueryResult.GroupList(listOf("synthetic-name"))
+                        502 -> cn.worktool.open.feature.executor.query.QueryResult.FriendList(listOf("synthetic-name"))
+                        else -> cn.worktool.open.feature.executor.query.QueryResult.LocalFile("synthetic.bin", "/synthetic", 1L)
+                    })
+                })) })
+            loop.start()
+            wire.serverMessage(helloAckText(serverBuilder(now)))
+            val cid = "11111111-aaaa-4bbb-8ccc-000000000f${(type % 100) / 10}${type % 10}"
+            wire.serverMessage(queryCommandFrame(serverBuilder(now), cid, type))
+            assertEquals("type=$type 无独立 socket2 推送", 0, wire.sent.count { it.contains("\"socketType\":2") })
+            val terminals = wire.sent.filter { it.contains("\"socketType\":3") }
+            assertEquals("type=$type 终态恰好一条", 1, terminals.size)
+            val result = codec.beans(Json.parseToJsonElement(terminals.single()).jsonObject["list"]!!).single()
+            assertEquals(0, result.errorCode)
+            assertTrue("type=$type 数据本体随终态 rawMsg 上网", result.rawMsg!!.contains("synthetic"))
+            loop.stop()
+        }
+    }
+
+    @Test
+    fun `W2D registered commit buffered 506-507 push enqueues adjacent to terminal in same journal FIFO`() {
+        // 登记性顺序断言（防回退）：506/507（commit 缓冲族）维持原时序——推送经
+        // scope.commit() 在执行成功后、终态回执组装前于同线程**相邻**入同一 journal
+        // FIFO（两 enqueue 之间无 I/O/无 UI 步）。断连时两帧要么同批未达、要么
+        // 重放同序相邻到达（终态随同批/同次重放送达，E12 可收敛）——不存在 513
+        // 形态「推送已达而终态长时间缺席」的长窗口；故本族不改造（保持发布失败=
+        // 尝试 FAILED 的既有诚实契约）。
+        for (type in listOf(506, 507)) {
+            val wire = FakeTransport()
+            val journal = InMemoryJournalStore()
+            val events = mutableListOf<String>()
+            val factory: (cn.worktool.open.feature.executor.query.QueryResultSink, StructuredResultSink) -> ExecutorRegistry = { _, sink ->
+                ExecutorRegistry.of(ownedExecutor(type, { sink.onStructuredResult(type, buildJsonObject { put("nameList", kotlinx.serialization.json.JsonArray(listOf(JsonPrimitive("w2d-$type")))) }) }))
+            }
+            val loop = newLoop(wire, journal, ExecutorRegistry.of(ownedExecutor(type, {})),
+                cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(), events, queryFactory = factory)
+            loop.start()
+            wire.serverMessage(helloAckText(serverBuilder(now)))
+            val cid = "11111111-aaaa-4bbb-8ccc-000000000$type"
+            wire.serverMessage(queryCommandFrame(serverBuilder(now), cid, type))
+            assertEquals("type=$type 成功路径推送恰好一次", 1, wire.sent.count { it.contains("\"socketType\":2") })
+            val result = codec.beans(Json.parseToJsonElement(wire.sent.last { it.contains("\"socketType\":3") }).jsonObject["list"]!!).single()
+            assertEquals("type=$type 发布接纳即成功", 0, result.errorCode)
+            // journal FIFO 相邻性：推送条目与终态条目之间无任何其他出向帧
+            // （无心跳/无第三帧插入）——两帧在持久队列中绑定成对重放。
+            val entryTypes = journal.entries().map { entry ->
+                val obj = Json.parseToJsonElement(entry.frameText).jsonObject
+                (obj["socketType"]?.jsonPrimitive?.content ?: "?") to
+                    (obj["list"]?.let { codec.beans(it).singleOrNull()?.type } ?: -1)
+            }
+            val pushIdx = entryTypes.indexOfFirst { it.first == "2" && it.second == type }
+            val terminalIdx = entryTypes.indexOfFirst { it.first == "3" && it.second == type }
+            assertTrue("type=$type journal 含推送与终态条目", pushIdx >= 0 && terminalIdx >= 0)
+            assertEquals("type=$type 推送与终态在 journal FIFO 中相邻（无插入帧）", pushIdx + 1, terminalIdx)
+            loop.stop()
+        }
     }
 
     @Test
