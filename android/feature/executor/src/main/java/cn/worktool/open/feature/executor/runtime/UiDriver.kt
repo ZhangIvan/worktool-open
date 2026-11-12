@@ -75,6 +75,14 @@ interface UiDriver {
     val lastTargetForegroundFailure: String? get() = null
 
     /**
+     * 主内容根选取诊断（G5 root 选取缺陷修复，本地观察元数据）：真机适配层在
+     * 「active root 缺主界面锚且多窗并存」的饿死形态下填充窗口清单摘要
+     * （ordinal/owner/bounds 桶/节点计数）；JVM/单窗世界恒 null。失败信息
+     * 追加用（本地取证），不构成回执载荷或窗口归属判据。
+     */
+    val mainRootSelectionDiagnostic: String? get() = null
+
+    /**
      * 长按节点（消息长按菜单：回复/转发/撤回/多选入口，204/205/226/227/228 用）。
      *
      * 默认实现直发 LONG_CLICK 节点动作（与 core:accessibility AtomicOperations.longClick
