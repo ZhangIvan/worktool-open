@@ -35,9 +35,9 @@ data class TextSendResult(val observation: SendObservation, val reason: String)
 
 /** Reusable production executor core. Explicit composition only; missing evidence never grants access. */
 class TrustedTextSend(private val ui: TrustedTextUi, private val attempt: DurableSendAttempt,
-    private val expectedScope: SendScope, private val maxPolls: Int = 20) {
+    private val expectedScope: SendScope, private val maxPolls: Int = 20) : TextSendEvidence {
     init { require(maxPolls in 1..100) }
-    fun execute(intent: CommandIntent.SendText): TextSendResult {
+    override fun execute(intent: CommandIntent.SendText): TextSendResult {
         fun result(state: SendObservation, reason: String) = TextSendResult(state, reason)
         fun valid(s: SendSnapshot) = expectedScope.valid() && s.scope == expectedScope &&
             s.exactTarget == intent.targetRoom && s.uniqueTarget && s.revision >= 0 &&
