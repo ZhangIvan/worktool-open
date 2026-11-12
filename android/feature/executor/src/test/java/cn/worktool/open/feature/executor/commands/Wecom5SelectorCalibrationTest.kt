@@ -328,4 +328,22 @@ class Wecom5SelectorCalibrationTest {
         assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, (outcome as StepOutcome.Failure).errorCode)
         assertEquals("零动作（不猜坐标）", 0, driver.actionLog.size)
     }
+
+    /** G5 root 选取缺陷修复：饿死形态的 Tab 缺失失败信息附带驱动层窗口清单摘要（本地取证）。 */
+    @Test
+    fun `饿死形态失败信息附窗口清单摘要`() {
+        val root = dialogWindow()
+        val base = FakeUiDriver(FakeClock()).apply { show(FakeScreen("dialog-real", root)) }
+        val driver = object : cn.worktool.open.feature.executor.runtime.UiDriver by base {
+            override val mainRootSelectionDiagnostic =
+                "main_root_selection_v1:windows=2;application=2;targetOwner=1;anchorHits=0;" +
+                    "activeHasAnchor=false;kept=active;selectedWindowId=20"
+        }
+        val outcome = CommonSteps.openContactsTab(rules).action(driver)
+        assertTrue(outcome is StepOutcome.Failure)
+        val reason = (outcome as StepOutcome.Failure).reason
+        assertTrue(reason.contains("「通讯录」Tab 缺失"))
+        assertTrue("失败信息附带清单摘要", reason.contains("[main_root_selection_v1:"))
+        assertTrue(reason.contains("kept=active"))
+    }
 }
