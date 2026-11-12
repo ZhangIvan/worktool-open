@@ -169,16 +169,16 @@ class ReliableCommandSessionTest {
     }
     private fun bean()=WeworkMessageBean(203,roomType=1,extras=mapOf("targetRoom" to JsonPrimitive("synthetic room"),"receivedContent" to JsonPrimitive("synthetic message"),"epoch" to JsonPrimitive(1),"ts" to JsonPrimitive(now),"originalCreatedAt" to JsonPrimitive(now)))
     private data class Running(val loop: DeviceSessionLoop,val wire: FakeTransport,val builder: FrameBuilder,val scheduler: ImmediateScheduler)
-    private fun running(store: Store,effects: AtomicInteger,pause: PauseManager=NeverPausedPauseManager(), registry: ExecutorRegistry=ExecutorRegistry.of(CountingSendTextExecutor(effects)), trusted: TrustedTextConfiguration? = null, configVersion: () -> Long? = { 0L }, ttl: () -> Long? = { null }): Running {
-        val wire=FakeTransport();val mode=ReliableMode(store);val scheduler=ImmediateScheduler()
+    private fun running(store: Store,effects: AtomicInteger,pause: PauseManager=NeverPausedPauseManager(), registry: ExecutorRegistry=ExecutorRegistry.of(CountingSendTextExecutor(effects)), trusted: TrustedTextConfiguration? = null, screen: ScreenEvidenceSendConfiguration? = null, ordinary: Boolean = false, configVersion: () -> Long? = { 0L }, ttl: () -> Long? = { null }): Running {
+        val wire=FakeTransport();val mode=if(ordinary)null else ReliableMode(store);val scheduler=ImmediateScheduler()
         val loop=DeviceSessionLoop(DeviceCredentials(scope.deviceId,tokenHex,1,wsPath="/synthetic"),"https://example.invalid",crypto,
             InMemoryJournalStore(),scheduler,{now},registry,{StubDriver()},pause,
-            transportFactory=FakeTransport.Factory(wire),reliableMode=mode,retryCountProvider={5},trustedText=trusted,configurationVersion=configVersion,expiredTtlMillis=ttl,executionQueueFactory={DirectCommandExecutionQueue()})
+            transportFactory=FakeTransport.Factory(wire),reliableMode=mode,retryCountProvider={5},trustedText=trusted,screenEvidenceSend=screen,configurationVersion=configVersion,expiredTtlMillis=ttl,executionQueueFactory={DirectCommandExecutionQueue()})
         loop.start();wire.serverMessage(hello())
         val builder=FrameBuilder(codec,{token},{1},crypto,{now},SendSequencer().apply { next() })
         val helloId=(codec.decode(wire.sent.first()) as WireMessage.Control).control.meta.eventId
         val ready=JsonObject(scope.fields()+mapOf("kind" to JsonPrimitive("reliable_ready"),"helloEventId" to JsonPrimitive(helloId)))
-        wire.serverMessage(builder.build(3,encrypt=true,reliablePayload=JsonArray(listOf(ready))).text)
+        if(!ordinary)wire.serverMessage(builder.build(3,encrypt=true,reliablePayload=JsonArray(listOf(ready))).text)
         return Running(loop,wire,builder,scheduler)
     }
     private fun deliver(r: Running,id: String="33333333-3333-4333-8333-333333333333",beans: List<WeworkMessageBean> = listOf(bean())) {
@@ -388,6 +388,44 @@ class ReliableCommandSessionTest {
             assertFalse(replay.contains("SEND_NOT_ATTEMPTED"))
             rebuilt.loop.stop()
         }
+    }
+
+    // ---- G5 屏证据适配器装配（用户裁决全功能交付）：durable claim 铸造语义 ----
+
+    /** 适配器仅由 durable claim 铸造；无 UI 时如实 UNKNOWN，不虚构成功、不落终态。 */
+    @Test fun screenEvidence203MintedThroughDurableClaimFailsHonestlyWithoutUi() {
+        val store = Store(scope); val effects = AtomicInteger()
+        val r = running(store, effects, screen = ScreenEvidenceSendConfiguration()) // canary=Counting 执行器
+        deliver(r)
+        assertEquals("适配器应替换 canary 执行器（durable claim 铸造生效）", 0, effects.get())
+        val command = store.incoming.values.single()
+        assertEquals("无界面根节点 → 不称发送 → durable UNKNOWN", CommandState.UNKNOWN, command.state)
+        assertNull("不发终态回执", command.resultId)
+        assertNull(store.resultForCommand(command.id))
+        deliver(r); assertEquals("不重发（UNKNOWN 不可复活）", 0, effects.get())
+        r.loop.stop()
+    }
+
+    /** 严格可信组合（trustedText）在场时屏证据适配器不并行铸造（严格优先，永不双发）。 */
+    @Test fun screenEvidenceConfigNeverBypassesStrictTrustedComposition() {
+        val store = Store(scope); val ui = TextUi()
+        val r = running(store, AtomicInteger(), registry = ExecutorRegistry.defaultP0(),
+            trusted = ui.config(), screen = ScreenEvidenceSendConfiguration())
+        deliver(r)
+        assertEquals(1, ui.inputs); assertEquals(1, ui.sends)
+        val command = store.incoming.values.single()
+        assertEquals(CommandState.COMPLETED, command.state)
+        assertTrue(store.resultForCommand(command.id)!!.body.toString().contains("LOCAL_SENT"))
+        r.loop.stop()
+    }
+
+    /** 普通会话（无 reliable 装配）即使配置了适配器也不铸造：配置本身不构成新门。 */
+    @Test fun ordinarySessionWithScreenEvidenceConfigDoesNotMintAdapter() {
+        val store = Store(scope); val effects = AtomicInteger()
+        val r = running(store, effects, screen = ScreenEvidenceSendConfiguration(), ordinary = true)
+        deliver(r)
+        assertEquals("普通路径无 durable claim → 无适配器 → 原注册表执行", 1, effects.get())
+        r.loop.stop()
     }
 
     @Test fun batchAndCapacityRejectBeforeAnyEffect() {

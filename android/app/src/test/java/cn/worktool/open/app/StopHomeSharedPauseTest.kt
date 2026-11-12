@@ -24,6 +24,22 @@ class StopHomeSharedPauseTest {
         override fun childAt(index: Int): UiNode? = null
         override fun performAction(action: Int, textArgument: String?) = false
     }
+
+    /** G5 校准 2026-11-12：主界面证据=底栏容器 ibe 内的「通讯录」Tab 标签。 */
+    private class Bar(private val tab: Node) : UiNode {
+        override val viewIdResourceName = "com.tencent.wework:id/ibe"
+        override val className = "android.widget.LinearLayout"
+        override val text: String? = null
+        override val contentDescription: String? = null
+        override val isClickable = false
+        override val isEditable = false
+        override val isScrollable = false
+        override val bounds = NodeRect(0, 2201, 1080, 2356)
+        override val parent: UiNode? = null
+        override val childCount = 1
+        override fun childAt(index: Int): UiNode? = if (index == 0) tab else null
+        override fun performAction(action: Int, textArgument: String?) = false
+    }
     private class Driver : UiDriver, QueryWindowDriverFactory {
         override fun openQueryWindowDriver(): QueryWindowGuard {
             val snapshot = currentRoot()
@@ -41,7 +57,7 @@ class StopHomeSharedPauseTest {
         var throwBack = false
         var acceptBack = true
         override fun currentRoot(): UiNode {
-            val node = Node(if (backs >= homeAt) "通讯录" else "synthetic-chat")
+            val node: UiNode = if (backs >= homeAt) Bar(Node("通讯录")) else Node("synthetic-chat")
             afterRead()
             return node
         }

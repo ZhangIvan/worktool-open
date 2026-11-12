@@ -103,7 +103,7 @@ class GetGroupListExecutor(
             timeouts.pollMs,
             "群「$name」聊天页标题",
         ) { root ->
-            if (rules.find(root, WeworkSelectorIds.MESSAGE_TAB) != null) {
+            if (rules.bottomBarTab(root, WeworkSelectorIds.MESSAGE_TAB) != null) {
                 null // 仍在消息列表页（会话行同名文本防误判）
             } else {
                 findGroupHeader(root, name)

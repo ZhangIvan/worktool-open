@@ -25,6 +25,23 @@ class StopHomeActiveWindowTest {
         override fun childAt(index: Int): UiNode? = null
         override fun performAction(action: Int, textArgument: String?) = false
     }
+
+    /** G5 校准 2026-11-12：主界面证据=底栏容器 ibe 内的「通讯录」Tab 标签。 */
+    private class Bar(private val tab: Node, override val windowId: Int) : UiNode {
+        override val packageName = "com.tencent.wework"
+        override val viewIdResourceName = "com.tencent.wework:id/ibe"
+        override val className = "android.widget.LinearLayout"
+        override val text: String? = null
+        override val contentDescription: String? = null
+        override val isClickable = false
+        override val isEditable = false
+        override val isScrollable = false
+        override val bounds = NodeRect(0, 2201, 1080, 2356)
+        override val parent: UiNode? = null
+        override val childCount = 1
+        override fun childAt(index: Int): UiNode? = if (index == 0) tab else null
+        override fun performAction(action: Int, textArgument: String?) = false
+    }
     private class Driver : UiDriver, QueryWindowDriverFactory {
         val trace = mutableListOf<String>()
         var ownership = "target"
@@ -39,7 +56,10 @@ class StopHomeActiveWindowTest {
         var afterRead: () -> Unit = {}
         var afterBack: () -> Unit = {}
         var afterSleep: () -> Unit = {}
-        fun node() = Node(if (backs >= homeAt) "通讯录" else "synthetic-chat", id)
+        fun node(): UiNode {
+            val windowId = id
+            return if (backs >= homeAt) Bar(Node("通讯录", windowId), windowId) else Node("synthetic-chat", windowId)
+        }
         override fun currentRoot(): UiNode {
             trace += "fallback-read:$ownership:$id"
             val root = node(); afterRead(); return root

@@ -12,10 +12,13 @@ import org.junit.Test
 class RecentQuerySafetyTest {
     private fun home(custom: Boolean = false) = fakeNode(cls = VIEW_GROUP) {
         add(fakeNode(text = "消息", resId = "com.tencent.wework:id/o6j"))
-        add(fakeNode(text = "消息", resId = "com.tencent.wework:id/ibi"))
-        add(fakeNode(text = "通讯录"))
+        // G5 校准 2026-11-12：Tab 定位以底栏容器 ibe 限定（顶栏 o6j「消息」与 Tab 同文）。
+        add(fakeNode(cls = "android.widget.LinearLayout", resId = "com.tencent.wework:id/ibe") {
+            add(fakeNode(text = "消息", resId = "com.tencent.wework:id/ibi"))
+            add(fakeNode(text = "通讯录"))
+        })
         add(fakeNode(cls = "androidx.recyclerview.widget.RecyclerView", resId = if (custom) "synthetic:list" else "com.tencent.wework:id/db5") {
-            add(fakeNode(text = "synthetic-a", resId = if (custom) "synthetic:item" else "com.tencent.wework:id/ibi"))
+            add(fakeNode(text = "synthetic-a", resId = if (custom) "synthetic:item" else "com.tencent.wework:id/n45"))
         })
         add(fakeNode(text = "outside", resId = "synthetic:outside"))
     }
@@ -57,7 +60,7 @@ class RecentQuerySafetyTest {
         SelectorDef("wework.conversation.list_container", MatchSpec(resourceId="synthetic:missing"))))))
     @Test fun hiddenListRefuses() = refuses(Wrapped(home(), "com.tencent.wework:id/db5"))
     @Test fun hiddenTitleRefuses() = refuses(Wrapped(home(), "com.tencent.wework:id/o6j"))
-    @Test fun hiddenNamesRefuse() = refuses(Wrapped(home(), "com.tencent.wework:id/ibi"))
+    @Test fun hiddenNamesRefuse() = refuses(Wrapped(home(), "com.tencent.wework:id/n45"))
     @Test fun missingChildRefuses() = refuses(Wrapped(home(), missing=true))
     @Test fun excessiveDepthRefuses() {
         val root = home(); var node = root

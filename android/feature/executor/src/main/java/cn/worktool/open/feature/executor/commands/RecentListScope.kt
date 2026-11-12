@@ -15,8 +15,8 @@ internal object RecentListScope {
         val nodes = tree.flatten().toSet()
         val titles = rules.findAll(tree, WeworkSelectorIds.CHAT_TITLE)
         if (titles.size != 1 || titles.single() !in nodes || titles.single().text != "消息") return null
-        if (rules.find(tree, WeworkSelectorIds.MESSAGE_TAB) == null ||
-            rules.find(tree, WeworkSelectorIds.CONTACTS_TAB) == null) return null
+        if (rules.bottomBarTab(tree, WeworkSelectorIds.MESSAGE_TAB) == null ||
+            rules.bottomBarTab(tree, WeworkSelectorIds.CONTACTS_TAB) == null) return null
         val lists = rules.findAll(tree, WeworkSelectorIds.CONVERSATION_LIST_CONTAINER)
         if (lists.size != 1 || lists.single() !in nodes || lists.single() === tree) return null
         val bounded = snapshot(lists.single(), null, intArrayOf(0), 0) ?: return null

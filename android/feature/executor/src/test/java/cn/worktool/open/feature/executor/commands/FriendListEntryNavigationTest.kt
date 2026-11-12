@@ -289,7 +289,10 @@ class FriendListEntryNavigationTest {
 
     @Test fun ambiguousMarkerStopsBeforeBackWithoutClaimingPageIdentity() {
         val s = Scenario()
-        s.world.home.screen.root.add(fakeNode(text = s.world.home.contactsTab!!.text, clickable = true))
+        // G5 校准 2026-11-12：Tab 观察域=底栏容器 ibe——歧义须发生在底栏内
+        // （页面标题同文已不进入观察域，不构成歧义）。
+        val bar = s.world.home.screen.root.children.first { it.viewIdResourceName == "com.tencent.wework:id/ibe" }
+        (bar as FakeExecutorNode).add(fakeNode(text = s.world.home.contactsTab!!.text, clickable = true))
         val report = s.run("ambiguous-marker")
         assertEquals(ExecutionStatus.FAILED, report.status)
         assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)

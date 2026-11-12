@@ -15,16 +15,18 @@ import cn.worktool.open.feature.executor.runtime.StepTimeouts
 import cn.worktool.open.feature.executor.runtime.WeworkScreenRules
 
 /**
- * Default 203 remains blocked before effects. A per-command TrustedTextSend may only be
- * injected by the reliable session after a durable claim, with reviewed evidence adapters.
- * SessionRuntime does not provision such an adapter. Local execution is not recipient delivery.
- * Historical UNKNOWN attempts never authorize a new execution.
+ * Default 203 remains blocked before effects. A per-command trusted send ([TextSendEvidence]:
+ * the strict [TrustedTextSend] core or a reviewed screen-evidence adapter) may only be
+ * injected by the reliable session after a durable claim. Shipped registries stay
+ * adapter-less (blocked); SessionRuntime provisions the reviewed screen-evidence
+ * adapter only for that durable-claim reliable path. Local execution is not recipient
+ * delivery. Historical UNKNOWN attempts never authorize a new execution.
  */
 @Suppress("UNUSED_PARAMETER")
 class SendTextExecutor(
     rules: WeworkScreenRules = WeworkScreenRules(),
     timeouts: StepTimeouts = StepTimeouts(),
-    private val trustedSend: TrustedTextSend? = null,
+    private val trustedSend: TextSendEvidence? = null,
     private val observed: (TextSendResult) -> Unit = {},
 ) : TypedCommandExecutor<CommandIntent.SendText>() {
     override val commandType: Int get() = MessageTypes.SEND_MESSAGE

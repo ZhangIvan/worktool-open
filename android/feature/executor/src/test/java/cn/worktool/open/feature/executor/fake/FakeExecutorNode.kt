@@ -79,6 +79,7 @@ fun fakeNode(
     editable: Boolean = false,
     scrollable: Boolean = false,
     contentDesc: String? = null,
+    bounds: NodeRect? = null,
     block: (FakeExecutorNode.() -> Unit)? = null,
 ): FakeExecutorNode = FakeExecutorNode(
     initialText = text,
@@ -88,6 +89,7 @@ fun fakeNode(
     isClickable = clickable,
     isEditable = editable,
     isScrollable = scrollable,
+    bounds = bounds ?: NodeRect(0, 0, 100, 100),
 ).also { node -> block?.invoke(node) }
 
 const val TEXT_VIEW = "android.widget.TextView"

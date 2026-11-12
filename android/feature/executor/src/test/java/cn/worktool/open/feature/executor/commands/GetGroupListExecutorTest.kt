@@ -132,13 +132,13 @@ class GetGroupListExecutorTest {
         val gate = cn.worktool.open.feature.executor.fake.FakePauseGate()
         val hiddenRow = cn.worktool.open.feature.executor.fake.fakeNode(
             text = "第二页群",
-            resId = "com.tencent.wework:id/ibi",
+            resId = "com.tencent.wework:id/n45",
             cls = "android.widget.TextView",
             clickable = true,
         )
         val visibleRow = cn.worktool.open.feature.executor.fake.fakeNode(
             text = "首屏会话",
-            resId = "com.tencent.wework:id/ibi",
+            resId = "com.tencent.wework:id/n45",
             cls = "android.widget.TextView",
             clickable = true,
         )
@@ -149,7 +149,12 @@ class GetGroupListExecutorTest {
         val screen = cn.worktool.open.feature.executor.fake.FakeScreen(
             name = "home",
             root = cn.worktool.open.feature.executor.fake.fakeNode(cls = "android.view.ViewGroup") {
-                add(cn.worktool.open.feature.executor.fake.fakeNode(text = "消息", cls = "android.widget.TextView", clickable = true))
+                // G5 校准 2026-11-12：Tab 观察域=底栏容器 ibe（goHome/atHome 判主界面）。
+                add(cn.worktool.open.feature.executor.fake.fakeNode(
+                    cls = "android.widget.LinearLayout", resId = "com.tencent.wework:id/ibe") {
+                    add(cn.worktool.open.feature.executor.fake.fakeNode(text = "消息", cls = "android.widget.TextView", clickable = true))
+                    add(cn.worktool.open.feature.executor.fake.fakeNode(text = "通讯录", cls = "android.widget.TextView", clickable = true))
+                })
                 add(container)
             },
         )

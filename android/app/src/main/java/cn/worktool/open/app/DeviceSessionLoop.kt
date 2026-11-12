@@ -158,6 +158,13 @@ class DeviceSessionLoop(
     private val trustedText: TrustedTextConfiguration? = null,
     /** Synthetic-only experiment, deliberately not provisioned in SessionRuntime. */
     private val bestEffortText: BestEffortTextConfiguration? = null,
+    /**
+     * Screen-evidence 203 adapter provisioning (SessionRuntime assembly): minted per
+     * command ONLY by [ClaimedTextAuthority] after the existing durable journal claim
+     * (reliable admission; A2-SAFE configuration gate unchanged, no new gate/permission).
+     * null (default) keeps 203 blocked exactly as before.
+     */
+    private val screenEvidenceSend: ScreenEvidenceSendConfiguration? = null,
     /** Fresh executors capture these attempt-owned sinks, including their plan callbacks. */
     private val queryRegistryFactory: ((cn.worktool.open.feature.executor.query.QueryResultSink,
         cn.worktool.open.feature.executor.ports.StructuredResultSink) -> ExecutorRegistry)? = null,
@@ -580,6 +587,38 @@ class DeviceSessionLoop(
             }
             return cn.worktool.open.feature.executor.commands.TrustedTextSend(guardedUi, attempt, config.scope)
         }
+
+        /**
+         * Screen-evidence 203 adapter, minted only from this successful durable CAS (same
+         * admission as the strict path; A2-SAFE configuration gate stays in front, unchanged).
+         * Strict reviewed composition (trustedText) stays authoritative when provisioned.
+         * LOCAL_SENT is screen evidence only; recipient delivery is never claimed.
+         */
+        fun evidenceSender(intent: cn.worktool.open.feature.executor.intent.CommandIntent.SendText):
+            cn.worktool.open.feature.executor.commands.ScreenEvidenceTextSend? {
+            val config = screenEvidenceSend ?: return null
+            if (trustedText != null || mode.scope.deviceId != credentials.deviceId) return null
+            val admittedIntent = normalizer.normalize(codec.beans(record.body.getValue("payload")).single())
+            if (admittedIntent !is NormalizedIntent.Valid || admittedIntent.intent != intent) return null
+            val authority = object : cn.worktool.open.feature.executor.commands.ClaimedSendAuthority {
+                override fun claim(request: cn.worktool.open.feature.executor.intent.CommandIntent.SendText):
+                    Boolean = synchronized(sendAuthorityLock) {
+                    if (!valid() || consumed || request != intent) return@synchronized false
+                    val persisted = mode.journal.command(record.id) ?: return@synchronized false
+                    if (persisted.state != CommandState.STARTED || persisted.canonical != record.canonical) return@synchronized false
+                    consumed = true
+                    true
+                }
+                override fun <T : Any> act(action: () -> T): T? {
+                    // Validity is rechecked before each phase; the guard is not held during
+                    // the action and is not atomic with the external app (session/stop guard only).
+                    val allowed = synchronized(sendAuthorityLock) { valid() && consumed }
+                    return if (allowed) action() else null
+                }
+            }
+            return cn.worktool.open.feature.executor.commands.ScreenEvidenceTextSend(
+                driver, authority, config.rules, config.timeouts)
+        }
     }
 
     private fun executeReliableRecord(record: DurableCommand) {
@@ -978,7 +1017,11 @@ class DeviceSessionLoop(
             onEvent?.invoke("Experimental text ${observation.phase}: ${observation.reason}; durable UNKNOWN; phase not recoverable")
             return
         }
-        val textSender = textIntent?.let { textAuthority?.sender(it) }
+        // Trusted send composition: strict reviewed evidence wins; the screen-evidence
+        // adapter is the fallback minted from the same durable claim (never both).
+        val textSender: cn.worktool.open.feature.executor.commands.TextSendEvidence? =
+            textIntent?.let { textAuthority?.sender(it) }
+                ?: textIntent?.let { textAuthority?.evidenceSender(it) }
         val executionRegistry = if (textSender != null) ExecutorRegistry.of(
             cn.worktool.open.feature.executor.commands.SendTextExecutor(trustedSend = textSender,
                 observed = { textResult = it })) else registry

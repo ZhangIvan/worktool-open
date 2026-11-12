@@ -62,7 +62,7 @@ class PassFriendExecutor(
         description = "切换到底部「通讯录」Tab",
     ) { driver ->
         val tab = driver.currentRoot()
-            ?.let { rules.find(it, WeworkSelectorIds.CONTACTS_TAB) }
+            ?.let { rules.bottomBarTab(it, WeworkSelectorIds.CONTACTS_TAB) }
             ?: return@PlanStep StepOutcome.Failure(
                 ExecutorErrorCodes.NODE_NOT_FOUND,
                 "「通讯录」Tab 缺失（当前不在主界面？）",
