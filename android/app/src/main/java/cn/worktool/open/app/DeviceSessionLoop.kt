@@ -1082,7 +1082,17 @@ class DeviceSessionLoop(
                     terminalDetails = if (terminalDetailsEnabled && type == normalized.intent.commandType)
                         report.terminalDetailsFor(normalized.intent) else null,
                     durable503 = ctx.durable503, epoch = epoch,
-                    onQueryAdmitted = if (rawPending && !ctx.durable503) { { ledger(commandId, epoch, started = true, outcome = "success") } } else null)
+                    onQueryAdmitted = if (rawPending && !ctx.durable503) { { ledger(commandId, epoch, started = true, outcome = "success") } } else null,
+                    // 分页名单查询（502/507）成功回执附停止原因：当前证据模型下
+                    // 无法证明真实末页，partial 恒 true；失败/暂停路径不携带（无名单外发）。
+                    queryPagination = if (type == 502 || type == 507) report.queryStopDiagnostics?.let { d ->
+                        buildJsonObject {
+                            put("version", 1)
+                            put("partial", true)
+                            put("stopReason", d.reason.name)
+                            put("observedPages", d.observedPages)
+                        }
+                    } else null)
             }
             ExecutionStatus.FAILED -> {
                 ledger(commandId, epoch, started = true, outcome = "failure")
@@ -1135,7 +1145,9 @@ class DeviceSessionLoop(
                 val signal = when (diagnostic.reason) {
                     cn.worktool.open.feature.executor.runtime.QueryStopReason.NOT_REACHED -> "尚未观察到停止信号"
                     cn.worktool.open.feature.executor.runtime.QueryStopReason.EMPTY_REGION -> "空区域"
-                    cn.worktool.open.feature.executor.runtime.QueryStopReason.SCROLL_REJECTED -> "滚动未获接受"
+                    cn.worktool.open.feature.executor.runtime.QueryStopReason.SCROLL_REJECTED -> "滚动未获接受（边界信号）"
+                    cn.worktool.open.feature.executor.runtime.QueryStopReason.NO_SCROLL_PROGRESS -> "滚动无进展（页面观察未变化）"
+                    cn.worktool.open.feature.executor.runtime.QueryStopReason.REPEATED_PAGE -> "重复页（页面观察与先前页一致）"
                     cn.worktool.open.feature.executor.runtime.QueryStopReason.PAGE_BUDGET_EXHAUSTED -> "读取次数达到上限"
                 }
                 val outcome = when (report.status) {
@@ -1257,6 +1269,9 @@ class DeviceSessionLoop(
         epoch: Long = 0L,
         onQueryAdmitted: (() -> Unit)? = null,
         terminalDetails: JsonObject? = null,
+        // 仅在成功回执携带 partial 名单时附加（502/507 分页读取诊断；spec §4.3
+        // queryPagination v1：停止读取≠完整名单，partial 恒 true，不新增名单形状变化）。
+        queryPagination: JsonObject? = null,
     ) {
         // W-M6：批量结果并入回执（有逐格上报则覆盖单目标归档；空批=首批行为）。
         val batch = takeBatchOutcomes?.invoke().orEmpty()
@@ -1306,6 +1321,7 @@ class DeviceSessionLoop(
                     put("emittedItemCount", queryResults.size)
                     put("coverage", "unverified")
                 })
+                queryPagination?.let { put("queryPagination", it) }
                 if (localTextSent) {
                     put("executionEvidence", "LOCAL_SENT")
                     put("recipientDelivery", "UNKNOWN")

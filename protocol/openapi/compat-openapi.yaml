@@ -1053,7 +1053,7 @@ paths:
       tags: [compat-history]
       operationId: listResultHistory
       summary: 指令执行结果历史（上游 rawMsg/list 等价面，messageId 闭环）
-      description: 仅含有 exec_result 回执的指令；errorCode 透传 + errorCodeName 注解 + 203 结果限定字段（docs/15 语义一致确认项）。
+      description: 仅含有 exec_result 回执的指令；errorCode 透传 + errorCodeName 注解 + 203 结果限定字段（docs/15 语义一致确认项）。502/507 成功回执可携带 queryPagination v1（{version,partial,stopReason,observedPages}；partial 恒 true，停止读取≠完整名单，spec §4.3），缺省=未声明。
       security:
         - bearerToken: []
       parameters:
@@ -1092,6 +1092,17 @@ paths:
                       timeCost: 1200
                       successList: [demo-user]
                       failList: []
+                    - messageId: 6f1c2b34-0000-4000-8000-00000000c004
+                      robotId: robot-demo-01
+                      type: 502
+                      rawMsg: '[{"type":502,"nameList":["demo-friend"]}]'
+                      apiSend: 1
+                      runTime: 1793613601300
+                      finalState: succeeded
+                      rawSuccess: 0
+                      errorReason: ''
+                      timeCost: 900
+                      queryPagination: {version: 1, partial: true, stopReason: SCROLL_REJECTED, observedPages: 2}
         '400':
           description: 101011 过滤参数非法
         '401':

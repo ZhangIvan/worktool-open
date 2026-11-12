@@ -800,6 +800,22 @@ func outboxEffect(db *sqlite.DB, cmd *sqlite.Command, r *wire.ExecResult, edge s
 		if r.RawMsg != "" {
 			payload["rawMsg"] = r.RawMsg
 		}
+		// P2 分页车道（契约 §三.D）：502/507 成功回执可携带 metaJson.queryPagination
+		// v1（partial 恒 true + 停止原因 + 位置=观察页数）。只投影四个冻结字段的
+		// 严格白名单形状；停止读取不等于完整名单，partial 不得被解读为完成。
+		// 旧端不携带则键缺席、语义不变；声明了但形状非法时仅审计，不改变终态处理。
+		if cmd.CommandType == 502 || cmd.CommandType == 507 {
+			if claim, present, e := r.QueryPaginationClaim(); present {
+				if e != nil || claim == nil {
+					if ae := db.InsertAudit(context.Background(), tx, "query_pagination_invalid", cmd.CommandID,
+						fmt.Sprintf("type=%d err=%v", cmd.CommandType, e), now); ae != nil {
+						return ae
+					}
+				} else {
+					payload["queryPagination"] = claim.Map()
+				}
+			}
+		}
 		return db.EnqueueOutbox(context.Background(), tx, "exec_result", cmd.CommandID, payload, now)
 	}
 }

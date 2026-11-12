@@ -3059,6 +3059,7 @@ function renderTaskCurrentBody(j, current) {
       (ec !== undefined ? errLine(ec) : "") +
       (r.kind === "exec_result" && hasDeviceDryRunClaim(c, r.payload) ? "<p class='note'>设备报告干跑：这是客户端声明，不是无副作用或收件方送达的证明；不评价历史尝试。</p>" : "") +
       (r.kind === "exec_result" && hasLocalSendEvidence(c, r.payload) ? "<p class='note'>设备报告本机发送已确认；收件方送达未知。回调投递成功不代表消息送达。</p>" : "") +
+      (r.kind === "exec_result" && validQueryPagination(r.payload && r.payload.queryPagination) ? "<p class='note'>分页名单读取：partial（部分观察）——停止原因 " + esc(String(r.payload.queryPagination.stopReason)) + "（" + esc(QUERY_PAGINATION_REASONS[r.payload.queryPagination.stopReason] || "") + "）· 观察页数 " + esc(String(r.payload.queryPagination.observedPages)) + "。停止读取不等于完整名单；无真实末页证明时不宣称完成。</p>" : "") +
       "<details class='adv'><summary>原始记录（高级）</summary><pre class='json'>" + esc(prettyJSON(r.payload)) + "</pre></details>";
   }).join("") : "<p class='empty'>暂无关联 outbox 记录；不能据此判断执行成败或是否存在查询内容。</p>";
   $("tc-body").innerHTML =
@@ -3147,6 +3148,7 @@ function renderQueryRetentionResult(c, current) {
       "<p>数据：" + esc(queryRetentionState(row.dataState)) + "；投递：" + esc(queryRetentionState(row.deliveryState)) + "</p>" +
       "<p>冻结模式 " + esc(row.mode || "未接纳") + "；正文期限 " + (row.bodyExpires ? fmtMs(row.bodyExpires) : "未记录") + "</p>" +
       "<p class='note'>有正文不代表执行成功；HTTP 接纳不代表业务送达。正文仅在主动查看时读取，过期正文不可恢复。</p>" +
+      (Number(c.type) === 507 ? "<p class='note'>507 为分页名单查询：partial/停止原因/观察页数随执行回执记录（见上方「结果与查询记录」的 exec_result 行），本正文面板只承载名单本体。</p>" : "") +
       "<button class='mini' id='tc-query-body'>主动查看正文</button>" +
       (Number(c.type) === 514 ? "<button class='mini' id='tc-query-download' disabled>下载压缩日志</button><p class='note'>日志可能包含私人信息，仅主动读取和下载；本页不自动解压或转发。</p>" : "") +
       "<pre class='json' id='tc-query-content'></pre>";
@@ -3173,11 +3175,35 @@ function renderQueryRetentionResult(c, current) {
     };
   }).catch(function () { if (live()) node.innerHTML = "<h3>查询结果</h3><p>候选未启用或读取失败，不能据此判断有无结果。</p>"; });
 }
+// P2 分页车道：502/507 回执携带的 queryPagination v1（partial 恒 true + 停止原因 +
+// 位置=观察页数）。严格校验后才渲染；停止读取≠完整名单，partial 不解读为完成。
+var QUERY_PAGINATION_REASONS = {
+  NOT_REACHED: "尚未观察到停止信号",
+  EMPTY_REGION: "空区域（可能仍在加载）",
+  SCROLL_REJECTED: "滚动未获接纳（边界信号）",
+  NO_SCROLL_PROGRESS: "滚动无进展（页面观察未变化）",
+  REPEATED_PAGE: "重复页（页面观察与先前页一致）",
+  PAGE_BUDGET_EXHAUSTED: "页数预算耗尽"
+};
+function validQueryPagination(qp) {
+  if (!qp || typeof qp !== "object" || qp.version !== 1 || qp.partial !== true || !QUERY_PAGINATION_REASONS[qp.stopReason]) return null;
+  if (!Number.isSafeInteger(qp.observedPages) || qp.observedPages < 0 || qp.observedPages > 10000) return null;
+  return qp;
+}
 function queryItemsMetadataValid(row, command, offset) {
   if (!row || row.commandId !== command.commandId || row.target !== command.target || row.type !== 508 || row.queryResultVersion !== 1 || row.coverage !== "unverified" || typeof row.transportComplete !== "boolean" || !Array.isArray(row.items) || row.items.length > 50) return false;
   if (!Number.isSafeInteger(row.receivedItems) || row.receivedItems < row.items.length || (row.expectedItems !== null && (!Number.isSafeInteger(row.expectedItems) || row.expectedItems < 0))) return false;
   if (row.transportComplete && (row.expectedItems === null || row.expectedItems !== row.receivedItems)) return false;
   if (row.nextOffset !== null && (!Number.isSafeInteger(row.nextOffset) || row.nextOffset <= offset)) return false;
+  // 丢页诊断（可选新增字段）：出现即必须是有界升序非负整数数组。
+  if ("missingIndexes" in row && row.missingIndexes !== undefined) {
+    if (!Array.isArray(row.missingIndexes) || row.missingIndexes.length > 100) return false;
+    var prevMissing = -1;
+    for (var mi = 0; mi < row.missingIndexes.length; mi++) {
+      if (!Number.isSafeInteger(row.missingIndexes[mi]) || row.missingIndexes[mi] < 0 || row.missingIndexes[mi] <= prevMissing) return false;
+      prevMissing = row.missingIndexes[mi];
+    }
+  }
   var previous = -1;
   return row.items.every(function(item) {
     if (!item || !Number.isSafeInteger(item.resultItemIndex) || item.resultItemIndex < 0 || item.resultItemIndex <= previous || typeof item.bodyAvailable !== "boolean" || typeof item.dataState !== "string" || typeof item.deliveryState !== "string" || typeof item.itemOutcome !== "string" || "body" in item || "groupName" in item || "nameList" in item) return false;
@@ -3210,7 +3236,8 @@ function renderMultiQueryResult(c, current) {
       if (!live() || generation !== read) return;
       if (!queryItemsMetadataValid(row, c, offset)) throw new Error("Invalid item metadata");
       items = row.items; nextOffset = row.nextOffset;
-      $("tc-qi-status").textContent = "收到 " + row.receivedItems + " 项；" + (row.expectedItems === null ? "尚未收到已确认的数量声明" : "执行回执声明 " + row.expectedItems + " 项") + "；" + (row.transportComplete ? "声明的正文帧已齐" : "正文帧尚未确认齐全") + "。业务范围与完整性未验证。";
+      $("tc-qi-status").textContent = "收到 " + row.receivedItems + " 项；" + (row.expectedItems === null ? "尚未收到已确认的数量声明" : "执行回执声明 " + row.expectedItems + " 项") + "；" + (row.transportComplete ? "声明的正文帧已齐" : "正文帧尚未确认齐全") + "；" +
+        (Array.isArray(row.missingIndexes) && row.missingIndexes.length ? "丢页诊断：缺口索引 " + row.missingIndexes.join(", ") + (row.missingIndexes.length >= 100 ? "（前 100）" : "") + "——顺序证据不连续，读取范围未完整" : "丢页诊断：当前观察范围内无缺口记录（不证明清单完整）") + "。业务范围与完整性未验证。";
       $("tc-qi-rows").innerHTML = items.length ? "<table><thead><tr><th>观察索引</th><th>数据状态</th><th>投递状态</th><th>观察结果</th></tr></thead><tbody>" + items.map(function(item) { return "<tr><td>" + item.resultItemIndex + "</td><td>" + esc(queryRetentionState(item.dataState)) + "</td><td>" + esc(queryRetentionState(item.deliveryState)) + "</td><td>" + esc(item.itemOutcome) + "</td></tr>"; }).join("") + "</tbody></table>" : "<p>本页暂无结果记录，不能据此判断群列表为空或已到末页。</p>";
       $("tc-qi-choice").innerHTML = "<option value=''>— 选择本页观察索引 —</option>" + items.map(function(item) { return "<option value='" + item.resultItemIndex + "'" + (item.bodyAvailable ? "" : " disabled") + ">" + item.resultItemIndex + (item.bodyAvailable ? "" : "（正文不可用）") + "</option>"; }).join("");
       $("tc-qi-choice").value = "";
