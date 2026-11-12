@@ -691,7 +691,13 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
                 resourceId = "com.tencent.wework:id/group_remark_value",
                 className = TEXT_VIEW,
             ),
-            WeworkSelectorIds.MY_CUSTOMERS_ENTRY to sel(text = "我的客户", className = TEXT_VIEW),
+            // 2026-11-12 G5R live 修正：text-only 匹配命中区块标题（无 id 不可点且无最近可点祖先）；
+            // 真入口=可点行容器内的 mid1Txt（真机取证 g4-evidence/CALIB-STRUCTURES contacts 屏）。
+            WeworkSelectorIds.MY_CUSTOMERS_ENTRY to sel(
+                resourceId = "com.tencent.wework:id/mid1Txt",
+                text = "我的客户",
+                className = TEXT_VIEW,
+            ),
             WeworkSelectorIds.CONTACT_DETAIL_NAME to sel(
                 resourceId = "com.tencent.wework:id/contact_detail_name",
                 className = TEXT_VIEW,
