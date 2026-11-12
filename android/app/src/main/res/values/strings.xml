@@ -209,6 +209,11 @@
     <string name="settings_retry_button">资源采集失败重试次数：%1$d（仅513本地读取；发布及写操作不重试）</string>
     <string name="settings_retry_title">资源采集失败重试次数（0 = 首错即停）</string>
 
+    <!-- W2G-5 通知权限拒绝恢复（U4）：拒绝后一次性提示 + 设置页深链入口 -->
+    <string name="notify_denied_hint">通知权限未开启：机器人运行状态通知不会显示（服务不受影响）。可在应用「设置」页点「通知设置」开启。</string>
+    <string name="settings_notification_link">通知设置（通知不显示时点此开启）</string>
+    <string name="notify_deep_link_failed">无法打开系统通知设置页，请在系统设置 → 应用 → 通知中手动开启</string>
+
     <!-- U7 引导「不再询问」 -->
     <string name="guide_skip_checkbox">不再询问</string>
     <string name="guide_skip_note">已选「不再询问」：启动不再强制进本页（主界面状态卡仍会持续警示，不会失明）</string>

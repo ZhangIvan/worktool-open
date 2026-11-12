@@ -334,6 +334,14 @@ class MainActivity : Activity() {
         if (!isFinishing && ::eventLogRenderer.isInitialized) renderRecentEvents()
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        // W2G-5：通知权限拒绝 → 一次性恢复提示（深链入口在设置 tab）。
+        if (requestCode == NotificationPermissionGate.REQUEST_CODE) {
+            NotificationPermissionGate.onPermissionResult(this, grantResults)
+        }
+    }
+
     override fun onStop() {
         activityStarted = false
         startupLoad.invalidate()
@@ -774,6 +782,17 @@ class MainActivity : Activity() {
         }
 
         findViewById<Button>(R.id.main_btn_capture_consent).setOnClickListener { showCaptureConsent() }
+        // W2G-5 通知拒绝恢复入口：深链系统应用通知设置页（一次性 toast 之外的常驻入口；fail-soft）。
+        findViewById<Button>(R.id.main_btn_notification_settings).setOnClickListener {
+            runCatching {
+                startActivity(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+                )
+            }.onFailure {
+                Toast.makeText(this, R.string.notify_deep_link_failed, Toast.LENGTH_LONG).show()
+            }
+        }
         bindRuntimeWindowSettings()
         bindFloatWindowSwitch()
         bindSkipExpiredSettings()

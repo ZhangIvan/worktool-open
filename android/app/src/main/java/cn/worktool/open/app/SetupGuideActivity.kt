@@ -176,6 +176,14 @@ class SetupGuideActivity : Activity() {
         mainHandler.removeCallbacks(poll)
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        // W2G-5：通知权限拒绝 → 一次性恢复提示（本页为过渡页，深链按钮在主界面设置 tab）。
+        if (requestCode == NotificationPermissionGate.REQUEST_CODE) {
+            NotificationPermissionGate.onPermissionResult(this, grantResults)
+        }
+    }
+
     override fun onDestroy() {
         preparation.close(); routePreparation.close(); detectionPreparation.close()
         super.onDestroy()

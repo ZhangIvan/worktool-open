@@ -458,6 +458,14 @@
                     android:layout_marginTop="12dp"
                     android:text="@string/settings_retry_button" />
 
+                <!-- W2G-5 通知权限拒绝恢复：深链系统应用通知设置页（一次性提示 toast 之外的常驻入口）。 -->
+                <Button
+                    android:id="@+id/main_btn_notification_settings"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/settings_notification_link" />
+
                 <!-- 停止会话（docs/16 优化-采纳 #11：强停映射 SessionRuntime.stop，
                      不用 System.exit；恢复连接须使用明确启动入口，进程重启边界另见说明）。 -->
                 <Button
