@@ -112,6 +112,11 @@
   .crumb a { color:var(--acc-tx); text-decoration:none; }
   .crumb a:hover { text-decoration:underline; }
   .eyebrow { margin:10px 0 0; font-size:11px; font-weight:700; letter-spacing:3px; color:var(--brand-300); }
+  .eyebrow::before { content:""; display:inline-block; width:18px; height:2px; margin-right:8px;
+                     border-radius:1px; vertical-align:3px;
+                     background:linear-gradient(90deg, var(--brand-400), transparent); }
+  /* 三段式节奏：标题区与内容区的分隔（后随统计带时省略——统计带自身即分隔） */
+  .pagehead:not(:has(+ .statband)) { padding-bottom:12px; border-bottom:1px solid var(--n5); }
   .pagehead { display:flex; justify-content:space-between; align-items:flex-start; gap:14px; margin:0 0 var(--sp-4); }
   .pagehead h1 { margin:2px 0 0; font-size:var(--fs-28); line-height:var(--lh-tight); font-weight:800;
                  color:var(--n11); letter-spacing:.3px; }
@@ -267,9 +272,11 @@
   td.dim:not(.state-loading) { animation:none; }
   /* 顶部全局横幅（error/success 语义 + 左缘色条） */
   #banner { background:var(--err-bg); border:1px solid var(--err-line); border-left:3px solid var(--err);
-            color:#ffc9c9; border-radius:var(--r-md); padding:8px 12px; margin:0 0 12px; display:none; }
+            color:#ffc9c9; border-radius:var(--r-md); padding:8px 12px; margin:0 0 12px; display:none;
+            animation:w4rise .18s ease; }
   #okmsg { background:var(--ok-bg); border:1px solid var(--ok-line); border-left:3px solid var(--ok);
-           color:#c8f5dd; border-radius:var(--r-md); padding:8px 12px; margin:0 0 12px; display:none; }
+           color:#c8f5dd; border-radius:var(--r-md); padding:8px 12px; margin:0 0 12px; display:none;
+           animation:w4rise .18s ease; }
   pre.json { background:#0a1526; color:#cfe0f8; border:1px solid var(--n6); border-radius:var(--r-md); padding:10px 12px;
              font-family:var(--mono); font-size:var(--fs-12); overflow-x:auto; margin:8px 0; white-space:pre-wrap; word-break:break-all; }
   /* ===== 深空蓝面板（拓扑/任务轨迹/链路/计划预览）· 页面级视觉锚点 ===== */
@@ -320,6 +327,12 @@
   .fl-line { position:absolute; left:6%; right:6%; top:27px; height:2px; }
   /* 拓扑 */
   .topo-stage { position:relative; height:320px; z-index:1; }
+  .topo-stage::before { content:""; position:absolute; left:50%; top:47%; width:300px; height:300px;
+              transform:translate(-50%,-50%); border-radius:50%; pointer-events:none;
+              background:
+                radial-gradient(circle, transparent 0 148px, rgba(125,178,245,.07) 149px 150px, transparent 151px),
+                radial-gradient(circle, transparent 0 108px, rgba(125,178,245,.1) 109px 110px, transparent 111px),
+                radial-gradient(circle, transparent 0 62px, rgba(125,178,245,.14) 63px 64px, transparent 65px); }
   .topo-lines { position:absolute; inset:0; width:100%; height:100%; }
   .topo-lines line { stroke-width:1.1; }
   .topo-lines .tl-on { stroke:rgba(110,165,250,.6); }
