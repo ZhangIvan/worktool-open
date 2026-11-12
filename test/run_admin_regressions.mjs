@@ -15,6 +15,8 @@ const suites = [
   "admin_cron_admission_async.spec.mjs",
   "admin_cron_create_async.spec.mjs",
   "admin_query_retention_async.spec.mjs",
+  "admin_message_observations_async.spec.mjs",
+  "admin_capture_approvals_async.spec.mjs",
   "admin_breaker_settings_async.spec.mjs",
   "admin_auth_presentation.spec.mjs",
   "admin_device_dry_run_claim.spec.mjs",
