@@ -90,7 +90,8 @@
             android:textSize="13sp"
             android:visibility="gone" />
 
-        <!-- 无障碍服务观测（CR UI-02）：服务未连接时可见并给系统设置入口；
+        <!-- 无障碍服务观测（CR UI-02 + W2G-1 三态）：未连接时按 enabled 设置项快照区分
+             「未授权」（默认文案+系统设置入口）与「已授权未绑定」（BP-3 陷阱态，warn 文案）；
              已连接时整块隐藏（默认 gone，由 MainActivity 按 tick 观测切换）。 -->
         <TextView
             android:id="@+id/main_status_a11y"
