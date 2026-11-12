@@ -3731,10 +3731,15 @@ function queueClearReplyValid(j, target) {
 }
 /* renderQueueClearLocks 未知锁面板：如实展示 pending/unknown（含提交时长），
  * 提供「读取清空记录对账」（服务端 audit 投影——唯一恢复证据源）与「解除锁定」
- * （仅在对账读回成功后可用；显式确认，只删本目标锁，不改服务端状态）。 */
+ * （仅在对账读回成功后可用；显式确认，只删本目标锁，不改服务端状态）。
+ * R2-1 陈旧写守卫（R6 current() 同纪律）：对账读回/失败回写/解除确认在生效时
+ * 校验 auth 代次、路由与宿主节点仍是本渲染 owner——换 token/换页后到达的迟到
+ * 响应不写入 DOM、不解锁按钮，旧凭据数据不得呈现。 */
 function renderQueueClearLocks(reload) {
   var host = $("q-locks");
   if (!host) return;
+  var auth = AUTH_REVISION, route = location.hash;
+  function current() { return auth === AUTH_REVISION && route === location.hash && $("q-locks") === host; }
   var partial = "";
   if (Q_CLEAR_PARTIAL && Q_CLEAR_PARTIAL.target) {
     var pt = new Date(Q_CLEAR_PARTIAL.atMs || Date.now()).toLocaleString();
@@ -3762,9 +3767,10 @@ function renderQueueClearLocks(reload) {
     b.onclick = function () {
       var t = b.getAttribute("data-qrec"), out = null;
       forEach("[data-qrecout]", function (el) { if (el.getAttribute("data-qrecout") === t) out = el; });
-      if (!out) return;
+      if (!out || !current()) return;
       out.innerHTML = "<span class='dim'>读取中…</span>";
       api("GET", "/api/v1/admin/queue/clears?target=" + encodeURIComponent(t) + "&limit=5").then(function (j) {
+        if (!current()) return; // R2-1：迟到响应不写旧 owner 的 DOM/按钮
         if (!j || j.target !== t || !Array.isArray(j.clears)) throw new Error("bad reconciliation response");
         var rows = j.clears.map(function (c) {
           var time = c.atMs ? new Date(c.atMs).toLocaleString() : "—";
@@ -3781,6 +3787,7 @@ function renderQueueClearLocks(reload) {
           "<div class='dim'>该目标没有服务端清队记录——本次未知请求未留下取消证据；重提交前先核对队列现状。</div>";
         forEach("[data-qunlock]", function (ub) { if (ub.getAttribute("data-qunlock") === t) ub.disabled = false; });
       }).catch(function (e) {
+        if (!current()) return; // R2-1：迟到失败同样不写旧 owner
         out.innerHTML = "<span class='dim'>对账读回失败（" + esc(errName(e)) + "）——锁保持，可稍后重试读取。</span>";
       });
     };
@@ -3793,6 +3800,7 @@ function renderQueueClearLocks(reload) {
         "<p>已通过「读取清空记录对账」核对目标 <span class='mono'>" + esc(t) + "</span> 的服务端清队记录。</p>" +
         "<p class='dim'>解除后可再次提交清空（服务端逐条原子且幂等：仅取消仍排队指令，失败条目保持排队可重试）。此操作只解除本页锁，不改服务端状态。</p>",
         "确认解除", function () {
+          if (!current()) return; // R2-1：陈旧确认不解除（换 token/换页后旧确认失效）
           delete QUEUE_CLEAR_ATTEMPTS[t];
           queueClearLocksPersist();
           renderQueueClearLocks(reload);

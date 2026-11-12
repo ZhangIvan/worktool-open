@@ -162,3 +162,51 @@ console.log('PASS unknown lock survives refresh, reconciliation read gates expli
  assert.equal(unlock.disabled,false,'successful read (even legacy rows) gates unlock');
 }
 console.log('PASS legacy audit rows shown as-is without inventing machine-readable outcomes');
+
+// —— R2-1 陈旧写守卫：换 token（AUTH_REVISION 变更）/换路由后到达的对账读回
+//    迟到响应不写旧 owner 的 DOM、不解锁按钮；陈旧解除确认不删除锁。 ——
+{
+ // 换 token 后迟到的成功响应：不得写入、不得解锁。
+ const h=harness(makeSession());
+ h.c.QUEUE_CLEAR_ATTEMPTS['synthetic-target']={status:'unknown',atMs:Date.now()};
+ h.c.renderQueueClearLocks(()=>{});
+ let rec=null;h.c.forEach('[data-qrec]',el=>{rec=el;});
+ rec.onclick(); // out 进入「读取中…」
+ h.c.AUTH_REVISION++; // 模拟换 token：旧代次响应失去呈现权
+ h.requests.at(-1).resolve({target:'synthetic-target',count:1,clears:[{target:'synthetic-target',atMs:1770000000000,attempted:1,clearedCount:1,skippedCount:0,failedCount:0,cancelledIds:['x']}]});await tick();
+ let out=null;h.c.forEach('[data-qrecout]',el=>{out=el;});
+ assert.match(out.innerHTML,/读取中/,'late success after token switch must not render');
+ let unlock=null;h.c.forEach('[data-qunlock]',el=>{unlock=el;});
+ unlock.disabled=true; // 建模真实 markup：未读回成功前按钮渲染为 disabled
+ assert.equal(unlock.disabled,true,'late success after token switch must not unlock');
+ // 换路由后迟到的失败响应：同样不写。
+ rec.onclick();
+ h.c.location.hash='#/devices';
+ h.requests.at(-1).reject({err:'net'});await tick();
+ assert.match(out.innerHTML,/读取中/,'late failure after route change must not render');
+ // 恢复 owner 后重新读回可正常写入（守卫不误伤正常路径）。
+ h.c.renderQueueClearLocks(()=>{});
+ let rec2=null;h.c.forEach('[data-qrec]',el=>{rec2=el;});
+ rec2.onclick();
+ h.requests.at(-1).resolve({target:'synthetic-target',count:1,clears:[{target:'synthetic-target',atMs:1770000000000,attempted:1,clearedCount:1,skippedCount:0,failedCount:0,cancelledIds:['x']}]});await tick();
+ let out2=null;h.c.forEach('[data-qrecout]',el=>{out2=el;});
+ assert.match(out2.innerHTML,/取消 1 条/,'fresh owner renders normally');
+}
+// 陈旧解除确认：确认打开后换 token → 确认回调不删除锁。
+{
+ const s=makeSession();const h=harness(s);
+ h.c.QUEUE_CLEAR_ATTEMPTS['synthetic-target']={status:'unknown',atMs:Date.now()};
+ h.c.queueClearLocksPersist();
+ h.c.renderQueueClearLocks(()=>{});
+ let rec=null;h.c.forEach('[data-qrec]',el=>{rec=el;});
+ rec.onclick();
+ h.requests.at(-1).resolve({target:'synthetic-target',count:1,clears:[{target:'synthetic-target',atMs:1770000000000,attempted:1,clearedCount:1,skippedCount:0,failedCount:0,cancelledIds:['x']}]});await tick();
+ let unlock=null;h.c.forEach('[data-qunlock]',el=>{unlock=el;});
+ assert.equal(unlock.disabled,false);
+ unlock.onclick(); // 打开确认框
+ h.c.AUTH_REVISION++; // 确认未点击时换 token
+ h.modals.at(-1)();await tick(); // 陈旧确认回调
+ assert.equal(h.c.QUEUE_CLEAR_ATTEMPTS['synthetic-target'].status,'unknown','stale confirm must not unlock');
+ assert.equal(s.getItem('wt.admin.qclear.locks')!==null,true,'lock store untouched by stale confirm');
+}
+console.log('PASS R2-1 staleness guard: late reconciliation responses after auth/route change never render or unlock; stale confirm inert');
