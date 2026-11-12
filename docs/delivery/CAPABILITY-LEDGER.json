@@ -13,14 +13,14 @@
     "remainingCommandsForDeepReview": null,
     "currentAcceptanceCountStatus": "P4 static wiring re-audit of all 90 rows done 2026-11-12 (see p4VerdictCounts); live acceptance still not re-run, candidateLive remains NOT_RUN x90; historical counts preserved separately, no estimated completion ratio",
     "p4VerdictCounts": {
-      "basis": "基于 55175978d6acef2637f7ca68e51d830b656c6605 的 P4 判定（P4-SCOPE90-VERDICTS.md，仓库外 deliverables/2026-11-12-zcode-full-system-execution）：P4 静态核对基线 41e66978ac2ba4c039272ac2f593a66e7964e3ee 为本基线祖先（git merge-base --is-ancestor 已验），2026-11-12 落账",
+      "basis": "基于 55175978d6acef2637f7ca68e51d830b656c6605 的 P4 判定（P4-SCOPE90-VERDICTS.md，仓库外 deliverables/2026-11-12-zcode-full-system-execution）：P4 静态核对基线 41e66978ac2ba4c039272ac2f593a66e7964e3ee 为本基线祖先（git merge-base --is-ancestor 已验），2026-11-12 落账；W4-Q8 第二人复核（2026-11-13）@26197e2 修正 CMD-513 待实现→待实机（W2-3/W2D 收口），mainBlocker 计数同步（P4 原值 62/12 保此注记）",
       "axis": "四端生产接线可追性（服务端注册/门链/派发 → Android 执行器/注册/消费 → 结果通道 → 回调/结果查询 → 后台/契约面）；不代表实机验收，不推翻 candidateLive=NOT_RUN",
       "wired": 55,
       "partial": 20,
       "unimplemented": 15,
       "mainBlocker": {
-        "待实机": 62,
-        "待实现": 12,
+        "待实机": 63,
+        "待实现": 11,
         "待批准": 9,
         "待定义": 7
       }
@@ -713,7 +713,8 @@
       "reviewRequired": true,
       "remaining": [
         "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实现。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F6 行 CMD-233",
-        "注：P4 C-5 KDoc 修正已由 W2-5 完成（qrContent 直传未实现如实登记）；选图步/qrContent 消费实现待 233 语义裁定"
+        "注：P4 C-5 KDoc 修正已由 W2-5 完成（qrContent 直传未实现如实登记）；选图步/qrContent 消费实现待 233 语义裁定",
+        "W4-Q8 第二人复核（2026-11-13）@26197e2：维持部分/待实现——qrContent 仍仅入 paramsSummary（ScanAndQrJoinExecutors.kt:43）、四步无条件（:44-49）、无相册选图步；Wave4 Q6 车道在途实现 qrContent 消费+选图步，合入后本行应复核改为待实机"
       ],
       "currentPatch": null,
       "candidateStateBeforeP4Verdict": "待核",
@@ -761,7 +762,8 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F6 行 CMD-236"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F6 行 CMD-236",
+        "W4-Q8 注（2026-11-13）@26197e2：维持部分/待实机——P4 子缺口「spec §4.2 无 236 行」已由 W2-1 关闭（spec v1.3.0 §4.2 :86 行登记；:113 明确 catalog Required=提交面口径、端侧 nameList 优先兼容 friend.name ≤50/次、八型均 prevalidate 表外透传）；逐名终验恒 failTarget（DeleteContactExecutors.kt:150-162 三路径皆败）缺口不变"
       ],
       "currentPatch": "W1 ★修订",
       "candidateStateBeforeP4Verdict": "已实现未验",
@@ -1150,7 +1152,8 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F3 行 CMD-509"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F3 行 CMD-509",
+        "W4-Q8 注（2026-11-13）@26197e2：维持部分/待实机；参数级新发现（C-11 候选，不改判定）——catalog Required=[filePath]（catalog.go:279）与端侧可选口径不一致：IntentNormalizer.kt:743-747 filePath 可选（空=默认当前日志，spec.md:102 行文本同口径），且 509 不在 compat/prevalidate.go 必填表=提交面不校验；建议随下次目录修订把 Required 改为可选"
       ],
       "currentPatch": "裁决（用户 2026-11-12 批准）：维持 stat-only 诚实语义并从待裁决清单关闭——原 APK 字节通道契约缺失+路径隐私风险，冻结新契约收益低于风险；元数据报告语义不变",
       "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成",
@@ -1250,9 +1253,9 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实现。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F3 行 CMD-513"
+        "P4 复核判定（2026-11-12）@41e6697：已接线；唯一未关项主分类=待实现（execution_unknown 时序缺陷）。W4-Q8 第二人复核（2026-11-13）@26197e2 修正：W2-3（d938663）+W2D（d0ee498）已修复——即时推送族（含 513）延迟到终态回执接纳后发送，上网序恒终态先于推送（DeviceSessionLoop.kt:1400-1408/:1563），JVM 反例测试锁定（DeviceSessionLoopGateTest.kt:859/:890）；未关项主分类改为=待实机。证据见 P4-SCOPE90-VERDICTS.md §3 F3 行 CMD-513 与 WAVE4-Q8-REVERIFY.md"
       ],
-      "currentPatch": null,
+      "currentPatch": "W2-3/W2D 终态先于推送排序已合入 26197e2（W6 PASS）；资源值/单位/失败恢复实机核验仍未跑（candidateLive=NOT_RUN 不变）",
       "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付",
       "candidateStateBeforeP4Verdict": "已实现未验",
       "remainingBeforeP4Verdict": "生产入口与服务消费者存在；当前资源值/字段单位/三端结果和失败恢复未实机核验。"
@@ -1299,7 +1302,8 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F1 行 CMD-515"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F1 行 CMD-515",
+        "W4-Q8 注（2026-11-13）@26197e2：维持已接线/待实机——P4 子缺口「spec §4.2 未登记 515」已由 W2-1 关闭（spec v1.3.0 §4.2 :105 行登记+必填集 :121）；W2D 终态先于推送排序同样覆盖 515 推送；退群分支 JVM 分支证据（GroupInfoQueryExecutorsTest.kt:147）与真机 dump 取证缺口不变"
       ],
       "currentPatch": "A1定向修复离线回归通过；原同名/目标/链歧义反例保留；完整范围和最终实机仍未验",
       "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付",
