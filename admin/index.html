@@ -127,6 +127,12 @@
   input:focus, select:focus, textarea:focus { border-color:var(--brand-400);
            box-shadow:0 0 0 3px rgba(92,148,255,.18); background:var(--n3); outline:none; }
   input:disabled, select:disabled, textarea:disabled { opacity:.42; cursor:not-allowed; background:var(--n3); }
+  /* 校验态（浏览器交互后触发，不改 JS 校验语义）：红环 + 红边 */
+  input:user-invalid, textarea:user-invalid, select:user-invalid {
+           border-color:var(--err); box-shadow:0 0 0 3px rgba(248,113,113,.16); }
+  input:user-invalid:focus, textarea:user-invalid:focus { box-shadow:0 0 0 3px rgba(248,113,113,.26); }
+  /* 复选框触达性尺寸（颜色由 accent-color 统一） */
+  input[type="checkbox"], input[type="radio"] { width:15px; height:15px; padding:0; }
   textarea { font-family:var(--mono); font-size:12.5px; width:100%; }
   /* ===== 按钮（default/hover/active/disabled 四态 + 语义分级） ===== */
   button { cursor:pointer; color:var(--n10); font-weight:600;
@@ -577,6 +583,39 @@
   .prin .pc b { font-size:var(--fs-14); } .prin .pc p { margin:3px 0 0; color:var(--n9); font-size:12.5px; }
   /* ===== 页脚 ===== */
   .foot { color:var(--n8); font-size:11.5px; border-top:1px solid var(--n6); margin-top:22px; padding:12px 2px 0; }
+  /* ===== 组件精修补充（W4Q1 第二层：分页器/行内动作/链接/折叠/深色容器空态） ===== */
+  /* 分页器/相邻动作组：相邻 .mini 按钮拼合为分段控件（左端/中间/右端圆角） */
+  .mini + .mini { margin-left:-1px; border-radius:0; }
+  .mini:first-child:has(+ .mini) { border-radius:var(--r-md) 0 0 var(--r-md); }
+  .mini + .mini:has(+ :not(.mini)), .mini + .mini:last-child { border-radius:0 var(--r-md) var(--r-md) 0; }
+  /* 表格行内动作按钮：轻量化（透明底描边，避免与数据抢焦点） */
+  td button.mini { background:transparent; box-shadow:none; }
+  td button.mini:hover:not(:disabled) { background:var(--acc-bg); }
+  td button.mini.no:hover:not(:disabled) { background:var(--err-bg); }
+  td button.mini.ok:hover:not(:disabled) { background:var(--ok-bg); }
+  /* 链接悬浮下划线 */
+  #content a:hover { text-decoration:underline; text-underline-offset:3px; }
+  .todo-act, .headlink, .todo-act:hover, .headlink:hover { text-decoration:none; }
+  /* 折叠组标记 */
+  details.adv summary::marker { color:var(--brand-400); }
+  details.adv[open] summary { color:var(--acc-tx); }
+  /* 大徽标状态点同步放大 */
+  .pill.big::before { width:7px; height:7px; }
+  /* 键值行悬浮反馈（设备详情/设置预览） */
+  .kvrow { transition:background var(--t-fast); border-radius:var(--r-sm); }
+  .kvrow:hover { background:rgba(61,123,253,.05); }
+  /* 深色容器内的空态/加载插画提亮（拓扑空态/日志表空态） */
+  .topo-empty, .logwrap .empty { color:#b7cdf0; }
+  .topo-empty::before { content:""; display:block; width:56px; height:38px; margin:0 auto 10px;
+    background:
+      radial-gradient(circle at 28px 19px, var(--brand-400) 0 3.5px, transparent 4.5px),
+      radial-gradient(circle at 28px 19px, transparent 0 10px, rgba(125,178,245,.4) 11px, transparent 12px),
+      radial-gradient(circle at 28px 19px, transparent 0 17px, rgba(125,178,245,.18) 18px, transparent 19px),
+      linear-gradient(90deg, transparent, rgba(125,178,245,.35) 30%, rgba(125,178,245,.35) 70%, transparent);
+    background-size: 38px 38px, 38px 38px, 38px 38px, 100% 1px;
+    background-position: 9px 0, 9px 0, 9px 0, 0 34px;
+    background-repeat:no-repeat; }
+  .logwrap td.empty::before { filter:brightness(1.7); }
   /* 动效偏好：可访问性降级 */
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation:none !important; transition:none !important; }
