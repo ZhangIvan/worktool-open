@@ -960,6 +960,40 @@ func (s *Service) CancelBeforeDelivery(ctx context.Context, commandID, by string
 	})
 }
 
+// CancelQueuedWithReceipt 落 E04（queued→cancelled）并把 101018 取消回执
+// （outbox exec_result）写入同一事务（P3-CANCEL-QUEUE 部分成功原子性原语，
+// 形态与 ScanQueuedTTL/E19 同源）：状态迁移+事件+审计+墓碑+回执要么共同
+// 提交、要么整体回滚——取消成功 ⟺ 回执存在，不再存在「已取消但无回执」
+// 的中间态；事务失败时指令保持 queued，条级重试幂等安全。
+// reason 写入回执 errorReason（调用方注明操作来源，供回调方机读归因）。
+func (s *Service) CancelQueuedWithReceipt(ctx context.Context, commandID, by, reason string) error {
+	now := s.Now().UTC()
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		cmd, ok, err := s.db.GetCommandForUpdate(ctx, tx, commandID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("scheduler: 指令 %s 不存在（cancel）", commandID)
+		}
+		edge, ok := s.m.EdgeFor(cmd.State, "cancel_before_delivery")
+		if !ok {
+			return statemachine.NewIllegalTransitionError(cmd.State, "cancel_before_delivery", "CancelQueuedWithReceipt")
+		}
+		cmd.TerminalState = sql.NullString{String: "cancelled", Valid: true}
+		receipt := map[string]any{
+			"type": "exec_result", "commandId": cmd.CommandID, "commandType": cmd.CommandType,
+			"errorCode": 101018, "errorReason": reason,
+			"timeCost": 0, "finalState": "cancelled", "dryRun": cmd.DryRun,
+			"at": now.UnixMilli(),
+		}
+		_, err = s.applyEdgeWithEffect(ctx, tx, &cmd, edge, "by="+by, now, func(tx *sql.Tx) error {
+			return s.db.EnqueueOutbox(ctx, tx, "exec_result", cmd.CommandID, receipt, now)
+		})
+		return err
+	})
+}
+
 // UserTakeoverStop 落 E16（running→cancelled；用户接管 FR-52 安全断点停止）。
 func (s *Service) UserTakeoverStop(ctx context.Context, commandID string) error {
 	now := s.Now().UTC()

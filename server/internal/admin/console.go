@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"cn.worktool.open/server/internal/scheduler"
+	"cn.worktool.open/server/internal/statemachine"
 	"cn.worktool.open/server/internal/store/sqlite"
 	"cn.worktool.open/server/internal/wire"
 )
@@ -749,11 +750,64 @@ FROM commands WHERE state = 'queued' AND dry_run = 0`
 	writeJSON(w, http.StatusOK, map[string]any{"queue": items, "count": len(items)})
 }
 
+// queueCancelOutcome 单条取消结果（P3-CANCEL-QUEUE 部分成功语义：每条独立
+// 原子执行并分类，单条失败不中断批次；结果同时用于 HTTP 逐条响应与
+// admin_queue_cleared 机读审计）。
+type queueCancelOutcome struct {
+	CommandID string `json:"commandId"`
+	Status    string `json:"status"` // cancelled | not_queued | not_found | failed
+	State     string `json:"state,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+// adminQueueCancelReason 101018 回执归因（回调方机读；与兼容面 304/305 同码）。
+const adminQueueCancelReason = "待执行指令被管理面队列操作清理（clear/remove）"
+
+// cancelQueuedOne 对单条排队指令执行原子取消+回执（状态迁移/事件/审计/墓碑/
+// 101018 回执同事务）并按结果分类：
+//   - cancelled：本事务提交成功；
+//   - not_queued：快照后被并发迁出（IllegalTransitionError——重读现行状态
+//     归类，如 dispatched/running；不判失败，重试语义为跳过）；
+//   - not_found：指令不存在（commands 无删除路径，防御性归类）；
+//   - failed：事务失败（含回执写失败——原子回滚，指令保持 queued，可重试）。
+func (s *Server) cancelQueuedOne(ctx context.Context, commandID string) queueCancelOutcome {
+	err := s.pipeline.CancelQueuedWithReceipt(ctx, commandID, "admin", adminQueueCancelReason)
+	if err == nil {
+		return queueCancelOutcome{CommandID: commandID, Status: "cancelled"}
+	}
+	var it *statemachine.IllegalTransitionError
+	if errors.As(err, &it) {
+		if cur, ok, qerr := s.db.GetCommand(ctx, commandID); qerr == nil && ok {
+			return queueCancelOutcome{CommandID: commandID, Status: "not_queued", State: cur.State}
+		}
+		return queueCancelOutcome{CommandID: commandID, Status: "not_queued", State: it.From}
+	}
+	if _, ok, qerr := s.db.GetCommand(ctx, commandID); qerr == nil && !ok {
+		return queueCancelOutcome{CommandID: commandID, Status: "not_found"}
+	}
+	return queueCancelOutcome{CommandID: commandID, Status: "failed", Error: err.Error()}
+}
+
+// queueClearAuditDetail admin_queue_cleared 审计 detail 的机读 JSON 形态
+// （P3 对账读回：GET /api/v1/admin/queue/clears 逐字段投影，不再解析人类句子）。
+type queueClearAuditDetail struct {
+	Attempted int                  `json:"attempted"`
+	Cancelled []string             `json:"cancelled"`
+	NotQueued []queueCancelOutcome `json:"notQueued,omitempty"`
+	Failed    []queueCancelOutcome `json:"failed,omitempty"`
+	Truncated bool                 `json:"truncated"`
+}
+
+// adminQueueClearSnapshotCap 清空快照上限（与既有 500 一致；打满即 truncated，
+// 响应明示再清一次，不以静默截断冒充全部完成）。
+const adminQueueClearSnapshotCap = 500
+
 // handleQueueRemove DELETE /api/v1/admin/queue/{commandId}（移除单条 = 上游 305
-// 指定清除语义：仅 queued 可清；被清指令落 101018 取消回执）。
-// L2 审批豁免登记（REV-SRV-05）：admin scope 即授权决议面（requireAdmin）且操作
-// 落审计——兼容面同语义操作须走 L2 审批门（api requireQueueOpApproval），本面
-// 豁免已在 docs/05 矩阵登记（两面差异显式化，不静默）。
+// 指定清除语义：仅 queued 可清；取消+101018 回执同事务原子——失败整条回滚，
+// 不再存在「已取消无回执」中间态）。L2 审批豁免登记（REV-SRV-05）：admin scope
+// 即授权决议面（requireAdmin）且操作落审计——兼容面同语义操作须走 L2 审批门
+// （api requireQueueOpApproval），本面豁免已在 docs/05 矩阵登记（两面差异显式
+// 化，不静默）。
 func (s *Server) handleQueueRemove(w http.ResponseWriter, r *http.Request) {
 	if s.requireAdmin(w, r) == nil {
 		return
@@ -774,19 +828,30 @@ func (s *Server) handleQueueRemove(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("指令不在队列中（state=%s；仅 queued 待执行指令可移除）", cmd.State)}).write(w)
 		return
 	}
-	if err := s.pipeline.CancelBeforeDelivery(ctx, commandID, "admin"); err != nil {
-		(&adminError{http.StatusInternalServerError, "CANCEL", err.Error()}).write(w)
-		return
+	out := s.cancelQueuedOne(ctx, commandID)
+	switch out.Status {
+	case "cancelled":
+		// 单条操作审计（机读 JSON；写失败不使已生效状态变 HTTP 失败——既有纪律）。
+		if raw, jerr := json.Marshal(queueClearAuditDetail{
+			Attempted: 1, Cancelled: []string{commandID},
+		}); jerr == nil {
+			_ = s.db.InsertAudit(ctx, nil, "admin_queue_removed", commandID, string(raw), s.now().UTC())
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"commandId": commandID, "status": "cancelled"})
+	case "not_queued", "not_found":
+		(&adminError{http.StatusConflict, "NOT_QUEUED",
+			fmt.Sprintf("指令不在队列中（state=%s；仅 queued 待执行指令可移除）", out.State)}).write(w)
+	default:
+		(&adminError{http.StatusInternalServerError, "CANCEL", out.Error}).write(w)
 	}
-	if err := s.enqueueAdminCancelReceipt(ctx, cmd); err != nil {
-		(&adminError{http.StatusInternalServerError, "RECEIPT", err.Error()}).write(w)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"commandId": commandID, "status": "cancelled"})
 }
 
 // handleQueueClear DELETE /api/v1/admin/queue?target=X（清空目标队列 = 上游 304
-// 语义；逐条取消 + 101018 回执）。L2 审批豁免登记同 handleQueueRemove（REV-SRV-05）。
+// 语义；逐条原子取消 + 101018 回执）。P3-CANCEL-QUEUE 部分成功语义：每条独立
+// 事务、首条失败不中断批次；HTTP 200 携带逐条结果（cancelled/not_queued/
+// not_found/failed），快照打满 500 条置 truncated=true。空队列/零成功不推断
+// 「原请求已成功」——对账依据是 GET /api/v1/admin/queue/clears 读回的服务端
+// 记录，不是列表为空。L2 审批豁免登记同 handleQueueRemove（REV-SRV-05）。
 func (s *Server) handleQueueClear(w http.ResponseWriter, r *http.Request) {
 	if s.requireAdmin(w, r) == nil {
 		return
@@ -797,28 +862,88 @@ func (s *Server) handleQueueClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	queued, err := s.pipeline.QueuedForTarget(ctx, target, 500)
+	queued, err := s.pipeline.QueuedForTarget(ctx, target, adminQueueClearSnapshotCap)
 	if err != nil {
 		s.storeError(w, err)
 		return
 	}
-	cleared := []string{}
-	for _, c := range queued {
-		if err := s.pipeline.CancelBeforeDelivery(ctx, c.CommandID, "admin"); err != nil {
-			(&adminError{http.StatusInternalServerError, "CANCEL",
-				fmt.Sprintf("清空中断（已清 %d 条）：%v", len(cleared), err)}).write(w)
-			return
-		}
-		if err := s.enqueueAdminCancelReceipt(ctx, c); err != nil {
-			(&adminError{http.StatusInternalServerError, "RECEIPT", err.Error()}).write(w)
-			return
-		}
-		cleared = append(cleared, c.CommandID)
+	detail := queueClearAuditDetail{
+		Attempted: len(queued), Cancelled: []string{},
+		NotQueued: []queueCancelOutcome{}, Failed: []queueCancelOutcome{},
+		Truncated: len(queued) >= adminQueueClearSnapshotCap,
 	}
-	now := s.now().UTC()
-	_ = s.db.InsertAudit(ctx, nil, "admin_queue_cleared", target,
-		fmt.Sprintf("清空待执行队列 %d 条（101018 逐条回执）", len(cleared)), now)
-	writeJSON(w, http.StatusOK, map[string]any{"target": target, "cleared": len(cleared), "commandIds": cleared})
+	results := make([]queueCancelOutcome, 0, len(queued))
+	for _, c := range queued {
+		out := s.cancelQueuedOne(ctx, c.CommandID)
+		results = append(results, out)
+		switch out.Status {
+		case "cancelled":
+			detail.Cancelled = append(detail.Cancelled, out.CommandID)
+		case "not_queued", "not_found":
+			detail.NotQueued = append(detail.NotQueued, out)
+		default:
+			detail.Failed = append(detail.Failed, out)
+		}
+	}
+	// 聚合审计机读 JSON（写失败不使已生效状态变 HTTP 失败——既有纪律保持）。
+	if raw, jerr := json.Marshal(detail); jerr == nil {
+		_ = s.db.InsertAudit(ctx, nil, "admin_queue_cleared", target, string(raw), s.now().UTC())
+	}
+	skipped := len(detail.NotQueued)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"target": target, "attempted": detail.Attempted,
+		"cleared": len(detail.Cancelled), "skipped": skipped, "failed": len(detail.Failed),
+		"results": results, "commandIds": detail.Cancelled, "truncated": detail.Truncated,
+	})
+}
+
+// handleQueueClearsList GET /api/v1/admin/queue/clears?target=X&limit=N（P3
+// 对账读回：目标维度的服务端清队记录——跨刷新/跨浏览器/跨操作员的唯一恢复
+// 证据源）。投影 audit_log(kind=admin_queue_cleared, subject=target) 倒序，
+// detail 为 JSON 时逐字段展开；存量人类句子格式（本改动前）如实 legacy=true
+// 原样返回，不猜。空记录 = 没有服务端清队证据，不是「原请求成功」。
+func (s *Server) handleQueueClearsList(w http.ResponseWriter, r *http.Request) {
+	if s.requireAdmin(w, r) == nil {
+		return
+	}
+	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	if target == "" {
+		(&adminError{http.StatusBadRequest, "INVALID_TARGET", "对账须指定 ?target=（deviceId 或 v1:robotId）"}).write(w)
+		return
+	}
+	limit := pageLimit(r, 20, 100)
+	ctx := r.Context()
+	rows, err := s.db.QueryDump(ctx,
+		`SELECT detail, at FROM audit_log WHERE kind = 'admin_queue_cleared' AND subject = ? ORDER BY id DESC LIMIT ?`,
+		target, limit)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	clears := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		item := map[string]any{"target": target, "atMs": atoiDefault(row[1])}
+		var d queueClearAuditDetail
+		if jerr := json.Unmarshal([]byte(row[0]), &d); jerr == nil {
+			item["attempted"] = d.Attempted
+			item["clearedCount"] = len(d.Cancelled)
+			item["skippedCount"] = len(d.NotQueued)
+			item["failedCount"] = len(d.Failed)
+			item["truncated"] = d.Truncated
+			item["cancelledIds"] = d.Cancelled
+			if d.NotQueued != nil {
+				item["notQueuedItems"] = d.NotQueued
+			}
+			if d.Failed != nil {
+				item["failedItems"] = d.Failed
+			}
+		} else {
+			item["legacy"] = true
+			item["rawDetail"] = row[0]
+		}
+		clears = append(clears, item)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"target": target, "clears": clears, "count": len(clears)})
 }
 
 // handleQueuePriority POST /api/v1/admin/queue/{commandId}/priority（插队：把
@@ -870,26 +995,6 @@ func (s *Server) handleQueuePriority(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"commandId": commandID, "previousPosition": prev, "position": 1, "adjusted": adjusted,
 	})
-}
-
-// enqueueAdminCancelReceipt 为被清/被移除指令落 101018 执行回执（与兼容面
-// 304/305 逐条回执同形态；等待结果的回调接收方据此感知取消）。
-func (s *Server) enqueueAdminCancelReceipt(ctx context.Context, cmd sqlite.Command) error {
-	payload := map[string]any{
-		"type": "exec_result", "commandId": cmd.CommandID, "commandType": cmd.CommandType,
-		"errorCode": 101018, "errorReason": "待执行指令被管理面队列操作清理（clear/remove）",
-		"timeCost": 0, "finalState": "cancelled", "dryRun": cmd.DryRun,
-		"at": s.now().UTC().UnixMilli(),
-	}
-	tx, err := s.db.Tx(ctx)
-	if err != nil {
-		return err
-	}
-	if err := s.db.EnqueueOutbox(ctx, tx, "exec_result", cmd.CommandID, payload, s.now().UTC()); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	return tx.Commit()
 }
 
 // ---- ④ 回调管理：/api/v1/admin/callbacks（CRUD + 测试）与 /callbacks/logs ----

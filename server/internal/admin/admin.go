@@ -143,6 +143,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	amux.HandleFunc("POST /api/v1/admin/commands", s.handleCommandSubmit)
 	amux.HandleFunc("GET /api/v1/admin/commands/{commandId}", s.handleCommandDetail)
 	amux.HandleFunc("GET /api/v1/admin/queue", s.handleQueueList)
+	// P3-CANCEL-QUEUE 对账读回：清队记录投影（admin_queue_cleared 审计单一事实源）。
+	amux.HandleFunc("GET /api/v1/admin/queue/clears", s.handleQueueClearsList)
 	amux.HandleFunc("DELETE /api/v1/admin/queue", s.handleQueueClear)
 	amux.HandleFunc("DELETE /api/v1/admin/queue/{commandId}", s.handleQueueRemove)
 	amux.HandleFunc("POST /api/v1/admin/queue/{commandId}/priority", s.handleQueuePriority)

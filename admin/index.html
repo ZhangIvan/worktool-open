@@ -819,6 +819,7 @@ var AUDIT_ACTIONS = {
   admin_device_unbound: "解绑了设备的 robot 绑定",
   device_delete: "删除了设备记录（陈旧清理）",
   admin_queue_cleared: "清空了目标的待执行队列",
+  admin_queue_removed: "移除了目标的待执行指令",
   admin_queue_priority: "将指令移到队首",
   admin_callback_bind: "新增/覆盖了回调绑定",
   admin_callback_update: "更新了回调绑定",
@@ -3643,6 +3644,133 @@ function renderCommands() {
 var Q_STALE = false;
 var Q_SEL = "";
 var QUEUE_CLEAR_ATTEMPTS = Object.create(null);
+/* Q_CLEAR_PARTIAL 最近一次「部分完成」清空摘要（页面态提示；刷新后消失——
+ * 持久证据走服务端对账读回）。api() 成功会清全局 banner，故部分完成警示
+ * 必须落在队列页专属面板里跨 reload 存活，不能只靠一次性 banner。 */
+var Q_CLEAR_PARTIAL = null;
+/* P3-CANCEL-QUEUE：清空未知锁跨刷新持久化（sessionStorage——本会话内保持，
+ * 刷新不丢；不用 localStorage：跨会话滞留会把陈旧未知当永久阻断且他端无法解除。
+ * 跨浏览器/跨机器的恢复证据在服务端：/api/v1/admin/queue/clears 对账读回，
+ * 不从空队列推断原请求成功。持久化读/写失败不阻断页面（退回页面内存锁）。 */
+var QUEUE_CLEAR_LOCK_KEY = "wt.admin.qclear.locks";
+function queueClearLocksRestore() {
+  try {
+    var ss = (typeof sessionStorage !== "undefined") ? sessionStorage : null;
+    if (!ss) return;
+    var saved = JSON.parse(ss.getItem(QUEUE_CLEAR_LOCK_KEY) || "null");
+    if (!saved || typeof saved !== "object") return;
+    Object.keys(saved).forEach(function (t) {
+      var v = saved[t];
+      if (v && typeof v === "object" && (v.status === "pending" || v.status === "unknown") &&
+        typeof v.atMs === "number" && !QUEUE_CLEAR_ATTEMPTS[t]) QUEUE_CLEAR_ATTEMPTS[t] = v;
+    });
+  } catch (e) { /* 读失败：退回页面内存锁（同基线行为） */ }
+}
+function queueClearLocksPersist() {
+  try {
+    var ss = (typeof sessionStorage !== "undefined") ? sessionStorage : null;
+    if (!ss) return;
+    var keys = Object.keys(QUEUE_CLEAR_ATTEMPTS);
+    if (keys.length) ss.setItem(QUEUE_CLEAR_LOCK_KEY, JSON.stringify(QUEUE_CLEAR_ATTEMPTS));
+    else ss.removeItem(QUEUE_CLEAR_LOCK_KEY);
+  } catch (e) { /* 写失败：锁仍在页面内存，本页继续拦截 */ }
+}
+/* queueClearReplyValid 清空响应精确校验（服务端逐条部分成功契约）：计数自洽、
+ * 逐条结果与聚合计数一致、commandIds 唯一且恰为成功取消清单。任何不一致按
+ * 「结果未知」处理（锁保持），不当作成功。 */
+function queueClearReplyValid(j, target) {
+  if (!j || j.target !== target) return false;
+  if (!Number.isSafeInteger(j.cleared) || j.cleared < 0) return false;
+  if (!Number.isSafeInteger(j.skipped) || j.skipped < 0) return false;
+  if (!Number.isSafeInteger(j.failed) || j.failed < 0) return false;
+  if (!Number.isSafeInteger(j.attempted) || j.attempted !== j.cleared + j.skipped + j.failed) return false;
+  if (!Array.isArray(j.commandIds) || j.commandIds.length !== j.cleared ||
+    !j.commandIds.every(function (id) { return typeof id === "string" && id.length > 0; }) ||
+    new Set(j.commandIds).size !== j.commandIds.length) return false;
+  if (!Array.isArray(j.results) || j.results.length !== j.attempted) return false;
+  var seen = {}, cancelled = 0, skipped = 0, failed = 0;
+  for (var i = 0; i < j.results.length; i++) {
+    var r = j.results[i];
+    if (!r || typeof r.commandId !== "string" || !r.commandId || seen[r.commandId]) return false;
+    seen[r.commandId] = 1;
+    if (r.status === "cancelled") cancelled++;
+    else if (r.status === "not_queued" || r.status === "not_found") skipped++;
+    else if (r.status === "failed" && typeof r.error === "string" && r.error) failed++;
+    else return false;
+  }
+  return cancelled === j.cleared && skipped === j.skipped && failed === j.failed;
+}
+/* renderQueueClearLocks 未知锁面板：如实展示 pending/unknown（含提交时长），
+ * 提供「读取清空记录对账」（服务端 audit 投影——唯一恢复证据源）与「解除锁定」
+ * （仅在对账读回成功后可用；显式确认，只删本目标锁，不改服务端状态）。 */
+function renderQueueClearLocks(reload) {
+  var host = $("q-locks");
+  if (!host) return;
+  var partial = "";
+  if (Q_CLEAR_PARTIAL && Q_CLEAR_PARTIAL.target) {
+    var pt = new Date(Q_CLEAR_PARTIAL.atMs || Date.now()).toLocaleString();
+    partial = "<div class='warnbox'>" + ico("warn") + " 上次清空部分完成（" + esc(pt) + "，目标 <span class='mono'>" + esc(Q_CLEAR_PARTIAL.target) + "</span>）：" +
+      "成功取消 " + (Q_CLEAR_PARTIAL.cleared || 0) + " 条" +
+      (Q_CLEAR_PARTIAL.skipped ? "，跳过 " + Q_CLEAR_PARTIAL.skipped + " 条（已非排队态）" : "") +
+      (Q_CLEAR_PARTIAL.failed ? "，失败 " + Q_CLEAR_PARTIAL.failed + " 条（失败指令保持排队，可再次清空重试）" : "") +
+      (Q_CLEAR_PARTIAL.truncated ? "；目标排队超过快照上限 500 条，需再清一次" : "") +
+      "。逐条明细见「读取清空记录对账」。</div>";
+  }
+  var targets = Object.keys(QUEUE_CLEAR_ATTEMPTS);
+  if (!targets.length) { host.innerHTML = partial; return; }
+  host.innerHTML = partial + targets.map(function (t) {
+    var v = QUEUE_CLEAR_ATTEMPTS[t] || {};
+    var mins = v.atMs ? Math.max(0, Math.round((Date.now() - v.atMs) / 60000)) : null;
+    return "<div class='warnbox'>" + ico("warn") + " <b class='mono'>" + esc(t) + "</b>：" +
+      (v.status === "pending" ? "清空请求已提交，等待服务端响应" : "清空请求结果未知（约 " + (mins === null ? "—" : mins + " 分钟") + "前提交）") +
+      "。空队列不能证明本次请求完成——先读取服务端清队记录对账，不要重复提交。" +
+      "<div class='row' style='margin-top:8px'>" +
+      "<button class='ghost mini' data-qrec='" + esc(t) + "'>读取清空记录对账</button>" +
+      "<button class='no mini' data-qunlock='" + esc(t) + "' disabled title='先完成一次对账读回（成功读取服务端清队记录）后才可解除'>解除锁定</button></div>" +
+      "<div data-qrecout='" + esc(t) + "'></div></div>";
+  }).join("");
+  forEach("[data-qrec]", function (b) {
+    b.onclick = function () {
+      var t = b.getAttribute("data-qrec"), out = null;
+      forEach("[data-qrecout]", function (el) { if (el.getAttribute("data-qrecout") === t) out = el; });
+      if (!out) return;
+      out.innerHTML = "<span class='dim'>读取中…</span>";
+      api("GET", "/api/v1/admin/queue/clears?target=" + encodeURIComponent(t) + "&limit=5").then(function (j) {
+        if (!j || j.target !== t || !Array.isArray(j.clears)) throw new Error("bad reconciliation response");
+        var rows = j.clears.map(function (c) {
+          var time = c.atMs ? new Date(c.atMs).toLocaleString() : "—";
+          if (c.legacy) return "<div class='dim'>· " + esc(time) + "：旧格式记录（升级前），原文见审计日志</div>";
+          var bits = ["取消 " + (c.clearedCount || 0) + " 条"];
+          if (c.skippedCount) bits.push("跳过 " + c.skippedCount + " 条（已非排队态）");
+          if (c.failedCount) bits.push("失败 " + c.failedCount + " 条");
+          if (c.truncated) bits.push("快照截断（≥500 条，需再清一次）");
+          var failedIds = (c.failedItems || []).map(function (f) { return esc(f && f.commandId); }).join("、");
+          return "<div" + (c.failedCount ? " style='color:#ffb4a8'" : "") + ">· " + esc(time) + "：" + esc(bits.join(" · ")) +
+            (failedIds ? "（失败指令保持排队可重试：" + failedIds + "）" : "") + "</div>";
+        });
+        out.innerHTML = rows.length ? rows.join("") :
+          "<div class='dim'>该目标没有服务端清队记录——本次未知请求未留下取消证据；重提交前先核对队列现状。</div>";
+        forEach("[data-qunlock]", function (ub) { if (ub.getAttribute("data-qunlock") === t) ub.disabled = false; });
+      }).catch(function (e) {
+        out.innerHTML = "<span class='dim'>对账读回失败（" + esc(errName(e)) + "）——锁保持，可稍后重试读取。</span>";
+      });
+    };
+  });
+  forEach("[data-qunlock]", function (b) {
+    b.onclick = function () {
+      if (b.disabled) return;
+      var t = b.getAttribute("data-qunlock");
+      confirmBox("解除该目标的清空未知锁",
+        "<p>已通过「读取清空记录对账」核对目标 <span class='mono'>" + esc(t) + "</span> 的服务端清队记录。</p>" +
+        "<p class='dim'>解除后可再次提交清空（服务端逐条原子且幂等：仅取消仍排队指令，失败条目保持排队可重试）。此操作只解除本页锁，不改服务端状态。</p>",
+        "确认解除", function () {
+          delete QUEUE_CLEAR_ATTEMPTS[t];
+          queueClearLocksPersist();
+          renderQueueClearLocks(reload);
+        });
+    };
+  });
+}
 function installQueueClearAction(reload) {
   var button = $("q-clear"), input = $("q-clear-target"), auth = AUTH_REVISION, route = location.hash, revision = 0;
   function current() { return auth === AUTH_REVISION && route === location.hash && $("q-clear") === button; }
@@ -3652,25 +3780,43 @@ function installQueueClearAction(reload) {
     var target = input.value.trim(), ticket = revision, consumed = false;
     if (!target) { banner("清空必须指定目标，不提供全局清空。"); return; }
     if (Q_STALE) { banner("队列数据已过期：请先刷新成功后再操作。"); return; }
-    if (QUEUE_CLEAR_ATTEMPTS[target]) { banner("该目标清理正在提交或结果待确认；请核对队列及取消记录，不要重复清空。"); return; }
+    if (QUEUE_CLEAR_ATTEMPTS[target]) { banner("该目标清理正在提交或结果待确认；请在下方未知锁面板读取服务端清队记录对账，不要重复清空。"); return; }
     confirmBox("清空该目标的待执行队列",
-      "<p>目标 <span class='mono'>" + esc(target) + "</span>：仅取消 queued 指令，逐条记录 101018 回执，不可撤销。</p>" +
-      "<p>已下发或执行中指令不受影响；这不是 type 304 设备清队操作。超时或结果不明时不会再次提交。</p>", "确认清空", function () {
+      "<p>目标 <span class='mono'>" + esc(target) + "</span>：仅取消 queued 指令，逐条原子落 101018 回执，不可撤销。</p>" +
+      "<p>已下发或执行中指令不受影响；这不是 type 304 设备清队操作。逐条独立执行：单条失败不中断批次、失败指令保持排队；超时或结果不明时未知锁跨刷新保持，不会自动重提交。</p>", "确认清空", function () {
         if (consumed) return;
         consumed = true;
         if (!current() || ticket !== revision || target !== input.value.trim() || Q_STALE) return;
         if (QUEUE_CLEAR_ATTEMPTS[target]) return;
-        QUEUE_CLEAR_ATTEMPTS[target] = "pending"; button.disabled = true;
+        QUEUE_CLEAR_ATTEMPTS[target] = { status: "pending", atMs: Date.now() };
+        queueClearLocksPersist();
+        renderQueueClearLocks(reload);
+        button.disabled = true;
         api("DELETE", "/api/v1/admin/queue?target=" + encodeURIComponent(target), undefined, undefined, current).then(function (j) {
-          if (!j || j.target !== target || !Number.isSafeInteger(j.cleared) || j.cleared < 0 || !Array.isArray(j.commandIds) || j.commandIds.length !== j.cleared || !j.commandIds.every(function (id) { return typeof id === "string" && id.length > 0; }) || new Set(j.commandIds).size !== j.commandIds.length) throw new Error("Unconfirmed queue clear response");
+          if (!queueClearReplyValid(j, target)) throw new Error("Unconfirmed queue clear response");
           delete QUEUE_CLEAR_ATTEMPTS[target];
+          queueClearLocksPersist();
           if (!current()) return;
-          okmsg("服务端已确认取消 " + j.cleared + " 条 queued 指令（101018 回执）；不代表设备侧已执行任务被撤回。"); reload();
+          if (j.failed > 0 || j.truncated) {
+            Q_CLEAR_PARTIAL = { target: target, atMs: Date.now(), cleared: j.cleared, skipped: j.skipped, failed: j.failed, truncated: j.truncated };
+            banner("清空部分完成：成功取消 " + j.cleared + " 条" +
+              (j.skipped ? "，跳过 " + j.skipped + " 条（已非排队态）" : "") +
+              (j.failed ? "，失败 " + j.failed + " 条（失败指令保持排队，可再次清空重试）" : "") +
+              (j.truncated ? "；目标排队超过快照上限 500 条，需再清一次" : "") + "。");
+          } else {
+            Q_CLEAR_PARTIAL = null;
+            okmsg("服务端已确认取消 " + j.cleared + " 条 queued 指令（逐条原子，101018 回执）；不代表设备侧已执行任务被撤回。" +
+              (j.skipped ? "另有 " + j.skipped + " 条快照后已非排队态，未取消。" : ""));
+          }
+          renderQueueClearLocks(reload);
+          reload();
         }).catch(function (e) {
           if (e && (e.status === 401 || e.status === 403)) delete QUEUE_CLEAR_ATTEMPTS[target];
-          else QUEUE_CLEAR_ATTEMPTS[target] = "unknown";
+          else QUEUE_CLEAR_ATTEMPTS[target] = { status: "unknown", atMs: (QUEUE_CLEAR_ATTEMPTS[target] || {}).atMs || Date.now() };
+          queueClearLocksPersist();
           if (!current()) return;
-          banner(e && (e.status === 401 || e.status === 403) ? "清理被权限门拒绝；请检查凭据后重新核对范围。" : "清理结果待确认；请刷新核对该目标队列及101018取消记录，不要重复清空。空列表不能证明本次请求完成。");
+          renderQueueClearLocks(reload);
+          banner(e && (e.status === 401 || e.status === 403) ? "清理被权限门拒绝；请检查凭据后重新核对范围。" : "清理结果待确认；未知锁已保持（跨刷新）。请在下方读取服务端清队记录对账后再决定是否重试，不要重复清空——空列表不能证明本次请求完成。");
         }).then(function () { if (current()) button.disabled = false; });
       });
   };
@@ -3696,6 +3842,7 @@ function renderQueue() {
     "<span class='seg'><a href='#/tasks-history'>已结束 → 任务中心</a></span>" +
     "<span class='dim' id='q-summary'></span></div>" +
     "<div id='q-banner'></div>" +
+    "<div id='q-locks'></div>" +
     "<table><thead><tr><th>序位</th><th>指令 ID / 指令</th><th>目标设备</th><th>状态</th><th>等待</th><th>操作</th></tr></thead>" +
     "<tbody id='queue-body'><tr><td colspan='6' class='empty'>加载中…</td></tr></tbody></table>" +
     "<details class='adv'><summary>更多操作（清空指定目标的待执行指令）</summary>" +
@@ -3707,6 +3854,8 @@ function renderQueue() {
     "</div>" +
     "<div class='infoband'>" + ico("info") + "<span>状态图例：<span class='pill st-queued'>排队</span> 蓝色=进行中（排队/下发/执行） · <span class='pill st-pending'>待审批</span> 黄色=等待 · <span class='pill st-execution_unknown'>结果未知</span> 灰色=需核对证据。</span></div>";
   Q_STALE = false;
+  queueClearLocksRestore();
+  renderQueueClearLocks(load);
   function load() {
     setState($("queue-body"), "loading", 6);
     loadCatalog().then(function () {
