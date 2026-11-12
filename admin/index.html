@@ -1550,6 +1550,8 @@ function renderDevices() {
       "<div class='kvrow'><span class='k'>业务机器人绑定</span><span class='v mono'>" + (d.robotId ? esc(d.robotId) : "未绑定") + "</span></div>" +
       "<div class='kvrow'><span class='k'>客户端版本</span><span class='v'>" + esc(d.clientVersion || "未上报") + "</span></div>" +
       "<div class='kvrow'><span class='k'>版本上报时间</span><span class='v'>" + fmtMs(d.clientVersionReportedAtMs) + "</span></div>" +
+      "<div class='kvrow'><span class='k'>企微版本</span><span class='v'>" + esc(d.wecomVersion || "未上报") + "</span></div>" +
+      "<div class='kvrow'><span class='k'>企微版本上报时间</span><span class='v'>" + fmtMs(d.wecomVersionReportedAtMs) + "</span></div>" +
       "<div class='kvrow'><span class='k'>最近会话</span><span class='v mono'>" + fmtMs(d.lastSessionMs) + "</span></div>" +
       "<div class='kvrow'><span class='k'>就绪状态</span><span class='v' style='font-size:12px'>" + esc(gate.reason) + "</span></div>" +
       "<div class='row' style='margin-top:12px'>" +
@@ -1845,6 +1847,8 @@ function renderDeviceDetail(continuedOperations) {
       "<div class='kvrow'><span class='k'>Android 版本</span><span class='v dim'>未上报</span></div>" +
       "<div class='kvrow'><span class='k'>客户端版本</span><span class='v'>" + esc(d.clientVersion || "未上报") + "</span></div>" +
       "<div class='kvrow'><span class='k'>版本上报时间</span><span class='v'>" + fmtMs(d.clientVersionReportedAtMs) + "</span></div>" +
+      "<div class='kvrow'><span class='k'>企微版本</span><span class='v'>" + esc(d.wecomVersion || "未上报") + "</span></div>" +
+      "<div class='kvrow'><span class='k'>企微版本上报时间</span><span class='v'>" + fmtMs(d.wecomVersionReportedAtMs) + "</span></div>" +
       "<div class='kvrow'><span class='k'>最近会话</span><span class='v mono'>" + fmtMs(d.lastSessionMs) + "</span></div>" +
       "<div class='kvrow'><span class='k'>接入时间</span><span class='v mono'>" + fmtMs(d.pairedAtMs) + "</span></div>" +
       "<div class='kvrow'><span class='k'>epoch</span><span class='v mono'>" + esc(String(d.epoch)) + "</span></div>" +

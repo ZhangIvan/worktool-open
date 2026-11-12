@@ -8,6 +8,7 @@ const suites = [
   "admin_home_pending.spec.mjs",
   "admin_devices_async.spec.mjs",
   "admin_device_detail_async.spec.mjs",
+  "admin_device_wecom_version.spec.mjs",
   "admin_task_tracking_async.spec.mjs",
   "admin_ui_v3.spec.mjs",
   "admin_u2_batch1_admin_states.spec.mjs",

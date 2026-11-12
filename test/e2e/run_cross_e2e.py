@@ -1289,6 +1289,36 @@ def run_e2e(repo: Path, keep: bool, verbose: bool) -> int:
                             (cmd_ttl,))[0]
         ck.check("ctl904.replay_idempotent", e12b == 1, f"E12 ×{e12b}（重放不得重复迁移）")
 
+        # ---------------- Phase 2⑦: W2C 301 环境快照汇聚（只读断言） ----------------
+        # 设备直投 301 环境快照（socketType=2、无 commandId——端侧
+        # SessionRuntime.sendEnvSnapshot301 会话建立自动上报形态；extras 键
+        # workVersion 经 WeworkMessageBean 序列化扁平于 item 顶层）→ 服务端
+        # 尽力落库 device_client_reports.wecom_version（企微版本唯一服务端来源；
+        # hello 无承载字段，已登记缺口）。断言=只读查 SQLite + 旁路观测后
+        # 连接静默存活；不反向改服务端状态、不重放不补投。
+        print("\n== Phase 2⑦: 301 环境快照企微版本汇聚 ==")
+        snapshot301 = {"type": 301, "appVersion": "cross-e2e-py/1.0",
+                       "workVersion": "4.1.27-e2e", "resolution": "1280x720",
+                       "processSessionId": "cross-e2e-snap", "previousExitReason": "first_run"}
+        dev.send_json({"socketType": 2, "messageId": build_message_id(now_ms()),
+                       "meta": dev.next_meta("", payload_digest(0, [snapshot301], "")),
+                       "apiSend": 0, "encryptType": 0, "list": [snapshot301]})
+        wecom_row = None
+        for _ in range(10):
+            wecom_row = db_query_one(str(db_path),
+                                     "SELECT wecom_version FROM device_client_reports WHERE device_id=?",
+                                     (dev.device_id,))
+            if wecom_row and wecom_row[0]:
+                break
+            time.sleep(0.3)
+        ck.check("snapshot301.wecom_version_persisted",
+                 wecom_row is not None and wecom_row[0] == "4.1.27-e2e",
+                 f"row={wecom_row}")
+        # 旁路观测不阻断会话：301 上报无回执，连接应静默存活（异常/关闭帧
+        # 都会被 expect_silence 判非静默）。
+        ck.check("snapshot301.session_alive_silent", dev.expect_silence(1.0),
+                 "301 快照后连接异常或出现非预期下行帧")
+
         # ---------------- Phase 3②: apifox 兼容面冒烟 ----------------
         print("\n== Phase 3②: /openapi/v1 apifox 冒烟 ==")
         # 3.1 缺幂等键 → 400 101003（§5.6.1 全 POST 强制）

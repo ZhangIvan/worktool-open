@@ -87,7 +87,8 @@ func (db *DB) migrateCronCreations() error {
 		if err := tx.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&version); err != nil {
 			return err
 		}
-		if version == 6 {
+		if version >= 6 {
+			// v6 及以上（含 v7+ 后续迁移）creation schema 已建：仅校验形态。
 			return verifyCronCreationSchema(tx)
 		}
 		if version != 5 {

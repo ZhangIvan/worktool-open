@@ -93,6 +93,8 @@ func TestCronCreationStoreIndependentMigrationRollback(t *testing.T) {
 			db, _ := creationStoreDB(t)
 			// Only this newly allocated synthetic fixture is converted to its
 			// v5 baseline. No production database or executable is involved.
+			// v7（及后续）登记一并回退：基线必须停在纯 v5，migrateCronCreations
+			// 才从 v5 起步走完整迁移+回滚路径。
 			_, err := db.Exec(context.Background(), `
 DROP TRIGGER cron_creation_receipt_no_update;
 DROP TRIGGER cron_creation_receipt_no_delete;
@@ -100,7 +102,7 @@ DROP TRIGGER cron_creation_clock_no_delete;
 DROP TRIGGER cron_creation_clock_no_rewind;
 DROP TABLE cron_creation_receipts;
 DROP TABLE cron_creation_clock;
-DELETE FROM schema_migrations WHERE version=6;`)
+DELETE FROM schema_migrations WHERE version IN (6,7);`)
 			if err != nil {
 				t.Fatal(err)
 			}

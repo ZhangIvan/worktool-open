@@ -446,7 +446,11 @@ func (s *Server) handlePairingCodes(w http.ResponseWriter, r *http.Request) {
 type deviceItem struct {
 	ClientVersion             string `json:"clientVersion"`
 	ClientVersionReportedAtMs int64  `json:"clientVersionReportedAtMs"`
-	DeviceID                  string `json:"deviceId"`
+	// WecomVersion 为 301 环境快照汇聚的企微版本（W2C CAP-VERSION）：hello
+	// 无承载字段（已登记缺口），唯一来源=直投 301 载荷顶层 workVersion。
+	WecomVersion             string `json:"wecomVersion"`
+	WecomVersionReportedAtMs int64  `json:"wecomVersionReportedAtMs"`
+	DeviceID                 string `json:"deviceId"`
 	RobotID                   string `json:"robotId"`
 	DeviceName                string `json:"deviceName"`
 	Status                    string `json:"status"`
@@ -469,7 +473,7 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := s.db.QueryDump(r.Context(), `
-SELECT d.device_id, COALESCE(d.robot_id,''), d.device_name, d.status, d.token_version, d.epoch, d.paired_at, d.updated_at, COALESCE(v.client_version,''), COALESCE(v.reported_at,0)
+SELECT d.device_id, COALESCE(d.robot_id,''), d.device_name, d.status, d.token_version, d.epoch, d.paired_at, d.updated_at, COALESCE(v.client_version,''), COALESCE(v.reported_at,0), COALESCE(v.wecom_version,''), COALESCE(v.wecom_reported_at,0)
 FROM devices d LEFT JOIN device_client_reports v ON v.device_id=d.device_id AND v.token_version=d.token_version AND v.paired_at=d.paired_at AND v.identity_key=d.ed25519_public_key ORDER BY d.paired_at`)
 	if err != nil {
 		s.storeError(w, err)
@@ -492,6 +496,10 @@ FROM devices d LEFT JOIN device_client_reports v ON v.device_id=d.device_id AND 
 		d.ClientVersion = row[8]
 		if d.ClientVersion != "" {
 			d.ClientVersionReportedAtMs, _ = strconv.ParseInt(row[9], 10, 64)
+		}
+		d.WecomVersion = row[10]
+		if d.WecomVersion != "" {
+			d.WecomVersionReportedAtMs, _ = strconv.ParseInt(row[11], 10, 64)
 		}
 		items = append(items, d)
 	}
