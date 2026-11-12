@@ -13,12 +13,14 @@ import cn.worktool.open.feature.executor.exec.StepOutcome
  * 分页列表读取器（502/507/508/511 共用）。采集与滚动限定在同一次根观察中的唯一容器。
  *
  * 名称聚合方式只决定输出内容。重复显示名页仍可继续滚动。
- * 保留既有空区域 / scroll(false) 停止兼容，不将这些信号解释为真实末页证明。
- * 完整性证据、加载空态与滚动拒绝的区分仍需单独校准。
+ * 停止信号分别建模（均非完整性证明，真实末页需独立页面级证据）：
+ * 空区域（可能仍在加载）、滚动未被接纳（边界信号）、无滚动进展（滚动被接纳但
+ * 页面观察与上一页一致）、重复页（页面观察与非连续先前页一致）、页数护栏用尽。
  *
  * 每页一步（`<stepPrefix>-N`）：FR-52 暂停门在页边界重查，每步至多一次滚动。
  * 接受滚动后只做一次有界节拍等待，不重试动作、不以等待证明页面已切换。
  * 停止后的后续页空过；预算用尽仍由校验步骤失败，不外发部分结果。
+ * 无进展/重复页是诚实的有限停止信号：保留已观察名单并以该停止原因标记 partial。
  */
 internal class PaginatedListReader(
     private val rules: WeworkScreenRules,
@@ -38,12 +40,16 @@ internal class PaginatedListReader(
     /** 已观察到的显示名，按读取顺序排列。 */
     val collected: Collection<String> get() = names
 
-    /** 是否命中既有停止条件（空区域 / 滚动被拒），不是完整性证明。 */
+    /** 是否命中既有停止条件（空区域 / 滚动被拒 / 无进展 / 重复页），不是完整性证明。 */
     var converged = false
         private set
 
     private var stopReason = QueryStopReason.NOT_REACHED
     private var observedPages = 0
+
+    /** 已观察页的内容签名（观察文本序列）；只用于停止信号分类，不是稳定身份。 */
+    private val seenPageSignatures = mutableSetOf<String>()
+    private var lastPageSignature: String? = null
 
     fun stopDiagnostics(): QueryStopDiagnostics = QueryStopDiagnostics(stopReason, observedPages)
 
@@ -63,8 +69,30 @@ internal class PaginatedListReader(
         if (texts.isEmpty()) {
             converged = true
             stopReason = QueryStopReason.EMPTY_REGION
+            return StepOutcome.Success
         }
+        // 停止信号分类：滚动被接纳后的同签名页=无滚动进展；非连续重复签名=重复页。
+        val signature = pageSignature(texts)
+        val previous = lastPageSignature
+        if (previous != null && signature == previous) {
+            converged = true
+            stopReason = QueryStopReason.NO_SCROLL_PROGRESS
+            return StepOutcome.Success
+        }
+        if (signature in seenPageSignatures) {
+            converged = true
+            stopReason = QueryStopReason.REPEATED_PAGE
+            return StepOutcome.Success
+        }
+        seenPageSignatures.add(signature)
+        lastPageSignature = signature
         return StepOutcome.Success
+    }
+
+    /** 观察文本序列的内容签名；同名行序敏感，非稳定身份，仅用于进展/重复分类。 */
+    private fun pageSignature(texts: List<String>): String = buildString {
+        append(texts.size)
+        texts.forEach { append('\u0000').append(it) }
     }
 
     private class RegionNode(

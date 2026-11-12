@@ -256,7 +256,7 @@ class QueryStopSessionWiringTest {
             assertEquals(if(sequential) 2 else 1,snapshots)
             assertEquals(if(pause) 0 else if(sequential) 2 else 1,attempts.get())
             val state=if(pause) "暂停" else if(rejectCommit || failAfterRead) "失败" else "成功"
-            val expected=mutableListOf("列表读取观察：$type；读取${if(pause) 0 else 1}次；停止信号：${if(pause) "尚未观察到停止信号（NOT_REACHED）" else "滚动未获接受（SCROLL_REJECTED）"}；本次执行：$state；列表完整性未知")
+            val expected=mutableListOf("列表读取观察：$type；读取${if(pause) 0 else 1}次；停止信号：${if(pause) "尚未观察到停止信号（NOT_REACHED）" else "滚动未获接受（边界信号）（SCROLL_REJECTED）"}；本次执行：$state；列表完整性未知")
             if(sequential) expected.add("列表读取观察：$type；读取2次；停止信号：空区域（EMPTY_REGION）；本次执行：成功；列表完整性未知")
             assertEquals(expected,diagnostics)
             if(!pause) assertEquals(List(if(sequential) 2 else 1) {!rejectCommit && !failAfterRead},results)
@@ -276,6 +276,58 @@ class QueryStopSessionWiringTest {
     @Test fun synthetic507UsesRealLoopAfterCommitAndDoesNotLeakDiagnosticOnWire() {exercise()}
     @Test fun synthetic502UsesRealLoopAndDoesNotLeakDiagnosticOnWire() {exercise(type=502)}
     @Test fun finalCommitFailureKeepsObservedSignalButReportsFailedAttempt() {exercise(rejectCommit=true)}
+
+    /** 成功回执的 metaJson 携带 queryPagination v1：partial 恒 true + 停止原因 + 位置（观察页数）。 */
+    private fun receiptMeta(type:Int):kotlinx.serialization.json.JsonObject {
+        val wire=FakeTransport()
+        val stored=InMemoryJournalStore()
+        val events=mutableListOf<String>()
+        lateinit var loop:DeviceSessionLoop
+        fun executor(query:cn.worktool.open.feature.executor.query.QueryResultSink,
+            structured:StructuredResultSink)=object:CommandExecutor {
+            override val commandType=type
+            override fun riskLevel(intent:CommandIntent)=RiskLevel.L0
+            override fun buildPlan(intent:CommandIntent)=ExecutionPlan(type,RiskLevel.L0,"private-target","private-params",
+                listOf(PlanStep("read","synthetic read") {
+                    if(type==502) query.onQueryResult(502,cn.worktool.open.feature.executor.query.QueryResult.FriendList(listOf("private-person")))
+                    else structured.onStructuredResult(type,buildJsonObject { put("nameList",kotlinx.serialization.json.JsonArray(listOf(JsonPrimitive("private-person")))) })
+                    StepOutcome.Success
+                },PlanStep("boundary","synthetic boundary") {StepOutcome.Success}),
+                queryStopDiagnostics={ cn.worktool.open.feature.executor.runtime.QueryStopDiagnostics(
+                    cn.worktool.open.feature.executor.runtime.QueryStopReason.SCROLL_REJECTED,1) })
+        }
+        loop=newLoop(wire,stored,ExecutorRegistry.of(executor(
+            cn.worktool.open.feature.executor.query.QueryResultSink {_,_->error("unbound")},
+            StructuredResultSink {_,_->error("unbound")})),
+            cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(),events,
+            queryFactory={q,s->ExecutorRegistry.of(executor(q,s))})
+        val builder=serverBuilder(now)
+        loop.start();wire.serverMessage(helloAckText(builder))
+        wire.serverMessage(commandFrame(builder,"11111111-aaaa-4bbb-8ccc-000000000081",type=type))
+        val receipt=wire.sent.single {it.contains("\"socketType\":3")}
+        val bean=codec.beans(Json.parseToJsonElement(receipt).jsonObject["list"]!!).single()
+        return Json.parseToJsonElement(bean.metaJson ?: "{}").jsonObject
+    }
+    @Test fun success502ReceiptCarriesQueryPaginationPartialSemantics() {
+        val meta=receiptMeta(502)
+        val pagination=meta["queryPagination"]!!.jsonObject
+        assertEquals(JsonPrimitive(1),pagination["version"])
+        assertEquals(JsonPrimitive(true),pagination["partial"])
+        assertEquals(JsonPrimitive("SCROLL_REJECTED"),pagination["stopReason"])
+        assertEquals(JsonPrimitive(1),pagination["observedPages"])
+    }
+    @Test fun success507ReceiptCarriesQueryPaginationPartialSemantics() {
+        val meta=receiptMeta(507)
+        val pagination=meta["queryPagination"]!!.jsonObject
+        assertEquals(JsonPrimitive(1),pagination["version"])
+        assertEquals(JsonPrimitive(true),pagination["partial"])
+        assertEquals(JsonPrimitive("SCROLL_REJECTED"),pagination["stopReason"])
+        assertEquals(JsonPrimitive(1),pagination["observedPages"])
+    }
+    @Test fun nonPaginatedTypeReceiptHasNoQueryPagination() {
+        val meta=receiptMeta(503)
+        assertTrue("非分页查询指令不携带 queryPagination",!meta.containsKey("queryPagination"))
+    }
     @Test fun observerFailureDoesNotChangeSuccessOrRepeatAdmission() {exercise(throwObserver=true)}
     @Test fun observerFailureDoesNotReplaceCommitFailureOrRepeatAdmission() {exercise(rejectCommit=true,throwObserver=true)}
     @Test fun laterExecutionFailureIsNotMisreportedAsNormalStop() {exercise(failAfterRead=true)}

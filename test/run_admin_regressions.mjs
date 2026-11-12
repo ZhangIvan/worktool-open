@@ -20,6 +20,7 @@ const suites = [
   "admin_breaker_settings_async.spec.mjs",
   "admin_auth_presentation.spec.mjs",
   "admin_device_dry_run_claim.spec.mjs",
+  "admin_query_pagination.spec.mjs",
 ];
 
 // Individual suites may support overlays for diagnostics. Never silently accept

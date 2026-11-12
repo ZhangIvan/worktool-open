@@ -36,6 +36,10 @@ c.dpflow=()=>'';c.heroStepperNodes=()=>[];c.errLine=()=>'';
 c.copyText=()=>()=>{};
 c.taskDeliverySection=async()=>'';c.taskEventStreamSection=async()=>'';
 for(const name of ['esc','prettyJSON','taskOutboxKindLabel','taskCallbackStatusText','renderTaskCurrentBody'])vm.runInContext(actualFunction(name),c);
+// P2 query-result note dependency: load the real validator (not a stub) so the
+// DOM test exercises the delivered admission path for queryPagination claims.
+vm.runInContext(source.match(/var QUERY_PAGINATION_REASONS = \{[\s\S]*?\n\};/)[0],c);
+vm.runInContext(actualFunction('validQueryPagination'),c);
 test('actual task DOM states source and escapes payload',()=>{
  const p={...base,deviceDryRun:true,executionEvidence:'LOCAL_SENT',recipientDelivery:'UNKNOWN',private:'<img src=x onerror=bad()>'};
  c.renderTaskCurrentBody({command:cmd,events:[],results:[{kind:'exec_result',payload:p,status:'pending',attempts:0}]});
@@ -43,6 +47,12 @@ test('actual task DOM states source and escapes payload',()=>{
  assert.match(html,/设备报告干跑/);assert.match(html,/客户端声明/);assert.match(html,/服务端干跑/);
  assert.doesNotMatch(html,/设备报告本机发送已确认|<img src=x|已证实零副作用/);
  assert.match(html,/&lt;img/);
+});
+test('valid queryPagination renders the partial note, prototype keys do not',()=>{
+ c.renderTaskCurrentBody({command:{...cmd,type:502},events:[],results:[{kind:'exec_result',payload:{...base,commandType:502,queryPagination:{version:1,partial:true,stopReason:'NO_SCROLL_PROGRESS',observedPages:2}},status:'pending',attempts:0}]});
+ assert.match(els['tc-body'].innerHTML,/分页名单读取：partial/);assert.match(els['tc-body'].innerHTML,/停止读取不等于完整名单/);
+ c.renderTaskCurrentBody({command:{...cmd,type:502},events:[],results:[{kind:'exec_result',payload:{...base,commandType:502,queryPagination:{version:1,partial:true,stopReason:'constructor',observedPages:2}},status:'pending',attempts:0}]});
+ assert.doesNotMatch(els['tc-body'].innerHTML,/分页名单读取：partial/);
 });
 
 console.log(JSON.stringify({passed,failed}));process.exitCode=failed?1:0;

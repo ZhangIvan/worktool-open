@@ -54,7 +54,8 @@ class PaginationProgressTest {
         assertEquals(3,w.driver.actionLog.count { it.startsWith("scroll(") })
     }
     @Test fun eachStepScrollsAtMostOnceWithBoundedPacingEvenWhenClockStalls() {
-        val r=reader(); val d=Driver(listOf(root("same")))
+        // 前进中的页（观察持续变化）逐步滚动一次+有界节拍；停滞页不再烧预算（另测）。
+        val r=reader(); val d=Driver(listOf(root("a"),root("a","b"),root("a","b","c")))
         val steps=r.pageSteps(3,"scan")
         steps.take(3).forEachIndexed { i, step ->
             assertEquals(StepOutcome.Success,step.action(d))
@@ -65,7 +66,8 @@ class PaginationProgressTest {
             assertFalse(r.converged)
         }
         assertTrue(steps.last().action(d) is StepOutcome.Failure)
-        assertEquals(listOf("same"),r.collected.toList())
+        // 本 reader 默认显示名聚合：重复观察去重（502/507 preserveRepeatedNames 另测）。
+        assertEquals(listOf("a","b","c"),r.collected.toList())
     }
     @Test fun falseStopCompatibilityHasNoSleepOrFurtherActions() {
         val r=reader(); val d=Driver(listOf(root("same")),false)

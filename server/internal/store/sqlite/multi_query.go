@@ -31,8 +31,11 @@ type MultiQueryPage struct {
 	Received  int              `json:"receivedItems"`
 	Complete  bool             `json:"transportComplete"`
 	Coverage  string           `json:"coverage"`
-	Items     []MultiQueryItem `json:"items"`
-	Next      *int             `json:"nextOffset"`
+	// Missing = 丢页诊断（P2）：已见索引范围内的缺口序号（有界前 100）；
+	// 空数组=当前证据下无缺口记录，不证明清单完整（coverage=unverified 不变）。
+	Missing []int            `json:"missingIndexes"`
+	Items   []MultiQueryItem `json:"items"`
+	Next    *int             `json:"nextOffset"`
 }
 
 func validateMultiItem(raw json.RawMessage) (index int, outcome string, canonical []byte, err error) {
@@ -365,6 +368,39 @@ func (q *QueryRetention) MultiItems(ctx context.Context, target, id string, offs
 		var bad, minix, maxix int
 		if e = tx.QueryRowContext(ctx, `SELECT count(*),COALESCE(min(item_index),0),COALESCE(max(item_index),-1),COALESCE(sum(CASE WHEN data_state='confirmed' THEN 0 ELSE 1 END),0) FROM d2_extended_results_items_v1 WHERE command_id=?`, id).Scan(&page.Received, &minix, &maxix, &bad); e != nil {
 			return e
+		}
+		// 丢页诊断（P2 分页车道）：在已见索引范围内计算缺口（0..max(已见最大值,
+		// 声明数-1) 中无记录的序号），有界截取前 100 个。只描述观察缺口，
+		// 不证明清单完整（coverage 仍为 unverified）。
+		page.Missing = []int{}
+		if page.Received > 0 && bodyIndex == nil {
+			existing := map[int]bool{}
+			indexRows, e := tx.QueryContext(ctx, `SELECT item_index FROM d2_extended_results_items_v1 WHERE command_id=?`, id)
+			if e != nil {
+				return e
+			}
+			for indexRows.Next() {
+				var ix int
+				if e = indexRows.Scan(&ix); e != nil {
+					indexRows.Close()
+					return e
+				}
+				existing[ix] = true
+			}
+			if e = indexRows.Err(); e != nil {
+				indexRows.Close()
+				return e
+			}
+			indexRows.Close()
+			upper := maxix
+			if page.Expected != nil && *page.Expected-1 > upper {
+				upper = *page.Expected - 1
+			}
+			for ix := 0; ix <= upper && len(page.Missing) < 100; ix++ {
+				if !existing[ix] {
+					page.Missing = append(page.Missing, ix)
+				}
+			}
 		}
 		url, _, routeErr := q.ExtendedResultsRecipientTx(ctx, tx, id)
 		if routeErr != nil {

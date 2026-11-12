@@ -812,6 +812,10 @@ ORDER BY c.created_at DESC LIMIT ? OFFSET ?`, append(all, size, (page-1)*size)..
 			item["timeCost"] = cb["timeCost"]
 			item["successList"] = cb["successList"]
 			item["failList"] = cb["failList"]
+			// P2 分页车道：502/507 分页观察（partial+停止原因+观察页数）读回一致。
+			if qp := projectQueryPagination(typ, cb); qp != nil {
+				item["queryPagination"] = qp
+			}
 			cmd := sqlite.Command{CommandID: id, CommandType: typ, State: state, DryRun: dryRun != 0}
 			for name, value := range project203ResultClaims(cmd, cb) {
 				item[name] = value

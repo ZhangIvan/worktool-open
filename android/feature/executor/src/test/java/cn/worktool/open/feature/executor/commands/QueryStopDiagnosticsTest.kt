@@ -43,8 +43,26 @@ class QueryStopDiagnosticsTest {
         assertDiagnostic(second,QueryStopReason.EMPTY_REGION,2,ExecutionStatus.SUCCEEDED)
         assertFalse(first.queryStopDiagnostics.toString().contains("private"))
     }
-    @Test fun repeatedViewsCountAndContinueUntilBudgetFailure() {
+    @Test fun stalledSamePageStopsWithNoProgressAndKeepsPartialList() {
+        // 契约 §三.D：滚动被接纳但页面观察未变化=无滚动进展，单独建模；
+        // 诚实停止并保留已观察名单（partial），不再烧尽预算失败作废。
+        // 本 reader 默认按显示名聚合（linkedSet），重复观察按既有口径去重；
+        // 502/507 真实执行器 preserveRepeatedNames=true 的逐行保留另测。
         val r=reader();val d=Driver(listOf(root("same")))
+        val report=execute(r,d)
+        assertDiagnostic(report,QueryStopReason.NO_SCROLL_PROGRESS,2,ExecutionStatus.SUCCEEDED)
+        assertEquals(listOf("same"),r.collected.toList())
+        assertEquals(2,d.reads)
+    }
+    @Test fun nonConsecutiveRepeatedPageStopsAsRepeatedPage() {
+        // 重复页：页面观察与非连续先前页一致（A→B→A），区别于无进展（A→A）。
+        val r=reader();val d=Driver(listOf(root("a"),root("b"),root("a")))
+        val report=execute(r,d)
+        assertDiagnostic(report,QueryStopReason.REPEATED_PAGE,3,ExecutionStatus.SUCCEEDED)
+        assertEquals(listOf("a","b"),r.collected.toList())
+    }
+    @Test fun distinctChangingPagesStillFailBudgetAndDiscard() {
+        val r=reader();val d=Driver(listOf(root("a"),root("b"),root("c")))
         val report=execute(r,d)
         assertDiagnostic(report,QueryStopReason.PAGE_BUDGET_EXHAUSTED,3,ExecutionStatus.FAILED)
         assertEquals(ExecutorErrorCodes.VERIFY_FAILED,report.errorCode);assertEquals(3,d.reads)
