@@ -99,11 +99,15 @@ func TestCaptureActualAndroidProducerSignedWSAndHTTP(t *testing.T) {
 	if r = call("POST", "/api/v1/admin/message-observations/grants", approval); r.Code != 201 {
 		t.Fatal(r.Code, r.Body.String())
 	}
-	c, _ := openPairingTestSession(t, a, m, 1)
+	c, sid := openPairingTestSession(t, a, m, 1)
 	event := wire.NewUUID()
 	list := append([]byte("["), payload...)
 	list = append(list, ']')
-	c.send(c.buildFrameResigned(2, list, "", func(meta *wire.FrameMeta) { meta.EventID = event }))
+	sendEncryptedCaptureReceiptFrame(t, c, sid, wire.SocketMessageList, list, func(meta *wire.FrameMeta) { meta.EventID = event })
+	marker := readCaptureMarker(t, c, sid)
+	if marker.EventID != event || marker.PayloadDigest != sqlite.CaptureReceiptDigest(payload) {
+		t.Fatal("actual producer encrypted receipt mismatch")
+	}
 	awaitSignedHeartbeat(t, a, c)
 	if reliableCount(t, a, `SELECT count(*) FROM d2_message_capture_observations_v1 WHERE event_id=?`, event) != "1" {
 		t.Fatal("actual producer not admitted")

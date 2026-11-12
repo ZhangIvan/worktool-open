@@ -66,10 +66,14 @@ class TrustedTextSend(private val ui: TrustedTextUi, private val attempt: Durabl
             if (dispatchedId.isNullOrBlank() || dispatchedId in before.rows.map { it.stableId })
                 return result(SendObservation.UNKNOWN, "send action outcome uncertain")
             val oldIds = before.rows.map { it.stableId }.toSet()
+            var lastRevision = sendGate.revision
+            var lastWatermark = sendGate.historyWatermark
             repeat(maxPolls) {
                 val after = snapshot()
-                if (after == null || !valid(after) || after.revision <= sendGate.revision || after.historyWatermark < before.historyWatermark)
+                if (after == null || !valid(after) || after.revision <= sendGate.revision || after.revision < lastRevision || after.historyWatermark < lastWatermark)
                     return result(SendObservation.UNKNOWN, "stale, missing or changed scope")
+                lastRevision = after.revision
+                lastWatermark = after.historyWatermark
                 val fresh = after.rows.filter { it.stableId !in oldIds &&
                     it.stableId == dispatchedId && it.sequence > before.historyWatermark && it.outgoing && it.text == intent.content }
                 if (fresh.size > 1) return result(SendObservation.UNKNOWN, "ambiguous new messages")
@@ -83,7 +87,7 @@ class TrustedTextSend(private val ui: TrustedTextUi, private val attempt: Durabl
                 ui.pause()
             }
             return result(SendObservation.UNKNOWN, "no strictly new outgoing confirmation before deadline")
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             return result(if (consumed) SendObservation.UNKNOWN else SendObservation.NOT_ATTEMPTED,
                 "evidence or persistence unavailable; no retry")
         }

@@ -66,7 +66,7 @@ class ScreenEvidenceTextSend(
             "no fresh durable execution authority; earlier attempt not assessed",
         )
         used = true
-        var inputAccepted = false
+        var inputAttempted = false
         try {
             // -- Phase 1: locate the conversation (scroll + single-shot search fallback). --
             val opened = authority.act {
@@ -106,7 +106,11 @@ class ScreenEvidenceTextSend(
                 SendObservation.NOT_ATTEMPTED,
                 "focusing the chat input was rejected; no text input attempted",
             )
-            val typed = authority.act { driver.inputText(input, intent.content) } ?: return result(
+            val typed = authority.act {
+                // The platform may mutate a draft before returning or throwing.
+                inputAttempted = true
+                driver.inputText(input, intent.content)
+            } ?: return result(
                 SendObservation.NOT_ATTEMPTED,
                 "claimed authority no longer valid during input; input outcome uncertain; no retry",
             )
@@ -114,7 +118,6 @@ class ScreenEvidenceTextSend(
                 SendObservation.NOT_ATTEMPTED,
                 "typing the text was rejected; send not attempted",
             )
-            inputAccepted = true
 
             // -- Phase 3: press send. Anything after input is at best UNKNOWN, never a silent success. --
             val send = driver.currentRoot()?.let { rules.find(it, WeworkSelectorIds.CHAT_SEND) }
@@ -139,8 +142,8 @@ class ScreenEvidenceTextSend(
         } catch (_: Throwable) {
             // Even an Error after a side effect cannot authorize another attempt.
             return result(
-                if (inputAccepted) SendObservation.UNKNOWN else SendObservation.NOT_ATTEMPTED,
-                "action or verification interrupted ${if (inputAccepted) "after input" else "before input"}; " +
+                if (inputAttempted) SendObservation.UNKNOWN else SendObservation.NOT_ATTEMPTED,
+                "action or verification interrupted ${if (inputAttempted) "after input" else "before input"}; " +
                     "outcome not assessable; no retry",
             )
         }

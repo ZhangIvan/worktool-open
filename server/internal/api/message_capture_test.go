@@ -7,6 +7,7 @@ import (
 	"cn.worktool.open/server/internal/scheduler"
 	"cn.worktool.open/server/internal/statemachine"
 	"cn.worktool.open/server/internal/store/sqlite"
+	"cn.worktool.open/server/internal/wire"
 	"context"
 	"encoding/json"
 	"errors"
@@ -50,7 +51,7 @@ func newCaptureFixture(t *testing.T) *captureFixture {
 		t.Fatal(e)
 	}
 	s.EnableQueryRetention(q)
-	ctx := queryPairFixture(t, db, "capture-device", "capture-robot", time.Now())
+	ctx := wire.WithAuthenticatedPayloadEncryption(queryPairFixture(t, db, "capture-device", "capture-robot", time.Now()), true)
 	r := newReceiver(t, "capture-secret", 0)
 	bindRobotCallback(t, db, "capture-robot", 11, r.srv.URL+"/callback")
 	w, e := NewOutboxWorker(db, OutboxConfig{CallbackSecret: "capture-secret"}, testLogger{t})

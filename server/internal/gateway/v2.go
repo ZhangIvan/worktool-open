@@ -634,6 +634,8 @@ func (h *Hub) handleV2Frame(ctx context.Context, s *v2Session, conn *websocket.C
 		listJSON = plain
 	}
 
+	ctx = wire.WithAuthenticatedPayloadEncryption(ctx, env.EncryptType == 2 && s.EncryptMax == 2)
+
 	if handled, close := h.handleCaptureScopeFrame(ctx, s, env, meta, listJSON); handled {
 		return close
 	}

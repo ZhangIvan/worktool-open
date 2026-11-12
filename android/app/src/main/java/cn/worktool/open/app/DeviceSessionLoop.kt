@@ -443,7 +443,13 @@ class DeviceSessionLoop(
             val captureMarker = ackBeans.singleOrNull()
                 ?.takeIf { it.type == 101 && it.extraString(CAPTURE_RECEIPT_MARKER_FIELD) != null }
             if (captureMarker != null) {
-                handleCaptureAckMarker(captureMarker)
+                try {
+                    handleCaptureAckMarker(captureMarker)
+                } catch (_: Exception) {
+                    // A verified server receipt is not a successful local durable commit.
+                    // Keep metadata for bounded read-only reconciliation; never replay the body.
+                    onEvent?.invoke("capture 确认处理异常，持久结果待核；以现有记录为准，仅允许只读对账，不重发正文")
+                }
                 return
             }
             onEvent?.invoke(
@@ -898,8 +904,10 @@ class DeviceSessionLoop(
             dataState == CaptureReceiptV1.DATA_STATE_OBSERVED && digest == null ->
                 onEvent?.invoke("capture observed 确认帧缺少摘要 → 忽略（状态不变）")
             dataState == CaptureReceiptV1.DATA_STATE_CONFLICT -> {
-                journal.expireCaptureReceipt(eventId, clock())
-                onEvent?.invoke("capture 冲突 marker（服务端有分歧记录）→ EXPIRED，不重发 event=${eventId.take(8)}…")
+                val expired = journal.expireCaptureReceipt(eventId, clock())
+                onEvent?.invoke(if (expired)
+                    "capture 冲突 marker（服务端有分歧记录）→ EXPIRED，不重发 event=${eventId.take(8)}…"
+                    else "capture 冲突 marker 未更新持久记录；以现有记录为准，不重发正文")
             }
             // observed 缺摘要已拒绝；redacted revoked/expired 仅确认历史接纳。
             dataState != null && dataState in CaptureReceiptV1.CONFIRMING_DATA_STATES && digest != null && existing.payloadDigest != digest ->
@@ -909,7 +917,7 @@ class DeviceSessionLoop(
                 val confirmed = journal.confirmCaptureReceipt(eventId, existing.payloadDigest, clock())
                 onEvent?.invoke(
                     if (confirmed) "capture 服务端持久接纳已确认 event=${eventId.take(8)}…（dataState=$dataState）"
-                    else "capture 确认帧重复/已终态 → 幂等忽略 event=${eventId.take(8)}…",
+                    else "capture 确认帧未更新持久记录（可能重复、过期或已终态）；不新增确认结论 event=${eventId.take(8)}…",
                 )
             }
             else -> onEvent?.invoke("capture 确认帧 dataState 未知（$dataState）→ 忽略（状态不变）")

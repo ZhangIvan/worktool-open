@@ -70,6 +70,9 @@ func (s *Server) HandleOrdinaryPassiveFrame(ctx context.Context, target, command
 			var shape map[string]json.RawMessage
 			_ = json.Unmarshal(item, &shape)
 			if _, nested := shape["messageList"]; nested {
+				if !wire.AuthenticatedPayloadEncrypted(ctx) {
+					return true, false, false, nil, errors.New("MESSAGE_OBSERVATION_ENCRYPTED_TRANSPORT_REQUIRED")
+				}
 				if len(items) != 1 || commandID != "" {
 					return true, false, false, nil, errPassiveAdmission
 				}

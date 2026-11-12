@@ -52,6 +52,47 @@ import org.junit.Test
  */
 class CaptureReceiptWiringTest {
 
+    @Test fun receiptPersistenceFailureDoesNotClaimConfirmationOrReplayAndLaterReceiptCanConverge() {
+        for (state in listOf("observed", "conflict")) for (throws in listOf(false, true)) {
+            events.clear()
+            serverSequencer = SendSequencer()
+            val journal = InMemoryJournalStore()
+            var fail = true
+            val faults = object : cn.worktool.open.core.protocol.delivery.JournalStore by journal {
+                override fun confirmCaptureReceipt(eventId: String, payloadDigest: String, now: Long): Boolean {
+                    if (fail) { if (throws) error("synthetic sensitive SQL detail") else return false }
+                    return journal.confirmCaptureReceipt(eventId, payloadDigest, now)
+                }
+                override fun expireCaptureReceipt(eventId: String, now: Long): Boolean {
+                    if (fail) { if (throws) error("synthetic sensitive SQL detail") else return false }
+                    return journal.expireCaptureReceipt(eventId, now)
+                }
+            }
+            val wire = FakeTransport()
+            val loop = newLoop(wire, faults)
+            try {
+                loop.start()
+                val id = admitOne(wire, journal, loop)
+                val digest = journal.captureReceipt(id)!!.payloadDigest
+                val sentBefore = wire.sent.size
+                events.clear()
+                wire.serverMessage(captureMarkerFrame(id, digest, state))
+                assertEquals(CaptureReceiptState.SENT, journal.captureReceipt(id)!!.state)
+                assertEquals(sentBefore, wire.sent.size)
+                assertTrue(events.any { it.contains("未更新持久记录") || it.contains("持久结果待核") })
+                assertTrue(events.none { it.contains("持久接纳已确认") || it.contains("→ EXPIRED") || it.contains("sensitive SQL") })
+                fail = false
+                // A fresh signed receipt for the same event may converge; no body is resubmitted.
+                wire.serverMessage(captureMarkerFrame(id, digest, state))
+                assertEquals(if (state == "observed") CaptureReceiptState.CONFIRMED else CaptureReceiptState.EXPIRED,
+                    journal.captureReceipt(id)!!.state)
+                assertEquals(sentBefore, wire.sent.size)
+                assertEquals(1, observationFrames(wire).size)
+                assertTrue(journal.entries().isEmpty())
+            } finally { loop.stop() }
+        }
+    }
+
     private val tokenHex = "5dbf5c6a4465c44060e763c9cff7711d7eae18c2ef75b96cab1790ef092d08a4"
     private val token = Hex.decode(tokenHex)
     private var now = 1_793_664_000_000L

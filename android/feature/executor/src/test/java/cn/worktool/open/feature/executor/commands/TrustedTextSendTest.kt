@@ -12,6 +12,8 @@ class TrustedTextSendTest {
         var claimed = false
         var inputs = 0
         var clicks = 0
+        var onPause: () -> Unit = {}
+        var afterInput: () -> Unit = {}
         var onSend: () -> Unit = { current = current.copy(revision = 3, historyWatermark = 11, draft = "", rows = listOf(
             SendRow("new-row", 11, true, intent.content, LocalSendState.SENT))) }
         override fun snapshot() = current
@@ -24,10 +26,11 @@ class TrustedTextSendTest {
             check(claimed)
             inputs++
             current = current.copy(revision = 2, draft = text)
+            afterInput()
             return true
         }
         override fun sendIfUnchanged(before: SendSnapshot): String? { clicks++; onSend(); return "new-row" }
-        override fun pause() = Unit
+        override fun pause() = onPause()
         fun run() = TrustedTextSend(this, this, scope, 2).execute(intent)
     }
     @Test fun `trusted fresh outgoing row produces local only confirmation`() {
@@ -85,6 +88,32 @@ class TrustedTextSendTest {
         assertEquals(SendObservation.NOT_ATTEMPTED, TrustedTextSend(g, g, scope).execute(
             intent.copy(atList = listOf("someone"))).observation)
         assertFalse(g.claimed)
+    }
+
+    @Test fun `revision or watermark regression after pending is unknown`() {
+        for (regressRevision in listOf(true, false)) {
+            val f = Fixture()
+            f.onSend = { f.current = f.current.copy(revision = 5, historyWatermark = 12,
+                rows = listOf(SendRow("new-row", 11, true, intent.content, LocalSendState.PENDING))) }
+            f.onPause = { f.current = f.current.copy(
+                revision = if (regressRevision) 4 else 6,
+                historyWatermark = if (regressRevision) 12 else 11,
+                rows = listOf(SendRow("new-row", 11, true, intent.content, LocalSendState.SENT))) }
+            assertEquals(SendObservation.UNKNOWN, f.run().observation)
+            assertEquals(1, f.inputs); assertEquals(1, f.clicks)
+            f.run(); assertEquals(1, f.clicks)
+        }
+    }
+    @Test fun `input and send exceptions or errors preserve unknown without retry`() {
+        for (afterSend in listOf(false, true)) for (error in listOf(false, true)) {
+            val f = Fixture()
+            val fail: () -> Unit = { if (error) throw AssertionError("synthetic") else throw IllegalStateException("synthetic") }
+            if (afterSend) f.onSend = fail else f.afterInput = fail
+            assertEquals(SendObservation.UNKNOWN, f.run().observation)
+            assertEquals(intent.content, f.current.draft)
+            assertEquals(1, f.inputs); assertEquals(if (afterSend) 1 else 0, f.clicks)
+            f.run(); assertEquals(1, f.inputs)
+        }
     }
 
 }

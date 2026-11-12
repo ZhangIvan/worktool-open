@@ -246,4 +246,31 @@ class ScreenEvidenceTextSendTest {
         assertEquals(actions,driver.actionLog.size)
     }
 
+    @Test
+    fun `input side effect before Exception or Error remains unknown and one shot`() {
+        for (error in listOf(false, true)) {
+            val (driver, chat, _) = world()
+            var phases = 0
+            val authority = object : ClaimedSendAuthority {
+                override fun claim(intent: CommandIntent.SendText) = true
+                override fun <T : Any> act(action: () -> T): T? {
+                    phases++
+                    val result = action()
+                    if (phases == 3) {
+                        if (error) throw AssertionError("synthetic")
+                        throw IllegalStateException("synthetic")
+                    }
+                    return result
+                }
+            }
+            val sender = ScreenEvidenceTextSend(driver, authority, timeouts = timeouts)
+            assertEquals(SendObservation.UNKNOWN, sender.execute(intent()).observation)
+            assertEquals(intent().content, chat.inputNode.textValue)
+            assertTrue(chat.messageTexts().isEmpty())
+            assertEquals(3, phases)
+            assertEquals(SendObservation.NOT_ATTEMPTED, sender.execute(intent()).observation)
+            assertEquals(3, phases)
+        }
+    }
+
 }
