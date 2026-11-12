@@ -522,22 +522,28 @@ func (db *DB) migrate() error {
 // migrateWecomVersionReports v7（W2C CAP-VERSION）：device_client_reports 增
 // 企微版本列（301 环境快照 workVersion 服务端汇聚；与 hello 观察的
 // client_version 同表不同列、互不覆盖；既有库 ALTER，新库已含列）。
+// 两列各自独立探测、缺任一即补：SQLite ALTER 无多列原子形态，首列成功
+// 次列失败的半迁移状态在重启后由此收敛（缺列补齐后才登记 v7，杜绝
+// 「已登记 v7 但 wecom_reported_at 永久缺失→落库持续静默失败」，W6 审计
+// LOW finding）。
 func (db *DB) migrateWecomVersionReports() error {
 	var version int
 	if err := db.sql.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&version); err != nil {
 		return fmt.Errorf("sqlite: 读迁移版本失败: %w", err)
 	}
 	if version < 7 {
-		var hasCol int
-		if err := db.sql.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('device_client_reports') WHERE name='wecom_version'`).Scan(&hasCol); err != nil {
-			return fmt.Errorf("sqlite: 探测 device_client_reports.wecom_version 失败: %w", err)
-		}
-		if hasCol == 0 {
-			if _, err := db.sql.Exec(`ALTER TABLE device_client_reports ADD COLUMN wecom_version TEXT NOT NULL DEFAULT ''`); err != nil {
-				return fmt.Errorf("sqlite: 迁移 v7（device_client_reports.wecom_version）失败: %w", err)
+		for _, col := range []struct{ name, ddl string }{
+			{"wecom_version", `ALTER TABLE device_client_reports ADD COLUMN wecom_version TEXT NOT NULL DEFAULT ''`},
+			{"wecom_reported_at", `ALTER TABLE device_client_reports ADD COLUMN wecom_reported_at INTEGER NOT NULL DEFAULT 0`},
+		} {
+			var hasCol int
+			if err := db.sql.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('device_client_reports') WHERE name=?`, col.name).Scan(&hasCol); err != nil {
+				return fmt.Errorf("sqlite: 探测 device_client_reports.%s 失败: %w", col.name, err)
 			}
-			if _, err := db.sql.Exec(`ALTER TABLE device_client_reports ADD COLUMN wecom_reported_at INTEGER NOT NULL DEFAULT 0`); err != nil {
-				return fmt.Errorf("sqlite: 迁移 v7（device_client_reports.wecom_reported_at）失败: %w", err)
+			if hasCol == 0 {
+				if _, err := db.sql.Exec(col.ddl); err != nil {
+					return fmt.Errorf("sqlite: 迁移 v7（device_client_reports.%s）失败: %w", col.name, err)
+				}
 			}
 		}
 		if _, err := db.sql.Exec(`INSERT INTO schema_migrations(version, applied_at) VALUES (7, ?)`, time.Now().UnixMilli()); err != nil {
