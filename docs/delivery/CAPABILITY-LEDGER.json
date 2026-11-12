@@ -932,9 +932,9 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "字节通道契约未冻结（dodDeferred），维持 stat-only 诚实语义；是否冻结新契约待裁决"
+        "实机 stat 元数据验收（live，可选；字节通道已裁决不冻结）"
       ],
-      "currentPatch": "W1: FR-33 同名不同义确认",
+      "currentPatch": "裁决（用户 2026-11-12 批准）：维持 stat-only 诚实语义并从待裁决清单关闭——原 APK 字节通道契约缺失+路径隐私风险，冻结新契约收益低于风险；元数据报告语义不变",
       "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
     },
     {

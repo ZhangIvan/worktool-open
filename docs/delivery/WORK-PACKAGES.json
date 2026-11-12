@@ -133,7 +133,7 @@
         "BASE"
       ],
       "status": "IN_PROGRESS",
-      "outcome": "批1：W1 八族全账核对+4 链确认+CHAIN-A(511+发送后验)。批2：226 跨端冲突裁决闭环（原文语义冻结）、510 SR-06 打包脱敏落地、基线 5 例测试漂移清偿（go test ./... 首次全绿）。剩余：509 字节通道、各指令实机验收 G4、七项未定义用户裁决",
+      "outcome": "批1：W1 八族全账核对+4 链确认+CHAIN-A(511+发送后验)。批2：226 跨端冲突裁决闭环（原文语义冻结）、510 SR-06 打包脱敏落地、基线 5 例测试漂移清偿（go test ./... 首次全绿）。剩余：各指令实机验收 G4、七项未定义用户裁决（509 已裁决维持 stat-only 关闭，2026-11-12 用户批准）",
       "entry": "docs/delivery/EXECUTION-BASELINE.md",
       "liveAcceptance": "NOT_RUN",
       "evidence": [
