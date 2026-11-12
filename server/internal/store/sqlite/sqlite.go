@@ -223,7 +223,9 @@ CREATE TABLE IF NOT EXISTS device_client_reports (
   paired_at INTEGER NOT NULL,
   identity_key TEXT NOT NULL,
   client_version TEXT NOT NULL,
-  reported_at INTEGER NOT NULL
+  reported_at INTEGER NOT NULL,
+  wecom_version TEXT NOT NULL DEFAULT '',
+  wecom_reported_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS device_sessions (
@@ -443,7 +445,7 @@ func (db *DB) migrate() error {
 		if err := db.sql.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&existing); err != nil {
 			return err
 		}
-		if existing > 6 {
+		if existing > 7 {
 			return fmt.Errorf("sqlite: unsupported future schema version %d", existing)
 		}
 		if existing >= 5 {
@@ -510,7 +512,45 @@ func (db *DB) migrate() error {
 	if err := db.migrateCronOccurrences(); err != nil {
 		return err
 	}
-	return db.migrateCronCreations()
+	if err := db.migrateCronCreations(); err != nil {
+		return err
+	}
+	// v7 必须排在 cron 迁移状态机（5→6 严格相邻版本门）之后登记。
+	return db.migrateWecomVersionReports()
+}
+
+// migrateWecomVersionReports v7（W2C CAP-VERSION）：device_client_reports 增
+// 企微版本列（301 环境快照 workVersion 服务端汇聚；与 hello 观察的
+// client_version 同表不同列、互不覆盖；既有库 ALTER，新库已含列）。
+// 两列各自独立探测、缺任一即补：SQLite ALTER 无多列原子形态，首列成功
+// 次列失败的半迁移状态在重启后由此收敛（缺列补齐后才登记 v7，杜绝
+// 「已登记 v7 但 wecom_reported_at 永久缺失→落库持续静默失败」，W6 审计
+// LOW finding）。
+func (db *DB) migrateWecomVersionReports() error {
+	var version int
+	if err := db.sql.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&version); err != nil {
+		return fmt.Errorf("sqlite: 读迁移版本失败: %w", err)
+	}
+	if version < 7 {
+		for _, col := range []struct{ name, ddl string }{
+			{"wecom_version", `ALTER TABLE device_client_reports ADD COLUMN wecom_version TEXT NOT NULL DEFAULT ''`},
+			{"wecom_reported_at", `ALTER TABLE device_client_reports ADD COLUMN wecom_reported_at INTEGER NOT NULL DEFAULT 0`},
+		} {
+			var hasCol int
+			if err := db.sql.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('device_client_reports') WHERE name=?`, col.name).Scan(&hasCol); err != nil {
+				return fmt.Errorf("sqlite: 探测 device_client_reports.%s 失败: %w", col.name, err)
+			}
+			if hasCol == 0 {
+				if _, err := db.sql.Exec(col.ddl); err != nil {
+					return fmt.Errorf("sqlite: 迁移 v7（device_client_reports.%s）失败: %w", col.name, err)
+				}
+			}
+		}
+		if _, err := db.sql.Exec(`INSERT INTO schema_migrations(version, applied_at) VALUES (7, ?)`, time.Now().UnixMilli()); err != nil {
+			return fmt.Errorf("sqlite: 登记迁移 v7 失败: %w", err)
+		}
+	}
+	return nil
 }
 
 // Close 关闭底层连接池。

@@ -849,6 +849,12 @@ func (h *Hub) dispatchV2Payload(ctx context.Context, s *v2Session, env *wire.Env
 			if t != wire.TypeReceiveMessageList {
 				kind = "device_log"
 			}
+			// W2C（CAP-VERSION P4）：直投路径 301 环境快照消费——补齐
+			// reliable.go 同型的环境快照汇聚（101/301/302 旁路观测在 reliable
+			// inbox 由 reports 回调+审计消费；生产直投路径此前只审计不落库）。
+			if t == wire.TypeRobotLog {
+				h.consumeEnvSnapshot301(ctx, s, item, now)
+			}
 			tx, txErr := h.DB.Tx(ctx)
 			if txErr == nil {
 				_ = h.DB.InsertAudit(ctx, tx, kind, s.DeviceID, string(truncateForAudit(item, 512)), now)
@@ -874,6 +880,40 @@ func (h *Hub) dispatchV2Payload(ctx context.Context, s *v2Session, env *wire.Env
 	// even when another result in the same frame was accepted.
 	if hasResult && !resultOwnerRejected {
 		h.rememberReceipt(ctx, s, meta, listJSON)
+	}
+}
+
+// consumeEnvSnapshot301 消费直投 301 环境快照的企微版本（W2C，CAP-VERSION
+// P4）。item 顶层 workVersion（端侧 SessionRuntime.sendEnvSnapshot301 会话建立
+// 自动上报的 extras 键，WeworkMessageBean 序列化扁平于 item 顶层；未携带该键
+// 的 301 普通日志形态如 {"type":301,"log":"…"} 无消费）是企微版本在服务端的
+// 唯一可得来源——hello 无承载字段（已登记缺口，不动协议、不造新字段）。
+//
+// 尽力落库 device_client_reports.wecom_version（与 hello 观察的 client_version
+// 同表不同列，token/pairing fence 同口径——非当前凭据会话不落）：失败仅日志+
+// 审计，不阻断连接/不撕裂会话（301 是会话中旁路观测，非配对面，与 hello 版本
+// 落库失败关闭语义不同）；不重放不补投——当帧尽力一次，无重试队列。幂等：同
+// eventId 重复帧由 inbound_events 挡在 dispatch 之前；同值重发（重连后新帧）
+// 经 UPSERT 单行收敛，不产生第二行。
+func (h *Hub) consumeEnvSnapshot301(ctx context.Context, s *v2Session, item json.RawMessage, now time.Time) {
+	var snap struct {
+		WorkVersion string `json:"workVersion"`
+	}
+	if err := json.Unmarshal(item, &snap); err != nil {
+		h.Log.Printf("gateway: 301 环境快照载荷解析失败: %v", err)
+		return
+	}
+	if snap.WorkVersion == "" {
+		return
+	}
+	if err := h.DB.RecordWecomVersion(ctx, s.DeviceID, s.TokenVersion, sha256Hex(s.TokenHex), snap.WorkVersion, now); err != nil {
+		h.Log.Printf("gateway: 301 环境快照落库失败 deviceId=%s: %v", s.DeviceID, err)
+		tx, txErr := h.DB.Tx(ctx)
+		if txErr == nil {
+			detail := "301 环境快照落库失败（尽力记录，不阻断会话）: " + err.Error()
+			_ = h.DB.InsertAudit(ctx, tx, "device_log", s.DeviceID, string(truncateForAudit([]byte(detail), 512)), now)
+			_ = tx.Commit()
+		}
 	}
 }
 
