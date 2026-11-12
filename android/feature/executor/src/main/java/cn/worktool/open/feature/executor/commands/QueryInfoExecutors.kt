@@ -54,7 +54,7 @@ class GetMyInfoExecutor(
         description = "切换到底部「我」Tab",
     ) { driver ->
         val tab = driver.currentRoot()
-            ?.let { rules.find(it, WeworkSelectorIds.ME_TAB) }
+            ?.let { rules.bottomBarTab(it, WeworkSelectorIds.ME_TAB) }
             ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "「我」Tab 缺失（不在主界面？）")
         CommonSteps.clickOrReject(driver, tab, "「我」Tab")
     }

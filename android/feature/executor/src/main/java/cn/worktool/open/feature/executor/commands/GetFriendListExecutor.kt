@@ -77,7 +77,7 @@ class GetFriendListExecutor(
         PlanStep("return-home-once", "Observe the configured contacts-tab marker or submit one guarded Back") { driver ->
             // Existing non-Android callers retain their direct-tab behavior and gain no Back.
             if (driver !is QueryWindowGuard) return@PlanStep StepOutcome.Success
-            val tabs = rules.findAll(driver.currentRoot(), WeworkSelectorIds.CONTACTS_TAB)
+            val tabs = rules.bottomBarTabs(driver.currentRoot(), WeworkSelectorIds.CONTACTS_TAB)
             if (tabs.size > 1) return@PlanStep StepOutcome.Failure(
                 ExecutorErrorCodes.VERIFY_FAILED, "Configured contacts-tab marker is ambiguous; no Back submitted",
             )
@@ -95,7 +95,7 @@ class GetFriendListExecutor(
             // it may be reported only after this finite observation step completes.
             // If the wait itself fails, that failure retains the runner's existing precedence.
             repeat(MAX_CONTACTS_OBSERVATIONS) { index ->
-                val tabs = rules.findAll(driver.currentRoot(), WeworkSelectorIds.CONTACTS_TAB)
+                val tabs = rules.bottomBarTabs(driver.currentRoot(), WeworkSelectorIds.CONTACTS_TAB)
                 if (tabs.size == 1) return@PlanStep StepOutcome.Success
                 if (tabs.size > 1) return@PlanStep StepOutcome.Failure(
                     ExecutorErrorCodes.VERIFY_FAILED, "Configured contacts-tab marker is ambiguous; no further action",
@@ -112,7 +112,7 @@ class GetFriendListExecutor(
      * Keep the bounded same-column container inside the existing guarded window.
      */
     private fun openContactsTab() = PlanStep("open-contacts-tab", "Click the observed contacts tab control") { driver ->
-        val matches = driver.currentRoot()?.let { rules.findAll(it, WeworkSelectorIds.CONTACTS_TAB) }.orEmpty()
+        val matches = driver.currentRoot()?.let { rules.bottomBarTabs(it, WeworkSelectorIds.CONTACTS_TAB) }.orEmpty()
         if (matches.size != 1) return@PlanStep StepOutcome.Failure(
             ExecutorErrorCodes.NODE_NOT_FOUND, "Contacts tab marker missing or ambiguous; no click submitted")
         val label = matches.single()

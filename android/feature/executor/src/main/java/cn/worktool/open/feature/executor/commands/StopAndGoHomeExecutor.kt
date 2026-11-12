@@ -43,7 +43,7 @@ class StopAndGoHomeExecutor(
                     try {
                         checkpoint()
                         val home = if (homeEvidence) {
-                            rules.find(window.currentRoot(), WeworkSelectorIds.CONTACTS_TAB) != null
+                            rules.bottomBarTab(window.currentRoot(), WeworkSelectorIds.CONTACTS_TAB) != null
                         } else false
                         window.verifyWindow()
                         checkpoint()

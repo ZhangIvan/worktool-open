@@ -111,19 +111,23 @@ internal object CommonSteps {
     }
 
     /**
-     * 搜索框兜底（原版 intoRoom 搜索语义，2026-11-05）：会话列表滚尽未中时的
-     * 第二段兜底——回消息主页（[openMessageTab]，对齐原版 goHome）→ 点搜索入口
-     * （HOME_SEARCH_ENTRY，真机校准 desc=「搜索，按钮」/ `o7a`）→ 搜索页输入框
-     * （SEARCH_INPUT，真机校准 `m0f`，点入聚焦后输入会话名）→ 等待搜索结果
-     * **精确命中**会话名（SEARCH_RESULT_ITEM；「全部」页签默认态，过滤 tab
-     * 全部/联系人/群聊见 dump）→ 点击进入聊天页。
+     * 搜索框兜底（原版 intoRoom 搜索语义，2026-11-05；G5 校准 2026-11-12 接入）：
+     * 会话列表滚尽未中时的第二段兜底——回消息主页（[openMessageTab]，对齐原版
+     * goHome，底栏容器限定）→ 点搜索入口（HOME_SEARCH_ENTRY desc=「搜索，按钮」锚
+     * 优先；本版 5.0.13(84802) desc 未入白名单时按结构兜底
+     * [WeworkScreenRules.topBarSearchEntry]：o6j 标题与 o70「+」之间的顶栏节点，
+     * 本版实证可点开搜索页）→ 搜索页输入框（SEARCH_INPUT=`m0f`，跨版本稳定）→
+     * 等待搜索结果**精确命中**会话名（按文本=会话名定位——findByText 精确匹配；
+     * 结果行 ID 本轮无证据 NOT_CALIBRATED；「全部」页签默认态）→ 点击进入聊天页。
+     * 已知边界（如实登记）：过滤页签（全部/群聊等）同为可点文本，会话名恰与页签
+     * 同文时可能误定位——既有 name 精确匹配口径内不可避免，不放宽。
      *
      * 每环节失败如实错误码：消息 Tab 缺失/搜索入口缺失=NODE_NOT_FOUND；
      * 搜索页未打开（输入框未现）/结果未命中=STEP_TIMEOUT；点击/输入被拒=ACTION_REJECTED。
      * **单发语义**：无重试循环，单次调用至多一次搜索动线（禁高频护栏由调用方
      * [openConversation] 的单步动作结构保证——单指令至多一次搜索兜底）。
      * 选择器族真机证据：local-private/evidence/session21/uitree-search-page.xml、
-     * uitree-msg-home.xml（o7a）。
+     * uitree-msg-home.xml（o7a）；g4-evidence/CALIB-STRUCTURES.json（5.0.13(84802)）。
      */
     fun openConversationViaSearch(
         rules: WeworkScreenRules,
@@ -139,9 +143,10 @@ internal object CommonSteps {
         if (home is StepOutcome.Failure) return@PlanStep home
         val entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "消息页搜索入口") {
             rules.find(it, WeworkSelectorIds.HOME_SEARCH_ENTRY)
+                ?: rules.topBarSearchEntry(it)
         } ?: return@PlanStep StepOutcome.Failure(
             ExecutorErrorCodes.NODE_NOT_FOUND,
-            "消息页搜索入口未出现（desc=「搜索，按钮」缺失）",
+            "消息页搜索入口未出现（desc=「搜索，按钮」锚与 o6j/o70 顶栏结构兜底均未命中）",
         )
         if (!driver.click(entry)) {
             return@PlanStep StepOutcome.Failure(
@@ -169,8 +174,9 @@ internal object CommonSteps {
         }
         var ambiguous = false
         val hit = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "搜索结果「$conversationName」") { root ->
-            val matches = rules.findAll(root, WeworkSelectorIds.SEARCH_RESULT_ITEM)
-                .filter { it.text == conversationName && (!requireUniqueVisibleMatch || it.isVisibleToUser != false) }
+            // G5 校准：结果行 ID 本轮无证据——按文本=会话名定位（精确匹配 TextView）。
+            val matches = rules.findAllByText(root, conversationName)
+                .filter { it.isVisibleToUser != false }
             if (requireUniqueVisibleMatch && matches.size > 1) {
                 ambiguous = true
                 root // Finish the wait immediately; this sentinel is never clicked.
@@ -263,7 +269,11 @@ internal object CommonSteps {
         else StepOutcome.Failure(ExecutorErrorCodes.ACTION_REJECTED, "系统返回被拒绝（$what）")
     }
 
-    /** 切换到底部「消息」Tab（501 会话定位入口，会话 10 对齐原版 goHome）；Tab 缺失 → NODE_NOT_FOUND。 */
+    /**
+     * 切换到底部「消息」Tab（501 会话定位入口，会话 10 对齐原版 goHome）；Tab 缺失 →
+     * NODE_NOT_FOUND。G5 校准 2026-11-12：Tab 定位经 [WeworkScreenRules.bottomBarTab]
+     * 以底栏容器限定（顶栏 o6j「消息」标题与 Tab 同文且可点，纯文本先序会误中标题）。
+     */
     fun openMessageTab(rules: WeworkScreenRules): PlanStep = PlanStep(
         id = "open-message-tab",
         description = "切换到底部「消息」Tab",
@@ -273,15 +283,15 @@ internal object CommonSteps {
                 ExecutorErrorCodes.NODE_NOT_FOUND,
                 "界面根节点不可得（无障碍服务未连接或前台无窗）",
             )
-        val tab = rules.find(root, WeworkSelectorIds.MESSAGE_TAB)
+        val tab = rules.bottomBarTab(root, WeworkSelectorIds.MESSAGE_TAB)
             ?: return@PlanStep StepOutcome.Failure(
                 ExecutorErrorCodes.NODE_NOT_FOUND,
-                "「消息」Tab 缺失（当前不在主界面？）",
+                "「消息」Tab 缺失（底栏容器或标签未命中；当前不在主界面？）",
             )
         clickOrReject(driver, tab, "「消息」Tab")
     }
 
-    /** 切换到底部「通讯录」Tab（212/501/502 入口）；Tab 缺失 → NODE_NOT_FOUND。 */
+    /** 切换到底部「通讯录」Tab（212/501/502 入口）；Tab 缺失 → NODE_NOT_FOUND（底栏容器限定同上）。 */
     fun openContactsTab(
         rules: WeworkScreenRules,
     ): PlanStep = PlanStep(
@@ -289,10 +299,10 @@ internal object CommonSteps {
         description = "切换到底部「通讯录」Tab",
     ) { driver ->
         val tab = driver.currentRoot()
-            ?.let { rules.find(it, WeworkSelectorIds.CONTACTS_TAB) }
+            ?.let { rules.bottomBarTab(it, WeworkSelectorIds.CONTACTS_TAB) }
             ?: return@PlanStep StepOutcome.Failure(
                 ExecutorErrorCodes.NODE_NOT_FOUND,
-                "「通讯录」Tab 缺失（当前不在主界面？）",
+                "「通讯录」Tab 缺失（底栏容器或标签未命中；当前不在主界面？）",
             )
         clickOrReject(driver, tab, "「通讯录」Tab")
     }

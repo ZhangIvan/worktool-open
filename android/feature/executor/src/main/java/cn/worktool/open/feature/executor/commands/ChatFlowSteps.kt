@@ -119,7 +119,7 @@ internal object ChatFlowSteps {
         maxBacks: Int = 8,
     ): StepOutcome {
         fun atHome(): Boolean =
-            driver.currentRoot()?.let { rules.find(it, WeworkSelectorIds.CONTACTS_TAB) != null } == true
+            driver.currentRoot()?.let { rules.bottomBarTab(it, WeworkSelectorIds.CONTACTS_TAB) != null } == true
 
         if (atHome()) return StepOutcome.Success
         var backs = 0

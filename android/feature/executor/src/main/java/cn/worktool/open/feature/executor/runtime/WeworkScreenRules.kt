@@ -15,12 +15,23 @@ import cn.worktool.open.core.accessibility.tree.UiNode
 /** 企微界面选择器 ID（执行器引用键；值可被外置规则配置覆盖，docs/01 R1 缓解）。 */
 object WeworkSelectorIds {
     /**
-     * 会话列表项名称文本（203/207/225 定位目标会话；校准 2026-11-04：TextView `ibi`，
-     * 与底部 Tab 标签共用 ID——运行期定位先走 findByText 精确文本，ID 仅回退且带
+     * 会话列表项名称文本（203/207/225 定位目标会话；G5 校准 2026-11-12，WeCom
+     * 5.0.13(84802)：会话标题 TextView `n45`、时间 `ibi`、预览 `gnv`（证据
+     * g4-evidence/CALIB-STRUCTURES.json 01-message-main；三族跨版本稳定）——`ibi`
+     * 同时是底部 Tab 标签 ID，运行期定位先走 findByText 精确文本，ID 仅回退且带
      * text 复核（CommonSteps.openConversation），误中底栏无副作用）。
      */
     const val CONVERSATION_LIST_CONTAINER = "wework.conversation.list_container"
     const val CONVERSATION_ITEM_NAME = "wework.conversation.item_name"
+
+    /**
+     * 主界面底部 Tab 栏容器（G5 校准 2026-11-12，WeCom 5.0.13(84802)：LinearLayout
+     * `ibe`，内层 ViewGroup `na2`，四 Tab 标签共用 `ibi` 仅文本可区分——证据
+     * CALIB-FINDINGS.md #1）。Tab 定位一律经 [WeworkScreenRules.bottomBarTab]
+     * 以本容器限定范围（页面标题与 Tab 同文，如顶栏 o6j「消息」可点）；找不到 =
+     * 如实失败，不猜坐标。
+     */
+    const val BOTTOM_TAB_BAR = "wework.nav.bottom_bar"
 
     /** 主界面底部「消息」Tab（501 会话定位入口，对齐原版 goHome）。 */
     const val MESSAGE_TAB = "wework.nav.message_tab"
@@ -34,13 +45,13 @@ object WeworkSelectorIds {
      */
     const val CHAT_MORE_ENTRY = "wework.chat.more"
 
-    /** 聊天页输入框（校准 2026-11-04：EditText `iu5`，hint=「发消息或按住...」）。 */
+    /** 聊天页输入框（校准 2026-11-04：EditText `iu5`；G5 复核沿用，**待 live 复验**——本轮未进聊天页）。 */
     const val CHAT_INPUT = "wework.chat.input"
 
-    /** 聊天页发送按钮。 */
+    /** 聊天页发送按钮（旧校准 `ith`；G5 复核沿用，**待 live 复验**——本轮未进聊天页）。 */
     const val CHAT_SEND = "wework.chat.send"
 
-    /** 主界面右上「+」入口（发起群聊等）。 */
+    /** 主界面右上「+」入口（G5 校准 2026-11-12，WeCom 5.0.13(84802)：顶栏 TextView `o70`，clickable）。 */
     const val HOME_CREATE_PLUS = "wework.home.create_plus"
 
     /** 发起群聊菜单项。 */
@@ -94,15 +105,23 @@ object WeworkSelectorIds {
     /** 群聊列表项群名文本（501 分页读取）。 */
     const val GROUP_LIST_ITEM = "wework.contacts.group_list_item"
 
-    /** 通讯录联系人列表滚动容器（校准 2026-11-04：RecyclerView `l_8`）。 */
+    /** 通讯录联系人列表滚动容器（校准 2026-11-04：RecyclerView `l_8`；G5 校准 2026-11-12 复核一致）。 */
     const val CONTACTS_LIST_CONTAINER = "wework.contacts.list_container"
 
-    /** 通讯录联系人条目名称文本（校准 2026-11-04：TextView `hlo`）。 */
+    /** 通讯录联系人条目名称文本（校准 2026-11-04：TextView `hlo`；G5 校准 2026-11-12 复核一致——hlo 族稳定锚）。 */
     const val CONTACT_LIST_ITEM = "wework.contacts.contact_item"
+
+    /** 通讯录联系人条目行（G5 校准 2026-11-12，WeCom 5.0.13(84802)：ViewGroup `lqg`，行可点、内层 hlo 名称不可点）。 */
+    const val CONTACT_ITEM_ROW = "wework.contacts.contact_row"
 
     // ---- 对等计划扩展批（docs/10 §B B1~B4）选择器（占位默认同上口径，待真机校准） ----
 
-    /** 聊天页消息气泡内容文本（204/205/226 定位目标消息）。 */
+    /**
+     * 聊天页消息气泡内容文本（204/205/226 定位目标消息；定位主径=findByText 精确文本）。
+     * **NOT_CALIBRATED（G5 2026-11-12）**：原 `ith` 按旧校准族归**发送按钮**（ith=发送，
+     * 见 CHAT_SEND），气泡文本 ID 无本轮证据——占位默认不虚构，真机未命中=该回退
+     * 路径如实不产出候选，待 live 复验校准。
+     */
     const val CHAT_MESSAGE_TEXT = "wework.chat.message_text"
 
     /** 聊天页「+」面板入口（208/209 微盘、221 待办入口）。 */
@@ -129,13 +148,22 @@ object WeworkSelectorIds {
     /** 转发/多选确认（发送）按钮。 */
     const val RELAY_PICKER_CONFIRM = "wework.relay.picker_confirm"
 
-    /** 消息页顶部搜索入口（校准 2026-11-04：纯 desc 节点「搜索，按钮」，`o7a`）。 */
+    /**
+     * 消息页顶部搜索入口（校准 2026-11-04：纯 desc 节点「搜索，按钮」，`o7a`）。
+     * G5 校准 2026-11-12（WeCom 5.0.13(84802)）：本版 dump 中 o7a desc 未入白名单、
+     * clickable=false——desc 锚未命中时按**结构定位**兜底（[WeworkScreenRules.topBarSearchEntry]：
+     * o6j「消息」标题与 o70「+」之间、纵向跨标题带的顶栏节点；本版实证可点开搜索页）。
+     */
     const val HOME_SEARCH_ENTRY = "wework.home.search_entry"
 
-    /** 搜索页输入框（校准 2026-11-04：SearchEditText `m0f`，desc=「搜索，搜索框，空白」）。 */
+    /** 搜索页输入框（校准 2026-11-04：SearchEditText `m0f`；G5 校准 2026-11-12 复核一致——跨版本稳定）。 */
     const val SEARCH_INPUT = "wework.search.input"
 
-    /** 搜索结果条目名称文本。 */
+    /**
+     * 搜索结果条目名称文本。
+     * **NOT_CALIBRATED（G5 2026-11-12）**：本轮脱敏 dump 未捕获结果行 id；openConversation
+     * 搜索兜底的结果定位已按**文本=会话名**（findByText）实现，不再依赖本 ID。
+     */
     const val SEARCH_RESULT_ITEM = "wework.search.result_item"
 
     /** 群设置「解散群聊」入口（219）。 */
@@ -397,6 +425,16 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
             ),
         )
 
+    /** 动态精确文本匹配的全命中形态（唯一性判定/结果行文本定位）。 */
+    fun findAllByText(root: UiNode, text: String): List<UiNode> =
+        engine.resolveAll(
+            root,
+            SelectorDef(
+                id = "dynamic.text=$text",
+                match = MatchSpec(text = text, className = TEXT_VIEW),
+            ),
+        )
+
     /** 动态子串文本匹配（发送后消息上屏校验）。 */
     fun findTextContains(root: UiNode, contains: String): UiNode? =
         engine.resolveFirst(
@@ -406,6 +444,55 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
                 match = MatchSpec(textContains = contains, className = TEXT_VIEW),
             ),
         )
+
+    /**
+     * 底部 Tab 栏范围限定的 Tab 定位（G5 校准 2026-11-12，WeCom 5.0.13(84802)）：
+     * 四 Tab 标签共用 `ibi` 仅文本可区分，且页面标题与 Tab 同文（消息页顶栏 o6j
+     * 「消息」自身 clickable）——纯文本匹配会先序误中标题。本方法以底栏容器
+     * （[WeworkSelectorIds.BOTTOM_TAB_BAR]）限定查找范围，容器内仍用既有
+     * MatchSpec 文本匹配；容器或文本缺失 = 空（调用方如实 NODE_NOT_FOUND，
+     * 不猜坐标、不放宽范围）。
+     */
+    fun bottomBarTabs(root: UiNode, tabSelectorId: String): List<UiNode> {
+        val bar = find(root, WeworkSelectorIds.BOTTOM_TAB_BAR) ?: return emptyList()
+        return findAll(bar, tabSelectorId)
+    }
+
+    /** [bottomBarTabs] 的首个命中形态（单 Tab 导航步）。 */
+    fun bottomBarTab(root: UiNode, tabSelectorId: String): UiNode? =
+        bottomBarTabs(root, tabSelectorId).firstOrNull()
+
+    /**
+     * 消息页顶栏搜索入口的结构定位（G5 校准 2026-11-12，WeCom 5.0.13(84802)）：
+     * 本版 o7a desc 未入白名单且 clickable=false（desc 锚不可用），实证可点开
+     * 搜索页的节点 = **o6j「消息」标题与 o70「+」之间、纵向覆盖标题带的顶栏节点**
+     * （几何关系全部相对两锚点推得，无硬编码坐标；横幅浮层节点因纵向不覆盖标题
+     * 带/横向越界被排除）。非唯一命中或锚点缺失 = null（如实失败）。
+     */
+    fun topBarSearchEntry(root: UiNode): UiNode? {
+        val title = find(root, WeworkSelectorIds.CHAT_TITLE) ?: return null
+        val plus = find(root, WeworkSelectorIds.HOME_CREATE_PLUS) ?: return null
+        val titleBox = title.bounds
+        val plusBox = plus.bounds
+        if (titleBox.isEmpty || plusBox.isEmpty) return null
+        val candidates = mutableListOf<UiNode>()
+        fun visit(node: UiNode) {
+            if (node !== title && node !== plus) {
+                val box = node.bounds
+                if (!box.isEmpty &&
+                    box.top <= titleBox.top && box.bottom >= titleBox.bottom && // 纵向覆盖标题带
+                    box.left >= titleBox.right && box.right <= plusBox.left      // 横向严格介于两锚之间
+                ) {
+                    candidates += node
+                }
+            }
+            for (index in 0 until node.childCount) {
+                node.childAt(index)?.let { visit(it) }
+            }
+        }
+        visit(root)
+        return candidates.singleOrNull()
+    }
 
     companion object {
         private const val TEXT_VIEW = "android.widget.TextView"
@@ -422,8 +509,15 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
                 className = "androidx.recyclerview.widget.RecyclerView",
             ),
             WeworkSelectorIds.CONVERSATION_ITEM_NAME to sel(
-                resourceId = "com.tencent.wework:id/ibi",
+                resourceId = "com.tencent.wework:id/n45",
                 className = TEXT_VIEW,
+            ),
+            // G5 校准 2026-11-12（WeCom 5.0.13(84802)）：底栏容器 ibe（LinearLayout）；
+            // 四 Tab 标签共用 ibi 仅文本可区分，页面标题与 Tab 同文（顶栏 o6j「消息」
+            // 可点）——Tab 定位经 WeworkScreenRules.bottomBarTab 以容器限定范围。
+            WeworkSelectorIds.BOTTOM_TAB_BAR to sel(
+                resourceId = "com.tencent.wework:id/ibe",
+                className = "android.widget.LinearLayout",
             ),
             WeworkSelectorIds.MESSAGE_TAB to sel(
                 text = "消息",
@@ -440,12 +534,14 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
                 resourceId = "com.tencent.wework:id/iu5",
                 className = EDIT_TEXT,
             ),
+            // 旧校准族 iu5/ith；G5 2026-11-12 复核沿用（本轮未进聊天页，待 live 复验）。
             WeworkSelectorIds.CHAT_SEND to sel(
-                resourceId = "com.tencent.wework:id/chat_send_btn",
+                resourceId = "com.tencent.wework:id/ith",
                 className = TEXT_VIEW,
             ),
             WeworkSelectorIds.HOME_CREATE_PLUS to sel(
-                resourceId = "com.tencent.wework:id/home_create_plus",
+                resourceId = "com.tencent.wework:id/o70",
+                className = TEXT_VIEW,
             ),
             WeworkSelectorIds.INIT_GROUP_MENU to sel(
                 text = "发起群聊",
@@ -522,8 +618,13 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
                 resourceId = "com.tencent.wework:id/hlo",
                 className = TEXT_VIEW,
             ),
+            WeworkSelectorIds.CONTACT_ITEM_ROW to sel(
+                resourceId = "com.tencent.wework:id/lqg",
+                className = VIEW_GROUP_PLACEHOLDER,
+            ),
+            // NOT_CALIBRATED（G5 2026-11-12）：ith 归发送按钮后气泡文本无本轮证据，占位待 live 复验。
             WeworkSelectorIds.CHAT_MESSAGE_TEXT to sel(
-                resourceId = "com.tencent.wework:id/ith",
+                resourceId = "com.tencent.wework:id/chat_message_text",
                 className = TEXT_VIEW,
             ),
             WeworkSelectorIds.CHAT_PLUS_ENTRY to sel(text = "+"),

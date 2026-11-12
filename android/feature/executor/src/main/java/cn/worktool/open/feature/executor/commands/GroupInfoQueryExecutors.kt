@@ -251,7 +251,7 @@ class GetMeetingInfoExecutor(
         id = "open-workbench",
         description = "切换到底部「工作台」Tab",
     ) { driver ->
-        val tab = driver.currentRoot()?.let { rules.find(it, WeworkSelectorIds.WORKBENCH_TAB) }
+        val tab = driver.currentRoot()?.let { rules.bottomBarTab(it, WeworkSelectorIds.WORKBENCH_TAB) }
             ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "「工作台」Tab 缺失")
         CommonSteps.clickOrReject(driver, tab, "「工作台」Tab")
     }
