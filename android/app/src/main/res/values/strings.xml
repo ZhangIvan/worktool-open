@@ -163,6 +163,8 @@
     <string name="float_resumed_toast">主功能继续~</string>
     <string name="float_resume_ask_toast">3 秒内再次点击确认恢复</string>
     <string name="float_no_permission">缺少悬浮窗权限，请在设置中允许「显示在其他应用上层」</string>
+    <!-- W2G-4 悬浮权限运行期被撤销的自愈提示 -->
+    <string name="float_revoked_self_heal">悬浮窗权限已被撤销，悬浮控制已自动收起；重新授权后可在设置页重新开启。</string>
 
     <!-- U3 待执行队列视图 + 清空（FR-37 设备侧面） -->
     <string name="main_cmd_seg_catalog">目录</string>

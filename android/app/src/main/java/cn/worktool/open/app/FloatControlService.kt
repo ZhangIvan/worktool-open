@@ -34,6 +34,8 @@ import android.widget.Toast
  *
  * 权限：缺 overlay 授权 → fail-soft（toast + 跳 ACTION_MANAGE_OVERLAY_PERMISSION
  * 由调用方 MainActivity 引导；本服务自身不持 Activity 上下文跳转设置页）。
+ * 运行期授权被系统撤销 → W2G-4 自愈：refresh 循环低频复查（≈30s 一查），撤销即
+ * 收面板 + 事件留痕 + 停服务（不再空转操作已移除的 view 树）。
  * 开关 = AppSettings.floatWindowEnabled（默认关；设置 tab 切换即启停本服务）。
  */
 class FloatControlService : Service() {
@@ -42,9 +44,19 @@ class FloatControlService : Service() {
     private val confirm = TwoClickConfirm()
     private var overlay: View? = null
     private lateinit var windowManager: WindowManager
+    private var refreshCount = 0
 
     private val refresh = object : Runnable {
         override fun run() {
+            // W2G-4 运行期撤销自愈（U3）：refresh 循环低频复查 overlay 授权（每 30 次
+            // 刷新一查 ≈30s，binder 读不进 1s 热路径）；系统侧撤销 → 收面板 + 停服务
+            // + 事件留痕，消除「窗口被系统移除后 Handler 循环与面板引用空转」。
+            if (++refreshCount % OVERLAY_RECHECK_EVERY_REFRESHES == 0 &&
+                !Settings.canDrawOverlays(this@FloatControlService)
+            ) {
+                onOverlayPermissionRevoked()
+                return
+            }
             renderButtons()
             mainHandler.postDelayed(this, REFRESH_MILLIS)
         }
@@ -147,6 +159,19 @@ class FloatControlService : Service() {
         overlay = null
     }
 
+    /**
+     * W2G-4 运行期权限撤销自愈：撤刷新回调 → 移除面板（系统侧通常已移除，此处幂等
+     * 兜底）→ 事件留痕（SessionRuntime 状态 tab 日志）→ 用户提示 → 停服务。
+     * onStartCommand 的一次性授权检查语义不变（缺授权不启动）。
+     */
+    private fun onOverlayPermissionRevoked() {
+        mainHandler.removeCallbacks(refresh)
+        removeOverlay()
+        SessionRuntimeHolder.get(this).appendDeviceSideEvent("悬浮窗权限已被系统撤销，悬浮控制已自动收起（重新授权后可在设置页重开）")
+        Toast.makeText(this, R.string.float_revoked_self_heal, Toast.LENGTH_LONG).show()
+        stopSelf()
+    }
+
     private fun renderButtons() {
         val panel = overlay as? LinearLayout ?: return
         val manager = SessionRuntimeHolder.get(this).pauseManager
@@ -175,6 +200,9 @@ class FloatControlService : Service() {
 
     companion object {
         private const val REFRESH_MILLIS = 1_000L
+
+        /** W2G-4：overlay 授权复查间隔（30 次刷新一查 ≈30s；binder 读避开 1s 热路径）。 */
+        private const val OVERLAY_RECHECK_EVERY_REFRESHES = 30
         private const val WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
 
         fun start(context: Context) =

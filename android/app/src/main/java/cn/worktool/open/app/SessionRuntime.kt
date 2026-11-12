@@ -573,6 +573,9 @@ class SessionRuntime(
     /** 当前重连序号（采纳项「重连中(第N次)」文案；无会话 = 0）。 */
     fun reconnectAttempts(): Int = synchronized(lock) { loop }?.reconnectAttempts() ?: 0
 
+    /** W2G-4：设备侧 UI 组件（悬浮窗服务等，无自有事件面）的审计事件入口（状态 tab 日志留痕）。 */
+    internal fun appendDeviceSideEvent(line: String) = appendEvent(line)
+
     /** 事件环形缓冲快照（最新在末尾）。 */
     fun events(): List<String> = synchronized(lock) { eventBuffer.toList() }
 
