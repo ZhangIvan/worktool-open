@@ -145,21 +145,20 @@ class DeviceSessionLoopGateTest {
         sequencer = SendSequencer().apply { next() },
     )
 
-    private fun helloAckText(builder: FrameBuilder): String {
+    private fun helloAckText(builder: FrameBuilder, seq: Long = 1, nonce: String = "7e3b98e90a47796c8e86633fddac8d8f"): String {
         val digest = FrameAuth.payloadDigestOfList(null)
         val eventId = java.util.UUID.randomUUID().toString()
-        val nonce = "7e3b98e90a47796c8e86633fddac8d8f"
         val ts = now
-        val hmac = FrameAuth.hmacHex(token, "", eventId, 1, ts, nonce, digest)
+        val hmac = FrameAuth.hmacHex(token, "", eventId, seq, ts, nonce, digest)
         return Json.encodeToString(
             kotlinx.serialization.json.JsonElement.serializer(),
             kotlinx.serialization.json.buildJsonObject {
                 put("type", "hello_ack")
                 put("serverTime", ts)
-                put("resumeFromSeq", 1)
+                put("resumeFromSeq", seq)
                 put("heartbeatIntervalSeconds", 15)
                 put("sessionTimeoutSeconds", 45)
-                put("meta", codec.metaElement(FrameMeta(2, ts, nonce, hmac, 1, eventId, "", 1)))
+                put("meta", codec.metaElement(FrameMeta(2, ts, nonce, hmac, seq, eventId, "", 1)))
             },
         )
     }
@@ -852,6 +851,77 @@ class DeviceSessionLoopGateTest {
         assertEquals(0, publications)
         assertEquals(listOf("11111111-aaaa-4bbb-8ccc-000000000094"), deferred)
         assertTrue(wire.sent.none { it.contains("\"socketType\":3") })
+        loop.stop()
+    }
+
+    @Test
+    fun `W2-3 counterexample 513 terminal receipt precedes structured push on wire`() {
+        // 反例回归（session21 FINDING-query-exec-result-after-rebuild）：原时序
+        // 「执行中 socket2 推送先行、执行后 socket3 终态回执后发」——两帧之间断连
+        // 即「推送已达而命令状态帧未处理」→ 服务端 ACK 死线迁 execution_unknown。
+        // 修复后断言：同一 FIFO 队列上网序恒为终态先于推送（推送到达≠终态）。
+        val wire = FakeTransport()
+        val attempts = AtomicInteger()
+        lateinit var loop: DeviceSessionLoop
+        fun executor(sink: StructuredResultSink) = resourceExecutor(attempts, 0, publish = { payload ->
+            sink.onStructuredResult(513, payload)
+        })
+        loop = newLoop(wire, InMemoryJournalStore(), ExecutorRegistry.of(executor(StructuredResultSink { _, _ -> error("unbound") })),
+            cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(), mutableListOf(), queryFactory = { _, sink -> ExecutorRegistry.of(executor(sink)) })
+        loop.start()
+        wire.serverMessage(helloAckText(serverBuilder(now)))
+        wire.serverMessage(commandFrame(serverBuilder(now), "11111111-aaaa-4bbb-8ccc-0000000000b1", type = 513))
+        assertEquals(1, attempts.get())
+        val firstResult = wire.sent.indexOfFirst { it.contains("\"socketType\":3") }
+        val firstPush = wire.sent.indexOfFirst { it.contains("\"socketType\":2") }
+        assertTrue("终态回执索引($firstResult)必须先于结构化推送索引($firstPush)", firstResult >= 0 && firstPush > firstResult)
+        // 正常 513 路径回归：推送恰好一次且含数据本体；终态成功回执 errorCode=0。
+        assertEquals(1, wire.sent.count { it.contains("\"socketType\":2") })
+        val push = codec.beans(Json.parseToJsonElement(wire.sent[firstPush]).jsonObject["list"]!!).single()
+        assertEquals(513, push.type)
+        assertEquals("synthetic", push.extras["data"]!!.jsonObject["deviceModel"]!!.jsonPrimitive.content)
+        val terminal = codec.beans(Json.parseToJsonElement(wire.sent[firstResult]).jsonObject["list"]!!).single()
+        assertEquals(0, terminal.errorCode)
+        loop.stop()
+    }
+
+    @Test
+    fun `W2-3 fault injection refused push replay converges after reconnect with terminal first`() {
+        // 故障注入：终态回执接纳后推送上网被拒（连接断开形态）→ 队列保留待发 →
+        // 重连（新 hello_ack）flushPending 同 eventId 幂等重建重放 → 推送收敛送达；
+        // 全程终态先行且不重复（无重试轰炸/不重发旧任务）。
+        val wire = FakeTransport().apply { uncertainReportSend = true }
+        val attempts = AtomicInteger()
+        lateinit var loop: DeviceSessionLoop
+        fun executor(sink: StructuredResultSink) = resourceExecutor(attempts, 0, publish = { payload ->
+            sink.onStructuredResult(513, payload)
+        })
+        loop = newLoop(wire, InMemoryJournalStore(), ExecutorRegistry.of(executor(StructuredResultSink { _, _ -> error("unbound") })),
+            cn.worktool.open.feature.executor.runtime.NeverPausedPauseManager(), mutableListOf(), queryFactory = { _, sink -> ExecutorRegistry.of(executor(sink)) })
+        loop.start()
+        wire.serverMessage(helloAckText(serverBuilder(now)))
+        wire.serverMessage(commandFrame(serverBuilder(now), "11111111-aaaa-4bbb-8ccc-0000000000b2", type = 513))
+        assertEquals(1, attempts.get())
+        // 断言一：终态已上网且先于推送首次尝试（被拒仍留痕于 wire.sent）。
+        val firstResult = wire.sent.indexOfFirst { it.contains("\"socketType\":3") }
+        val firstPush = wire.sent.indexOfFirst { it.contains("\"socketType\":2") }
+        assertTrue("终态回执必须先于推送首投", firstResult >= 0 && firstPush > firstResult)
+        assertEquals(1, wire.sent.count { it.contains("\"socketType\":3") })
+        // 重连：恢复发送 + 新 hello_ack（新 nonce/期望 seq=3）→ AtLeastOnce 冲刷重放。
+        wire.uncertainReportSend = false
+        wire.serverMessage(helloAckText(serverBuilder(now), seq = 3, nonce = "7e3b98e90a47796c8e86633fddac8d90"))
+        // 断言二：推送经同 eventId 幂等重建重放后送达（首投留痕 + 重放 = 2 条记录）。
+        val pushes = wire.sent.filter { it.contains("\"socketType\":2") }
+        assertEquals(2, pushes.size)
+        fun eventIdOf(text: String) =
+            Json.parseToJsonElement(text).jsonObject["meta"]!!.jsonObject["eventId"]!!.jsonPrimitive.content
+        assertEquals("重放必须同 eventId（幂等重建，非新任务）", eventIdOf(pushes[0]), eventIdOf(pushes[1]))
+        val replayBean = codec.beans(Json.parseToJsonElement(pushes[1]).jsonObject["list"]!!).single()
+        assertEquals(513, replayBean.type)
+        assertEquals("synthetic", replayBean.extras["data"]!!.jsonObject["deviceModel"]!!.jsonPrimitive.content)
+        // 断言三：终态仍只一条且先于全部推送记录（状态机不被推送时序污染）。
+        assertEquals(1, wire.sent.count { it.contains("\"socketType\":3") })
+        assertTrue(wire.sent.indexOfFirst { it.contains("\"socketType\":3") } < wire.sent.indexOfLast { it.contains("\"socketType\":2") })
         loop.stop()
     }
 
