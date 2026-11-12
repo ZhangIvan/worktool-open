@@ -17,7 +17,7 @@ import cn.worktool.open.feature.executor.intent.CommandIntent
  * adapter would have to fake those semantics, which is forbidden.
  *
  * v2 replaces them with an APPEND-ONLY OBSERVATION LEDGER plus attribution gates while
- * preserving the v1 safety semantics:
+ * preserving the v1 safety semantics EXCEPT the single adjudicated deviation E-1 below:
  *  - never LOCAL_SENT without a strictly-new outgoing row with the exact content observed
  *    AFTER the send action, inside the validated scope (old rows, inbound rows, rows
  *    outside the ledger or with regressed evidence never confirm);
@@ -28,7 +28,7 @@ import cn.worktool.open.feature.executor.intent.CommandIntent
  *
  * Versioned change list vs v1 (each with the platform reason, see the lane delivery doc):
  *  1. `sendIfUnchanged` no longer returns a predicted row ID (impossible to correlate);
- *     attribution is performed strictly by post-action observation.
+ *     attribution is performed strictly by post-action observation (see clause E-1).
  *  2. The "complete creation watermark" is replaced by the session ledger: row sequences
  *     are adapter-minted observation ordinals, and the core enforces that the ledger only
  *     ever grows at the tail with a stable identity prefix (tracked rows cannot disappear,
@@ -40,6 +40,23 @@ import cn.worktool.open.feature.executor.intent.CommandIntent
  *     [SendRowStateV2.RENDERED], which is only minted when a calibrated failure-indicator
  *     selector is registered and does not match the row (absence of failure must itself
  *     be calibrated evidence).
+ *
+ * ADJUDICATION CLAUSE E-1 (explicit user adjudication; W6 MAJOR reclassification of what
+ * must NOT live as a residual-risk footnote): v1's dispatchedId defense ("uncorrelated
+ * new same text is not own send") is not reproducible on this platform — there is no
+ * action-correlation token. When exactly one strictly-new outgoing row with the exact
+ * content appears after our send action, v2 attributes it to our send — INCLUDING the
+ * case where that row was actually created by another client of the same account
+ * concurrently sending the identical text. That single-candidate case is principledly
+ * indistinguishable: direction, content, ledger position and the draft-clear observation
+ * are identical in both worlds (two concurrent rows are detected as ambiguity -> UNKNOWN;
+ * only the single-row case is not separable). Adopting this contract means accepting
+ * LOCAL_SENT in that case — an adjudicated semantic deviation that follows from v1
+ * requirement 1 being platform-impossible, not an implementation defect. Anchored by
+ * TrustedTextSendV2Test `E-1 concurrent identical outgoing from same account is
+ * attributed as LOCAL_SENT`; changing that behavior requires touching that test and
+ * re-opening user adjudication. Except for E-1, v2 does not lower the v1 safety
+ * semantics.
  *
  * NOT PROVISIONED IN PRODUCTION: SessionRuntime does not assemble this contract; 203
  * stays blocked. Enabling real sends requires explicit user adjudication of the residual

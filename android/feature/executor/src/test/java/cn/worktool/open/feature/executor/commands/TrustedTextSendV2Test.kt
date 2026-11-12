@@ -107,6 +107,29 @@ class TrustedTextSendV2Test {
         assertEquals(1, f.sends)
     }
 
+    // ---- adjudication clause E-1 anchor (W6 MAJOR reclassification) ----
+
+    /**
+     * E-1 contract anchor. v1's dispatchedId defense ("uncorrelated new same text is
+     * not own send", TrustedTextSendTest `uncorrelated new same text is not own send`)
+     * cannot exist on this platform: there is no action-correlation token. The world
+     * below is exactly the single-candidate concurrent case — our send action happened
+     * and exactly one strictly-new outgoing row with the identical content exists with
+     * the draft cleared. That observation is IDENTICAL whether our send created the row
+     * or another client of the same account concurrently sent the same text, so v2
+     * attributes it and returns LOCAL_SENT. This is the adjudicated semantic deviation
+     * E-1, not a bug: changing this behavior requires touching this test and re-opening
+     * user adjudication (see the E-1 clause in TrustedTextSendV2 and the lane delivery).
+     */
+    @Test
+    fun `E-1 concurrent identical outgoing from same account is attributed as LOCAL_SENT`() {
+        val f = FixtureUi()
+        // Single new same-text outgoing row + draft cleared: indistinguishable from a
+        // concurrent identical send by another client of the same account.
+        f.onSend = { f.defaultSendWorld() }
+        assertEquals(SendObservation.LOCAL_SENT, f.run().observation)
+    }
+
     // ---- old rows / direction / scope ----
 
     @Test

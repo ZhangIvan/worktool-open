@@ -81,6 +81,10 @@ object CalibratedChatEvidenceRegistry {
  *  - any ledger continuity violation (tracked row disappears, reorders, or changes
  *    text; row list shrinks; ambiguous anchors) permanently breaks the session: later
  *    snapshots return null and the core resolves UNKNOWN;
+ *  - attribution can prove "strictly-new, outgoing, exact-content, single candidate,
+ *    append-only" but NEVER creation-by-our-action — see adjudication clause E-1 in
+ *    [TrustedTextSendV2] (concurrent identical send from another client of the same
+ *    account is principledly indistinguishable and is attributed as ours);
  *  - [inputIfUnchanged]/[sendIfUnchanged] revalidate a fresh observation with
  *    [ledgerMatches] before acting; the residual check-to-action race is a documented
  *    platform limit (detected afterwards by the core gates -> UNKNOWN, never success).
