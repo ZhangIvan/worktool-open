@@ -3186,7 +3186,10 @@ var QUERY_PAGINATION_REASONS = {
   PAGE_BUDGET_EXHAUSTED: "页数预算耗尽"
 };
 function validQueryPagination(qp) {
-  if (!qp || typeof qp !== "object" || qp.version !== 1 || qp.partial !== true || !QUERY_PAGINATION_REASONS[qp.stopReason]) return null;
+  if (!qp || typeof qp !== "object" || qp.version !== 1 || qp.partial !== true) return null;
+  // W6 finding：原型链键（constructor/toString/__proto__…）不是停止原因枚举——
+  // hasOwnProperty 判定，不放行任何继承键。
+  if (typeof qp.stopReason !== "string" || !Object.prototype.hasOwnProperty.call(QUERY_PAGINATION_REASONS, qp.stopReason)) return null;
   if (!Number.isSafeInteger(qp.observedPages) || qp.observedPages < 0 || qp.observedPages > 10000) return null;
   return qp;
 }
