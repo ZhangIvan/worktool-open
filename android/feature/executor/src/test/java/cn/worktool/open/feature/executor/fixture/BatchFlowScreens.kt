@@ -431,7 +431,13 @@ class MyCustomersFixture(
     private var nextPage = 1
 
     val entryNode: FakeExecutorNode? =
-        if (withEntry) fakeNode(text = "我的客户", cls = TEXT_VIEW, clickable = true) else null
+        // G5R 真机校准（1c25c2c）：入口锚=行节点 `mid1Txt`+文本（text-only 会命中不可点区块标题）。
+        if (withEntry) fakeNode(
+            text = "我的客户",
+            resId = "com.tencent.wework:id/mid1Txt",
+            cls = TEXT_VIEW,
+            clickable = true,
+        ) else null
 
     val deleteButton: FakeExecutorNode? =
         if (withDeleteButton) fakeNode(text = "删除", cls = TEXT_VIEW, clickable = true) else null
