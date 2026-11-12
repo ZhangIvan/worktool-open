@@ -110,11 +110,15 @@ def main():
                     response = pending.value
                     assert response.status == 200
                     body = response.json()
-                    assert body == {'target': 'isolated-empty-target', 'cleared': 0, 'commandIds': []}, body
+                    # P3-CANCEL-QUEUE 逐条部分成功契约：零排队 = attempted 0 的
+                    # 自洽空结果（results/计数/commandIds 一致），不再是裸三字段。
+                    assert body == {'target': 'isolated-empty-target', 'attempted': 0, 'cleared': 0,
+                                    'skipped': 0, 'failed': 0, 'results': [], 'commandIds': [],
+                                    'truncated': False}, body
                     expect(page.locator('body')).to_contain_text('服务端已确认取消 0 条')
                     deletes = [r for r in report['requests'] if r['method'] == 'DELETE']
                     assert len(deletes) == 1
-                    report['checks'].append('single confirmed empty-target clear; exact HTTP receipt and UI')
+                    report['checks'].append('single confirmed empty-target clear; exact per-item HTTP receipt and UI')
                     page.screenshot(path=str(evidence/'queue-confirmed.png'), full_page=True)
                     with sqlite3.connect(f'file:{db.as_posix()}?mode=ro', uri=True) as connection:
                         assert connection.execute('SELECT count(*) FROM commands').fetchone()[0] == 0
