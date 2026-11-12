@@ -399,3 +399,19 @@ frame: fixtures/command-envelope.plain.json
   hmac         = HMAC-SHA256(deviceToken, UTF-8(inputString))   ← 与夹具 meta.hmac 逐字节一致
 （第 3 段 = seq，C-9 起纳入输入式）
 ```
+
+
+### capture_receipt_v1: independent-review constraints (2026-11-12)
+
+This section records current implementation constraints, not an original APK contract or live acceptance.
+
+- The capture digest is SHA-256 of UTF-8 `incoming-text-snapshot-v1:` followed by the exact single decrypted item JSON bytes. Array brackets are excluded. Neither endpoint may re-marshal, sort keys or substitute a parsed/canonical representation.
+- A server probe receipt requires the authenticated current pairing owner, current database owner and the observation's original grant owner (realm/incarnation/robot) to match. Clearing a retained body does not remove this ownership check. Unknown observations remain silent.
+- The client checks receipt device and endpoint scope before any state mutation. `observed` requires a matching nonempty digest. A same-scope `revoked`/`expired` marker with no digest confirms only historical admission, not current body availability. Conflict is not a success.
+- A durable PENDING record can mean a crash or failed local SENT update after the wire write. Unexpired PENDING and SENT records therefore qualify for bounded encrypted 904 metadata-only probes after hello_ack. They never authorize replay of the 101 body. Probe silence preserves uncertainty; expired records do not authorize recovery or late confirmation.
+- The Android receipt journal retains metadata only. Local transport acceptance does not equal durable server admission. Test-only DDL checks do not constitute Android database migration or power-loss acceptance.
+- The client and server ownership fixes are a paired candidate. Mixed-version deployment, upgrade and rollback compatibility still require explicit review and live acceptance; this document does not authorize deployment.
+
+### Send postcondition limits after independent review (2026-11-12)
+
+Arbitrary matching page text does not prove a new outgoing message, its recipient, or attachment delivery. Production 203 screen-only adapter injection is disabled. Its experimental action result remains UNKNOWN without trusted postcondition evidence. For 205/208/209/218, the current compatibility result is VERIFY_FAILED with an explicit unknown/no-retry reason, not a protocol-level execution_unknown state and not proof that no send occurred. Existing per-target processing is retained; no automatic resend is introduced. Reliable outgoing-message evidence and real acceptance remain release gates.

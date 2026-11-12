@@ -29,8 +29,8 @@ import org.junit.Test
 /**
  * capture_receipt_v1 协议层行为（C1 合同 §1/§3）：
  * - **先落盘 PENDING 后 ws.send 写序**（beforeWire 回调时该帧尚未上网）；
- * - 摘要 = 冻结公式 SHA256("incoming-text-snapshot-v1:"+加密前同一明文 list JSON)
- *   （旁路串与 [SessionCrypto.encryptList] 的输入逐字节一致——以解密密文回流比对）；
+ * - 摘要 = 冻结公式 SHA256("incoming-text-snapshot-v1:"+加密前同一明文单 item JSON（无外层数组）)
+ *   （旁路串与解密 list 中唯一 item 的原始序列化逐字节一致）；
  * - beforeWire 落盘失败 → 不上网（fail-closed）+ 退役该连接代次；
  * - 无 beforeWire（缺省）既有路径零变化；
  * - 904 探针帧形状（socketType=2、request=capture_receipt_v1、无 capture 正文）。
@@ -239,7 +239,9 @@ class CaptureReceiptProtocolTest {
         val row = journal.captureReceipt(eventId!!)!!
         assertEquals("发送拒绝：行保持 PENDING（wire_accepted=0），由 24h 清扫收口", CaptureReceiptState.PENDING, row.state)
         assertFalse(row.wireAccepted)
-        assertTrue("PENDING 不进探针输入", journal.captureReceipts(now).isEmpty())
+        assertEquals("PENDING can only enter metadata reconciliation, never body resend",
+            listOf(row.eventId), journal.captureReceipts(now).map { it.eventId })
+        assertTrue("no captured body in generic retry journal", journal.entries().isEmpty())
         session.stop()
     }
 

@@ -169,7 +169,7 @@ object CaptureReceiptV1 {
     /** 记录有效期（超期 EXPIRED 不再探针）。 */
     const val RECORD_TTL_MILLIS = 24L * 3_600_000L
 
-    /** 冻结摘要公式：SHA256([DIGEST_PREFIX] + 明文 list JSON 字节) 的 hex。 */
+    /** 冻结摘要公式：SHA256([DIGEST_PREFIX] + 明文单 capture item JSON 字节（无外层数组）) 的 hex。 */
     fun payloadDigestOf(plaintextListJson: String): String =
         cn.worktool.open.core.protocol.crypto.Digests.sha256Hex(DIGEST_PREFIX + plaintextListJson)
 }
@@ -188,7 +188,7 @@ data class CaptureReceiptEntry(
     val eventId: String,
     /** 原配对设备（跨配对失效）。 */
     val target: String,
-    /** SHA256("incoming-text-snapshot-v1:"+明文 list JSON) hex（[CaptureReceiptV1.payloadDigestOf]）。 */
+    /** SHA256("incoming-text-snapshot-v1:"+明文单 capture item JSON（无外层数组）) hex（[CaptureReceiptV1.payloadDigestOf]）。 */
     val payloadDigest: String,
     val profileId: String,
     /** 端侧恒空串（服务端 grant id 端侧不可知；列保留对齐合同 §1）。 */
@@ -435,7 +435,7 @@ class InMemoryJournalStore : JournalStore {
 
     override fun captureReceipts(now: Long): List<CaptureReceiptEntry> = synchronized(lock) {
         captureReceiptRows.values.filter {
-            it.state == CaptureReceiptState.SENT && !it.expired(now)
+            it.state in setOf(CaptureReceiptState.PENDING, CaptureReceiptState.SENT) && !it.expired(now)
         }
     }
 
@@ -445,7 +445,7 @@ class InMemoryJournalStore : JournalStore {
 
     override fun bumpCaptureProbe(eventId: String, maxAttempts: Int): Boolean = synchronized(lock) {
         val entry = captureReceiptRows[eventId] ?: return@synchronized false
-        if (entry.state != CaptureReceiptState.SENT || entry.probeAttempts >= maxAttempts) return@synchronized false
+        if (entry.state !in setOf(CaptureReceiptState.PENDING, CaptureReceiptState.SENT) || entry.probeAttempts >= maxAttempts) return@synchronized false
         captureReceiptRows[eventId] = entry.copy(probeAttempts = entry.probeAttempts + 1)
         true
     }

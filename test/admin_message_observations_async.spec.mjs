@@ -108,3 +108,24 @@ for(const fence of ['target','selection','token','refresh']){
  assert.ok(h.requests.every(x=>x.method==='GET'),'no grant/capture/binding/task side effects');
 }
 console.log('PASS message observations actual consumer: confirmed sensitive body read, stale fences, ownership, privacy, pagination, disabled/404/denied/unknown states');
+
+// A confirmation belongs to one observed selection generation, not merely an eventId.
+for (const change of ['target', 'selection', 'refresh']) {
+ const h=harness();query(h).resolve(listing());await tick();
+ h.get('mo-choice').value='event-a';h.get('mo-choice').onchange();h.get('mo-body').onclick();
+ const old=h.confirms.at(-1);
+ if(change==='target'){
+  h.get('mo-target').value='device-b';h.get('mo-target').oninput();h.get('mo-load').onclick();
+  h.requests.at(-1).resolve(listing([item('event-a',{deviceId:'device-b'})],{target:'device-b'}));await tick();
+ }else if(change==='refresh'){query(h).resolve(listing());await tick();}
+ else {h.get('mo-choice').value='';h.get('mo-choice').onchange();}
+ h.get('mo-choice').value='event-a';h.get('mo-choice').onchange();
+ const before=h.requests.length;old.accept();assert.equal(h.requests.length,before,'old confirmation must not read '+change);
+}
+{
+ const h=harness();query(h).resolve(listing());await tick();
+ h.get('mo-choice').value='event-a';h.get('mo-choice').onchange();h.get('mo-body').onclick();
+ const modal=h.confirms.at(-1);modal.accept();h.requests.at(-1).resolve({...item(),body:{synthetic:true}});await tick();
+ const before=h.requests.length;modal.accept();assert.equal(h.requests.length,before,'completed confirmation cannot be reused');
+}
+console.log('PASS body consent target/selection/list generations and one-shot completion');

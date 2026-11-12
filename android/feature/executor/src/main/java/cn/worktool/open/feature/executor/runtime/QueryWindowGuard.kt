@@ -191,15 +191,14 @@ class QueryWindowGuard(
     }
 
     override fun click(node: UiNode): Boolean {
-        if (act(node, NodeAction.CLICK)) return true
-        // 有界祖先回溯（2026-11-12 G5R live）：文本标签节点常自身不可点（可点的是父容器，
-        // 如 WeCom 5.0.13 底栏 ibi 文本 vs RelativeLayout 容器）。仅同窗口内真实节点动作，
-        // 无坐标/手势注入；≤12 层上限与 P0C 校准通道验证过的模式一致。
-        var walk: UiNode? = node.parent
+        val guarded = node as? GuardedNode ?: reject(QueryWindowRejection.NODE_FOREIGN)
+        if (guarded.owner !== this) reject(QueryWindowRejection.NODE_FOREIGN)
+        // Resolve before the sole action. A rejected click must never trigger another click.
+        var target: UiNode? = node
         var depth = 0
-        while (walk != null && depth < 12) {
-            if (walk.isClickable) return act(walk, NodeAction.CLICK)
-            walk = walk.parent
+        while (target != null && depth <= 12) {
+            if (target.isClickable) return act(target, NodeAction.CLICK)
+            target = target.parent
             depth++
         }
         return false

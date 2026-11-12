@@ -91,18 +91,9 @@ abstract class MicroDiskPushExecutor<I : CommandIntent>(
                 } ?: return@guardedStep flow.failAsGuarded(ExecutorErrorCodes.NODE_NOT_FOUND, "微盘「发送」按钮缺失")
                 flow.record(CommonSteps.clickOrReject(driver, send, "微盘「发送」"))
             },
-            // C1 批 B（204 已冻结模式同型）：发送≠上屏——核验微盘消息（objectName 锚点）
-            // 出现在当前会话可见列表；不成立 = 显式 VERIFY_FAILED。
-            flow.guardedStep("verify-$target", "校验微盘${kindLabel}消息已上屏") { driver ->
-                val appeared = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "微盘${kindLabel}上屏") { root ->
-                    rules.findTextContains(root, objectName)
-                }
-                if (appeared == null) {
-                    flow.failTarget(
-                        ExecutorErrorCodes.VERIFY_FAILED,
-                        "微盘${kindLabel}发送后未见上屏（objectName=$objectName）",
-                    )
-                }
+            // 同名文件选择项或源会话原文不能证明新发送；不新增动作、不猜后验。
+            flow.guardedStep("verify-unconfirmed-$target", "保留发送结果未知") { _ ->
+                flow.failTarget(ExecutorErrorCodes.VERIFY_FAILED, "微盘发送结果未知：缺少可信新增发出消息证据；不得自动重试")
                 cn.worktool.open.feature.executor.exec.StepOutcome.Success
             },
             PlanStep(id = "finish-$target", description = "记录「$target」格结果") { _ ->

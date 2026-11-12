@@ -38,15 +38,10 @@ interface ClaimedSendAuthority {
 }
 
 /**
- * Reviewed screen-evidence adapter for 203 (user-adjudicated full-feature delivery):
- * locate the conversation (CommonSteps.openConversation — bidirectional scroll plus
- * the single-shot search fallback, same semantics as the sibling message executors)
- * -> input the text -> press send -> post-send screen verification isomorphic to the
- * frozen CHAIN-A 204 mode (awaitNode + findTextContains over the currently visible
- * conversation list; criteria not relaxed). LOCAL_SENT is observed only when that
- * post-send verification holds; verification failure is reported honestly and never
- * claims a send. Recipient delivery remains unknown; no delivery is promised.
- * Local execution is not recipient delivery.
+ * Experimental screen-action adapter, not provisioned by production SessionRuntime.
+ * A durable claim alone is not trusted recipient or persistent user authorization.
+ * Historical/inbound matching text is not evidence of a new outgoing message.
+ * Without a reliable postcondition, actions remain UNKNOWN and must not be retried.
  */
 class ScreenEvidenceTextSend(
     private val driver: UiDriver,
@@ -136,26 +131,11 @@ class ScreenEvidenceTextSend(
                 "send click rejected; draft preserved; no send claimed; recipient delivery unknown",
             )
 
-            // -- Phase 4: post-send screen verification (frozen CHAIN-A 204 mode; not relaxed). --
-            // The awaitNode window is bounded by awaitNodeMs; authority expiry inside the final
-            // poll window cannot interrupt it (documented boundary; the observation stays factual).
-            val appeared = authority.act {
-                driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "sent text on screen") { root ->
-                    rules.findTextContains(root, intent.content)
-                } != null
-            } ?: return result(
-                SendObservation.UNKNOWN,
-                "claimed authority no longer valid during verification; send outcome unknown; no retry",
-            )
-            return if (appeared) result(
-                SendObservation.LOCAL_SENT,
-                "local send confirmed on screen; recipient delivery unknown",
-            )
-            else result(
-                SendObservation.UNKNOWN,
-                "post-send screen verification failed: sent text not visible in the current conversation " +
-                    "list within ${timeouts.awaitNodeMs}ms; send not claimed; recipient delivery unknown",
-            )
+            // A matching visible text is not evidence of a new outgoing message.
+            // No calibrated target/direction/new-message verifier is provisioned here.
+            return result(SendObservation.UNKNOWN,
+                "post-send screen verification failed: no calibrated new outgoing evidence; " +
+                    "send outcome unknown; recipient delivery unknown; no retry")
         } catch (_: Throwable) {
             // Even an Error after a side effect cannot authorize another attempt.
             return result(

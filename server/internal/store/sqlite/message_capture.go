@@ -542,7 +542,9 @@ func (q *QueryRetention) AdmitCapture(ctx context.Context, target, event string,
 // permission change, no new dedup row, and no dependence on the stored
 // observation digest (contract v1.1 §8: the receipt digest is recomputed from
 // the retained body with the pure formula). A missing (target,event_id) stays
-// silent (unknown); a present body requires the probe digest to equal the
+// silent (unknown). Both current authenticated owner and original grant owner
+// must match, including realm/incarnation/robot, even after body cleanup. A
+// present body requires the probe digest to equal the
 // recomputed receipt digest before any answer; when the retained body was
 // already cleared by revocation/expiry/conflict cleanup the digest comparison
 // is skipped, the marker still proves the durable admission happened with the
@@ -563,13 +565,29 @@ func (q *QueryRetention) CaptureReceiptProbe(ctx context.Context, target, event,
 	if exists == 0 {
 		return false, nil, nil
 	}
-	var dataState, body string
-	err = tx.QueryRowContext(ctx, `SELECT data_state,body FROM d2_message_capture_observations_v1 WHERE target=? AND event_id=?`, target, event).Scan(&dataState, &body)
+	// A device identifier is not a pairing identity. Even a freshly authenticated
+	// replacement session cannot reconcile an observation from another owner.
+	expected, ok := PairingOwnerFromContext(ctx)
+	if !ok || expected.DeviceID != target || expected.RobotID == "" {
+		return false, nil, nil
+	}
+	current, found, e := q.db.CurrentPairingOwnerTx(ctx, tx, target)
+	if e != nil {
+		return false, nil, e
+	}
+	if !found || current != expected {
+		return false, nil, nil
+	}
+	var dataState, body, realm, incarnation, robot string
+	err = tx.QueryRowContext(ctx, `SELECT o.data_state,o.body,g.realm,g.incarnation,g.robot FROM d2_message_capture_observations_v1 o JOIN d2_message_capture_grants_v1 g ON g.id=o.grant_id WHERE o.target=? AND o.event_id=?`, target, event).Scan(&dataState, &body, &realm, &incarnation, &robot)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil, nil
 	}
 	if err != nil {
 		return false, nil, err
+	}
+	if realm != expected.Realm || incarnation != expected.Incarnation || robot != expected.RobotID {
+		return false, nil, nil
 	}
 	if body == "" {
 		return true, &CaptureAdmissionReceipt{EventID: event, PayloadDigest: "", DataState: dataState}, nil

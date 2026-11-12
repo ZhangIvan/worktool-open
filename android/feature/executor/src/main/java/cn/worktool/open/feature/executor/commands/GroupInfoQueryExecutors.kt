@@ -322,7 +322,7 @@ class GetMeetingInfoExecutor(
         }
         val rows = mutableListOf<JsonObject>()
         for (name in meetings) {
-            val item = locateMeetingItemAcrossPages(driver, name)
+            val located = locateMeetingItemAcrossPages(driver, name)
                 ?: return@PlanStep StepOutcome.Failure(
                     ExecutorErrorCodes.NODE_NOT_FOUND,
                     "会议条目在列表页不可见（含回翻/前翻重找）；不虚构读取",
@@ -332,7 +332,11 @@ class GetMeetingInfoExecutor(
                     ExecutorErrorCodes.VERIFY_FAILED,
                     "会议列表观察不可读或不唯一；停止选择",
                 )
-            if (!driver.click(item)) {
+            if (beforeClick.signature != located.signature || beforeClick.names.count { it == name } != 1) {
+                return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,
+                    "会议定位后列表已变化；不点击旧页节点")
+            }
+            if (!driver.click(located.node)) {
                 return@PlanStep StepOutcome.Failure(
                     ExecutorErrorCodes.ACTION_REJECTED,
                     "点击会议被界面拒绝",
@@ -395,24 +399,39 @@ class GetMeetingInfoExecutor(
      * 后 FORWARD 找更晚页。两方向各 [MAX_PAGES] 次滚动护栏；均未命中返回 null
      * （调用方如实失败，不猜条目位置、不虚构读取）。
      */
-    private fun locateMeetingItemAcrossPages(driver: UiDriver, name: String): UiNode? {
-        fun findInCurrentPage(): UiNode? = driver.currentRoot()?.let { root ->
-            findUniqueListItem(root, rules, WeworkSelectorIds.CALENDAR_MEETING_LIST_CONTAINER, WeworkSelectorIds.MEETING_LIST_ITEM, name)
-        }
+    private data class LocatedMeeting(val node: UiNode, val signature: String)
 
-        fun scrollUntilFound(direction: ScrollDirection): UiNode? {
+    private fun locateMeetingItemAcrossPages(driver: UiDriver, name: String): LocatedMeeting? {
+        var unsafe = false
+        fun findInCurrentPage(): LocatedMeeting? {
+            val root = driver.currentRoot() ?: run { unsafe = true; return null }
+            val page = observeScopedList(root, rules, WeworkSelectorIds.CALENDAR_MEETING_LIST_CONTAINER,
+                WeworkSelectorIds.MEETING_LIST_ITEM) ?: run { unsafe = true; return null }
+            // Absence permits bounded navigation; ambiguity never does. Display
+            // names are not identities, so another page cannot resolve duplicates.
+            val count = page.names.count { it == name }
+            if (count > 1) { unsafe = true; return null }
+            if (count == 0) return null
+            val node = findUniqueListItem(root, rules, WeworkSelectorIds.CALENDAR_MEETING_LIST_CONTAINER,
+                WeworkSelectorIds.MEETING_LIST_ITEM, name) ?: run { unsafe = true; return null }
+            return LocatedMeeting(node, page.signature)
+        }
+        fun scrollUntilFound(direction: ScrollDirection): LocatedMeeting? {
             repeat(MAX_PAGES) {
+                if (unsafe) return null
                 val container = driver.currentRoot()?.let { root ->
                     rules.findAll(root, WeworkSelectorIds.CALENDAR_MEETING_LIST_CONTAINER).singleOrNull()
-                } ?: return null
+                } ?: run { unsafe = true; return null }
                 if (!driver.scroll(container, direction)) return null
                 findInCurrentPage()?.let { return it }
+                if (unsafe) return null
             }
             return null
         }
-
         findInCurrentPage()?.let { return it }
+        if (unsafe) return null
         scrollUntilFound(ScrollDirection.BACKWARD)?.let { return it }
+        if (unsafe) return null
         return scrollUntilFound(ScrollDirection.FORWARD)
     }
 

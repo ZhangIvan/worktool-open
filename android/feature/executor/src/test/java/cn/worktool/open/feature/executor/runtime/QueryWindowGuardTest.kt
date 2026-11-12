@@ -24,7 +24,7 @@ class QueryWindowGuardTest {
         override val windowId = 1
         override val contentDescription: String? = null
         override val viewIdResourceName get() = id
-        override val isClickable = true
+        override var isClickable = true
         override val isScrollable = true
         override val isEditable = true
         override val childCount get() = children.size
@@ -53,6 +53,35 @@ class QueryWindowGuardTest {
         try { block(); fail("Expected rejection") } catch (e: QueryWindowRejected) {
             assertEquals("Query active window or node is no longer trusted", e.message)
         }
+    }
+
+    @Test fun foreignWrapperCannotBorrowOwnedClickableParent() {
+        val w=World();val owned=w.driver.currentRoot()
+        val foreign=object:UiNode by Node("foreign") {
+            override val isClickable=false
+            override val parent=owned
+        }
+        rejected { w.driver.click(foreign) };assertEquals(0,w.root.actions)
+        val other=World();other.root.isClickable=false
+        val current=World()
+        rejected { current.driver.click(other.driver.currentRoot()) }
+        assertEquals(0,current.root.actions);assertEquals(0,other.root.actions)
+    }
+
+    @Test fun nonClickableLabelResolvesAncestorBeforeOnlyAction() {
+        val w=World(); val label=Node("label");label.isClickable=false
+        w.root.children+=label
+        assertTrue(w.driver.click(w.driver.currentRoot().childAt(0)!!))
+        assertEquals(0,label.actions);assertEquals(1,w.root.actions)
+    }
+    @Test fun failedClickableChildNeverClicksParent() {
+        val w=World();val child=Node("child");child.effect={false};w.root.children+=child
+        assertFalse(w.driver.click(w.driver.currentRoot().childAt(0)!!))
+        assertEquals(1,child.actions);assertEquals(0,w.root.actions)
+    }
+    @Test fun noClickableAncestorPerformsNoAction() {
+        val w=World();w.root.isClickable=false
+        assertFalse(w.driver.click(w.driver.currentRoot()));assertEquals(0,w.root.actions)
     }
 
     @Test fun paced508RechecksWindowAfterDelayWithoutSecondActionOrBackRetry() {

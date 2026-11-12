@@ -3295,6 +3295,7 @@ function renderMessageObservations() {
   $("mo-body").onclick = function() {
     if (!live() || busy || bodyBusy) return; var item = selected(); if (!item || !item.bodyAvailable) return;
     var eventId = item.eventId, requested = target, receivedAt = item.receivedAt, expiresAt = item.bodyExpires;
+    var consentGeneration = generation, consentBodyGeneration = bodyGeneration, consentConsumed = false;
     // G5：观察正文是敏感面（会话显示标题+可见文本，可能含个人信息与旧消息），
     // 必须显式二次确认后才发起读取；确认前不发任何请求。
     confirmBox("查看观察正文（敏感内容）",
@@ -3302,7 +3303,12 @@ function renderMessageObservations() {
       "<p>服务端接纳时间：" + esc(fmtMs(receivedAt)) + "；正文目标到期：" + esc(fmtMs(expiresAt)) + "（UTC 存储，本地时区展示）。到期、撤销或冲突后正文会被清除，读取将显示不可用。</p>" +
       "<p>本次查看不会开启采集、绑定机器人或重发任务。</p>",
       "确认查看正文", function() {
+      if (consentConsumed) return;
+      consentConsumed = true;
       if (!live() || busy || bodyBusy) return;
+      if (generation !== consentGeneration || bodyGeneration !== consentBodyGeneration || target !== requested) {
+        $("mo-content").textContent = "所选观察已变化，原确认失效；请重新选择并确认。"; return;
+      }
       var again = selected(); if (!again || again.eventId !== eventId || !again.bodyAvailable) { $("mo-content").textContent = "所选观察已变化，未读取；请重新选择。"; return; }
       var read = ++bodyGeneration; bodyBusy = true; $("mo-content").textContent = "读取正文中"; controls();
       api("GET", "/api/v1/admin/message-observations/" + encodeURIComponent(eventId) + "/body?target=" + encodeURIComponent(requested), undefined, undefined, live).then(function(row) {

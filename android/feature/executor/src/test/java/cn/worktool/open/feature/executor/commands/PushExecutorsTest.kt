@@ -83,11 +83,11 @@ class PushExecutorsTest {
 
         assertEquals(
             "errorStep=${report.errorStepId} reason=${report.errorReason}",
-            ExecutionStatus.SUCCEEDED,
+            ExecutionStatus.FAILED,
             report.status,
         )
         assertEquals(RiskLevel.L0, report.riskLevel)
-        assertTrue(sink.batches.single().second.single().succeeded)
+        assertTrue(!sink.batches.single().second.single().succeeded)
         assertTrue("应有下载动作", remote.fetched.isNotEmpty())
     }
 
@@ -124,7 +124,7 @@ class PushExecutorsTest {
         val outcome = sink.batches.single().second.single()
         assertTrue("发送后列表无该消息必须失败", !outcome.succeeded)
         assertEquals(ExecutorErrorCodes.VERIFY_FAILED, outcome.errorCode)
-        assertTrue(outcome.reason.orEmpty().contains("未见上屏"))
+        assertTrue(outcome.reason.orEmpty().contains("发送结果未知"))
         assertTrue("发送动作确实发生过", driver.actionLog.any { it.startsWith("click") && it.contains("com.tencent.wework:id/ith") })
         assertTrue("反例世界模型确认：列表确实没有该文件名", chat.messageTexts().none { it?.contains("logo.png") == true })
     }
@@ -192,7 +192,7 @@ class PushExecutorsTest {
     // ---- 208/209 ----
 
     /** sentOnScreen=false 时微盘发送后消息不上屏（批 B 后验反例：发送≠上屏）。 */
-    private fun microDiskWorld(items: List<String> = listOf("logo2"), sentOnScreen: Boolean = true): Triple<FakeUiDriver, ChatFixture, FakeUiDriver.() -> Unit> {
+    private fun microDiskWorld(items: List<String> = listOf("logo2"), sentOnScreen: Boolean = true, remainInPicker: Boolean = false): Triple<FakeUiDriver, ChatFixture, FakeUiDriver.() -> Unit> {
         val home = HomeFixture(conversations = listOf("仑哥"))
         val chat = ChatFixture(title = "仑哥")
         val plus = PlusPanelFixture(entries = setOf("微盘"))
@@ -208,7 +208,7 @@ class PushExecutorsTest {
             // 发送生效：关闭面板回聊天页（微盘面板→「+」面板→聊天页两层返回）；
             // sentOnScreen=true 追加微盘消息（objectName 锚点）。
             onClick(disk.screen, disk.sendNode!!) {
-                pop(); pop()
+                if (!remainInPicker) { pop(); pop() }
                 if (sentOnScreen) chat.messageList.add(
                     cn.worktool.open.feature.executor.fake.fakeNode(text = items.first(), cls = TEXT_VIEW),
                 )
@@ -227,10 +227,10 @@ class PushExecutorsTest {
             registry,
         )
 
-        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(ExecutionStatus.FAILED, report.status)
         assertEquals(RiskLevel.L1, report.riskLevel)
         // 文件源=微盘已存（与 218 的 fileUrl 下载分流：本执行器无 RemoteFilePort 依赖，类型上零下载）
-        assertTrue(sink.batches.single().second.single().succeeded)
+        assertTrue(!sink.batches.single().second.single().succeeded)
     }
 
     @Test
@@ -257,8 +257,8 @@ class PushExecutorsTest {
             registry,
         )
 
-        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
-        assertTrue(sink.batches.single().second.single().succeeded)
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertTrue(!sink.batches.single().second.single().succeeded)
     }
 
     @Test
@@ -290,7 +290,7 @@ class PushExecutorsTest {
         val outcome = sink.batches.single().second.single()
         assertTrue("发送后列表无该消息必须失败", !outcome.succeeded)
         assertEquals(ExecutorErrorCodes.VERIFY_FAILED, outcome.errorCode)
-        assertTrue(outcome.reason.orEmpty().contains("未见上屏"))
+        assertTrue(outcome.reason.orEmpty().contains("发送结果未知"))
         assertTrue("反例世界模型确认：列表确实没有该文件名", chat.messageTexts().none { it?.contains("logo2") == true })
     }
 
@@ -308,7 +308,7 @@ class PushExecutorsTest {
         val outcome = sink.batches.single().second.single()
         assertTrue("发送后列表无该消息必须失败", !outcome.succeeded)
         assertEquals(ExecutorErrorCodes.VERIFY_FAILED, outcome.errorCode)
-        assertTrue(outcome.reason.orEmpty().contains("未见上屏"))
+        assertTrue(outcome.reason.orEmpty().contains("发送结果未知"))
         assertTrue("反例世界模型确认：列表确实没有该文件名", chat.messageTexts().none { it?.contains("报告.pdf") == true })
     }
 
@@ -338,4 +338,16 @@ class PushExecutorsTest {
         assertEquals(0, driver.actionLog.size)
         assertTrue(dry.plannedSteps.isNotEmpty())
     }
+    @Test
+    fun `209 same filename remaining in picker is not send evidence`() {
+        val (driver,_,_)=microDiskWorld(items=listOf("报告.pdf"),sentOnScreen=false,remainInPicker=true)
+        val report=CommandRunner(driver,gate).execute(CommandIntent.PushMicroDiskFile(listOf("仑哥"),"报告.pdf"),
+            ExecutorRegistry.of(PushMicroDiskFileExecutor(sink,timeouts=timeouts)))
+        assertEquals(ExecutionStatus.FAILED,report.status)
+        val outcome=sink.batches.single().second.single()
+        assertTrue(!outcome.succeeded)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED,outcome.errorCode)
+        assertTrue(outcome.reason.orEmpty().contains("不得自动重试"))
+    }
+
 }

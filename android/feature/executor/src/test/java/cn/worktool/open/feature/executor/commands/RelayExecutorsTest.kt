@@ -40,7 +40,7 @@ class RelayExecutorsTest {
     /** 205 世界：源群含甲仑发的「美团」；转发面板含接收人「仑哥」。
      *  confirmedDelivered=true：确认后进入接收人会话且转发消息已上屏（正例）；
      *  false：确认后进入接收人会话但消息未上屏（批 B 反例：发送≠上屏）。 */
-    private fun relayWorld(receivers: List<String> = listOf("仑哥"), confirmedDelivered: Boolean = true): FakeUiDriver {
+    private fun relayWorld(receivers: List<String> = listOf("仑哥"), confirmedDelivered: Boolean = true, remainInSource: Boolean = false): FakeUiDriver {
         val home = HomeFixture(conversations = listOf("美团小程序转发群", "其他群"))
         val chat = RichChatFixture(title = "美团小程序转发群", bubbles = listOf(quotedSender to quotedContent))
         val menu = MessageMenuFixture(items = setOf("转发"))
@@ -59,7 +59,7 @@ class RelayExecutorsTest {
                 title = receivers.firstOrNull() ?: "仑哥",
                 bubbles = if (confirmedDelivered) listOf(quotedSender to quotedContent) else emptyList(),
             )
-            onClick(picker.screen, picker.confirmNode!!) { push(receiverChat.screen) }
+            onClick(picker.screen, picker.confirmNode!!) { push(if (remainInSource) chat.screen else receiverChat.screen) }
         }
     }
 
@@ -78,11 +78,11 @@ class RelayExecutorsTest {
         val registry = ExecutorRegistry.of(RelayMessageExecutor(sink, timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(relayIntent(), registry)
 
-        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(ExecutionStatus.FAILED, report.status)
         assertEquals(RiskLevel.L1, report.riskLevel)
         val outcome = sink.batches.single().second.single()
         assertEquals("美团小程序转发群→仑哥", outcome.target)
-        assertTrue(outcome.succeeded)
+        assertTrue(!outcome.succeeded)
     }
 
     @Test
@@ -108,7 +108,7 @@ class RelayExecutorsTest {
         val outcome = sink.batches.single().second.single()
         assertTrue("发送后列表无该消息必须失败", !outcome.succeeded)
         assertEquals(ExecutorErrorCodes.VERIFY_FAILED, outcome.errorCode)
-        assertTrue("失败原因=发送后未见上屏", outcome.reason.orEmpty().contains("未见消息上屏"))
+        assertTrue("失败原因=发送后未见上屏", outcome.reason.orEmpty().contains("转发结果未知"))
         assertTrue("确认动作确实发生过（失败归因于后验，不是未执行）",
             driver.actionLog.any { it.startsWith("click") && it.contains("relay_picker_confirm") })
     }
@@ -271,4 +271,15 @@ class RelayExecutorsTest {
         assertEquals(0, driver.actionLog.size)
         assertTrue(dry.plannedSteps.isNotEmpty())
     }
+    @Test
+    fun `205 original source text after confirmation must not prove recipient send`() {
+        val driver=relayWorld(remainInSource=true)
+        val report=CommandRunner(driver,gate).execute(relayIntent(),ExecutorRegistry.of(RelayMessageExecutor(sink,timeouts=timeouts)))
+        assertEquals(ExecutionStatus.FAILED,report.status)
+        val outcome=sink.batches.single().second.single()
+        assertTrue(!outcome.succeeded)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED,outcome.errorCode)
+        assertTrue(outcome.reason.orEmpty().contains("不得自动重试"))
+    }
+
 }

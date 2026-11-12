@@ -72,7 +72,8 @@
         "生产启用需 reliableMode 会话装配决策（设计门，非缺陷）",
         "live 后验实测归现场批"
       ],
-      "currentPatch": "G5：ScreenEvidenceTextSend 证据适配器（durable-claim 铸造+上屏后验 204 同构，LOCAL_SENT 不承诺送达）；生产装配 reliableMode 未启用→默认 101004 阻断语义原样（W6 实证）——生产启用待 reliable 会话滚动决策"
+      "currentPatch": "Independent review: production screenEvidenceSend injection removed; 203 remains disabled. Screen-only adapter returns UNKNOWN after an action, never infers LOCAL_SENT from arbitrary matching text.",
+      "historicalPatchBeforeIndependentReview": "G5：ScreenEvidenceTextSend 证据适配器（durable-claim 铸造+上屏后验 204 同构，LOCAL_SENT 不承诺送达）；生产装配 reliableMode 未启用→默认 101004 阻断语义原样（W6 实证）——生产启用待 reliable 会话滚动决策"
     },
     {
       "id": "CMD-204",
@@ -106,13 +107,15 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "部分通过",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实机上屏后验判据随 204 同构，真机验收 NOT_RUN"
+        "实机上屏后验判据随 204 同构，真机验收 NOT_RUN",
+        "Trusted new outgoing-message/destination evidence missing; no full business acceptance."
       ],
-      "currentPatch": "94939de: +发送后上屏后验步(VERIFY_FAILED)"
+      "currentPatch": "Independent review: source-conversation text cannot prove forwarding. Action result is VERIFY_FAILED with explicit unknown/no-retry until a trusted destination/new-message postcondition exists.",
+      "historicalPatchBeforeIndependentReview": "94939de: +发送后上屏后验步(VERIFY_FAILED)"
     },
     {
       "id": "CMD-206",
@@ -166,13 +169,15 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "部分通过",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "同上"
+        "同上",
+        "Trusted new outgoing-message/destination evidence missing; no full business acceptance."
       ],
-      "currentPatch": "94939de: +发送后上屏后验步"
+      "currentPatch": "Independent review: matching picker text cannot prove delivery. Action result is VERIFY_FAILED with explicit unknown/no-retry; trusted outgoing-message postcondition remains missing.",
+      "historicalPatchBeforeIndependentReview": "94939de: +发送后上屏后验步"
     },
     {
       "id": "CMD-209",
@@ -186,13 +191,15 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "部分通过",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "同上"
+        "同上",
+        "Trusted new outgoing-message/destination evidence missing; no full business acceptance."
       ],
-      "currentPatch": "94939de: +发送后上屏后验步"
+      "currentPatch": "Independent review: matching picker text cannot prove delivery. Action result is VERIFY_FAILED with explicit unknown/no-retry; trusted outgoing-message postcondition remains missing.",
+      "historicalPatchBeforeIndependentReview": "94939de: +发送后上屏后验步"
     },
     {
       "id": "CMD-210",
@@ -306,13 +313,15 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "部分通过",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "同上；配额前置 deferred 语义未动"
+        "同上；配额前置 deferred 语义未动",
+        "Trusted new outgoing-message/destination evidence missing; no full business acceptance."
       ],
-      "currentPatch": "94939de: +发送后上屏后验步"
+      "currentPatch": "Independent review: same-name file text cannot prove a newly sent file. Action result is VERIFY_FAILED with explicit unknown/no-retry; attachment reachability and trusted postcondition remain unaccepted.",
+      "historicalPatchBeforeIndependentReview": "94939de: +发送后上屏后验步"
     },
     {
       "id": "CMD-219",
@@ -978,8 +987,9 @@
       "remaining": [
         "真机日历入口/会议页校准仍缺（离线无法验）"
       ],
-      "currentPatch": "326e90f: goBack false→ACTION_REJECTED 显式传播；跨页双向重找(10页护栏)+签名重观察；无校准仍 NOT_CALIBRATED",
-      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
+      "currentPatch": "Independent review: same-page duplicate names stop navigation; pre-click page signature must match located page. Cross-page identity and live selectors remain unproven.",
+      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成",
+      "historicalPatchBeforeIndependentReview": "326e90f: goBack false→ACTION_REJECTED 显式传播；跨页双向重找(10页护栏)+签名重观察；无校准仍 NOT_CALIBRATED"
     },
     {
       "id": "CMD-512",
@@ -1328,13 +1338,14 @@
         "真实页面/room reader 校准与限定授权（G4-CALIBRATION 子门）",
         "生产启用（flag 默认关闭）"
       ],
-      "currentPatch": "capture_receipt_v1 跨端持久接纳记账（合同 v1.3）：端侧 PENDING/SENT/CONFIRMED/EXPIRED 账本（零正文落盘）+服务端 admission marker/只读探针/原始字节口径；W6 三轮独审 APPROVE-MERGE",
+      "currentPatch": "Independent review: receipt probe matches original grant/current authenticated owner; ACK matches endpoint/device and observed digest; PENDING/SENT bounded metadata-only reconciliation; no body replay. Live migration/persistence acceptance NOT_RUN.",
       "currentOfflineSlice": {
         "base": "96e4eba9",
         "scope": "本轮修复校准记录不可用/变化时本地撤销失效；生产校准审批仍为空，真实持续采集未验",
         "source": "docs/delivery/R2-STARTUP-CAPTURE-SUBMISSION.md",
         "receipt": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json"
-      }
+      },
+      "historicalPatchBeforeIndependentReview": "capture_receipt_v1 跨端持久接纳记账（合同 v1.3）：端侧 PENDING/SENT/CONFIRMED/EXPIRED 账本（零正文落盘）+服务端 admission marker/只读探针/原始字节口径；W6 三轮独审 APPROVE-MERGE"
     },
     {
       "id": "CAP-CALLBACK",
@@ -1892,5 +1903,12 @@
       ],
       "currentPatch": null
     }
-  ]
+  ],
+  "independentReview": {
+    "baseCommit": "294425e536ff5d7968b6b0f735869e8bd4d82804",
+    "date": "2026-11-12",
+    "release": "NOT_READY",
+    "scope": "Targeted corrections only; legacy aggregate counts are not recomputed acceptance or release counts. No deployment or new device tasks.",
+    "evidence": "C:/Users/ivans/AI-Workspace/zcode-WorkTool/deliverables/2026-11-12-delivery-review"
+  }
 }

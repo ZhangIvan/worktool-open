@@ -385,12 +385,8 @@ class SessionRuntime(
             registry = registry,
             queryRegistryFactory = ::queryRegistry,
             driverProvider = { AccessibilityUiDriver() },
-            // G5 全功能交付（用户裁决）：203 屏证据适配器装配。仅供「经 durable claim
-            // 的可靠会话」逐指令铸造（ClaimedTextAuthority←executeReliableRecord CAS；
-            // A2-SAFE 安全配置门照旧串行在前——无新门、无新权限）。默认注册表与普通
-            // （非 reliable）装配不变：无铸造 = 203 仍默认阻断。LOCAL_SENT 仅上屏证据，
-            // recipient delivery 仍 unknown，不承诺送达。
-            screenEvidenceSend = ScreenEvidenceSendConfiguration(),
+            // 203 remains closed: no screen-only send authority is provisioned.
+            screenEvidenceSend = null,
             pauseManager = TaskEnginePauseGate(pauseManager, ready = { securityConfiguration.version() != null }),
             configurationVersion = securityConfiguration::version,
             clientVersion = AppInfo.installedVersion(appContext),

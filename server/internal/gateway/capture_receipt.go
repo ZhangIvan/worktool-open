@@ -84,9 +84,11 @@ func (h *Hub) handleCaptureReceiptProbe(ctx context.Context, s *v2Session, env *
 	if !current {
 		return true
 	}
-	if _, trusted, err := h.currentSessionPairingOwner(ctx, s); err != nil || !trusted {
+	owner, trusted, err := h.currentSessionPairingOwner(ctx, s)
+	if err != nil || !trusted {
 		return true
 	}
+	ctx = sqlite.WithPairingOwner(ctx, owner)
 	found, receipt, err := h.queryRetention.CaptureReceiptProbe(ctx, s.DeviceID, item.EventID, item.PayloadDigest)
 	if err != nil || !found || receipt == nil {
 		return true

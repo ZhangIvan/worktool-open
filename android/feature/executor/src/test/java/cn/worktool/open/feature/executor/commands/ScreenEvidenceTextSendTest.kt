@@ -26,7 +26,7 @@ import org.junit.Test
  * （夹具样式对齐 RelayMessageExecutor/RecallMessageExecutor 车道）：
  *
  * ① 无适配器 = 101004 阻断（既有语义，SendTextExecutor 零行为变化）；
- * ② 有适配器 + 上屏成功 = LOCAL_SENT / SUCCEEDED（回执语义仍只证本地，不承诺送达）；
+ * ② 可见文本不是可信新消息证据，保持 UNKNOWN / FAILED（回执语义仍只证本地，不承诺送达）；
  * ③ 有适配器 + 列表无消息 = VERIFY_FAILED（原「冒充成功」模式已不可能）；
  * ④ 会话不在列表 → CommonSteps.openConversation 搜索兜底路径；
  * 另：无 durable claim 拒绝（零动作）、claim 后权限过期如实 UNKNOWN、@提及不辟旁路、
@@ -105,17 +105,17 @@ class ScreenEvidenceTextSendTest {
         assertTrue(chat.messageTexts().isEmpty())
     }
 
-    // ---- ② 有适配器 + 上屏成功 = LOCAL_SENT / SUCCEEDED ----
+    // ---- ② 可见文本不是可信新消息证据，保持 UNKNOWN / FAILED ----
 
     @Test
-    fun `②适配器上屏成功-LOCAL_SENT且SUCCEEDED不承诺送达`() {
+    fun `②适配器可见文本仍UNKNOWN不冒充新消息`() {
         val (driver, chat, authority) = world()
         var observed: TextSendResult? = null
         val sender = ScreenEvidenceTextSend(driver, authority, timeouts = timeouts)
         val report = CommandRunner(driver, gate).execute(intent(), registry(sender) { observed = it })
 
-        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
-        assertEquals(SendObservation.LOCAL_SENT, observed?.observation)
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(SendObservation.UNKNOWN, observed?.observation)
         assertTrue("回执语义如实：recipient delivery unknown", observed?.reason.orEmpty().contains("recipient delivery unknown"))
         assertEquals("消息应上屏", listOf(intent().content), chat.messageTexts())
         assertTrue("发送应经输入框+发送按钮", driver.actionLog.any { it.startsWith("input(") })
@@ -165,8 +165,8 @@ class ScreenEvidenceTextSendTest {
         val sender = ScreenEvidenceTextSend(driver, authority, timeouts = timeouts)
         val report = CommandRunner(driver, gate).execute(intent(target), registry(sender) { observed = it })
 
-        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
-        assertEquals(SendObservation.LOCAL_SENT, observed?.observation)
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(SendObservation.UNKNOWN, observed?.observation)
         assertTrue("应经搜索入口兜底", driver.actionLog.any { it.startsWith("click(com.tencent.wework:id/o7a") })
         assertTrue("应在搜索框输入会话名", driver.actionLog.any { it.startsWith("input(") && it.contains("m0f") })
         assertEquals(listOf(intent(target).content), chat.messageTexts())
@@ -226,9 +226,24 @@ class ScreenEvidenceTextSendTest {
         val (driver, _, authority) = world()
         val sender = ScreenEvidenceTextSend(driver, authority, timeouts = timeouts)
         val first = sender.execute(intent())
-        assertEquals(SendObservation.LOCAL_SENT, first.observation)
+        assertEquals(SendObservation.UNKNOWN, first.observation)
         val second = sender.execute(intent())
         assertEquals(SendObservation.NOT_ATTEMPTED, second.observation)
         assertTrue(second.reason.contains("one-shot"))
     }
+    @Test
+    fun `historical same text cannot prove a new outgoing send`() {
+        val (driver,chat,authority)=world(commitSend=false)
+        chat.messageList.add(cn.worktool.open.feature.executor.fake.fakeNode(
+            text=intent().content,cls="android.widget.TextView"))
+        val sender=ScreenEvidenceTextSend(driver,authority,timeouts=timeouts)
+        val result=sender.execute(intent())
+        assertEquals(SendObservation.UNKNOWN,result.observation)
+        assertTrue(result.reason.contains("no retry"))
+        assertEquals(listOf(intent().content),chat.messageTexts())
+        val actions=driver.actionLog.size
+        assertEquals(SendObservation.NOT_ATTEMPTED,sender.execute(intent()).observation)
+        assertEquals(actions,driver.actionLog.size)
+    }
+
 }

@@ -185,7 +185,7 @@ class CaptureReceiptWiringTest {
 
     private fun newLoop(
         transport: FakeTransport,
-        journal: InMemoryJournalStore,
+        journal: cn.worktool.open.core.protocol.delivery.JournalStore,
         scheduler: ManualScheduler = ManualScheduler(),
     ): DeviceSessionLoop {
         val credentials = DeviceCredentials(
@@ -235,7 +235,8 @@ class CaptureReceiptWiringTest {
     private fun observationFrames(t: FakeTransport) = frames(t).filter { f ->
         f["socketType"]?.jsonPrimitive?.content == "2" &&
             f["encryptType"]?.jsonPrimitive?.content == "2" &&
-            f["encryptedList"] != null
+            f["encryptedList"] != null &&
+            decryptedSingleBean(f).type == 101
     }
 
     /** 驱动一次成功采集接纳（hello_ack → admit → SENT 记录 + 上报帧）。 */
@@ -313,7 +314,7 @@ class CaptureReceiptWiringTest {
     // ---- ②b §8.4 v1.1：服务端 body 已清理 → marker 省略摘要（或空串）仍 CONFIRMED ----
 
     @Test
-    fun `marker无摘要字段或空串仍CONFIRMED-v1_1`() {
+    fun `observed缺摘要或空串不确认`() {
         // 省略字段形态（服务端 body 已被撤销/过期清理，§8.1）
         run {
             val transport = FakeTransport()
@@ -322,8 +323,8 @@ class CaptureReceiptWiringTest {
             loop.start()
             val eventId = admitOne(transport, journal, loop)
             transport.serverMessage(captureMarkerFrame(eventId, null, CaptureReceiptV1.DATA_STATE_OBSERVED))
-            assertEquals("摘要字段缺失 → 仍 CONFIRMED（不得因摘要缺失拒确认）",
-                CaptureReceiptState.CONFIRMED, journal.captureReceipt(eventId)!!.state)
+            assertEquals("observed缺摘要不能证明正文接纳",
+                CaptureReceiptState.SENT, journal.captureReceipt(eventId)!!.state)
             loop.stop()
         }
         // 显式空串形态（新会话：入向 seq 自 1 重新起算）
@@ -335,7 +336,7 @@ class CaptureReceiptWiringTest {
             loop.start()
             val eventId = admitOne(transport, journal, loop)
             transport.serverMessage(captureMarkerFrame(eventId, "", CaptureReceiptV1.DATA_STATE_OBSERVED))
-            assertEquals("摘要空串 → 仍 CONFIRMED", CaptureReceiptState.CONFIRMED, journal.captureReceipt(eventId)!!.state)
+            assertEquals("observed空摘要不能证明正文接纳", CaptureReceiptState.SENT, journal.captureReceipt(eventId)!!.state)
             loop.stop()
         }
     }
@@ -555,4 +556,65 @@ class CaptureReceiptWiringTest {
         assertTrue(journal.captureReceipts(now).isEmpty())
         loop.stop()
     }
+    @Test
+    fun `foreign endpoint or device ACK cannot mutate receipt including conflict`() {
+        for ((target, endpoint) in listOf("other-device" to "wss://example.com", "device-c1" to "wss://other.example")) {
+            serverSequencer = SendSequencer()
+            val transport = FakeTransport()
+            val journal = InMemoryJournalStore()
+            val id = "foreign-event"
+            journal.recordCaptureReceipt(cn.worktool.open.core.protocol.delivery.CaptureReceiptEntry(
+                eventId=id, target=target, endpoint=endpoint, payloadDigest="a".repeat(64),
+                profileId="test-profile", scopeKind="display_title_class", expiresAt=now+60_000))
+            val loop = newLoop(transport,journal)
+            loop.start(); transport.serverMessage(helloAckText())
+            assertEquals(0,captureProbeFrames(transport).size)
+            for (state in listOf("observed","revoked","expired","conflict")) {
+                transport.serverMessage(captureMarkerFrame(id,"a".repeat(64),state))
+                assertEquals(CaptureReceiptState.PENDING,journal.captureReceipt(id)!!.state)
+            }
+            loop.stop()
+        }
+    }
+
+    @Test
+    fun `wire accepted but sent persistence fails reconnect probes metadata without body resend`() {
+        val transport = FakeTransport()
+        val journal = InMemoryJournalStore()
+        val failing = object : cn.worktool.open.core.protocol.delivery.JournalStore by journal {
+            override fun markCaptureSent(eventId:String, now:Long):Boolean = error("injected SQL failure")
+        }
+        val scheduler = ManualScheduler()
+        val loop = newLoop(transport,failing,scheduler)
+        loop.start(); transport.serverMessage(helloAckText())
+        assertTrue(loop.admitLeasedObservation(loop.observationGeneration()!!,captureBean()) {true})
+        val row=journal.captureReceipts(now).single()
+        val originalObservation=observationFrames(transport).single()
+        val originalBody=decryptedSingleBean(originalObservation)
+        assertTrue("capture正文绝不进入通用outbound journal",journal.entries().isEmpty())
+        assertEquals(CaptureReceiptState.PENDING,row.state)
+        assertEquals(1,observationFrames(transport).size)
+        now+=31_000
+        transport.close(1006,"net-gone"); now+=6_000; scheduler.advance(6_000)
+        transport.serverMessage(helloAckText())
+        assertEquals(1,captureProbeFrames(transport).size)
+        val encrypted=frames(transport).filter { it["encryptedList"] != null }
+        assertEquals("实际解密：原101和仅元数据904，不是第二个101",
+            listOf(101,904),encrypted.map { decryptedSingleBean(it).type })
+        assertEquals(1,observationFrames(transport).size)
+        assertEquals(originalObservation,observationFrames(transport).single())
+        assertEquals(originalBody,decryptedSingleBean(observationFrames(transport).single()))
+        assertEquals(row.eventId,originalObservation["meta"]!!.jsonObject["eventId"]!!.jsonPrimitive.content)
+        val probe=decryptedSingleBean(captureProbeFrames(transport).single())
+        assertEquals(row.eventId,probe.extraString("eventId"))
+        assertEquals(row.payloadDigest,probe.extraString("payloadDigest"))
+        assertEquals(setOf("request","eventId","payloadDigest"),probe.extras.keys)
+        assertTrue("重连后仍无capture正文或密文进入通用journal",journal.entries().isEmpty())
+        assertEquals(CaptureReceiptState.PENDING,journal.captureReceipt(row.eventId)!!.state)
+        transport.serverMessage(captureMarkerFrame(row.eventId,row.payloadDigest,"observed"))
+        assertEquals(CaptureReceiptState.CONFIRMED,journal.captureReceipt(row.eventId)!!.state)
+        assertEquals(1,observationFrames(transport).size)
+        loop.stop()
+    }
+
 }

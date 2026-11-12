@@ -352,7 +352,7 @@ class DeviceSessionLoop(
         // probe 同为 hello_ack 后发送）；旧 DONE/旧任务/历史 a18125cf 无持久确认
         // 记录，天然不参与，绝不复活或补投。
         if (reliableMode == null) probePendingQuery503Receipts()
-        // C1 capture_receipt_v1 重连只读对账（合同 §3/§4）：hello_ack 后仅对 SENT 且
+        // C1 capture_receipt_v1 重连只读对账（合同 §3/§4）：hello_ack 后仅对 PENDING/SENT 且
         // 未过期记录发一轮**不含正文**的 904 探针（与 503 探针同信封、不同 request）。
         // 服务端命中回 §2 marker、未命中沉默（UNKNOWN，state 不变）；EXPIRED 后不再探针。
         if (reliableMode == null) probePendingCaptureReceipts()
@@ -381,7 +381,7 @@ class DeviceSessionLoop(
 
     /**
      * capture receipt 重连只读对账（C1 合同 §3，复用 503 探针 sweep 调度样式）：
-     * 仅 hello_ack 后一轮；每行 ≤[CaptureReceiptV1.PROBE_MAX_ATTEMPTS] 次、间隔
+     * PENDING/SENT 均仅允许无正文只读对账；仅 hello_ack 后一轮；每行 ≤[CaptureReceiptV1.PROBE_MAX_ATTEMPTS] 次、间隔
      * ≥[CaptureReceiptV1.PROBE_MIN_INTERVAL_MILLIS]（进程内计时，合同 §1 列清单
      * 无 last_probe 列）；沉默不变态（保持 SENT）；EXPIRED 后不再探针。
      */
@@ -879,11 +879,10 @@ class DeviceSessionLoop(
 
     /**
      * capture_receipt_v1 ACK marker 消费（C1 合同 §2 + §8 v1.1 修订；帧已经当前会话验签）：
-     * - eventId 匹配且（payloadDigest 缺失/空 **或** 等于本地自算值）→ CONFIRMED
+     * - eventId 匹配且（observed 必须摘要匹配；revoked/expired 可缺失摘要）→ CONFIRMED
      *   （§8.4：服务端 body 已被撤销/过期清理时省略摘要字段，端侧不得因摘要缺失拒确认）；
      * - dataState=conflict → 一律 EXPIRED + 诊断留痕（不依赖摘要比对，§8.3）；
-     * - **v1.2 §9-F03 词表冻结**：dataState ∈ {observed, revoked, expired} 且摘要
-     *   匹配或缺失/空 → CONFIRMED（revoked/expired = 服务端持久接纳发生过、body
+     * - **v1.2 §9-F03 词表冻结**：dataState=observed 必须摘要匹配；revoked/expired 可缺失摘要 → CONFIRMED（revoked/expired = 服务端持久接纳发生过、body
      *   已按撤销/过期清理——§3 探针应答形态）；conflict → EXPIRED；
      * - 摘要存在且不匹配、无记录、其余未知 dataState 值 → 静默忽略（状态不变）；
      * - 沉默（无响应）不进入本分支，state 保持 SENT（探针语义，§3）。
@@ -907,11 +906,15 @@ class DeviceSessionLoop(
         when {
             existing == null ->
                 onEvent?.invoke("capture 确认帧无匹配记录 → 忽略（状态不变）event=${eventId.take(8)}…")
+            existing.target != credentials.deviceId || existing.endpoint != baseUrl ->
+                onEvent?.invoke("capture 确认帧作用域不符 → 忽略（状态不变）")
+            dataState == CaptureReceiptV1.DATA_STATE_OBSERVED && digest == null ->
+                onEvent?.invoke("capture observed 确认帧缺少摘要 → 忽略（状态不变）")
             dataState == CaptureReceiptV1.DATA_STATE_CONFLICT -> {
                 journal.expireCaptureReceipt(eventId, clock())
                 onEvent?.invoke("capture 冲突 marker（服务端有分歧记录）→ EXPIRED，不重发 event=${eventId.take(8)}…")
             }
-            // §9-F03：observed/revoked/expired 同确认规则（摘要匹配或缺省/空 → CONFIRMED）
+            // observed 缺摘要已拒绝；redacted revoked/expired 仅确认历史接纳。
             dataState != null && dataState in CaptureReceiptV1.CONFIRMING_DATA_STATES && digest != null && existing.payloadDigest != digest ->
                 onEvent?.invoke("capture 确认帧 digest 不匹配 → 忽略（状态不变）event=${eventId.take(8)}…")
             dataState != null && dataState in CaptureReceiptV1.CONFIRMING_DATA_STATES -> {
@@ -1520,7 +1523,8 @@ class DeviceSessionLoop(
             recordedEventId=eventId
         }
         val persisted = recordedEventId
-        if(accepted&&persisted!=null)journal.markCaptureSent(persisted,clock())
+        if(accepted&&persisted!=null)runCatching { journal.markCaptureSent(persisted,clock()) }
+            .onFailure { onEvent?.invoke("capture 本地发送状态未持久化；保留未知，仅允许只读对账") }
         return accepted
     }
 

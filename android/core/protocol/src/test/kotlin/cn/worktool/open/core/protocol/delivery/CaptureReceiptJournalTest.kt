@@ -103,7 +103,7 @@ class CaptureReceiptJournalTest {
     }
 
     @Test
-    fun `探针输入只含 SENT 且未过期-EXPIRED 后不再探针`() {
+    fun `探针输入含 PENDING SENT 且未过期-EXPIRED 后不再探针`() {
         val store = InMemoryJournalStore()
         store.recordCaptureReceipt(entry(eventId = "pending"))
         store.recordCaptureReceipt(entry(eventId = "sent-fresh"))
@@ -116,8 +116,8 @@ class CaptureReceiptJournalTest {
         store.recordCaptureReceipt(entry(eventId = "expired-by-sweep", expiresAt = 900L))
 
         val now = 1_600L
-        assertEquals("只 sent-fresh 可探针（PENDING 未上网/过期/已确认均不探）",
-            listOf("sent-fresh"), store.captureReceipts(now).map { it.eventId })
+        assertEquals("PENDING 发送结果不明也可只读查询；终态和过期不探",
+            listOf("pending", "sent-fresh"), store.captureReceipts(now).map { it.eventId })
     }
 
     @Test
@@ -131,9 +131,9 @@ class CaptureReceiptJournalTest {
         assertFalse("超过 3 次 → false（停止探测）", store.bumpCaptureProbe("event-capture-1", CaptureReceiptV1.PROBE_MAX_ATTEMPTS))
         assertEquals(CaptureReceiptV1.PROBE_MAX_ATTEMPTS, store.captureReceipt("event-capture-1")!!.probeAttempts)
         assertFalse("无记录不可 bump", store.bumpCaptureProbe("absent", 3))
-        // PENDING（未上网）不可 bump：探针只对 SENT
+        // PENDING 可能已上网但发送状态未落盘；只读查询不重投正文
         store.recordCaptureReceipt(entry(eventId = "still-pending"))
-        assertFalse(store.bumpCaptureProbe("still-pending", 3))
+        assertTrue(store.bumpCaptureProbe("still-pending", 3))
     }
 
     @Test

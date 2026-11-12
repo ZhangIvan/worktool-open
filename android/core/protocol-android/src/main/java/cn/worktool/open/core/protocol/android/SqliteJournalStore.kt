@@ -295,7 +295,7 @@ class SqliteJournalStore(context: Context, dbName: String = "worktool_protocol_j
         val out = mutableListOf<CaptureReceiptEntry>()
         helper.readableDatabase.query(
             "capture_receipt", CAPTURE_RECEIPT_COLUMNS,
-            "state = 'SENT' AND expires_at > ?", arrayOf(now.toString()),
+            "state IN ('PENDING','SENT') AND expires_at > ?", arrayOf(now.toString()),
             null, null, "expires_at ASC, rowid ASC",
         ).use { cursor ->
             while (cursor.moveToNext()) out += cursorToCaptureEntry(cursor)
@@ -317,7 +317,7 @@ class SqliteJournalStore(context: Context, dbName: String = "worktool_protocol_j
             "SELECT probe_attempts, state FROM capture_receipt WHERE event_id = ?",
             arrayOf(eventId),
         ).use { c -> if (c.moveToFirst()) c.getInt(0) to c.getString(1) else null }
-        if (current == null || current.second != CaptureReceiptState.SENT.name || current.first >= maxAttempts) {
+        if (current == null || current.second !in setOf(CaptureReceiptState.PENDING.name, CaptureReceiptState.SENT.name) || current.first >= maxAttempts) {
             return@synchronized false
         }
         helper.writableDatabase.execSQL(
