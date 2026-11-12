@@ -245,8 +245,13 @@ class MainActivity : Activity() {
             // W2G-1：无障碍 enabled 设置项（Settings.Secure binder 读）并入本块——
             // renderStatusCard 三态展示消费快照 a11yAuthorizedSnapshot，1s tick 主线程
             // 零 binder（不以周期轮询新引主线程 Settings 读，与 U1/U2 消除方向一致）。
-            // Settings 读自身失败不拖垮凭据加载（默认按未授权呈现，随下次 onStart 重查）。
+            // W2G-3：overlay 授权（Settings.canDrawOverlays binder 读）并入本块——
+            // applyStartupData 的悬浮窗启动判定改为纯消费快照。
+            // 两项 Settings 读自身失败不拖垮凭据加载（默认按未授权/未授权呈现，
+            // 随下次 onStart 重查）。
             val a11yAuthorized = runCatching { AccessibilityServiceGate.isAuthorized(this@MainActivity) }
+                .getOrDefault(false)
+            val overlaysAllowed = runCatching { Settings.canDrawOverlays(this@MainActivity) }
                 .getOrDefault(false)
             val loaded = runCatching {
                 CredentialCommitAuthority.snapshot(credentialStore) to WecomCompatCheck.readInstalledResult(packageManager)
@@ -264,7 +269,7 @@ class MainActivity : Activity() {
                 loadedIdentity = data.first.first
                 loadedIdentityRevision = data.first.second
                 loadedEndpoint = ticket.serverAddress
-                applyStartupData(data.first.first, ticket.serverAddress)
+                applyStartupData(data.first.first, ticket.serverAddress, a11yAuthorized, overlaysAllowed)
             }
         }.start()
     }
@@ -273,14 +278,16 @@ class MainActivity : Activity() {
      * 当前有效代次的后台启动加载结果回主线程应用：
      * 路由判定（凭据/server 任一缺失 → 配对流）→ 四门设置同步 → 悬浮窗 →
      * SessionAutoStart 幂等自启 → 通知权限一次性请求 → 会话信息/事件渲染 → tick。
+     * W2G-3：无障碍授权与 overlay 授权均以 onStart 后台块产出的快照入参
+     * （[a11yAuthorized]/[overlaysAllowed]）——本段（主线程 post 回调）零 binder 直调。
      */
-    private fun applyStartupData(creds: DeviceCredentials?, loadedAddress: String?) {
+    private fun applyStartupData(creds: DeviceCredentials?, loadedAddress: String?, a11yAuthorized: Boolean, overlaysAllowed: Boolean) {
         if (creds != null && loadedAddress == null) {
             sessionDetail.text = "原配对仍在，但服务器地址不可用；请检查设置，不会自动重新配对。"
             return
         }
         when (AppLaunchRoute.decide(creds != null && loadedAddress != null,
-            AccessibilityServiceGate.isAuthorized(this), settings.guideSkipAccessibility)) {
+            a11yAuthorized, settings.guideSkipAccessibility)) {
             AppLaunchRoute.Route.SETUP_GUIDE -> {
                 startActivity(Intent(this, SetupGuideActivity::class.java)); finish(); return
             }
@@ -298,8 +305,8 @@ class MainActivity : Activity() {
         val creds = decision.credentials
         val baseUrl = decision.baseUrl
         // U4 TTL 门 + 采纳项 #12 重试次数（AppSettings → SessionRuntime → DeviceSessionLoop）。
-        // U2 悬浮窗：开关开 + 已授权 → 拉起（进程重启后恢复常驻气泡）。
-        if (settings.floatWindowEnabled && Settings.canDrawOverlays(this)) {
+        // U2 悬浮窗：开关开 + 已授权（W2G-3 快照，后台块查询）→ 拉起（进程重启后恢复常驻气泡）。
+        if (settings.floatWindowEnabled && overlaysAllowed) {
             FloatControlService.start(this)
         }
         // BP-1/SP-1 ②：已配对 → 自动恢复会话。幂等（SessionAutoStart.KEEP_RUNNING =
