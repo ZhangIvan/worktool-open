@@ -43,7 +43,12 @@ class PushFileExecutor(
             paramsSummary = "targets=${intent.targets.size}, objectName=${intent.objectName}, " +
                 "fileType=${intent.fileType}, fileUrl.length=${intent.fileUrl.length}, " +
                 "extraText.length=${intent.extraText?.length ?: 0}",
-            steps = listOf(fetchStep(intent)) +
+            steps = listOf(PlanStep("require-trusted-send-evidence", "未执行：缺可信发送后验") { _ ->
+                cn.worktool.open.feature.executor.exec.StepOutcome.Failure(
+                    ExecutorErrorCodes.VERIFY_FAILED,
+                    "未执行：缺可信发送后验；下载、导航、输入及发送均未开始",
+                )
+            }) + listOf(fetchStep(intent)) +
                 intent.targets.flatMap { target -> stepsPerTarget(flow, intent, target) } +
                 flow.emitStep(),
         )

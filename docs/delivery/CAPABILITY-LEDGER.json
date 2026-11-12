@@ -7,10 +7,11 @@
     "additional": 8,
     "nonCommand": 30,
     "totalRows": 90,
-    "pendingCurrentFullAcceptance": 90,
-    "currentKnownImplementationScopeOnly": 11,
-    "currentUnimplementedOrIncomplete": 10,
-    "remainingCommandsForDeepReview": 39
+    "pendingCurrentFullAcceptance": null,
+    "currentKnownImplementationScopeOnly": null,
+    "currentUnimplementedOrIncomplete": null,
+    "remainingCommandsForDeepReview": null,
+    "currentAcceptanceCountStatus": "UNKNOWN: current full scope not re-audited; historical counts preserved separately, no estimated completion ratio"
   },
   "rows": [
     {
@@ -107,15 +108,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "部分通过",
+      "candidateState": "未实现",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实机上屏后验判据随 204 同构，真机验收 NOT_RUN",
-        "Trusted new outgoing-message/destination evidence missing; no full business acceptance."
+        "完整可信发送闭环尚未实现；保留的动作代码被生产首门阻断，不能算可用功能。",
+        "可信目标、动作关联新增发出消息及失败状态证据尚未齐备，不沿用全树同文判据。",
+        "当前最终候选真实发送验收 NOT_RUN；原有发送未知结果不得重发。"
       ],
-      "currentPatch": "Independent review: source-conversation text cannot prove forwarding. Action result is VERIFY_FAILED with explicit unknown/no-retry until a trusted destination/new-message postcondition exists.",
-      "historicalPatchBeforeIndependentReview": "94939de: +发送后上屏后验步(VERIFY_FAILED)"
+      "currentPatch": "Post-5cd96d67 safety admission: default production plan rejects before downloads/navigation/input/send because trusted outgoing postcondition is unavailable. No runtime bypass. Existing action code retained but not production-accepted; send functionality remains blocked.",
+      "historicalPatchBeforeIndependentReview": "94939de: +发送后上屏后验步(VERIFY_FAILED)",
+      "availability": "UNAVAILABLE_TRUSTED_SEND_POSTCONDITION"
     },
     {
       "id": "CMD-206",
@@ -169,15 +172,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "部分通过",
+      "candidateState": "未实现",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "同上",
-        "Trusted new outgoing-message/destination evidence missing; no full business acceptance."
+        "完整可信发送闭环尚未实现；保留的动作代码被生产首门阻断，不能算可用功能。",
+        "可信目标、动作关联新增发出消息及失败状态证据尚未齐备，不沿用全树同文判据。",
+        "当前最终候选真实发送验收 NOT_RUN；原有发送未知结果不得重发。"
       ],
-      "currentPatch": "Independent review: matching picker text cannot prove delivery. Action result is VERIFY_FAILED with explicit unknown/no-retry; trusted outgoing-message postcondition remains missing.",
-      "historicalPatchBeforeIndependentReview": "94939de: +发送后上屏后验步"
+      "currentPatch": "Post-5cd96d67 safety admission: default production plan rejects before downloads/navigation/input/send because trusted outgoing postcondition is unavailable. No runtime bypass. Existing action code retained but not production-accepted; send functionality remains blocked.",
+      "historicalPatchBeforeIndependentReview": "94939de: +发送后上屏后验步",
+      "availability": "UNAVAILABLE_TRUSTED_SEND_POSTCONDITION"
     },
     {
       "id": "CMD-209",
@@ -191,15 +196,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "部分通过",
+      "candidateState": "未实现",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "同上",
-        "Trusted new outgoing-message/destination evidence missing; no full business acceptance."
+        "完整可信发送闭环尚未实现；保留的动作代码被生产首门阻断，不能算可用功能。",
+        "可信目标、动作关联新增发出消息及失败状态证据尚未齐备，不沿用全树同文判据。",
+        "当前最终候选真实发送验收 NOT_RUN；原有发送未知结果不得重发。"
       ],
-      "currentPatch": "Independent review: matching picker text cannot prove delivery. Action result is VERIFY_FAILED with explicit unknown/no-retry; trusted outgoing-message postcondition remains missing.",
-      "historicalPatchBeforeIndependentReview": "94939de: +发送后上屏后验步"
+      "currentPatch": "Post-5cd96d67 safety admission: default production plan rejects before downloads/navigation/input/send because trusted outgoing postcondition is unavailable. No runtime bypass. Existing action code retained but not production-accepted; send functionality remains blocked.",
+      "historicalPatchBeforeIndependentReview": "94939de: +发送后上屏后验步",
+      "availability": "UNAVAILABLE_TRUSTED_SEND_POSTCONDITION"
     },
     {
       "id": "CMD-210",
@@ -313,15 +320,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "部分通过",
+      "candidateState": "未实现",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "同上；配额前置 deferred 语义未动",
-        "Trusted new outgoing-message/destination evidence missing; no full business acceptance."
+        "完整可信发送闭环尚未实现；保留的动作代码被生产首门阻断，不能算可用功能。",
+        "可信目标、动作关联新增发出消息及失败状态证据尚未齐备，不沿用全树同文判据。",
+        "当前最终候选真实发送验收 NOT_RUN；原有发送未知结果不得重发。"
       ],
-      "currentPatch": "Independent review: same-name file text cannot prove a newly sent file. Action result is VERIFY_FAILED with explicit unknown/no-retry; attachment reachability and trusted postcondition remain unaccepted.",
-      "historicalPatchBeforeIndependentReview": "94939de: +发送后上屏后验步"
+      "currentPatch": "Post-5cd96d67 safety admission: default production plan rejects before downloads/navigation/input/send because trusted outgoing postcondition is unavailable. No runtime bypass. Existing action code retained but not production-accepted; send functionality remains blocked.",
+      "historicalPatchBeforeIndependentReview": "94939de: +发送后上屏后验步",
+      "availability": "UNAVAILABLE_TRUSTED_SEND_POSTCONDITION"
     },
     {
       "id": "CMD-219",
@@ -1338,7 +1347,7 @@
         "真实页面/room reader 校准与限定授权（G4-CALIBRATION 子门）",
         "生产启用（flag 默认关闭）"
       ],
-      "currentPatch": "Independent review: receipt probe matches original grant/current authenticated owner; ACK matches endpoint/device and observed digest; PENDING/SENT bounded metadata-only reconciliation; no body replay. Live migration/persistence acceptance NOT_RUN.",
+      "currentPatch": "Post-5cd96d67: metadata-only schema v4 durable probe reservation (scope/TTL/state/count/wall-clock cooldown before wire), restart-safe cooldown and failed-write budget; SQLite newest metadata retention; callback missing-row race skips without permit. No private body queue or replay; production profile/calibration and real migration remain unaccepted.",
       "currentOfflineSlice": {
         "base": "96e4eba9",
         "scope": "本轮修复校准记录不可用/变化时本地撤销失效；生产校准审批仍为空，真实持续采集未验",
@@ -1905,10 +1914,20 @@
     }
   ],
   "independentReview": {
-    "baseCommit": "294425e536ff5d7968b6b0f735869e8bd4d82804",
+    "baseCommit": "5cd96d67ad5312d64cff40bbaa15eb1930b84416",
     "date": "2026-11-12",
     "release": "NOT_READY",
     "scope": "Targeted corrections only; legacy aggregate counts are not recomputed acceptance or release counts. No deployment or new device tasks.",
-    "evidence": "C:/Users/ivans/AI-Workspace/zcode-WorkTool/deliverables/2026-11-12-delivery-review"
+    "evidence": "C:/Users/ivans/AI-Workspace/zcode-WorkTool/deliverables/2026-11-12-send-capture-hardening"
+  },
+  "historicalCountsBeforeSendCaptureHardening": {
+    "catalog": 52,
+    "additional": 8,
+    "nonCommand": 30,
+    "totalRows": 90,
+    "pendingCurrentFullAcceptance": 90,
+    "currentKnownImplementationScopeOnly": 11,
+    "currentUnimplementedOrIncomplete": 10,
+    "remainingCommandsForDeepReview": 39
   }
 }

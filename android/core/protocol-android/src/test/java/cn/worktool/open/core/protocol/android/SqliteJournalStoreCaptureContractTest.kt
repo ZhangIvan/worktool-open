@@ -22,8 +22,8 @@ import org.junit.Test
 class SqliteJournalStoreCaptureContractTest {
 
     @Test
-    fun `schema 版本 v3-仅新增表`() {
-        assertEquals(3, SqliteJournalStore.SCHEMA_VERSION)
+    fun `schema version v4 metadata cooldown migration`() {
+        assertEquals(4, SqliteJournalStore.SCHEMA_VERSION)
         assertTrue("v3 新增 capture_receipt 表", SqliteJournalStore.CAPTURE_RECEIPT_DDL.contains("capture_receipt"))
         assertTrue("CREATE IF NOT EXISTS：旧库升级幂等", SqliteJournalStore.CAPTURE_RECEIPT_DDL.contains("CREATE TABLE IF NOT EXISTS"))
     }
@@ -44,6 +44,7 @@ class SqliteJournalStoreCaptureContractTest {
             "wire_accepted INTEGER NOT NULL DEFAULT 0",
             "confirmed_at INTEGER NOT NULL DEFAULT 0",
             "probe_attempts INTEGER NOT NULL DEFAULT 0",
+            "last_probe_at INTEGER",
         )) {
             assertTrue("合同 §1 列缺失：$column", ddl.contains(column))
         }
@@ -79,7 +80,7 @@ class SqliteJournalStoreCaptureContractTest {
     fun `FIFO 上限与过期清扫常量冻结`() {
         val trim = SqliteJournalStore.CAPTURE_RECEIPT_FIFO_TRIM
         assertTrue("LIMIT 512（合同 §1 上限）", trim.contains("LIMIT ${CaptureReceiptV1.MAX_ROWS}"))
-        assertTrue("先淘汰最旧（expires_at ASC，含 CONFIRMED 不排除）", trim.contains("ORDER BY expires_at ASC, rowid ASC"))
+        assertTrue("NOT IN keeps newest metadata; evicts oldest (host SQLite regression proves behavior)", trim.contains("ORDER BY expires_at DESC, rowid DESC"))
         assertFalse("FIFO 不豁免 CONFIRMED", trim.contains("state = 'CONFIRMED'"))
 
         val sweep = SqliteJournalStore.CAPTURE_RECEIPT_EXPIRE_SWEEP
@@ -92,7 +93,7 @@ class SqliteJournalStoreCaptureContractTest {
     fun `读取列序与行映射一致`() {
         assertEquals(
             listOf("event_id", "target", "payload_digest", "profile_id", "grant_id", "scope_kind",
-                "endpoint", "expires_at", "sent_at", "wire_accepted", "confirmed_at", "state", "probe_attempts"),
+                "endpoint", "expires_at", "sent_at", "wire_accepted", "confirmed_at", "state", "probe_attempts", "last_probe_at"),
             SqliteJournalStore.CAPTURE_RECEIPT_COLUMNS.toList(),
         )
     }

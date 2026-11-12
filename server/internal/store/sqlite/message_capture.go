@@ -850,6 +850,12 @@ func (q *QueryRetention) AcquireCapture(ctx context.Context, target, event strin
 		var body, grant, state, data string
 		var sequence, next int64
 		e = tx.QueryRowContext(ctx, `SELECT body,grant_id,delivery_state,data_state,permit,next_attempt FROM d2_message_capture_observations_v1 WHERE target=? AND event_id=?`, target, event).Scan(&body, &grant, &state, &data, &sequence, &next)
+		// PendingCapture is a bounded hint, not a lease. Maintenance may purge
+		// an expired tombstone after selection (including a suspended worker).
+		// Missing work grants no permit and must not abort the remaining batch.
+		if errors.Is(e, sql.ErrNoRows) {
+			return nil
+		}
 		if e != nil {
 			return e
 		}

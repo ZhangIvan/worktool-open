@@ -126,14 +126,14 @@ class CaptureReceiptJournalTest {
         store.recordCaptureReceipt(entry())
         store.markCaptureSent("event-capture-1", 1_500L)
         repeat(CaptureReceiptV1.PROBE_MAX_ATTEMPTS) {
-            assertTrue(store.bumpCaptureProbe("event-capture-1", CaptureReceiptV1.PROBE_MAX_ATTEMPTS))
+            assertTrue(store.reserveCaptureProbe("event-capture-1", "device-1", "wss://example.com", 2_000L + it * 30_000L))
         }
-        assertFalse("超过 3 次 → false（停止探测）", store.bumpCaptureProbe("event-capture-1", CaptureReceiptV1.PROBE_MAX_ATTEMPTS))
+        assertFalse("超过 3 次 → false（停止探测）", store.reserveCaptureProbe("event-capture-1", "device-1", "wss://example.com", 92_000L))
         assertEquals(CaptureReceiptV1.PROBE_MAX_ATTEMPTS, store.captureReceipt("event-capture-1")!!.probeAttempts)
-        assertFalse("无记录不可 bump", store.bumpCaptureProbe("absent", 3))
+        assertFalse("无记录不可 bump", store.reserveCaptureProbe("absent", "device-1", "wss://example.com", 2_000L))
         // PENDING 可能已上网但发送状态未落盘；只读查询不重投正文
         store.recordCaptureReceipt(entry(eventId = "still-pending"))
-        assertTrue(store.bumpCaptureProbe("still-pending", 3))
+        assertTrue(store.reserveCaptureProbe("still-pending", "device-1", "wss://example.com", 2_000L))
     }
 
     @Test
@@ -143,12 +143,12 @@ class CaptureReceiptJournalTest {
         store.markCaptureSent("event-capture-1", 1_500L)
         assertTrue(store.expireCaptureReceipt("event-capture-1", 1_600L))
         assertTrue("EXPIRED 不进探针输入", store.captureReceipts(1_700L).isEmpty())
-        assertFalse(store.bumpCaptureProbe("event-capture-1", 99))
+        assertFalse(store.reserveCaptureProbe("event-capture-1", "device-1", "wss://example.com", 2_000L))
 
         store.recordCaptureReceipt(entry(eventId = "later-confirmed"))
         store.markCaptureSent("later-confirmed", 1_500L)
         store.confirmCaptureReceipt("later-confirmed", "a".repeat(64), 1_600L)
-        assertFalse("CONFIRMED 后不再 bump", store.bumpCaptureProbe("later-confirmed", 99))
+        assertFalse("CONFIRMED 后不再 bump", store.reserveCaptureProbe("later-confirmed", "device-1", "wss://example.com", 2_000L))
     }
 
     @Test
@@ -203,7 +203,7 @@ class CaptureReceiptJournalTest {
         // 记录仅由身份与摘要构成：与正文来源完全隔离
         store.recordCaptureReceipt(entry(eventId = "clean"))
         store.markCaptureSent("clean", 1_500L)
-        store.bumpCaptureProbe("clean", 3)
+        store.reserveCaptureProbe("clean", "device-1", "wss://example.com", 2_000L)
         val row = store.captureReceipt("clean")!!
         val projection = listOf(row.eventId, row.target, row.payloadDigest, row.profileId,
             row.grantId, row.scopeKind, row.endpoint, row.state.name) + listOf(row.sentAt, row.confirmedAt, row.probeAttempts).map { it.toString() }
@@ -222,11 +222,32 @@ class CaptureReceiptJournalTest {
         val store = InMemoryJournalStore()
         store.recordCaptureReceipt(entry(eventId = "probe-input"))
         store.markCaptureSent("probe-input", 1_200L)
-        store.bumpCaptureProbe("probe-input", 3)
+        store.reserveCaptureProbe("probe-input", "device-1", "wss://example.com", 2_000L)
         val revived = store.snapshot()
         assertEquals(listOf("probe-input"), revived.captureReceipts(1_300L).map { it.eventId })
         assertEquals(1, revived.captureReceipt("probe-input")!!.probeAttempts)
         assertTrue("snapshot 记录与源一致", revived.recordCaptureReceipt(entry(eventId = "probe-input")))
+    }
+
+    @Test fun durableReservationSurvivesRestartAndClockRollback() {
+        val store=InMemoryJournalStore();store.recordCaptureReceipt(entry())
+        assertTrue(store.reserveCaptureProbe("event-capture-1","device-1","wss://example.com",2_000L))
+        val reopened=store.snapshot()
+        assertEquals(2_000L,reopened.captureReceipt("event-capture-1")!!.lastProbeAt)
+        for (time in listOf(-1L, 1_999L, 2_000L,31_999L))
+            assertFalse(reopened.reserveCaptureProbe("event-capture-1","device-1","wss://example.com",time))
+        assertTrue(reopened.reserveCaptureProbe("event-capture-1","device-1","wss://example.com",32_000L))
+        assertEquals(2,reopened.captureReceipt("event-capture-1")!!.probeAttempts)
+        assertTrue(reopened.entries().isEmpty())
+    }
+    @Test fun reservationRechecksExpiryScopeAndTerminalStateAtomically() {
+        val store=InMemoryJournalStore();store.recordCaptureReceipt(entry(expiresAt=3_000L))
+        assertFalse(store.reserveCaptureProbe("event-capture-1","other","wss://example.com",2_000L))
+        assertFalse(store.reserveCaptureProbe("event-capture-1","device-1","other",2_000L))
+        assertFalse(store.reserveCaptureProbe("event-capture-1","device-1","wss://example.com",3_000L))
+        assertEquals(0,store.captureReceipt("event-capture-1")!!.probeAttempts)
+        assertTrue(store.confirmCaptureReceipt("event-capture-1","a".repeat(64),2_000L))
+        assertFalse(store.reserveCaptureProbe("event-capture-1","device-1","wss://example.com",2_001L))
     }
 
     @Test

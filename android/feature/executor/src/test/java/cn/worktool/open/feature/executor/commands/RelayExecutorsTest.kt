@@ -75,7 +75,7 @@ class RelayExecutorsTest {
     @Test
     fun `205成功-长按转发选择接收人确认`() {
         val driver = relayWorld()
-        val registry = ExecutorRegistry.of(RelayMessageExecutor(sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(RelayMessageExecutor(sink, timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(relayIntent(), registry)
 
         assertEquals(ExecutionStatus.FAILED, report.status)
@@ -88,7 +88,7 @@ class RelayExecutorsTest {
     @Test
     fun `205负例-接收人不可见记败`() {
         val driver = relayWorld(receivers = emptyList())
-        val registry = ExecutorRegistry.of(RelayMessageExecutor(sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(RelayMessageExecutor(sink, timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(relayIntent(), registry)
 
         assertEquals(ExecutionStatus.FAILED, report.status)
@@ -101,7 +101,7 @@ class RelayExecutorsTest {
     @Test
     fun `205负例-确认后未上屏记败`() {
         val driver = relayWorld(confirmedDelivered = false)
-        val registry = ExecutorRegistry.of(RelayMessageExecutor(sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(RelayMessageExecutor(sink, timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(relayIntent(), registry)
 
         assertEquals(ExecutionStatus.FAILED, report.status)
@@ -116,7 +116,7 @@ class RelayExecutorsTest {
     @Test
     fun `205暂停拦截-零副作用`() {
         val driver = relayWorld()
-        val registry = ExecutorRegistry.of(RelayMessageExecutor(sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(RelayMessageExecutor(sink, timeouts = timeouts))
         gate.paused = true
         val report = CommandRunner(driver, gate).execute(relayIntent(), registry)
 
@@ -128,7 +128,7 @@ class RelayExecutorsTest {
     @Test
     fun `205干跑-零动作零矩阵`() {
         val driver = relayWorld()
-        val registry = ExecutorRegistry.of(RelayMessageExecutor(sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(RelayMessageExecutor(sink, timeouts = timeouts))
         val dry = CommandRunner(driver, gate).dryRun(relayIntent(), registry)
         assertEquals(CommandIntent.RelayMessage(listOf("a"), "s", "c", 1, listOf("r")).commandType, dry.commandType)
         assertEquals(0, driver.actionLog.size)
@@ -169,7 +169,7 @@ class RelayExecutorsTest {
     @Test
     fun `227成功-多选逐条转发`() {
         val driver = relayBatchWorld()
-        val registry = ExecutorRegistry.of(RelayMultiMessageExecutor(sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(RelayMultiMessageExecutor(sink, timeouts = timeouts))
         val intent = CommandIntent.RelayMultiMessage(
             sourceRooms = listOf("源群A"),
             messages = relayMessages,
@@ -185,7 +185,7 @@ class RelayExecutorsTest {
     @Test
     fun `228成功-多选合并转发（模式按钮分流）`() {
         val driver = relayBatchWorld()
-        val registry = ExecutorRegistry.of(RelayMergeMessageExecutor(sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(RelayMergeMessageExecutor(sink, timeouts = timeouts))
         val intent = CommandIntent.RelayMergeMessage(
             sourceRooms = listOf("源群A"),
             messages = relayMessages,
@@ -212,7 +212,7 @@ class RelayExecutorsTest {
             multi.messageNodes.values.forEach { m -> onClick(multi.screen, m) { } }
             onClick(multi.screen, multi.confirmNode) { pop() }
         }
-        val registry = ExecutorRegistry.of(RelayMultiMessageExecutor(sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(RelayMultiMessageExecutor(sink, timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(
             CommandIntent.RelayMultiMessage(listOf("源群A"), relayMessages, listOf("仑哥")),
             registry,
@@ -225,7 +225,7 @@ class RelayExecutorsTest {
     @Test
     fun `227暂停拦截-零副作用`() {
         val driver = relayBatchWorld()
-        val registry = ExecutorRegistry.of(RelayMultiMessageExecutor(sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(RelayMultiMessageExecutor(sink, timeouts = timeouts))
         gate.paused = true
         val report = CommandRunner(driver, gate).execute(
             CommandIntent.RelayMultiMessage(listOf("源群A"), relayMessages, listOf("仑哥")),
@@ -250,7 +250,7 @@ class RelayExecutorsTest {
             multi.messageNodes.values.forEach { m -> onClick(multi.screen, m) { } }
             multi.modeNodes.values.forEach { mode -> onClick(multi.screen, mode) { push(picker.screen) } }
         }
-        val registry = ExecutorRegistry.of(RelayMergeMessageExecutor(sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(RelayMergeMessageExecutor(sink, timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(
             CommandIntent.RelayMergeMessage(listOf("源群A"), relayMessages, listOf("陌生人")),
             registry,
@@ -263,7 +263,7 @@ class RelayExecutorsTest {
     @Test
     fun `228干跑-零动作`() {
         val driver = relayBatchWorld()
-        val registry = ExecutorRegistry.of(RelayMergeMessageExecutor(sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(RelayMergeMessageExecutor(sink, timeouts = timeouts))
         val dry = CommandRunner(driver, gate).dryRun(
             CommandIntent.RelayMergeMessage(listOf("源群A"), relayMessages, listOf("仑哥")),
             registry,
@@ -274,7 +274,7 @@ class RelayExecutorsTest {
     @Test
     fun `205 original source text after confirmation must not prove recipient send`() {
         val driver=relayWorld(remainInSource=true)
-        val report=CommandRunner(driver,gate).execute(relayIntent(),ExecutorRegistry.of(RelayMessageExecutor(sink,timeouts=timeouts)))
+        val report=CommandRunner(driver,gate).execute(relayIntent(),dormantSendActionsRegistry(RelayMessageExecutor(sink,timeouts=timeouts)))
         assertEquals(ExecutionStatus.FAILED,report.status)
         val outcome=sink.batches.single().second.single()
         assertTrue(!outcome.succeeded)

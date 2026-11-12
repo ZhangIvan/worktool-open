@@ -617,4 +617,61 @@ class CaptureReceiptWiringTest {
         loop.stop()
     }
 
+    @Test fun newProcessKeepsProbeCooldownAndDoesNotReplayBody() {
+        val journal=InMemoryJournalStore();val wire=FakeTransport();val scheduler=ManualScheduler()
+        val first=newLoop(wire,journal,scheduler);first.start()
+        val event=admitOne(wire,journal,first)
+        now+=31_000;wire.close(1006,"offline");now+=6_000;scheduler.advance(6_000)
+        wire.serverMessage(helloAckText());assertEquals(1,captureProbeFrames(wire).size)
+        val reservedAt=journal.captureReceipt(event)!!.lastProbeAt!!;first.stop()
+        val persisted=journal.snapshot();serverSequencer=SendSequencer()
+        val restartedWire=FakeTransport();val restarted=newLoop(restartedWire,persisted)
+        now=reservedAt+1_000;restarted.start();restartedWire.serverMessage(helloAckText())
+        assertEquals(0,captureProbeFrames(restartedWire).size)
+        assertEquals(0,observationFrames(restartedWire).size)
+        assertEquals(1,persisted.captureReceipt(event)!!.probeAttempts)
+        restarted.stop()
+        now=reservedAt+30_000;serverSequencer=SendSequencer()
+        val laterWire=FakeTransport();val later=newLoop(laterWire,persisted.snapshot())
+        later.start();laterWire.serverMessage(helloAckText())
+        assertEquals(1,captureProbeFrames(laterWire).size)
+        assertEquals(0,observationFrames(laterWire).size);later.stop()
+    }
+
+    @Test fun failedDurableReservationNeverWritesProbeOrBody() {
+        val journal=InMemoryJournalStore();val wire=FakeTransport();val first=newLoop(wire,journal)
+        first.start();val event=admitOne(wire,journal,first);first.stop()
+        val failing=object:cn.worktool.open.core.protocol.delivery.JournalStore by journal {
+            override fun reserveCaptureProbe(eventId:String,target:String,endpoint:String,now:Long):Boolean =
+                error("PRIVATE-SQL-FAILURE")
+        }
+        serverSequencer=SendSequencer();val newWire=FakeTransport();val loop=newLoop(newWire,failing)
+        loop.start();newWire.serverMessage(helloAckText())
+        assertEquals(0,captureProbeFrames(newWire).size);assertEquals(0,observationFrames(newWire).size)
+        assertEquals(0,journal.captureReceipt(event)!!.probeAttempts);loop.stop()
+    }
+
+    @Test fun refusedProbeWriteStillConsumesPersistentCooldownAcrossRestart() {
+        val journal=InMemoryJournalStore();val wire=FakeTransport();val initial=newLoop(wire,journal)
+        initial.start();val event=admitOne(wire,journal,initial);initial.stop()
+        serverSequencer=SendSequencer();val refusedWire=FakeTransport()
+        val reserveThenRefuse=object:cn.worktool.open.core.protocol.delivery.JournalStore by journal {
+            override fun reserveCaptureProbe(eventId:String,target:String,endpoint:String,now:Long):Boolean {
+                val reserved=journal.reserveCaptureProbe(eventId,target,endpoint,now)
+                if(reserved)refusedWire.open=false
+                return reserved
+            }
+        }
+        val refusing=newLoop(refusedWire,reserveThenRefuse);refusing.start()
+        refusedWire.serverMessage(helloAckText())
+        assertEquals(0,captureProbeFrames(refusedWire).size)
+        assertEquals(1,journal.captureReceipt(event)!!.probeAttempts)
+        assertEquals(now,journal.captureReceipt(event)!!.lastProbeAt)
+        refusing.stop();now+=1_000;serverSequencer=SendSequencer()
+        val after=FakeTransport();val restarted=newLoop(after,journal.snapshot())
+        restarted.start();after.serverMessage(helloAckText())
+        assertEquals(0,captureProbeFrames(after).size);assertEquals(0,observationFrames(after).size)
+        assertTrue(journal.entries().isEmpty());restarted.stop()
+    }
+
 }

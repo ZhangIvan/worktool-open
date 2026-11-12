@@ -311,20 +311,18 @@ class SqliteJournalStore(context: Context, dbName: String = "worktool_protocol_j
         ).use { cursor -> if (cursor.moveToFirst()) cursorToCaptureEntry(cursor) else null }
     }
 
-    override fun bumpCaptureProbe(eventId: String, maxAttempts: Int): Boolean = synchronized(helper) {
-        // 先读后写（execSQL 无受影响行数）：SENT 且未超上限才 +1（超限 false = 停止探测）
-        val current = helper.readableDatabase.rawQuery(
-            "SELECT probe_attempts, state FROM capture_receipt WHERE event_id = ?",
-            arrayOf(eventId),
-        ).use { c -> if (c.moveToFirst()) c.getInt(0) to c.getString(1) else null }
-        if (current == null || current.second !in setOf(CaptureReceiptState.PENDING.name, CaptureReceiptState.SENT.name) || current.first >= maxAttempts) {
-            return@synchronized false
+    override fun reserveCaptureProbe(eventId: String, target: String, endpoint: String, now: Long): Boolean = synchronized(helper) {
+        if (now < 0) return@synchronized false
+        // One conditional UPDATE protects across different helper instances/processes, not just this lock.
+        helper.writableDatabase.compileStatement(CAPTURE_PROBE_RESERVE).use { statement ->
+            statement.bindLong(1, now)
+            statement.bindString(2, eventId)
+            statement.bindString(3, target)
+            statement.bindString(4, endpoint)
+            statement.bindLong(5, now)
+            statement.bindLong(6, now - CaptureReceiptV1.PROBE_MIN_INTERVAL_MILLIS)
+            statement.executeUpdateDelete() == 1
         }
-        helper.writableDatabase.execSQL(
-            "UPDATE capture_receipt SET probe_attempts = probe_attempts + 1 WHERE event_id = ?",
-            arrayOf(eventId),
-        )
-        true
     }
 
     private fun cursorToCaptureEntry(cursor: android.database.Cursor): CaptureReceiptEntry = CaptureReceiptEntry(
@@ -342,6 +340,7 @@ class SqliteJournalStore(context: Context, dbName: String = "worktool_protocol_j
         state = runCatching { CaptureReceiptState.valueOf(cursor.getString(11)) }
             .getOrDefault(CaptureReceiptState.EXPIRED),
         probeAttempts = cursor.getInt(12),
+        lastProbeAt = if (cursor.isNull(13)) null else cursor.getLong(13),
     )
 
     private fun cursorToEntry(cursor: android.database.Cursor): Query503ReceiptEntry = Query503ReceiptEntry(
@@ -385,12 +384,17 @@ class SqliteJournalStore(context: Context, dbName: String = "worktool_protocol_j
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            // v2（2026-11-09 503 闭环）：新增 query503_receipt 表（只存确认身份，
-            // 不存第二份正文）；v3（2026-11-11 C1）：新增 capture_receipt 表（只存
-            // 身份与摘要，绝不存正文/密文）。均只增表，旧表不动、无数据迁移
-            // （旧 binary 拒绝新 schema 是门禁，由服务端迁移测试覆盖）。
+            // v2/v3 add receipt tables; v4 adds metadata-only durable probe timing.
+            // SQLiteOpenHelper wraps upgrade in its transaction. No account or key data changes.
+            // Old APK schema downgrade is not supported; rollback requires a reviewed matching backup.
             if (oldVersion < 2) createQuery503ReceiptTable(db)
             if (oldVersion < 3) createCaptureReceiptTable(db)
+            else if (oldVersion < 4) {
+                db.execSQL(CAPTURE_PROBE_MIGRATION)
+                // v3 lacks the last attempt time. Conservatively start a fresh cooldown,
+                // without changing attempts, receipt state or any paired/account identity.
+                db.execSQL(CAPTURE_PROBE_MIGRATION_COOLDOWN, arrayOf(System.currentTimeMillis()))
+            }
         }
 
         private fun createQuery503ReceiptTable(db: SQLiteDatabase) {
@@ -418,7 +422,7 @@ class SqliteJournalStore(context: Context, dbName: String = "worktool_protocol_j
     }
 
     companion object {
-        const val SCHEMA_VERSION = 3
+        const val SCHEMA_VERSION = 4
 
         /**
          * capture_receipt DDL（C1 合同 §1 列清单，主键 event_id）。**只含身份与摘要
@@ -439,8 +443,19 @@ class SqliteJournalStore(context: Context, dbName: String = "worktool_protocol_j
                 wire_accepted INTEGER NOT NULL DEFAULT 0,
                 confirmed_at INTEGER NOT NULL DEFAULT 0,
                 state TEXT NOT NULL CHECK(state IN ('PENDING','SENT','CONFIRMED','EXPIRED')),
-                probe_attempts INTEGER NOT NULL DEFAULT 0
+                probe_attempts INTEGER NOT NULL DEFAULT 0,
+                last_probe_at INTEGER
             )"""
+
+        const val CAPTURE_PROBE_MIGRATION =
+            "ALTER TABLE capture_receipt ADD COLUMN last_probe_at INTEGER"
+        const val CAPTURE_PROBE_MIGRATION_COOLDOWN =
+            "UPDATE capture_receipt SET last_probe_at = ? WHERE probe_attempts > 0"
+        const val CAPTURE_PROBE_RESERVE =
+            """UPDATE capture_receipt SET probe_attempts = probe_attempts + 1, last_probe_at = ?
+                WHERE event_id = ? AND target = ? AND endpoint = ? AND expires_at > ?
+                  AND state IN ('PENDING','SENT') AND probe_attempts >= 0 AND probe_attempts < 3
+                  AND (last_probe_at IS NULL OR (last_probe_at >= 0 AND last_probe_at <= ?))"""
 
         /** INSERT 列清单（同样只含身份与摘要；写序=PENDING 先落盘后 ws.send）。 */
         const val CAPTURE_RECEIPT_INSERT =
@@ -452,7 +467,7 @@ class SqliteJournalStore(context: Context, dbName: String = "worktool_protocol_j
         /** FIFO ≤512：先淘汰最旧（expires_at 序，含 CONFIRMED；合同 §1）。 */
         const val CAPTURE_RECEIPT_FIFO_TRIM =
             "DELETE FROM capture_receipt WHERE event_id NOT IN (" +
-                "SELECT event_id FROM capture_receipt ORDER BY expires_at ASC, rowid ASC LIMIT ${CaptureReceiptV1.MAX_ROWS})"
+                "SELECT event_id FROM capture_receipt ORDER BY expires_at DESC, rowid DESC LIMIT ${CaptureReceiptV1.MAX_ROWS})"
 
         /** 24h 过期清扫：PENDING/SENT → EXPIRED（journal 打开时与每次记录时）。 */
         const val CAPTURE_RECEIPT_EXPIRE_SWEEP =
@@ -461,7 +476,7 @@ class SqliteJournalStore(context: Context, dbName: String = "worktool_protocol_j
         /** 读取列序（[cursorToCaptureEntry] 下标一一对应）。 */
         val CAPTURE_RECEIPT_COLUMNS = arrayOf(
             "event_id", "target", "payload_digest", "profile_id", "grant_id", "scope_kind",
-            "endpoint", "expires_at", "sent_at", "wire_accepted", "confirmed_at", "state", "probe_attempts",
+            "endpoint", "expires_at", "sent_at", "wire_accepted", "confirmed_at", "state", "probe_attempts", "last_probe_at",
         )
     }
 }

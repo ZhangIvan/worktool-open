@@ -78,7 +78,7 @@ class PushExecutorsTest {
     @Test
     fun `218成功-下载选择发送`() {
         val (driver, chat, remote) = fileWorld()
-        val registry = ExecutorRegistry.of(PushFileExecutor(remote, sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(PushFileExecutor(remote, sink, timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(pushFileIntent, registry)
 
         assertEquals(
@@ -94,7 +94,7 @@ class PushExecutorsTest {
     @Test
     fun `218负例-下载失败整指令失败零目标执行`() {
         val (driver, _, remoteUnreachable) = fileWorld().let { Triple(it.first, it.second, FakeRemoteFiles(reachable = emptySet())) }
-        val registry = ExecutorRegistry.of(PushFileExecutor(remoteUnreachable, sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(PushFileExecutor(remoteUnreachable, sink, timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(pushFileIntent, registry)
 
         assertEquals(ExecutionStatus.FAILED, report.status)
@@ -106,7 +106,7 @@ class PushExecutorsTest {
     @Test
     fun `218干跑-零下载零动作`() {
         val (driver, _, remote) = fileWorld()
-        val registry = ExecutorRegistry.of(PushFileExecutor(remote, sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(PushFileExecutor(remote, sink, timeouts = timeouts))
         val dry = CommandRunner(driver, gate).dryRun(pushFileIntent, registry)
         assertEquals(0, driver.actionLog.size)
         assertEquals(0, remote.fetched.size)
@@ -117,7 +117,7 @@ class PushExecutorsTest {
     @Test
     fun `218负例-发送后未上屏记败`() {
         val (driver, chat, remote) = fileWorld(sentOnScreen = false)
-        val registry = ExecutorRegistry.of(PushFileExecutor(remote, sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(PushFileExecutor(remote, sink, timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(pushFileIntent, registry)
 
         assertEquals(ExecutionStatus.FAILED, report.status)
@@ -141,7 +141,7 @@ class PushExecutorsTest {
             onClick(home.screen, home.conversationNodes.getValue("测试群007")) { push(chat.screen) }
             onClick(chat.screen, chat.sendNode!!) { chat.commitInputAsMessage() }
         }
-        val registry = ExecutorRegistry.of(PushLinkExecutor(remote, sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(PushLinkExecutor(remote, sink, timeouts = timeouts))
         val intent = CommandIntent.PushLink(
             targets = listOf("测试群007"),
             title = "WorkTool 文档",
@@ -165,7 +165,7 @@ class PushExecutorsTest {
             onClick(home.screen, home.conversationNodes.getValue("其他群")) { push(chat.screen) }
             onClick(chat.screen, chat.sendNode!!) { chat.commitInputAsMessage() }
         }
-        val registry = ExecutorRegistry.of(PushLinkExecutor(FakeRemoteFiles(emptySet()), sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(PushLinkExecutor(FakeRemoteFiles(emptySet()), sink, timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(
             CommandIntent.PushLink(listOf("测试群007"), "标题", "副标题", "https://worktool.example.com/"),
             registry,
@@ -179,7 +179,7 @@ class PushExecutorsTest {
     fun `224干跑-零动作零矩阵`() {
         val home = HomeFixture(conversations = listOf("测试群007"))
         val driver = FakeUiDriver(clock).apply { show(home.screen) }
-        val registry = ExecutorRegistry.of(PushLinkExecutor(FakeRemoteFiles(emptySet()), sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(PushLinkExecutor(FakeRemoteFiles(emptySet()), sink, timeouts = timeouts))
         val dry = CommandRunner(driver, gate).dryRun(
             CommandIntent.PushLink(listOf("测试群007"), "标题", "副标题", "https://worktool.example.com/"),
             registry,
@@ -221,7 +221,7 @@ class PushExecutorsTest {
     @Test
     fun `208成功-微盘图片选择发送`() {
         val (driver, _, _) = microDiskWorld()
-        val registry = ExecutorRegistry.of(PushMicroDiskImageExecutor(sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(PushMicroDiskImageExecutor(sink, timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(
             CommandIntent.PushMicroDiskImage(listOf("仑哥"), "logo2"),
             registry,
@@ -236,7 +236,7 @@ class PushExecutorsTest {
     @Test
     fun `208负例-微盘无此图片`() {
         val (driver, _, _) = microDiskWorld(items = listOf("别的图.png"))
-        val registry = ExecutorRegistry.of(PushMicroDiskImageExecutor(sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(PushMicroDiskImageExecutor(sink, timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(
             CommandIntent.PushMicroDiskImage(listOf("仑哥"), "logo2"),
             registry,
@@ -251,7 +251,7 @@ class PushExecutorsTest {
     @Test
     fun `209成功-微盘文件选择发送`() {
         val (driver, _, _) = microDiskWorld(items = listOf("报告.pdf"))
-        val registry = ExecutorRegistry.of(PushMicroDiskFileExecutor(sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(PushMicroDiskFileExecutor(sink, timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(
             CommandIntent.PushMicroDiskFile(listOf("仑哥"), "报告.pdf"),
             registry,
@@ -264,7 +264,7 @@ class PushExecutorsTest {
     @Test
     fun `209负例-微盘无此文件`() {
         val (driver, _, _) = microDiskWorld(items = listOf("别的文件.pdf"))
-        val registry = ExecutorRegistry.of(PushMicroDiskFileExecutor(sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(PushMicroDiskFileExecutor(sink, timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(
             CommandIntent.PushMicroDiskFile(listOf("仑哥"), "logo2"),
             registry,
@@ -280,7 +280,7 @@ class PushExecutorsTest {
     @Test
     fun `208负例-发送后未上屏记败`() {
         val (driver, chat, _) = microDiskWorld(items = listOf("logo2"), sentOnScreen = false)
-        val registry = ExecutorRegistry.of(PushMicroDiskImageExecutor(sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(PushMicroDiskImageExecutor(sink, timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(
             CommandIntent.PushMicroDiskImage(listOf("仑哥"), "logo2"),
             registry,
@@ -298,7 +298,7 @@ class PushExecutorsTest {
     @Test
     fun `209负例-发送后未上屏记败`() {
         val (driver, chat, _) = microDiskWorld(items = listOf("报告.pdf"), sentOnScreen = false)
-        val registry = ExecutorRegistry.of(PushMicroDiskFileExecutor(sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(PushMicroDiskFileExecutor(sink, timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(
             CommandIntent.PushMicroDiskFile(listOf("仑哥"), "报告.pdf"),
             registry,
@@ -315,7 +315,7 @@ class PushExecutorsTest {
     @Test
     fun `208暂停拦截-L1零副作用`() {
         val (driver, _, _) = microDiskWorld()
-        val registry = ExecutorRegistry.of(PushMicroDiskImageExecutor(sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(PushMicroDiskImageExecutor(sink, timeouts = timeouts))
         gate.paused = true
         val report = CommandRunner(driver, gate).execute(
             CommandIntent.PushMicroDiskImage(listOf("仑哥"), "logo2"),
@@ -330,7 +330,7 @@ class PushExecutorsTest {
     @Test
     fun `209干跑-零动作`() {
         val (driver, _, _) = microDiskWorld()
-        val registry = ExecutorRegistry.of(PushMicroDiskFileExecutor(sink, timeouts = timeouts))
+        val registry = dormantSendActionsRegistry(PushMicroDiskFileExecutor(sink, timeouts = timeouts))
         val dry = CommandRunner(driver, gate).dryRun(
             CommandIntent.PushMicroDiskFile(listOf("仑哥"), "logo2"),
             registry,
@@ -342,7 +342,7 @@ class PushExecutorsTest {
     fun `209 same filename remaining in picker is not send evidence`() {
         val (driver,_,_)=microDiskWorld(items=listOf("报告.pdf"),sentOnScreen=false,remainInPicker=true)
         val report=CommandRunner(driver,gate).execute(CommandIntent.PushMicroDiskFile(listOf("仑哥"),"报告.pdf"),
-            ExecutorRegistry.of(PushMicroDiskFileExecutor(sink,timeouts=timeouts)))
+            dormantSendActionsRegistry(PushMicroDiskFileExecutor(sink,timeouts=timeouts)))
         assertEquals(ExecutionStatus.FAILED,report.status)
         val outcome=sink.batches.single().second.single()
         assertTrue(!outcome.succeeded)

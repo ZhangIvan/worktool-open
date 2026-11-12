@@ -243,12 +243,6 @@ class DeviceSessionLoop(
     private val captureBoundary=Any()
     internal fun <T> withCaptureBoundary(action:()->T):T=synchronized(captureBoundary){action()}
 
-    /**
-     * capture receipt 探针 30s 间隔计时（C1 合同 §3；合同 §1 列清单无 last_probe
-     * 列 → 进程内内存面，跨重启丢失后由 ≤3 次上限与 TTL 兜底）。stop 清空。
-     */
-    private val captureProbeTiming=HashMap<String,Long>()
-
     private val session: ProtocolClient.V2Session = ProtocolClient.V2Session(
         reliableMode = reliableMode,
         captureBoundary = captureBoundary,
@@ -329,7 +323,6 @@ class DeviceSessionLoop(
         reliableResume?.cancel()
         executionQueue.shutdown() // 积压任务丢弃（不自动重跑；台账如实登记 UNKNOWN）
         session.stop()
-        synchronized(captureProbeTiming) { captureProbeTiming.clear() }
         onEvent?.invoke("执行回路停止")
     }
 
@@ -382,31 +375,25 @@ class DeviceSessionLoop(
     /**
      * capture receipt 重连只读对账（C1 合同 §3，复用 503 探针 sweep 调度样式）：
      * PENDING/SENT 均仅允许无正文只读对账；仅 hello_ack 后一轮；每行 ≤[CaptureReceiptV1.PROBE_MAX_ATTEMPTS] 次、间隔
-     * ≥[CaptureReceiptV1.PROBE_MIN_INTERVAL_MILLIS]（进程内计时，合同 §1 列清单
-     * 无 last_probe 列）；沉默不变态（保持 SENT）；EXPIRED 后不再探针。
+     * ≥[CaptureReceiptV1.PROBE_MIN_INTERVAL_MILLIS]（schema v4 原子持久预留）；
+     * 沉默保持原 PENDING/SENT；EXPIRED 后不再探针。
      */
     private fun probePendingCaptureReceipts() {
-        val now = clock()
-        journal.captureReceipts(now).forEach { record ->
-            // 作用域闸：跨配对/跨端点一律停止（记录保留，不探测）。
-            if (record.target != credentials.deviceId || record.endpoint != baseUrl) {
-                onEvent?.invoke("capture receipt 作用域不符（跨配对/端点）→ 不探测 event=${record.eventId.take(8)}…")
-                return@forEach
+        val records = runCatching { journal.captureReceipts(clock()) }.getOrElse {
+            onEvent?.invoke("capture 对账账本不可读；本轮停止，不补投正文")
+            return
+        }
+        records.forEach { record ->
+            // Fresh time per record; reservation is persisted BEFORE the network write.
+            // A failed/uncertain write consumes the attempt and cooldown, never a body replay.
+            val reserved = runCatching { journal.reserveCaptureProbe(record.eventId,
+                credentials.deviceId, baseUrl, clock()) }.getOrElse {
+                onEvent?.invoke("capture 对账预留未持久化；本轮停止，不发送探针或正文")
+                return
             }
-            val lastProbeAt = synchronized(captureProbeTiming) { captureProbeTiming[record.eventId] }
-            if (lastProbeAt != null && now - lastProbeAt < CaptureReceiptV1.PROBE_MIN_INTERVAL_MILLIS) {
-                onEvent?.invoke("capture receipt 探针间隔不足 30s → 本轮跳过 event=${record.eventId.take(8)}…")
-                return@forEach
-            }
-            if (!journal.bumpCaptureProbe(record.eventId, CaptureReceiptV1.PROBE_MAX_ATTEMPTS)) {
-                onEvent?.invoke("capture receipt 探针次数用尽/已终态 → 保持现状 event=${record.eventId.take(8)}…")
-                return@forEach
-            }
+            if (!reserved) return@forEach
             val sent = session.sendCaptureReceiptProbe(record.eventId, record.payloadDigest)
-            if (sent) synchronized(captureProbeTiming) { captureProbeTiming[record.eventId] = now }
-            onEvent?.invoke(
-                "capture receipt probe 已入队（只读查询，不补投正文）event=${record.eventId.take(8)}… sent=$sent",
-            )
+            onEvent?.invoke("capture receipt probe（仅元数据）sent=$sent")
         }
     }
 

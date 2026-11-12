@@ -361,6 +361,24 @@ await test('502 server dry run displays no device read', async () => {
  assert.match(h.el('tc-body').textContent,/服务端模拟，未读取设备联系人/);
 });
 
+
+for(const type of [205,208,209,218])for(const receipt of [true,false])await test(`${type} failed send is not safe to copy (receipt=${receipt})`,async()=>{
+ const h=await start(),j=body('A','failed');Object.assign(j.command,{type,dryRun:false});
+ j.results=receipt?[{kind:'exec_result',status:'pending',attempts:0,payload:{commandId:'A',commandType:type,errorCode:201004,errorReason:'发送结果未知；不得自动重试'}}]:[];
+ latest(main(h)).resolve(response(j));await settle();
+ assert.match(h.el('tc-body').textContent,/发送未获确认/);assert.match(h.el('tc-body').textContent,/服务端记录为失败/);
+ assert.equal(h.el('tc-copynew').disabled,true);
+ const before=h.requests.length,route=h.sandbox.location.hash;
+ h.el('tc-copynew').onclick(); // handler itself must reject, even when invoked without native disabled behavior
+ assert.equal(h.requests.length,before);assert.equal(h.sandbox.location.hash,route);
+ assert.equal(j.command.state,'failed');
+ assert.ok(!h.sandbox.stateConclusion(j.command,j.results).next.join(' ').includes('重走预检'));
+});
+await test('dry-run and unrelated failure do not inherit send side-effect lock',async()=>{
+ const h=await start();
+ assert.ok(!h.sandbox.stateConclusion({type:205,state:'failed',dryRun:true},[]).blockCopy);
+ assert.ok(!h.sandbox.stateConclusion({type:503,state:'failed',dryRun:false},[]).blockCopy);
+});
 await settle();await test('No unhandled rejection' ,async()=>assert.deepEqual(errors,[]));
 console.log(JSON.stringify({passed,failed,actualSource:process.env.ADMIN_SOURCE || path.join(root,'admin/index.html')}));
 if(failed)process.exitCode=1;

@@ -6,6 +6,7 @@ package cn.worktool.open.feature.executor.commands
 import cn.worktool.open.core.protocol.MessageTypes
 import cn.worktool.open.feature.executor.exec.ExecutorErrorCodes
 import cn.worktool.open.feature.executor.exec.ExecutionPlan
+import cn.worktool.open.feature.executor.exec.PlanStep
 import cn.worktool.open.feature.executor.exec.StepOutcome
 import cn.worktool.open.feature.executor.exec.TypedCommandExecutor
 import cn.worktool.open.feature.executor.intent.CommandIntent
@@ -45,7 +46,12 @@ class RelayMessageExecutor(
             paramsSummary = "rooms=${intent.sourceRooms.size}, receivers=${intent.receivers.size}, " +
                 "quoted=${intent.quotedSender}/${intent.quotedContent.length}, textType=${intent.quotedTextType}, " +
                 "extraText.length=${intent.extraText?.length ?: 0}",
-            steps = pairs.flatMap { (room, receiver) -> stepsFor(flow, intent, room, receiver) } +
+            steps = listOf(PlanStep("require-trusted-send-evidence", "未执行：缺可信发送后验") { _ ->
+                cn.worktool.open.feature.executor.exec.StepOutcome.Failure(
+                    ExecutorErrorCodes.VERIFY_FAILED,
+                    "未执行：缺可信发送后验；下载、导航、输入及发送均未开始",
+                )
+            }) + pairs.flatMap { (room, receiver) -> stepsFor(flow, intent, room, receiver) } +
                 flow.emitStep(),
         )
     }

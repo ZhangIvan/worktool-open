@@ -45,7 +45,12 @@ abstract class MicroDiskPushExecutor<I : CommandIntent>(
             target = targetDescription,
             paramsSummary = "kind=$kindLabel, targets=${targets.size}, objectName=$objectName, " +
                 "extraText.length=${extraText?.length ?: 0}",
-            steps = targets.flatMap { target -> stepsPerTarget(flow, target, objectName) } + flow.emitStep(),
+            steps = listOf(PlanStep("require-trusted-send-evidence", "未执行：缺可信发送后验") { _ ->
+                cn.worktool.open.feature.executor.exec.StepOutcome.Failure(
+                    ExecutorErrorCodes.VERIFY_FAILED,
+                    "未执行：缺可信发送后验；下载、导航、输入及发送均未开始",
+                )
+            }) + targets.flatMap { target -> stepsPerTarget(flow, target, objectName) } + flow.emitStep(),
         )
     }
 

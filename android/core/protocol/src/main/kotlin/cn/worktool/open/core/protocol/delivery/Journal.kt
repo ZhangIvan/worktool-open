@@ -123,14 +123,15 @@ interface JournalStore {
      */
     fun expireSweepCaptureReceipts(now: Long): Int = 0
 
-    /** SENT 且未过期的记录（重连 probe 输入；PENDING 未上网不探针、EXPIRED 不再探针）。 */
+    /** Unexpired PENDING/SENT metadata candidates. Selection alone never authorizes a probe. */
     fun captureReceipts(now: Long): List<CaptureReceiptEntry> = emptyList()
 
     /** 单条查询（诊断/测试面）。 */
     fun captureReceipt(eventId: String): CaptureReceiptEntry? = null
 
-    /** probe 尝试计数 +1；SENT 且 attempts < [maxAttempts] 才 true（合同 §3 上限）。 */
-    fun bumpCaptureProbe(eventId: String, maxAttempts: Int): Boolean = false
+    /** Atomically reserve a metadata-only probe before sending. Persist time and count;
+     * scope, TTL, terminal state, interval and fixed attempt budget must all still match. */
+    fun reserveCaptureProbe(eventId: String, target: String, endpoint: String, now: Long): Boolean = false
 }
 
 /** capture_receipt_v1 冻结契约常量（C1 合同 §1/§2/§3；双端 golden 向量单一来源）。 */
@@ -204,6 +205,7 @@ data class CaptureReceiptEntry(
     val confirmedAt: Long = 0,
     val state: CaptureReceiptState = CaptureReceiptState.PENDING,
     val probeAttempts: Int = 0,
+    val lastProbeAt: Long? = null,
 ) {
     fun confirmed(): Boolean = confirmedAt > 0
     fun sent(): Boolean = sentAt > 0
@@ -443,10 +445,15 @@ class InMemoryJournalStore : JournalStore {
         captureReceiptRows[eventId]
     }
 
-    override fun bumpCaptureProbe(eventId: String, maxAttempts: Int): Boolean = synchronized(lock) {
+    override fun reserveCaptureProbe(eventId: String, target: String, endpoint: String, now: Long): Boolean = synchronized(lock) {
         val entry = captureReceiptRows[eventId] ?: return@synchronized false
-        if (entry.state !in setOf(CaptureReceiptState.PENDING, CaptureReceiptState.SENT) || entry.probeAttempts >= maxAttempts) return@synchronized false
-        captureReceiptRows[eventId] = entry.copy(probeAttempts = entry.probeAttempts + 1)
+        if (now < 0 || entry.target != target || entry.endpoint != endpoint || entry.expired(now) ||
+            entry.state !in setOf(CaptureReceiptState.PENDING, CaptureReceiptState.SENT) ||
+            entry.probeAttempts < 0 || entry.probeAttempts >= CaptureReceiptV1.PROBE_MAX_ATTEMPTS) return@synchronized false
+        val last = entry.lastProbeAt
+        if (last != null && (last < 0 || now < last || now - last < CaptureReceiptV1.PROBE_MIN_INTERVAL_MILLIS))
+            return@synchronized false
+        captureReceiptRows[eventId] = entry.copy(probeAttempts = entry.probeAttempts + 1, lastProbeAt = now)
         true
     }
 

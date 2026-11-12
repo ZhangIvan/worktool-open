@@ -916,6 +916,10 @@ function stateConclusion(c, results) {
       next: ["按指令 ID 对照设备停止信号及人工基准，核对联系人范围、翻页和末页"] };
   }
   if (st === "succeeded") return { tone: "ok", title: "任务成功", detail: ts && ts !== st ? "终态：" + stName(ts) : "设备执行回执成功", next: ["执行回执见下方「结果与查询记录」区", "通知投递结果与业务成败相互独立——投递失败不改变本结论"] };
+  // A failed send report cannot prove no side effect. Keep the server state intact.
+  if (st === "failed" && [205,208,209,218].indexOf(c.type) >= 0 && c.dryRun !== true)
+    return { tone: "unk", title: "发送未获确认，先核对", detail: "服务端记录为失败；发送动作可能已经发生，失败回执不等于未发送或未送达。", blockCopy: true,
+      next: ["仅刷新核对同一 commandId 的回执和设备实际结果", "不要复制为新任务或重发，以免重复发送；后验验证失败不提供安全重试依据"] };
   if (st === "failed") return { tone: "err", title: "任务失败", detail: "设备执行回执失败（详见结果区错误码）", next: ["核对失败原因与错误码", "如需重做：用「复制为新任务」重走预检/审批（原任务保留可追溯）"] };
   if (st === "execution_unknown") return { tone: "unk", title: "结果未知，需核对", detail: "已确定事件之后缺少最终回执——见时间线最后一条；未获持久证据前不判成败", next: ["主动作：点「刷新核对」拉取最新证据", "禁止无证据重试：已有副作用可能重复执行", "可在「设备」页核对该设备最近会话时间"] };
   if (st === "cancelled") return { tone: "dim", title: "任务已取消", detail: "指令未再执行（如队列移除的 101018 取消回执）", next: ["如仍需执行：复制为新任务重新提交"] };
@@ -1021,6 +1025,7 @@ var ERR_MEANING = {
   201001: "节点未找到",
   201002: "等待超时",
   201003: "操作被拒",
+  201004: "后验验证未通过；已有动作可能生效，不据此重发",
   201010: "企微拉起失败",
   501011: "robotId 错误",
   501012: "robotKey 错误"
@@ -3102,7 +3107,11 @@ function renderTaskCurrentBody(j, current) {
   var cc = $("tc-cmdcopy");
   if (cc) cc.onclick = copyText(String(c.commandId));
   var cn = $("tc-copynew");
-  if (cn) cn.onclick = function () { copyTaskAsDraft(c); };
+  if (cn) {
+    cn.disabled = !!concl.blockCopy;
+    if (concl.blockCopy) { cn.textContent = "发送结果待核对，禁止直接复制重发"; cn.title = "失败不等于未发送；请核对原任务记录"; }
+    cn.onclick = function () { copyTaskAsDraft(c); };
+  }
   // Child panels belong to this successful render, even while a new read is pending.
   var callbackNode = $("tc-cb"), eventNode = $("tc-ev");
   function callbackCurrent() { return (!current || current()) && $("tc-cb") === callbackNode; }
@@ -3439,6 +3448,9 @@ function queryRetentionState(state) {
   return names[state] || String(state || "未记录");
 }
 function copyTaskAsDraft(c) {
+  if (c && c.state === "failed" && [205,208,209,218].indexOf(c.type) >= 0 && c.dryRun !== true) {
+    banner("发送结果待核对：失败不等于未发送，不能直接复制重发；请先核对原 commandId 的回执和设备结果。"); return;
+  }
   // 复制为新任务：重新走预检/审批，新幂等键（不复用旧审批/旧预检/旧提交键）
   WIZ.deviceId = "";
   WIZ.prefillTarget = String(c.target || "");
