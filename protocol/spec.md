@@ -110,7 +110,7 @@
 
 - 9xx 为 WorkTool-Open 扩展段：90x 无碰撞；新增控制类型必须先在本表登记。
 - **段位事实（2026-11-12 W2-1 核对修正）**：W-M5/W-M6 批（上游 APK 常量实证 cmd-catalog 对账 + apifox 全量映射，openapi_registry.go）入册的 236~240/244、510~515 中，本表自 v1.3.0 起登记 236/237/238/239/240 与 512/514/515 八型（此前 v1.0「上游已还原类型仅 11~509」的段位自述已过期；本版补行依据=catalog/prevalidate/fixtures 三面真实契约，见下方必填集）。**尚无表行**：510/511/513（机器契约分布于 `openapi/compat-openapi.yaml`+catalog+fixtures，P4 判定=扩展段分布事实，非欠账）与 244 EXIT_GROUP（与 236~240 同族同批、三面契约齐备——P4 C-8 未列入八型，登记欠账留下一协议车道卡，如实登记不静默）。
-- **补行八型必填集（2026-11-12 W2-1 登记；与 `server/internal/admin/catalog.go` `Required`（=端侧执行器载荷解析必填口径）逐字一致；八型均不在 `compat/prevalidate.go` 提交面必填表内=表外透传；防漂移断言=server `TestSpecSection42RequiredInSync`）**：
+- **补行八型必填集（2026-11-12 W2-1 登记，同日 W6 独审 F-4 口径澄清；与 `server/internal/admin/catalog.go` `Required` 逐字一致——注意该值是「提交面」（catalog Required=管理台最小可提交必填字段）口径，非端侧解析全集：端侧实际解析更宽，236=nameList|friend.name 至少其一（nameList 优先，≤50）、514=消息 ID 模式（objectName，originalContent 兼容读）或时间段模式（logStartTime/logEndTime）至少其一，其余六型两口径一致；八型均不在 `compat/prevalidate.go` 提交面必填表内=表外透传；防漂移断言=server `TestSpecSection42RequiredInSync`）**：
   - 236: friend.name
   - 237: 无
   - 238: titleList, receivedContent
