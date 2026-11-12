@@ -149,12 +149,18 @@ class FixtureSuiteTest {
         // admin-command-examples.json（管理台目录 52 条 example 跨语言交换夹具，
         // 单一事实源=server catalog.go；Go TestCatalogExamplesFixtureInSync 锁同步、
         // Kotlin CatalogExampleContractTest 消费——非 wire 信封夹具，不入 schema 校验）。
+        // 2026-11-12 W2-1/EX-15（spec v1.3.0 §5.7.4）新增 capture_scope_v1 冻结面夹具
+        // 两正一反：schema 形状由 python e2e（jsonschema）+ Go sqlite
+        // ParseCaptureScopeRequest（TestCaptureScopeFixtureContract）校验；端侧消费面
+        // （DeviceSessionLoop 原始 JSON 识别）不经过 core:protocol 校验器，此处仅登记清单。
         val expected = setOf(
             "admin-command-examples.json",
             // 2026-11-12 C1 capture_receipt_v1 共享 golden 向量（合同 v1.3 §10.3，W6 复核#3
             // APPROVE-MERGE；W2 CaptureReceiptProtocolTest 内嵌同字节常量，root 三方核验
             // BYTE-IDENTICAL——登记审计见 goal 交付目录 AUDIT-FINDINGS.json F09）
             "capture-receipt-golden.json",
+            "capture-scope.reply.valid.json",
+            "capture-scope.request.valid.json",
             "command-envelope.encrypted.json",
             "command-envelope.exec-result.json",
             "command-envelope.heartbeat.json",
@@ -179,6 +185,7 @@ class FixtureSuiteTest {
             .filter { it.extension == "json" }.map { it.name }.toSet()
         assertEquals(
             setOf(
+                "capture-scope.request.bad-nonce.json",
                 "command-envelope.encrypt-mismatch.json",
                 "command-envelope.missing-hmac.json",
                 "control-payload.901-bad-token.json",

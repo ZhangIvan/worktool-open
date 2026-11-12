@@ -1,0 +1,61 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:worktool-open:protocol:capture-scope:1.0.0",
+  "title": "WorkTool-Open v2 capture_scope_v1 直达加密控制交换（904 信封内，spec §5.7.4 v1.3.0 冻结）",
+  "description": "capture_scope_v1（EX-15）：904 载荷族的第三/四变体——服务端↔设备的一次性 D2 消息采集授权范围下发，直达加密控制交换，非指令、不入 inbox、不产生 replay 记录。实现基准=Go gateway/capture_scope.go（handleCaptureScopeFrame）+ sqlite.ParseCaptureScopeRequest（请求严格形状）与端侧 DeviceSessionLoop 消费。与 control-payload.schema.json 的 journal 变体共用 type=904 与 request 字段名，但 request 值域互斥（capture_scope_v1 ≠ journal_replay），本文件独立冻结、不并入其 oneOf。",
+  "oneOf": [
+    {"$ref": "#/definitions/captureScopeRequest"},
+    {"$ref": "#/definitions/captureScopeReply"}
+  ],
+  "definitions": {
+    "captureScopeRequest": {
+      "title": "904 capture_scope_v1 请求（端→云，spec §5.7.4）",
+      "description": "承载约束（信封级，schema 无法表达，由实现校验）：所在信封 socketType=2、encryptType=2（强制）、meta.commandId 空、list 恰 1 项、非 reliable 会话且为当前在线会话、配对 owner 可信；任一不满足=帧错误拒绝（关闭码 4400，'capture scope request rejected'）。载荷 ≤512 字节、唯一 JSON（重复顶层键拒绝）——镜像 sqlite.ParseCaptureScopeRequest。",
+      "type": "object",
+      "required": ["type", "request", "nonce"],
+      "properties": {
+        "type": {"const": 904},
+        "request": {"const": "capture_scope_v1"},
+        "nonce": {"type": "string", "pattern": "^[a-f0-9]{32}$", "description": "32 位小写 hex（测试合成值；应答原样回显作关联键）"}
+      },
+      "additionalProperties": false
+    },
+    "captureScopeReply": {
+      "title": "904 capture_scope_v1 应答（云→端，spec §5.7.4）",
+      "description": "服务端经当前会话签名帧 socketType=2 直发（不走指令派发）。status=ok 时 leaseExpiresAt=serverTime+10000ms，非 ok 时=serverTime 且 scopes 恒空数组。元素形状=Go sqlite.CaptureScope（allowVisibleSnapshots/allowSameTitleRooms 当前恒 true）。端侧消费（DeviceSessionLoop）：非重复确认帧且 socketType=2 且 encryptType=2 且 meta.commandId 空且单项才接受 body。",
+      "type": "object",
+      "required": ["type", "request", "nonce", "status", "serverTime", "leaseExpiresAt", "scopes"],
+      "properties": {
+        "type": {"const": 904},
+        "request": {"const": "capture_scope_v1"},
+        "nonce": {"type": "string", "pattern": "^[a-f0-9]{32}$", "description": "请求 nonce 回显"},
+        "status": {"type": "string", "enum": ["ok", "disabled", "unavailable"], "description": "ok=授权范围查询成功；disabled=采集功能关闭；unavailable=存储错误/授权校验失败（scopes 恒空）"},
+        "serverTime": {"type": "integer", "description": "Unix 毫秒"},
+        "leaseExpiresAt": {"type": "integer", "description": "Unix 毫秒；ok=serverTime+10000，非 ok=serverTime（schema 无法表达该不变式，由实现保证）"},
+        "scopes": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "required": ["grantId", "profileId", "profileHash", "appVersion", "title", "roomType", "scopeKind", "allowVisibleSnapshots", "allowSameTitleRooms", "approvedAt", "expiresAt"],
+            "properties": {
+              "grantId": {"type": "string", "description": "授权记录 id（scope 绑定不可变 owner/receiver/profile）"},
+              "profileId": {"type": "string"},
+              "profileHash": {"type": "string"},
+              "appVersion": {"type": "string"},
+              "title": {"type": "string", "description": "限定会话标题"},
+              "roomType": {"type": "integer"},
+              "scopeKind": {"type": "string"},
+              "allowVisibleSnapshots": {"type": "boolean"},
+              "allowSameTitleRooms": {"type": "boolean"},
+              "approvedAt": {"type": "integer", "description": "Unix 毫秒"},
+              "expiresAt": {"type": "integer", "description": "Unix 毫秒（有效期）"}
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

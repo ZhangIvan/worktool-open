@@ -131,6 +131,19 @@ func TestNegativeFixturesRejected(t *testing.T) {
 				if err := ValidateHelloAckShape(&ack); err == nil {
 					t.Fatalf("反例 %s 被 ValidateHelloAckShape 放行", name)
 				}
+			case strings.HasPrefix(name, "capture-scope"): // W2-1/EX-15 capture_scope_v1 反例
+				// schema nonce 约束（capture-scope.schema.json ^[a-f0-9]{32}$）的本地
+				// 镜像；完整生产判据（唯一 JSON/未知字段/≤512B）由 sqlite
+				// TestCaptureScopeFixtureContract 以 ParseCaptureScopeRequest 锁定。
+				var body struct {
+					Nonce string `json:"nonce"`
+				}
+				if err := json.Unmarshal(raw, &body); err != nil {
+					t.Fatal(err)
+				}
+				if noncePattern.MatchString(body.Nonce) {
+					t.Fatalf("反例 %s 的 nonce 意外合法（须不匹配 32 位小写 hex）", name)
+				}
 			default:
 				t.Fatalf("未登记的负例夹具 %s（消费契约新增须同步本测试）", name)
 			}

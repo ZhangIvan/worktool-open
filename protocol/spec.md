@@ -1,6 +1,6 @@
 # WorkTool-Open 通讯协议规格 v1.0（T2.1）
 
-- 版本：1.2.0（2026-11-03，T3.4：901~904 控制帧 + hello_ack schema 冻结（§5.7）+ §5.4.2 服务端出向 seq 重连语义澄清；变更明细见 §10 变更记录）
+- 版本：1.3.0（2026-11-12，W2-1：§4.2 补登记八型（236/237/238/239/240/512/514/515，P4 C-8）+ EX-15 capture_scope_v1 冻结面（§5.7.4 + `schema/capture-scope.schema.json`）；变更明细见 §10 变更记录）
 - 权威声明：本目录（`protocol/`）是协议**唯一权威**（ADR-08）。机器可读权威件：`schema/*.schema.json`（报文）、`state-transitions.csv`（状态机边集）、`state-policy.json`（终态与策略）。本文与机器件冲突时，以机器件为准并登记 AUD 复核。
 - 字段语义来源：v1 兼容面 = 上游开源仓库 v2.8.1 还原（证据 `local-private/audit/02` §A，仅字段名/指令号/枚举值/行为语义入库，涉密值一律不录入）；v2 增量 = `docs/02-ARCHITECTURE.md` §5（2026-11-02 用户审阅意见精确规格）。
 - 消费方：L1 `android core:protocol`（T2.2）、L2 `server internal/gateway|scheduler|api`（T2.3/T3.2/T3.4）。夹具与金标准向量见 `fixtures/`（§7 消费契约）。
@@ -83,6 +83,11 @@
 | 操作 | 231/232 | VOICE_CALL / VIDEO_CALL | 云→端 | 上游仅常量，未见分发；我方语义=自动拒接（FR-51）待 T3.x 冻结 |
 | 操作 | 233 | SCAN_QR_CODE | 云→端 | 扫一扫（传二维码图） |
 | 操作 | 234 | DELETE_CONTACT | 云→端 | 删除联系人 |
+| 操作 | 236 | DELETE_SINGLE_DIRECTIONAL_CONTACT | 云→端 | 删除单向联系人（W-M5 补登记；nameList 优先、兼容 friend.name，≤50/次；逐名 successList/failList 回执；服务端显式钉 L2，docs/10 规划 L2） |
+| 操作 | 237 | WEWORK_CLEAN_CACHE | 云→端 | 清理企微存储空间（W-M5 补登记；无参数；破坏性清理面；服务端显式钉 L2） |
+| 操作 | 238 | SEND_BATCH_TEXT_MESSAGE | 云→端 | 批量连续文本发送（W-M5 补登记；receivedContent=JSON 数组字符串 ≥2 条非空；二维矩阵逐格回执；服务端显式钉 L2，docs/10 规划 L1 待裁决——分级漂移登记见 P4 C-7） |
+| 操作 | 239 | CREATE_CUSTOMER_GROUP_LIVE_QRCODE | 云→端 | 创建客户群永久入群活码（W-M5 补登记；newGroupName 必填、兼容 groupName；select 模式 selectList≤5；成功经 504 通道回传二维码（extraText="239" 隔离留存）；REST/cron 提交门=`-enable-query-239` 默认关；服务端显式钉 L2） |
+| 操作 | 240 | ADD_GROUP_BOARD_WEBPAGE | 云→端 | 添加群公告网页（W-M5 补登记；groupName+http(s) 网页 URL，objectName/fileUrl 双读——字段名 WorkTool-Open 自拟未冻结；仅内部群；服务端显式钉 L2） |
 | 日志 | 301/302 | ROBOT_LOG / ROBOT_ERROR_LOG | 端→云 | 运行日志上报（v2 须过脱敏管道 SR-06） |
 | 日志 | 303 | ROBOT_CONTROLLER_TEST | 云→端 | 接口测试 |
 | 日志 | 304 | ROBOT_QUEUE_CLEAR | 云→端 | 清空待执行指令队列 |
@@ -95,12 +100,25 @@
 | 获取 | 507 | GET_ALL_FRIEND_INFO | 端执行→云 | 全部好友 |
 | 获取 | 508 | GET_ALL_GROUP_INFO | 端执行→云 | 全部群 |
 | 获取 | 509 | GET_LOCAL_FILE | 端执行→云 | 上传本地文件（默认当前日志） |
+| 获取 | 512 | GET_GROUP_MEMBER_INFO | 端执行→云 | 查询群成员信息（W-M6 扩展段补登记；groupName 必填；群名/群主/公告/成员列表=群详情页可见子集；结果经 socketType=2 结构化上行 → query_result 事件回调） |
+| 获取 | 514 | GET_LOG_SNIPPET | 端执行→云 | 查询日志片段（W-M6 扩展段补登记；objectName=messageId 模式或 logStartTime/logEndTime 时间段模式至少其一；双模式互斥单飞；结果走 514 受控签名回执专用通道（RAW_CONFIRM 扩展）；提交门=`-enable-query-514`+`-enable-query-retention` 默认关） |
+| 获取 | 515 | GET_GROUP_NAME_INFO | 端执行→云 | 查询群名/群备注（W-M6 扩展段补登记；groupName 必填；轻量查询不读成员列表（退群分支文本判定）；结果经 socketType=2 结构化上行 → query_result 事件回调） |
 | **v2 控制类** | 901 | CREDENTIAL_ROTATE | 云→端 | 凭据轮换（§5.5.1） |
 | **v2 控制类** | 902 | CREDENTIAL_REVOKED | 云→端 | 撤销广播（§5.5.2） |
 | **v2 控制类** | 903 | RESYNC_REQUEST | 双向 | seq 乱序/冲突后重新同步（§5.4.4） |
 | **v2 控制类** | 904 | JOURNAL_REPLAY | 端→云 | 离线 journal 补报（§5.4.5） |
 
-- 9xx 为 WorkTool-Open 扩展段：上游已还原类型仅 11~509，90x 无碰撞；新增控制类型必须先在本表登记。
+- 9xx 为 WorkTool-Open 扩展段：90x 无碰撞；新增控制类型必须先在本表登记。
+- **段位事实（2026-11-12 W2-1 核对修正）**：W-M5/W-M6 批（上游 APK 常量实证 cmd-catalog 对账 + apifox 全量映射，openapi_registry.go）入册的 236~240/244、510~515 中，本表自 v1.3.0 起登记 236/237/238/239/240 与 512/514/515 八型（此前 v1.0「上游已还原类型仅 11~509」的段位自述已过期；本版补行依据=catalog/prevalidate/fixtures 三面真实契约，见下方必填集）。**尚无表行**：510/511/513（机器契约分布于 `openapi/compat-openapi.yaml`+catalog+fixtures，P4 判定=扩展段分布事实，非欠账）与 244 EXIT_GROUP（与 236~240 同族同批、三面契约齐备——P4 C-8 未列入八型，登记欠账留下一协议车道卡，如实登记不静默）。
+- **补行八型必填集（2026-11-12 W2-1 登记；与 `server/internal/admin/catalog.go` `Required`（=端侧执行器载荷解析必填口径）逐字一致；八型均不在 `compat/prevalidate.go` 提交面必填表内=表外透传；防漂移断言=server `TestSpecSection42RequiredInSync`）**：
+  - 236: friend.name
+  - 237: 无
+  - 238: titleList, receivedContent
+  - 239: groupName
+  - 240: groupName
+  - 512: groupName
+  - 514: objectName
+  - 515: groupName
 - 图片上报旁路（上游还原，不走 WS）：`{receivedName, groupName, groupRemark, image(base64), robotId, roomType, atMe:false, textType:2}` POST 到服务端配置的回调 URL。v2 策略：回调出站仅 metadata/referenceId，不 echo 内容（docs/02 §6.1）。
 
 ### 4.3 关键子结构与错误码
@@ -317,6 +335,8 @@ W-M3R 真机回归暴露的三方不一致（Go 产 hello_ack / python 收 / Kot
 | 903 RESYNC_REQUEST | `…/resyncRequest`（**新**） | `{type:903}`（Go 现产形态为基准） |
 | 904 JOURNAL_REPLAY 补报（端→云） | `…/journalReplay`（**新**） | `{type:904, entries:[{commandId(uuid), epoch(≥0), started(bool), outcome("" \| success \| failure \| never_started), source(local \| server)}]}` |
 | 904 JOURNAL_REPLAY 请求（云→端） | `…/journalRequest`（**新**） | `{type:904, request:"journal_replay"}`（Go 现产形态为基准） |
+| 904 capture_scope_v1 请求（端→云，EX-15） | `capture-scope.schema.json#/definitions/captureScopeRequest`（**v1.3.0 新**，独立 schema 文件） | `{type:904, request:"capture_scope_v1", nonce(32 位小写 hex)}`；直达加密控制交换（§5.7.4），不入 control-payload oneOf |
+| 904 capture_scope_v1 应答（云→端，EX-15） | `…/definitions/captureScopeReply`（**v1.3.0 新**） | `{type:904, request:"capture_scope_v1", nonce(回显), status, serverTime, leaseExpiresAt, scopes≤16}`；签名帧 socketType=2 直发（§5.7.4） |
 | 指令下发（command） | `command-envelope.schema.json`（既有）+ 本节增量：**下发载荷单元携带 `epoch`（int ≥1）字段**（v1.2.0 冻结；载荷 additionalProperties:true 容纳，端侧 `InboundCommandGate` 拒旧水位的线缆输入；服务端 dispatch 时注入） |
 | 结果回执（result/ack，socketType=3） | `exec-callback.schema.json`（既有） | 无变更（T3.2 已冻结）；`metaJson.dispatchId` 回填 commandId |
 
@@ -324,6 +344,14 @@ W-M3R 真机回归暴露的三方不一致（Go 产 hello_ack / python 收 / Kot
 - Go（产）：hello_ack/903/904-request 按本节产出（网关既有实现即基准）；dispatch 载荷注入 `epoch`。
 - python（独立第三方，test/e2e）：活体帧按 schema 校验 + 全部正反例夹具过 `jsonschema`。
 - Kotlin（收）：`EnvelopeCodec` 识别独立控制帧形态 → `FrameVerifier` 按 §5.2.4 顺序验 hello_ack（含 HMAC 与 `seq==resumeFromSeq==lastReceivedSeq+1`）→ 会话建立；901~904 按 §5.7.2 载荷 schema 校验。
+
+#### 5.7.4 capture_scope_v1 直达加密控制交换（EX-15，v1.3.0 冻结）
+
+904 载荷族除 journal 两变体（§5.7.2）外另有 `capture_scope_v1` 直达交换（D2 消息采集授权范围下发）。实现基准=Go `gateway/capture_scope.go`（`handleCaptureScopeFrame`，本节冻结时点 38~87 行）与端侧 `DeviceSessionLoop`（载荷分发入口对原始 JSON 的识别与消费）；**非指令、不入 inbox、不产生 replay 记录**（直达加密控制交换）。schema=`schema/capture-scope.schema.json`（独立文件；不并入 `control-payload.schema.json` oneOf——该文件与其 Go 镜像 `DecodeControlPayload` 均不收本变体，两 `request` 值域互斥由各 schema 分别冻结）。
+
+- **请求（端→云）**：socketType=2 信封、encryptType=2（强制）、`meta.commandId` 空、list 恰 1 项 `{type:904, request:"capture_scope_v1", nonce}`。nonce=`^[a-f0-9]{32}$`；载荷 ≤512 字节、唯一 JSON（重复顶层键拒绝）、未知字段拒绝（`sqlite.ParseCaptureScopeRequest` 同判）。前置门：非 reliable 会话、当前在线会话、配对 owner 可信、请求保留运行时装配——任一不满足 → 帧错误拒绝（`capture scope request rejected`，关闭码 4400 `CloseFrameInvalid`）。
+- **应答（云→端）**：经当前会话签名帧 socketType=2 直发（不走指令派发）：`[{type:904, request:"capture_scope_v1", nonce(回显), status, serverTime, leaseExpiresAt, scopes}]`。`status` ∈ `ok`|`disabled`|`unavailable`（ok=授权范围查询成功；disabled=采集功能关闭；unavailable=存储错误/授权校验失败，此时 scopes 恒空数组）；`leaseExpiresAt`=`serverTime+10000`ms（仅 ok），非 ok 时=`serverTime`；`scopes` ≤16 项，元素形状=`sqlite.CaptureScope`（grantId/profileId/profileHash/appVersion/title/roomType/scopeKind/allowVisibleSnapshots(恒 true)/allowSameTitleRooms(恒 true)/approvedAt/expiresAt，全部必含）。
+- **端侧消费**（`DeviceSessionLoop`，bean 规范化**之前**按原始 JSON 识别）：任一顶层项 `request=="capture_scope_v1"` 即捕获 captureScopeGeneration；body 仅在「非重复确认帧 且 socketType=2 且 encryptType=2 且 meta.commandId 空 且单项」时接受，否则只记代次不带 body。
 
 ## 6. 执行状态机
 
@@ -362,6 +390,18 @@ W-M3R 真机回归暴露的三方不一致（Go 产 hello_ack / python 收 / Kot
 | Q4 | 231/232 我方语义（自动拒接 FR-51 vs 禁用） | FR-51 落位 | T3.1 |
 
 ## 10. 变更记录（下游车道消费点，字段级）
+
+### 1.3.0（2026-11-12，W2-1 协议车道登记补行 + EX-15 capture_scope_v1 冻结——P4 复核 C-8/EX-15 收口）
+
+**背景**：P4 范围 90 行复核（P4-SCOPE90-VERDICTS，仓库外 deliverables/2026-11-12-zcode-full-system-execution）证实 §4.2 指令表止于 509 行，236/237/238/239/240/512/514/515 八型已入 openapi 注册表与 admin 目录（W-M5/W-M6 批）但无表行，契约散落 catalog/prevalidate/fixtures 三处；且 904 冻结面仅覆盖 journal 形态，capture_scope_v1（904 信封内服务→端子请求的直达交换）未入 schema。本版**纯登记**：内容以真实实现为准，零生产行为变更。
+
+- **§4.2 补行八型**：236（DELETE_SINGLE_DIRECTIONAL_CONTACT）/237（WEWORK_CLEAN_CACHE）/238（SEND_BATCH_TEXT_MESSAGE）/239（CREATE_CUSTOMER_GROUP_LIVE_QRCODE）/240（ADD_GROUP_BOARD_WEBPAGE）插入 234 与 301 之间；512（GET_GROUP_MEMBER_INFO）/514（GET_LOG_SNIPPET）/515（GET_GROUP_NAME_INFO）插入 509 之后。各行为三面契约摘录：必填=catalog `Required`、消费面=IntentNormalizer、回执通道=执行器出口绑定（batch/structured/RAW_CONFIRM）。
+- **§4.2 段位注记修正**：原文「上游已还原类型仅 11~509」段位自述过期；改为如实登记——八型入表；510/511/513 契约分布于 compat-openapi.yaml+catalog+fixtures（扩展段分布事实）；244（EXIT_GROUP）同族同批三面契约齐备但 P4 C-8 未列入八型，登记欠账留下一协议车道卡。
+- **新增必填集机检块**：§4.2 表下新增八型必填集清单（与 catalog `Required` 逐字一致；八型均在 prevalidate 表外=透传），Go 断言 `TestSpecSection42RequiredInSync`（server/internal/admin）解析本块与 spec 表行防漂移。
+- **§5.7.4 新增（EX-15）**：capture_scope_v1 直达加密控制交换冻结（请求/应答形状、信封级承载约束、状态与租约语义、端侧消费口径；实现基准=gateway/capture_scope.go + DeviceSessionLoop）。§5.7.2 表增两行索引。
+- **新机器件**：`schema/capture-scope.schema.json`（request/reply 两变体，additionalProperties:false）；夹具正例 `fixtures/capture-scope.request.valid.json`、`fixtures/capture-scope.reply.valid.json`，反例 `fixtures/negative/capture-scope.request.bad-nonce.json`（值全部测试合成）。
+- **消费面增量**：Go `sqlite` 新增夹具↔`ParseCaptureScopeRequest` 一致性测试；`wire` 反例扫描（TestNegativeFixturesRejected）登记 capture-scope 前缀；python e2e（test/e2e/run_cross_e2e.py）控制帧夹具清单纳入三件；Kotlin core:protocol 夹具清单（FixtureSuiteTest）同步登记（wire 形状由 jsonschema/Go 镜像校验，Kotlin 侧入清单不改校验面）。
+- **一致性核验**：`TestCatalogExamplesFixtureInSync` 等既有同步测试不受影响（catalog/fixtures 零改动，保持全绿）。
 
 ### 1.2.0（2026-11-03，T3.4 控制帧 schema 冻结——修 W-M3R 暴露的三方不一致规格缺陷）
 

@@ -6,11 +6,13 @@ package cn.worktool.open.feature.executor.intent
 /**
  * 对等计划扩展指令号（docs/10-PARITY-PLAN.md §B 68 条全量矩阵）。
  *
- * 这些 type 值来自上游 APK 常量实证（cmd-catalog 对账），但**尚未登记进
- * protocol/spec.md §4.2 全表**——core:protocol `MessageTypes` 因此不含它们
- * （该对象口径 = spec §4.2 已登记集合）。spec 登记属协议车道任务卡；登记完成、
- * core:protocol 补常量后，本对象各项应迁移并入 `MessageTypes` 并删除（迁移时
- * 保持数值不变，两处以本注释为交接凭据）。
+ * 这些 type 值来自上游 APK 常量实证（cmd-catalog 对账）。**登记状态（2026-11-12
+ * W2-1 更新）**：236/237/238/239/240/512/514/515 八型已登记进 protocol/spec.md
+ * §4.2 全表（v1.3.0）；244 与 510~513 尚无表行（spec §4.2 段位注记如实登记）；
+ * 235/243 按排期排除（W-M6）。core:protocol `MessageTypes` 仍不含本对象各项
+ * （该对象口径 = spec §4.2 登记时点的既有集合）——「登记完成、core:protocol 补
+ * 常量后迁移并入 `MessageTypes` 并删除」的交接规则不变（迁移属生产代码改动，
+ * 归后续车道，本注释为交接凭据）。
  *
  * 车道纪律：本对象仅是**指令号命名常量**，不复制任何外部契约文档内容；
  * 语义依据见各执行器 KDoc（引用 docs/10 §B 行 + spec §4.2 通则）。

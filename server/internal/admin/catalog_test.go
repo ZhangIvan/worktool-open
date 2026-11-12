@@ -3,6 +3,7 @@ package admin
 import (
 	"encoding/json"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -12,7 +13,7 @@ import (
 // 输入项），数据缺陷会静默破坏前端——本测试锁三条纪律：
 //  1. example 必须是合法 JSON 且 "type" 与条目编号一致（防 {"type":511",...} 复发）；
 //  2. required 只能是真实参数路径（防 ["messageId 或时间段"] 伪必填复发——
-//    伪字段会生成一个不可能填对的输入框）；
+//     伪字段会生成一个不可能填对的输入框）；
 //  3. 中文名与编号非零（防占位行混入）。
 func TestAdminCommandCatalogData(t *testing.T) {
 	seen := map[int]bool{}
@@ -91,6 +92,120 @@ func TestCatalogExamplesFixtureInSync(t *testing.T) {
 	for _, c := range adminCommandCatalog {
 		if !seen[c.Type] {
 			t.Fatalf("目录 type=%d 未入夹具（Kotlin 侧消费断言缺该条）", c.Type)
+		}
+	}
+}
+
+// TestSpecSection42RequiredInSync（2026-11-12 W2-1 协议车道登记补行，P4 C-8 收口
+// 配套）：spec.md §4.2（v1.3.0）为 W-M5/W-M6 扩展段八型（236/237/238/239/240/
+// 512/514/515）补行后，登记面与本目录契约面必须保持一致——①八型在 §4.2 表内有
+// 行且常量名与上游 APK 常量实证一致；②§4.2 表下「补行八型必填集」块与目录
+// Required 逐字一致（块内顺序=目录顺序）。任何一侧改动（目录必填增删、spec 表行
+// 删除/改名/必填块改写）不同步另一侧即红——防「spec 登记」与「提交面契约」漂移
+// 复发（八型均不在 prevalidate 表内，fixtures 由 TestCatalogExamplesFixtureInSync
+// 另行锁定，本测试补 spec 这第三面）。
+func TestSpecSection42RequiredInSync(t *testing.T) {
+	raw, err := os.ReadFile("../../../protocol/spec.md")
+	if err != nil {
+		t.Fatalf("读取 protocol/spec.md 失败: %v", err)
+	}
+	lines := strings.Split(string(raw), "\n")
+
+	// §4.2 表行：type → 常量名（第三列）。
+	specConstants := map[int]string{}
+	inSection := false
+	for _, ln := range lines {
+		if strings.HasPrefix(ln, "### 4.2 ") {
+			inSection = true
+			continue
+		}
+		if strings.HasPrefix(ln, "### 4.3 ") {
+			break
+		}
+		if !inSection || !strings.HasPrefix(strings.TrimSpace(ln), "|") {
+			continue
+		}
+		fields := strings.Split(ln, "|")
+		if len(fields) < 4 {
+			continue
+		}
+		typ, err := strconv.Atoi(strings.TrimSpace(fields[2]))
+		if err != nil {
+			continue // 表头/分类行（type 非整数）跳过
+		}
+		specConstants[typ] = strings.TrimSpace(fields[3])
+	}
+
+	// §4.2 表下「补行八型必填集」块：type → 必填列表（", " 分隔；「无」=空）。
+	expectedConstants := map[int]string{
+		236: "DELETE_SINGLE_DIRECTIONAL_CONTACT",
+		237: "WEWORK_CLEAN_CACHE",
+		238: "SEND_BATCH_TEXT_MESSAGE",
+		239: "CREATE_CUSTOMER_GROUP_LIVE_QRCODE",
+		240: "ADD_GROUP_BOARD_WEBPAGE",
+		512: "GET_GROUP_MEMBER_INFO",
+		514: "GET_LOG_SNIPPET",
+		515: "GET_GROUP_NAME_INFO",
+	}
+	specRequired := map[int]string{}
+	inBlock := false
+	for _, ln := range lines {
+		if !inBlock {
+			if strings.Contains(ln, "补行八型必填集") {
+				inBlock = true
+			}
+			continue
+		}
+		trimmed := strings.TrimSpace(ln)
+		if !strings.HasPrefix(trimmed, "- ") {
+			if len(specRequired) > 0 {
+				break // 块结束
+			}
+			continue
+		}
+		entry := strings.TrimPrefix(trimmed, "- ")
+		parts := strings.SplitN(entry, ":", 2)
+		if len(parts) != 2 {
+			if len(specRequired) > 0 {
+				break // 块结束（后续普通列表项不再属于必填集块）
+			}
+			continue
+		}
+		typ, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+		if err != nil {
+			if len(specRequired) > 0 {
+				break // 块结束（非「- <编号>: <字段>」形态的列表项）
+			}
+			continue
+		}
+		specRequired[typ] = strings.TrimSpace(parts[1])
+	}
+	if len(specRequired) != len(expectedConstants) {
+		t.Fatalf("必填集块应恰含八型，实际 %d 条: %v", len(specRequired), specRequired)
+	}
+
+	byType := map[int]adminCommandEntry{}
+	for _, c := range adminCommandCatalog {
+		byType[c.Type] = c
+	}
+	for typ, wantConst := range expectedConstants {
+		if got, ok := specConstants[typ]; !ok {
+			t.Fatalf("spec §4.2 缺 type=%d 表行（W2-1 补行不得回删）", typ)
+		} else if got != wantConst {
+			t.Fatalf("spec §4.2 type=%d 常量名 %q != 上游常量 %q", typ, got, wantConst)
+		}
+		c, ok := byType[typ]
+		if !ok {
+			t.Fatalf("type=%d 不在目录（expectedConstants 与 catalog 漂移）", typ)
+		}
+		want := strings.Join(c.Required, ", ")
+		if len(c.Required) == 0 {
+			want = "无"
+		}
+		if got, ok := specRequired[typ]; !ok {
+			t.Fatalf("spec §4.2 必填集块缺 type=%d 条目", typ)
+		} else if got != want {
+			t.Fatalf("type=%d spec 必填集 %q != 目录 Required %q（两侧须逐字同步）", typ, got, want)
 		}
 	}
 }

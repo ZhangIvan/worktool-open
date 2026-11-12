@@ -23,6 +23,8 @@
 | `control-payload.903-resync.json` | 同上 | 903 载荷（Go sendResync 现产形态基准） |
 | `control-payload.904-replay.json` | 同上 | 904 端→云 journal 补报（entries 形状 = Go scheduler.JournalEntry） |
 | `control-payload.904-request.json` | 同上 | 904 云→端补报请求（Go sendJournalRequest 现产形态基准） |
+| `capture-scope.request.valid.json` | `../schema/capture-scope.schema.json` | capture_scope_v1 端→云请求载荷单元（spec §5.7.4 v1.3.0/EX-15 冻结；Go `gateway/capture_scope.go`+`sqlite.ParseCaptureScopeRequest` 形状基准；nonce=测试合成值。信封级承载约束（encryptType=2/commandId 空/单项目等）由实现校验，schema 不表达） |
+| `capture-scope.reply.valid.json` | 同上 | capture_scope_v1 云→端应答载荷单元（status=ok、leaseExpiresAt=serverTime+10000ms 不变式示例；scopes 元素形状=Go `sqlite.CaptureScope`；值全部测试合成） |
 | `hmac-vector.json` | —（数据文件） | **金标准向量**：deviceTokenTest（伪造）+ 每帧 seq/inputString/payloadDigest/期望 hmac（输入式 `commandId\|eventId\|seq\|ts\|nonce\|payloadDigest`，AUD-03 C-9）；`negative[]` 为篡改 seq 必败反例。L1/L2 实现须逐字节复算一致 |
 | `admin-command-examples.json` | —（数据文件） | 管理台指令目录 52 条 example 的**跨语言交换夹具**（2026-11-05 契约冻结车道，docs/16 §指令字段契约冻结）：单一事实源=server/internal/admin/catalog.go（字节级同源，同步由 Go TestCatalogExamplesFixtureInSync 锁定）；消费=Kotlin CatalogExampleContractTest（每条 example 经端侧 IntentNormalizer 断言可消费）。全部为测试合成值 |
 
@@ -38,6 +40,7 @@
 | `negative/control-payload.901-bad-token.json` | control-payload schema 拒绝（deviceToken 非 hex64；tokenVersion=1 <2） |
 | `negative/control-payload.903-extra-field.json` | control-payload schema 拒绝（903 additionalProperties:false） |
 | `negative/control-payload.904-empty.json` | control-payload schema 拒绝（904 既无 entries（补报）也无 request（请求），两种合法变体均不满足） |
+| `negative/capture-scope.request.bad-nonce.json` | capture-scope schema 拒绝（nonce 大写 hex 违反 `^[a-f0-9]{32}$`；Go 侧 `sqlite.ParseCaptureScopeRequest` 同判拒绝，`wire` 反例扫描按 nonce 镜像断言） |
 
 语义级反例（schema 无法表达，单测必须覆盖，G8）：错 HMAC（4401）、**篡改 seq**（HMAC 失配 4401，金标准反例见 hmac-vector.json `negative[tamper_seq]`，AUD-03 C-9）、nonce 重放（4402）、ts 超差 ±30s（4403）、tokenVersion 落后（4404）、eventId 同 ID 异内容（4405）、seq 回退（真实签名乱序→4405+903 重同步）。
 
