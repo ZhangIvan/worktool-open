@@ -12,12 +12,16 @@
 // outbox/device_sessions），不落第二事实源。队列清理/指定取消按上游 304/305 语义
 // 为每条被清待执行指令落 101018 回执（outbox exec_result 行，仅回执通道），且经
 // L2 审批门（REV-SRV-05：与 304 指令提交同门，见 requireQueueOpApproval）。
+// Q7 同构（W6-AUDIT-P3 LOW-1 勘误后真实坐标）：取消+回执复用 P3 原语
+// CancelQueuedWithReceipt 同事务原子提交（E04+事件+审计+墓碑+101018），逐条
+// 分类部分成功（cancelQueuedOne；与 admin clears 同构，契约面纯增量兼容）。
 package api
 
 import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -28,6 +32,7 @@ import (
 	"time"
 
 	"cn.worktool.open/server/internal/scheduler"
+	"cn.worktool.open/server/internal/statemachine"
 	"cn.worktool.open/server/internal/store/sqlite"
 	"cn.worktool.open/server/internal/wire"
 )
@@ -1094,9 +1099,64 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 		map[string]any{"robotId": robotID, "target": target, "count": len(list), "list": list})
 }
 
-// handleQueueClear 清空队列（上游 304 语义；逐条取消 + 101018 回执）。
+// openapiQueueCancelOutcome 单条取消结果（Q7 同构缺口闭合：与 P3 admin
+// queueCancelOutcome 同形态——逐条独立原子执行并分类，单条失败不中断批次；
+// 结果同时用于 HTTP 逐条响应与 openapi_v1_queue_clear 机读审计）。
+type openapiQueueCancelOutcome struct {
+	CommandID string `json:"commandId"`
+	Status    string `json:"status"` // cancelled | not_queued | not_found | failed
+	State     string `json:"state,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+// cancelQueuedOne 对单条排队指令执行原子取消+回执（Q7：复用 P3 原语
+// CancelQueuedWithReceipt——状态迁移+事件+审计+墓碑+101018 回执同事务，取消
+// 成功 ⟺ 回执存在）并按结果分类（与 admin cancelQueuedOne 同构）：
+//   - cancelled：本事务提交成功；
+//   - not_queued：快照后被并发迁出（IllegalTransitionError——重读现行状态
+//     归类，如 dispatched/running；不判失败，重试语义为跳过）；
+//   - not_found：指令不存在（commands 无删除路径，防御性归类）；
+//   - failed：事务失败（含回执写失败——原子回滚，指令保持 queued，可重试）。
+func (s *Server) cancelQueuedOne(ctx context.Context, commandID, by, reason string) openapiQueueCancelOutcome {
+	err := s.Pipeline.CancelQueuedWithReceipt(ctx, commandID, by, reason)
+	if err == nil {
+		return openapiQueueCancelOutcome{CommandID: commandID, Status: "cancelled"}
+	}
+	var it *statemachine.IllegalTransitionError
+	if errors.As(err, &it) {
+		if cur, ok, qerr := s.DB.GetCommand(ctx, commandID); qerr == nil && ok {
+			return openapiQueueCancelOutcome{CommandID: commandID, Status: "not_queued", State: cur.State}
+		}
+		return openapiQueueCancelOutcome{CommandID: commandID, Status: "not_queued", State: it.From}
+	}
+	if _, ok, qerr := s.DB.GetCommand(ctx, commandID); qerr == nil && !ok {
+		return openapiQueueCancelOutcome{CommandID: commandID, Status: "not_found"}
+	}
+	return openapiQueueCancelOutcome{CommandID: commandID, Status: "failed", Error: err.Error()}
+}
+
+// openapiQueueClearAuditDetail openapi_v1_queue_clear 审计 detail 的机读 JSON
+// 形态（Q7：既有字段 operationId/cleared 原样保留，新增与 admin
+// queueClearAuditDetail 同构的部分成功字段——对账不再解析人类句子）。
+type openapiQueueClearAuditDetail struct {
+	OperationID string                      `json:"operationId"`
+	Cleared     int                         `json:"cleared"`
+	Attempted   int                         `json:"attempted"`
+	Cancelled   []string                    `json:"cancelled"`
+	NotQueued   []openapiQueueCancelOutcome `json:"notQueued,omitempty"`
+	Failed      []openapiQueueCancelOutcome `json:"failed,omitempty"`
+	Truncated   bool                        `json:"truncated"`
+}
+
+// handleQueueClear 清空队列（上游 304 语义；逐条原子取消 + 101018 回执同事务）。
 // L2 审批门（REV-SRV-05）：与 304 经 /commands 提交同门——未携审批号回 202
 // 登记待审批，携已决议审批号方执行。
+// Q7 同构（W6-AUDIT-P3 LOW-1）：复用 CancelQueuedWithReceipt 逐条原子原语，
+// 单条失败不再首错中断——HTTP 200 携带逐条结果（cancelled/not_queued/
+// not_found/failed）。契约面兼容：既有字段 operationId/cleared/commandIds
+// 原样保留（语义不变：cleared=成功取消条数、commandIds=成功取消清单 FIFO），
+// 新增机读字段 attempted/skipped/failed/results/truncated（与 admin clears
+// 的 {attempted,cleared,skipped,failed,results[]} 形态对齐，纯增量）。
 func (s *Server) handleQueueClear(w http.ResponseWriter, r *http.Request) {
 	robotID := r.PathValue("robotId")
 	token, ok := s.openapiGuard(w, r, robotID, true)
@@ -1118,49 +1178,46 @@ func (s *Server) handleQueueClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	opID := wire.NewUUID()
-	cleared := []string{}
+	reason := "待执行指令被清空队列指令清理，取消指令messageId=" + opID
+	detail := openapiQueueClearAuditDetail{
+		OperationID: opID, Cleared: 0,
+		Attempted: len(queued), Cancelled: []string{},
+		NotQueued: []openapiQueueCancelOutcome{}, Failed: []openapiQueueCancelOutcome{},
+		Truncated: len(queued) >= openapiQueueSnapshotCap,
+	}
+	results := make([]openapiQueueCancelOutcome, 0, len(queued))
 	for _, c := range queued {
-		if err := s.Pipeline.CancelBeforeDelivery(ctx, c.CommandID, "openapi:"+robotID); err != nil {
-			writeOpenAPIErr(w, http.StatusInternalServerError, 101001,
-				fmt.Sprintf("清空中断（已清 %d 条）：%v", len(cleared), err))
-			return
+		out := s.cancelQueuedOne(ctx, c.CommandID, "openapi:"+robotID, reason)
+		results = append(results, out)
+		switch out.Status {
+		case "cancelled":
+			detail.Cancelled = append(detail.Cancelled, out.CommandID)
+		case "not_queued", "not_found":
+			detail.NotQueued = append(detail.NotQueued, out)
+		default:
+			detail.Failed = append(detail.Failed, out)
 		}
-		if err := s.enqueueCancelReceipt(ctx, c, "待执行指令被清空队列指令清理，取消指令messageId="+opID); err != nil {
-			writeOpenAPIErr(w, http.StatusInternalServerError, 101001, err.Error())
-			return
-		}
-		cleared = append(cleared, c.CommandID)
 	}
-	detail, _ := json.Marshal(map[string]any{"operationId": opID, "cleared": len(cleared)})
-	_ = s.DB.InsertAudit(ctx, nil, auditKindOpenAPI+"_queue_clear", robotID, string(detail), s.Now().UTC())
+	detail.Cleared = len(detail.Cancelled)
+	// 聚合审计（机读 JSON；写失败不使已生效状态变 HTTP 失败——既有纪律保持）。
+	if raw, jerr := json.Marshal(detail); jerr == nil {
+		_ = s.DB.InsertAudit(ctx, nil, auditKindOpenAPI+"_queue_clear", robotID, string(raw), s.Now().UTC())
+	}
 	writeOpenAPIData(w, http.StatusOK, openapiCodeSuccess, map[string]any{
-		"operationId": opID, "cleared": len(cleared), "commandIds": cleared,
+		"operationId": opID, "cleared": detail.Cleared, "commandIds": detail.Cancelled,
+		"attempted": detail.Attempted, "skipped": len(detail.NotQueued), "failed": len(detail.Failed),
+		"results": results, "truncated": detail.Truncated,
 	})
-}
-
-// enqueueCancelReceipt 为被清/被取消指令落 101018 执行回执（outbox exec_result；
-// 与终态迁移同源形态，走 type=1 回调投递链路——上游 304/305 逐条回执语义）。
-func (s *Server) enqueueCancelReceipt(ctx context.Context, c sqlite.Command, reason string) error {
-	payload := map[string]any{
-		"type": "exec_result", "commandId": c.CommandID, "commandType": c.CommandType,
-		"errorCode": openapiUpstreamInstrCancelled, "errorReason": reason,
-		"timeCost": 0, "finalState": "cancelled", "dryRun": c.DryRun,
-		"at": s.Now().UTC().UnixMilli(),
-	}
-	tx, err := s.DB.Tx(ctx)
-	if err != nil {
-		return err
-	}
-	if err := s.DB.EnqueueOutbox(ctx, tx, "exec_result", c.CommandID, payload, s.Now().UTC()); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	return tx.Commit()
 }
 
 // HandleOpenAPIQueueItem DELETE .../queue/{commandId}（指定清除 = 上游 305 语义；
 // 仅 queued 可清，被清指令落 101018 回执）。L2 审批门（REV-SRV-05）：305 未登记
 // 分级表按 L2 fail-closed，与 304 同门——审批指纹绑定到具体 commandID。
+// Q7 同构（W6-AUDIT-P3 LOW-1）：取消+101018 回执改经 CancelQueuedWithReceipt
+// 同事务原子提交（不再两段式）——回执写失败整条回滚，指令保持 queued（不存在
+// 「已取消无回执」中间态），恢复后重试（新审批）可成功。快照后并发迁出（非
+// queued）归 409/101012（与前置状态检查同一响应语义，幂等重试友好）；事务
+// 失败归 500/101001。响应形状不变（既有字段逐一保留）。
 func (s *Server) HandleOpenAPIQueueItem(w http.ResponseWriter, r *http.Request) {
 	if !methodGuard(w, r, "DELETE", http.MethodDelete) {
 		return
@@ -1194,21 +1251,24 @@ func (s *Server) HandleOpenAPIQueueItem(w http.ResponseWriter, r *http.Request) 
 	if !s.requireQueueOpApproval(w, r, token, robotID, target, queueTypeCancelOne, queueCancelPrefix+commandID) {
 		return
 	}
-	if err := s.Pipeline.CancelBeforeDelivery(ctx, commandID, "openapi:"+robotID); err != nil {
-		writeOpenAPIErr(w, http.StatusInternalServerError, 101001, err.Error())
-		return
-	}
 	opID := wire.NewUUID()
-	if err := s.enqueueCancelReceipt(ctx, cmd, "待执行指令被指定取消，取消指令messageId="+opID); err != nil {
-		writeOpenAPIErr(w, http.StatusInternalServerError, 101001, err.Error())
-		return
+	out := s.cancelQueuedOne(ctx, commandID, "openapi:"+robotID,
+		"待执行指令被指定取消，取消指令messageId="+opID)
+	switch out.Status {
+	case "cancelled":
+		_ = s.DB.InsertAudit(ctx, nil, auditKindOpenAPI+"_queue_cancel", robotID,
+			fmt.Sprintf("commandId=%s op=%s", commandID, opID), s.Now().UTC())
+		writeOpenAPIData(w, http.StatusOK, openapiCodeSuccess, map[string]any{
+			"commandId": commandID, "status": "cancelled", "errorCode": openapiUpstreamInstrCancelled,
+			"errorCodeName": OpenAPICodeName(openapiUpstreamInstrCancelled), "operationId": opID,
+		})
+	case "not_queued", "not_found":
+		// 快照（前置状态检查）后并发迁出：与前置检查同一 409/101012 语义。
+		writeOpenAPIErr(w, http.StatusConflict, openapiUpstreamIllegalOp,
+			fmt.Sprintf("指令不在队列中（state=%s；仅 queued 待执行指令可清除）", out.State))
+	default:
+		writeOpenAPIErr(w, http.StatusInternalServerError, 101001, out.Error)
 	}
-	_ = s.DB.InsertAudit(ctx, nil, auditKindOpenAPI+"_queue_cancel", robotID,
-		fmt.Sprintf("commandId=%s op=%s", commandID, opID), s.Now().UTC())
-	writeOpenAPIData(w, http.StatusOK, openapiCodeSuccess, map[string]any{
-		"commandId": commandID, "status": "cancelled", "errorCode": openapiUpstreamInstrCancelled,
-		"errorCodeName": OpenAPICodeName(openapiUpstreamInstrCancelled), "operationId": opID,
-	})
 }
 
 // HandleOpenAPIQueuePriority POST .../queue/priority（插队；body {commandId}）：
