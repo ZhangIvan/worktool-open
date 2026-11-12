@@ -21,6 +21,7 @@ import cn.worktool.open.core.protocol.validation.ControlPayloadValidator
 import cn.worktool.open.feature.executor.exec.ExecutorErrorCodes
 import cn.worktool.open.feature.executor.exec.ExecutorRegistry
 import cn.worktool.open.feature.executor.ports.TargetOutcome
+import cn.worktool.open.feature.executor.intent.ExtendedCommandTypes
 import cn.worktool.open.feature.executor.intent.IntentNormalizer
 import cn.worktool.open.feature.executor.intent.NormalizedIntent
 import cn.worktool.open.feature.executor.runtime.CommandRunner
@@ -945,6 +946,9 @@ class DeviceSessionLoop(
             executeCommandOwned(ctx, textAuthority)
         } finally {
             takeQueryResults(ctx.commandId)
+            // W2-3：未走 reportResult 冲刷的早退路径（暂停/实验文本等）不留残帧；
+            // 对 513 这些路径不产生推送（本地采集无暂停步），清空仅防泄漏兜底。
+            synchronized(deferredStructuredPushes) { deferredStructuredPushes.remove(ctx.commandId) }
         }
     }
 
@@ -1112,6 +1116,9 @@ class DeviceSessionLoop(
         fallback: ExecutorRegistry, bindQueries: Boolean, durable503: Boolean = false, configVersion: Long,
     ): cn.worktool.open.feature.executor.runtime.ExecutionReport {
         takeQueryResults(commandId)
+        // W2-3：WholeCommandRetryPolicy 只放行「发布前」失败的整单重试，重试时
+        // 缓冲必空；此清理是防未来策略演进的护栏（不静默携带前次尝试的推送）。
+        synchronized(deferredStructuredPushes) { deferredStructuredPushes.remove(commandId) }
         val generation = reliableResumeGeneration.get()
         val connection = executionConnection.get() ?: session.queryOutputGeneration()
         val attemptValid = { configurationVersion() == configVersion && !loopStopped && reliableResumeGeneration.get() == generation && session.canPublishQueryOutput(connection) }
@@ -1390,6 +1397,12 @@ class DeviceSessionLoop(
             onEvent?.invoke("Reliable result not admitted; command retained unresolved")
             return
         }
+        // W2-3（513 execution_unknown 时序缺陷）：终态回执已被本地队列接纳 → 同代次
+        // 冲刷该指令延迟的结构化推送。两者入同一 FIFO 队列，上网序=终态先于推送；
+        // 推送拒发（断连/背压）只丢数据轨道并留痕，状态机不受污染（推送到达≠终态，
+        // gateway 事件旁路本就「非交付确认」）；接纳后的投递失败由 AtLeastOnce
+        // 重连重放收敛（同 eventId 幂等重建，不重发新任务）。
+        flushDeferredStructuredPushes(commandId)
         // Record actual local admission before an optional observer can throw.
         if (captured != null && admitted) onQueryAdmitted?.invoke()
         onExecResult?.invoke(commandId, commandType, errorCode, success)
@@ -1406,6 +1419,17 @@ class DeviceSessionLoop(
     private data class CapturedQueryOutput(val connection: Long,
         val payloads: MutableList<Pair<Int, WeworkMessageBean>> = mutableListOf())
     private val capturedQueryResults = LinkedHashMap<String, CapturedQueryOutput>()
+
+    /**
+     * W2-3（513 execution_unknown 时序缺陷，session21 FINDING-query-exec-result-
+     * after-rebuild）：延迟到终态回执接纳之后发送的 513 结构化推送暂存
+     * （commandId → (查询连接代次, 载荷)；同 capturedQueryResults 有界清理纪律）。
+     * 根因：原时序「执行中 socket2 推送先行、执行后 socket3 终态回执后发」——
+     * 两者之间断连（或尾帧 TCP 丢失且 sink.send 已返 true=DONE 不再重发）时，
+     * 服务端「推送已达而终态帧缺席」→ ACK 死线到期迁 execution_unknown；
+     * E12/904 收敛只在新一次重连后才触发。修复：终态先于/先含于推送上网。
+     */
+    private val deferredStructuredPushes = LinkedHashMap<String, MutableList<Pair<Long, WeworkMessageBean>>>()
 
     /**
      * 查询结果出口（装配层 querySink 转调；挂在当前执行指令下）。载荷字段对齐
@@ -1494,6 +1518,14 @@ class DeviceSessionLoop(
             )
             return
         }
+        // W2-3（513 execution_unknown 时序缺陷）：513 推送延迟到终态回执接纳之后
+        // 发送（admitDeferredStructuredPush → reportResult 冲刷），保证上网序
+        // 「终态先于/含于推送」——连接在两帧之间断开时不再产生「推送已达而终态
+        // 帧缺席」→ execution_unknown 锁死（session21 FINDING；详见缓冲声明注记）。
+        if (commandType == ExtendedCommandTypes.GET_DEVICE_RESOURCE) {
+            admitDeferredStructuredPush(connection, commandId, commandType, payload)
+            return
+        }
         val accepted = session.sendQueryReport(connection, commandId, WeworkMessageBean(type = commandType, extras = payload))
         if (accepted && requestType == 508) synchronized(capturedQueryResults) {
             val captured = capturedQueryResults.getOrPut(commandId) { CapturedQueryOutput(connection) }
@@ -1503,6 +1535,41 @@ class DeviceSessionLoop(
         if (!accepted) {
             reliableMode?.hold("structured_report_backpressure")
             error("Structured report not admitted to local queue")
+        }
+    }
+
+    /**
+     * W2-3：513 结构化推送延迟发送——执行期只做准入校验（同代次查询连接可发布，
+     * 失败形态/语义与原立即发送一致：hold + error → 尝试 FAILED），载荷暂存，
+     * 由 reportResult 在终态回执被本地队列接纳后冲刷（flushDeferredStructuredPushes）。
+     * 仅登记缺陷的 513 走此路径（511/512/515 等其他结构化族维持原时序，本缺陷
+     * 车道不动）；514（只随终态回执）与 503（持久确认通道）不受影响。
+     */
+    private fun admitDeferredStructuredPush(connection: Long, commandId: String, commandType: Int, payload: JsonObject) {
+        if (!session.canPublishQueryOutput(connection)) {
+            reliableMode?.hold("structured_report_backpressure")
+            error("Structured report not admitted to local queue")
+        }
+        synchronized(deferredStructuredPushes) {
+            deferredStructuredPushes.getOrPut(commandId) { mutableListOf() }
+                .add(connection to WeworkMessageBean(type = commandType, extras = payload))
+            if (deferredStructuredPushes.size > 1024) { // 有界（同 replayLedger 纪律）
+                val it = deferredStructuredPushes.entries.iterator()
+                it.next(); it.remove()
+            }
+        }
+    }
+
+    /** W2-3：终态回执接纳后的延迟推送冲刷（reportResult 尾段调用；见注记）。 */
+    private fun flushDeferredStructuredPushes(commandId: String) {
+        val pending = synchronized(deferredStructuredPushes) { deferredStructuredPushes.remove(commandId) } ?: return
+        for ((connection, bean) in pending) {
+            val accepted = session.sendQueryReport(connection, commandId, bean)
+            if (!accepted) {
+                onEvent?.invoke(
+                    "513 结构化推送在终态回执后拒发（查询连接已失效/背压）→ 数据轨道丢弃留痕；命令状态不受影响 commandId=$commandId",
+                )
+            }
         }
     }
 
