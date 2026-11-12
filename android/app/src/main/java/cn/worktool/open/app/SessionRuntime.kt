@@ -631,41 +631,60 @@ class StatusTrackingTransportFactory(
     private val observe: (() -> Unit) -> Unit = { it() },
 ) : WsTransport.Factory {
 
+    private class ConnectionObservation { var closed = false }
+    private val observationLock = Any()
+    private var current: ConnectionObservation? = null
+
+    private fun record(connection: ConnectionObservation?, terminal: Boolean = false, action: () -> Unit) {
+        if (connection == null) return
+        observe {
+            synchronized(observationLock) {
+                if (current === connection && !connection.closed) {
+                    action()
+                    if (terminal) connection.closed = true
+                }
+            }
+        }
+    }
+
     override fun create(): WsTransport = TrackingTransport(delegate.create())
 
     private inner class TrackingTransport(private val inner: WsTransport) : WsTransport {
+        @Volatile private var connection: ConnectionObservation? = null
 
-        override fun connect(url: String, listener: TransportListener) =
-            inner.connect(
-                url,
-                object : TransportListener {
-                    override fun onOpen() {
-                        observe { tracker.onConnected(clock()) }
-                        listener.onOpen()
-                    }
+        override fun connect(url: String, listener: TransportListener) {
+            val owner = synchronized(observationLock) {
+                ConnectionObservation().also { current = it; connection = it }
+            }
+            // Starting a new connection cannot inherit an older authenticated online state.
+            record(owner) { tracker.onDisconnected(clock()) }
+            inner.connect(url, object : TransportListener {
+                override fun onOpen() {
+                    record(owner) { tracker.onConnected(clock()) }
+                    listener.onOpen()
+                }
+                override fun onMessage(text: String) {
+                    record(owner) { tracker.onFrameReceived(clock()) }
+                    listener.onMessage(text)
+                }
+                override fun onFailure(t: Throwable?) {
+                    record(owner, terminal = true) { tracker.onDisconnected(clock()) }
+                    listener.onFailure(t)
+                }
+                override fun onClosed(code: Int, reason: String) {
+                    record(owner, terminal = true) { tracker.onDisconnected(clock()) }
+                    listener.onClosed(code, reason)
+                }
+            })
+        }
 
-                    override fun onMessage(text: String) {
-                        observe { tracker.onFrameReceived(clock()) }
-                        listener.onMessage(text)
-                    }
-
-                    override fun onFailure(t: Throwable?) {
-                        observe { tracker.onDisconnected(clock()) }
-                        listener.onFailure(t)
-                    }
-
-                    override fun onClosed(code: Int, reason: String) {
-                        observe { tracker.onDisconnected(clock()) }
-                        listener.onClosed(code, reason)
-                    }
-                },
-            )
-
-        override fun send(text: String): Boolean =
-            inner.send(text).also { ok -> if (ok) observe { tracker.onFrameSent(clock()) } }
+        override fun send(text: String): Boolean {
+            val owner = connection // A blocked old send must not credit its successor.
+            return inner.send(text).also { ok -> if (ok) record(owner) { tracker.onFrameSent(clock()) } }
+        }
 
         override fun close(code: Int, reason: String) {
-            observe { tracker.onDisconnected(clock()) }
+            record(connection, terminal = true) { tracker.onDisconnected(clock()) }
             inner.close(code, reason)
         }
     }

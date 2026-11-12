@@ -3612,6 +3612,39 @@ function renderCommands() {
 /* ============ 任务工作区 · 指令队列（S11：调度真实可见，不暴露盲目清空） ============ */
 var Q_STALE = false;
 var Q_SEL = "";
+var QUEUE_CLEAR_ATTEMPTS = Object.create(null);
+function installQueueClearAction(reload) {
+  var button = $("q-clear"), input = $("q-clear-target"), auth = AUTH_REVISION, route = location.hash, revision = 0;
+  function current() { return auth === AUTH_REVISION && route === location.hash && $("q-clear") === button; }
+  input.addEventListener("input", function () { revision++; });
+  button.onclick = function () {
+    if (!current()) return;
+    var target = input.value.trim(), ticket = revision, consumed = false;
+    if (!target) { banner("清空必须指定目标，不提供全局清空。"); return; }
+    if (Q_STALE) { banner("队列数据已过期：请先刷新成功后再操作。"); return; }
+    if (QUEUE_CLEAR_ATTEMPTS[target]) { banner("该目标清理正在提交或结果待确认；请核对队列及取消记录，不要重复清空。"); return; }
+    confirmBox("清空该目标的待执行队列",
+      "<p>目标 <span class='mono'>" + esc(target) + "</span>：仅取消 queued 指令，逐条记录 101018 回执，不可撤销。</p>" +
+      "<p>已下发或执行中指令不受影响；这不是 type 304 设备清队操作。超时或结果不明时不会再次提交。</p>", "确认清空", function () {
+        if (consumed) return;
+        consumed = true;
+        if (!current() || ticket !== revision || target !== input.value.trim() || Q_STALE) return;
+        if (QUEUE_CLEAR_ATTEMPTS[target]) return;
+        QUEUE_CLEAR_ATTEMPTS[target] = "pending"; button.disabled = true;
+        api("DELETE", "/api/v1/admin/queue?target=" + encodeURIComponent(target), undefined, undefined, current).then(function (j) {
+          if (!j || j.target !== target || !Number.isSafeInteger(j.cleared) || j.cleared < 0 || !Array.isArray(j.commandIds) || j.commandIds.length !== j.cleared || !j.commandIds.every(function (id) { return typeof id === "string" && id.length > 0; }) || new Set(j.commandIds).size !== j.commandIds.length) throw new Error("Unconfirmed queue clear response");
+          delete QUEUE_CLEAR_ATTEMPTS[target];
+          if (!current()) return;
+          okmsg("服务端已确认取消 " + j.cleared + " 条 queued 指令（101018 回执）；不代表设备侧已执行任务被撤回。"); reload();
+        }).catch(function (e) {
+          if (e && (e.status === 401 || e.status === 403)) delete QUEUE_CLEAR_ATTEMPTS[target];
+          else QUEUE_CLEAR_ATTEMPTS[target] = "unknown";
+          if (!current()) return;
+          banner(e && (e.status === 401 || e.status === 403) ? "清理被权限门拒绝；请检查凭据后重新核对范围。" : "清理结果待确认；请刷新核对该目标队列及101018取消记录，不要重复清空。空列表不能证明本次请求完成。");
+        }).then(function () { if (current()) button.disabled = false; });
+      });
+  };
+}
 function renderQueue() {
   $("view").innerHTML = wsTabs("tasks", "tasks-queue") +
     pageHead({ title: "指令队列", sub: "看清每一条指令，停在哪一步 · 仅 queued 待执行指令可操作；已下发/执行中不提供取消（无该 Admin 合同）",
@@ -3761,20 +3794,7 @@ function renderQueue() {
   $("q-target").onchange = load;
   $("q-idsearch").oninput = load;
   bindAuto("q-auto", load);
-  $("q-clear").onclick = function () {
-    var t = $("q-clear-target").value.trim();
-    if (!t) { banner("清空必须指定目标（设备/robot 寻址串）——不提供全局清空。"); return; }
-    if (Q_STALE) { banner("队列数据已过期：请先刷新成功后再操作。"); return; }
-    confirmBox("清空该目标的待执行队列",
-      "<p>确认清空目标 <span class='mono'>" + esc(t) + "</span> 的<b>全部 queued</b> 待执行指令？</p>" +
-      "<ul class='expl'><li>仅影响该目标的 queued 指令（精确范围）；逐条落 101018 取消回执，不可撤销。</li>" +
-      "<li>已下发（dispatched/acked/running）指令不在清空范围内，也没有取消入口。</li>" +
-      "<li>这是「服务器待派发队列」操作——与向端侧发送 type 304 清空设备待执行队列是不同动作。</li></ul>",
-      "确认清空", function () {
-        api("DELETE", "/api/v1/admin/queue?target=" + encodeURIComponent(t))
-          .then(function (j) { okmsg("已清空 " + j.cleared + " 条（101018 回执）"); load(); }).catch(function () {});
-      });
-  };
+  installQueueClearAction(load);
   load();
 }
 

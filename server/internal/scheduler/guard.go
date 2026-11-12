@@ -234,10 +234,6 @@ func (s *Service) DecideApproval(ctx context.Context, approvalID, approver strin
 	if !updated {
 		return fmt.Errorf("scheduler: 审批 %s 非 pending（已决议或已消费），拒绝重复决议", approvalID)
 	}
-	if err := s.db.InsertAudit(ctx, nil, "approval_decided", approvalID,
-		fmt.Sprintf("approver=%s decision=%s reason=%s actor=%s", approver, status, reason, a.Actor), now); err != nil {
-		return err
-	}
 	return nil
 }
 

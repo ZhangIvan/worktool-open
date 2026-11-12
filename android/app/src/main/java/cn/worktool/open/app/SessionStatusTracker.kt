@@ -119,6 +119,8 @@ class SessionStatusTracker {
         open = true
         handshakeAccepted = false
         lastHeartbeat = null
+        lastInbound = null
+        lastRtt = null
         connectedAt = atMillis
         lastSentAt = null // 新连接：旧出向时间戳不作 RTT 配对
     }

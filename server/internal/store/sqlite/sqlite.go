@@ -1407,19 +1407,42 @@ FROM approvals WHERE approval_id = ?`, approvalID)
 
 // DecideApproval 事务内决议审批：仅 pending 可决议（幂等冲突返回 ok=false）。
 func (db *DB) DecideApproval(ctx context.Context, approvalID, status, approver, reason string, decidedAt time.Time) (bool, error) {
+	if (status != "approved" && status != "rejected") || approver == "" {
+		return false, errors.New("invalid approval decision")
+	}
 	ok := false
 	err := db.withTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `
-UPDATE approvals SET status=?, approver=?, reason=?, decided_ms=? WHERE approval_id=? AND status='pending'`,
-			status, approver, reason, decidedAt.UnixMilli(), approvalID)
+		var actor string
+		if err := tx.QueryRowContext(ctx, `SELECT actor FROM approvals WHERE approval_id=?`, approvalID).Scan(&actor); err != nil {
+			return err
+		}
+		if actor == approver {
+			return errors.New("approval requires independent approver")
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE approvals SET status=?, approver=?, reason=?, decided_ms=? WHERE approval_id=? AND status='pending'`, status, approver, reason, decidedAt.UnixMilli(), approvalID)
 		if err != nil {
 			return err
 		}
-		n, _ := res.RowsAffected()
-		ok = n == 1
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return nil
+		}
+		// A decision cannot become effective without its required audit evidence.
+		// Keeping both in this transaction also preserves pending on audit failure.
+		if err := db.InsertAudit(ctx, tx, "approval_decided", approvalID,
+			fmt.Sprintf("approver=%s decision=%s reason=%s actor=%s", approver, status, reason, actor), decidedAt); err != nil {
+			return err
+		}
+		ok = true
 		return nil
 	})
-	return ok, err
+	if err != nil {
+		return false, err
+	}
+	return ok, nil
 }
 
 // ConsumeApprovalTx 事务内把一次性审批标记为 consumed（approved → consumed；
