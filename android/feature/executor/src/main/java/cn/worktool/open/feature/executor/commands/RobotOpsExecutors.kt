@@ -106,9 +106,12 @@ class RobotErrorLogExecutor(
 }
 
 /**
- * 指令 304 ROBOT_QUEUE_CLEAR 清空待执行指令队列（docs/10 B3，**L2**；被清理
- * 指令逐条回 101018 族由回执层组装，端侧队列操作经端口）：
- * clearPending → 被清理 messageId 集合经端口出（successList 数据源）。
+ * 指令 304 ROBOT_QUEUE_CLEAR 清空待执行指令队列（docs/10 B3，**L2**；端侧队列
+ * 操作经端口）：clearPending → 被清理 messageId 集合经端口出（successList 数据源）。
+ * 回执口径（2026-11-12 W2-5 对齐 P4 C-4）：被清理指令的逐条 101018 取消回执当前
+ * 仅在 REST 等价面兑现（DELETE /openapi/v1/robots/{id}/queue → enqueueCancelReceipt，
+ * server openapi_rest.go）；**指令面 304 本身不为其落逐条 101018**（服务端 pipeline
+ * 无 304 回执分支）——是否补指令面逐条回执归后续工作包裁决，本注释如实登记。
  * 上游语义：内联处理不经过暂停门——本侧统一走 CommandRunner（FR-52 门在，
  * 治理差异=我方增强，验收口径注明）。
  */
@@ -132,7 +135,7 @@ class RobotQueueClearExecutor(
 
     private fun clearStep(): PlanStep = PlanStep(
         id = "clear-pending",
-        description = "清空全部待执行指令（被清理者逐条 101018 回执归回执层）",
+        description = "清空全部待执行指令（被清理者逐条 101018 回执仅在 REST 等价面兑现，指令面 304 无逐条回执）",
     ) { _ ->
         val cleared = queue.clearPending()
         batch.onBatchOutcome(

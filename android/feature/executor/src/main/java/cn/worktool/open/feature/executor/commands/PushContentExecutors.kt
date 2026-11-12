@@ -122,9 +122,10 @@ class PushFileExecutor(
 
 /**
  * 指令 224 PUSH_LINK 发送链接（docs/10 B2，L0；厂商无公开 schema → FR-34
- * 冒烟范围注记：仅契约自拟）：可选 icon 预取（失败=降级发送，不阻断）→
- * 逐目标会话输入链接卡片文本（标题+副标题+URL）→ 发送 → 校验 URL 上屏。
- * 真机「粘贴 URL 自动生成卡片」的触发路径待取证校准。
+ * 冒烟范围注记：仅契约自拟）：可选 icon 预取（**预取结果当前不进入发送——无论
+ * 预取成败，实际发送均为无 icon 纯文本卡片**，预取失败不记败不阻断；icon 投递
+ * 实现待裁决，P4 C-6 如实登记）→ 逐目标会话输入链接卡片文本（标题+副标题+URL）
+ * → 发送 → 校验 URL 上屏。真机「粘贴 URL 自动生成卡片」的触发路径待取证校准。
  */
 class PushLinkExecutor(
     private val remoteFiles: RemoteFilePort,
@@ -152,10 +153,10 @@ class PushLinkExecutor(
         )
     }
 
-    /** icon 预取：失败=降级（无 icon 卡片），不记败不阻断。 */
+    /** icon 预取：结果当前不投递（成功也不带 icon，恒发无 icon 纯文本卡）；不记败不阻断。 */
     private fun prefetchIconStep(intent: CommandIntent.PushLink): PlanStep = PlanStep(
         id = "prefetch-icon",
-        description = "预取 icon 图片（失败=降级无 icon 卡片发送）",
+        description = "预取 icon 图片（结果不投递：成功也不带 icon，恒发无 icon 纯文本卡）",
     ) { _ ->
         remoteFiles.fetch(intent.iconUrl.orEmpty(), "link-icon")
         StepOutcome.Success

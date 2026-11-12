@@ -15,10 +15,12 @@ import cn.worktool.open.feature.executor.runtime.WeworkScreenRules
 
 /**
  * 指令 210 PUSH_MICROPROGRAM / 211 PUSH_OFFICE（docs/10 §B B4，L0/L0）：
- * 卡片式推送（标题+描述+跳转 URL[+icon]）——R6 终局决策的 UI 自动化等价路径
- * （原 WWAPI 桥剥离）。两指令厂商均无公开 schema → FR-34 冒烟范围注记：仅契约
- * 自拟；**211 厂商已废弃（企微≥4.1.32 失效）**——我方等价实现保通道，真机验收
- * 需登记版本差异。复用 224 链接卡片执行流（同形载荷，仅指令号/描述面不同）。
+ * 卡片式推送（标题+描述+跳转 URL；**icon 字段当前仅预取不投递——复用 224 执行
+ * 流，无论预取成败均发送无 icon 纯文本卡，P4 C-6 如实登记，icon 投递实现待
+ * 裁决**）——R6 终局决策的 UI 自动化等价路径（原 WWAPI 桥剥离）。两指令厂商均
+ * 无公开 schema → FR-34 冒烟范围注记：仅契约自拟；**211 厂商已废弃（企微≥
+ * 4.1.32 失效）**——我方等价实现保通道，真机验收需登记版本差异。复用 224 链接
+ * 卡片执行流（同形载荷，仅指令号/描述面不同）。
  */
 abstract class PushCardExecutorBase<I : CommandIntent>(
     private val commandTypeValue: Int,

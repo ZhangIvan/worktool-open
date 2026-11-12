@@ -20,8 +20,11 @@ import cn.worktool.open.feature.executor.runtime.WeworkSelectorIds
 
 /**
  * 指令 233 SCAN_QR_CODE 扫一扫（docs/10 B3，L0；双语义：入群扫码/登录验证码，
- * 字段名未冻结）：扫一扫入口 → 相册选图 → 识别结果 →「加入群聊」。
- * qrContent 直传时跳过相机/相册步（验证码回调语义归服务端面，端侧仅入群流）。
+ * 字段名未冻结）：扫一扫入口 → 相册 → 识别结果 →「加入群聊」。
+ * 现状如实登记（2026-11-12 W2-5 对齐 P4 C-5）：qrContent 字段当前仅入
+ * paramsSummary 观测、**直传分支未实现**（不跳过相机/相册步，四步无条件执行）；
+ * 且相册步只进入相册页、**无选图步**（点「相册」后直接等待结果页，真机预期
+ * 超时）。qrContent 消费与选图步均待 233 语义裁定后实现（P4 CMD-233 待实现项）。
  */
 class ScanQrCodeExecutor(
     private val rules: WeworkScreenRules = WeworkScreenRules(),

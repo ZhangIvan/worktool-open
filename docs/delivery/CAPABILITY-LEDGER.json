@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "baseline": "fc6725109048b6cd9adda21a4aff190fa69012b0",
+  "baseline": "55175978d6acef2637f7ca68e51d830b656c6605",
   "purpose": "唯一全量范围账；历史定向审查不等于当前全能力验收",
   "counts": {
     "catalog": 52,
@@ -11,7 +11,20 @@
     "currentKnownImplementationScopeOnly": null,
     "currentUnimplementedOrIncomplete": null,
     "remainingCommandsForDeepReview": null,
-    "currentAcceptanceCountStatus": "UNKNOWN: current full scope not re-audited; historical counts preserved separately, no estimated completion ratio"
+    "currentAcceptanceCountStatus": "P4 static wiring re-audit of all 90 rows done 2026-11-12 (see p4VerdictCounts); live acceptance still not re-run, candidateLive remains NOT_RUN x90; historical counts preserved separately, no estimated completion ratio",
+    "p4VerdictCounts": {
+      "basis": "基于 55175978d6acef2637f7ca68e51d830b656c6605 的 P4 判定（P4-SCOPE90-VERDICTS.md，仓库外 deliverables/2026-11-12-zcode-full-system-execution）：P4 静态核对基线 41e66978ac2ba4c039272ac2f593a66e7964e3ee 为本基线祖先（git merge-base --is-ancestor 已验），2026-11-12 落账",
+      "axis": "四端生产接线可追性（服务端注册/门链/派发 → Android 执行器/注册/消费 → 结果通道 → 回调/结果查询 → 后台/契约面）；不代表实机验收，不推翻 candidateLive=NOT_RUN",
+      "wired": 55,
+      "partial": 20,
+      "unimplemented": 15,
+      "mainBlocker": {
+        "待实机": 62,
+        "待实现": 12,
+        "待批准": 9,
+        "待定义": 7
+      }
+    }
   },
   "rows": [
     {
@@ -26,13 +39,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-201"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-202",
@@ -46,13 +63,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-202"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-203",
@@ -66,15 +87,19 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "未实现",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产启用需 reliableMode 会话装配决策（设计门，非缺陷）",
-        "live 后验实测归现场批"
+        "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待批准。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F4 行 CMD-203"
       ],
       "currentPatch": "Independent review: production screenEvidenceSend injection removed; 203 remains disabled. Screen-only adapter returns UNKNOWN after an action, never infers LOCAL_SENT from arbitrary matching text.",
-      "historicalPatchBeforeIndependentReview": "G5：ScreenEvidenceTextSend 证据适配器（durable-claim 铸造+上屏后验 204 同构，LOCAL_SENT 不承诺送达）；生产装配 reliableMode 未启用→默认 101004 阻断语义原样（W6 实证）——生产启用待 reliable 会话滚动决策"
+      "historicalPatchBeforeIndependentReview": "G5：ScreenEvidenceTextSend 证据适配器（durable-claim 铸造+上屏后验 204 同构，LOCAL_SENT 不承诺送达）；生产装配 reliableMode 未启用→默认 101004 阻断语义原样（W6 实证）——生产启用待 reliable 会话滚动决策",
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产启用需 reliableMode 会话装配决策（设计门，非缺陷）",
+        "live 后验实测归现场批"
+      ]
     },
     {
       "id": "CMD-204",
@@ -88,13 +113,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F4 行 CMD-204"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-205",
@@ -112,17 +141,21 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "完整可信发送闭环尚未实现；保留的动作代码被生产首门阻断，不能算可用功能。",
-        "可信目标、动作关联新增发出消息及失败状态证据尚未齐备，不沿用全树同文判据。",
-        "当前最终候选真实发送验收 NOT_RUN；原有发送未知结果不得重发。"
+        "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待批准。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F4 行 CMD-205"
       ],
       "currentPatch": "Post-5cd96d67 safety admission: default production plan rejects before downloads/navigation/input/send because trusted outgoing postcondition is unavailable. No runtime bypass. Existing action code retained but not production-accepted; send functionality remains blocked.",
       "historicalPatchBeforeIndependentReview": "94939de: +发送后上屏后验步(VERIFY_FAILED)",
-      "availability": "UNAVAILABLE_TRUSTED_SEND_POSTCONDITION"
+      "availability": "UNAVAILABLE_TRUSTED_SEND_POSTCONDITION",
+      "candidateStateBeforeP4Verdict": "未实现",
+      "remainingBeforeP4Verdict": [
+        "完整可信发送闭环尚未实现；保留的动作代码被生产首门阻断，不能算可用功能。",
+        "可信目标、动作关联新增发出消息及失败状态证据尚未齐备，不沿用全树同文判据。",
+        "当前最终候选真实发送验收 NOT_RUN；原有发送未知结果不得重发。"
+      ]
     },
     {
       "id": "CMD-206",
-      "name": "创建群（拉人/公告/备注）",
+      "name": "创建群（拉人/公告）",
       "kind": "catalog",
       "type": 206,
       "package": "Q1",
@@ -132,17 +165,22 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "当前候选同commandId端到端验收（live）"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待批准。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F5 行 CMD-206",
+        "C-9 行名修订（2026-11-12）：原行名「创建群（拉人/公告/备注）」的「备注」子能力无契约无实现（IntentNormalizer 仅 groupName/selectList/announcement）→ 改名「创建群（拉人/公告）」；catalog.go 展示名未改（改之为生产行为变更，另行裁决）"
       ],
-      "currentPatch": "W1 复核升 reliable：全链实证（openapi→prevalidate→guard→admin→executor→201011-201019）"
+      "currentPatch": "W1 复核升 reliable：全链实证（openapi→prevalidate→guard→admin→executor→201011-201019）",
+      "candidateStateBeforeP4Verdict": "已实现未验",
+      "remainingBeforeP4Verdict": [
+        "当前候选同commandId端到端验收（live）"
+      ]
     },
     {
       "id": "CMD-207",
-      "name": "修改群配置（含拉人/踢人）",
+      "name": "修改群配置（公告/备注/拉人）",
       "kind": "catalog",
       "type": 207,
       "package": "Q1",
@@ -152,13 +190,18 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "部分",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实现。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F5 行 CMD-207",
+        "C-9 行名修订（2026-11-12）：原行名「修改群配置（含拉人/踢人）」的「踢人」子能力无契约无实现（normalizer/执行器仅 公告/备注/拉人 三支）→ 改名「修改群配置（公告/备注/拉人）」并保留踢人为待实现项"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-208",
@@ -176,13 +219,17 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "完整可信发送闭环尚未实现；保留的动作代码被生产首门阻断，不能算可用功能。",
-        "可信目标、动作关联新增发出消息及失败状态证据尚未齐备，不沿用全树同文判据。",
-        "当前最终候选真实发送验收 NOT_RUN；原有发送未知结果不得重发。"
+        "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待批准。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F4 行 CMD-208"
       ],
       "currentPatch": "Post-5cd96d67 safety admission: default production plan rejects before downloads/navigation/input/send because trusted outgoing postcondition is unavailable. No runtime bypass. Existing action code retained but not production-accepted; send functionality remains blocked.",
       "historicalPatchBeforeIndependentReview": "94939de: +发送后上屏后验步",
-      "availability": "UNAVAILABLE_TRUSTED_SEND_POSTCONDITION"
+      "availability": "UNAVAILABLE_TRUSTED_SEND_POSTCONDITION",
+      "candidateStateBeforeP4Verdict": "未实现",
+      "remainingBeforeP4Verdict": [
+        "完整可信发送闭环尚未实现；保留的动作代码被生产首门阻断，不能算可用功能。",
+        "可信目标、动作关联新增发出消息及失败状态证据尚未齐备，不沿用全树同文判据。",
+        "当前最终候选真实发送验收 NOT_RUN；原有发送未知结果不得重发。"
+      ]
     },
     {
       "id": "CMD-209",
@@ -200,13 +247,17 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "完整可信发送闭环尚未实现；保留的动作代码被生产首门阻断，不能算可用功能。",
-        "可信目标、动作关联新增发出消息及失败状态证据尚未齐备，不沿用全树同文判据。",
-        "当前最终候选真实发送验收 NOT_RUN；原有发送未知结果不得重发。"
+        "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待批准。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F4 行 CMD-209"
       ],
       "currentPatch": "Post-5cd96d67 safety admission: default production plan rejects before downloads/navigation/input/send because trusted outgoing postcondition is unavailable. No runtime bypass. Existing action code retained but not production-accepted; send functionality remains blocked.",
       "historicalPatchBeforeIndependentReview": "94939de: +发送后上屏后验步",
-      "availability": "UNAVAILABLE_TRUSTED_SEND_POSTCONDITION"
+      "availability": "UNAVAILABLE_TRUSTED_SEND_POSTCONDITION",
+      "candidateStateBeforeP4Verdict": "未实现",
+      "remainingBeforeP4Verdict": [
+        "完整可信发送闭环尚未实现；保留的动作代码被生产首门阻断，不能算可用功能。",
+        "可信目标、动作关联新增发出消息及失败状态证据尚未齐备，不沿用全树同文判据。",
+        "当前最终候选真实发送验收 NOT_RUN；原有发送未知结果不得重发。"
+      ]
     },
     {
       "id": "CMD-210",
@@ -220,13 +271,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F6 行 CMD-210"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-211",
@@ -240,13 +295,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F6 行 CMD-211"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-212",
@@ -260,13 +319,18 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "部分",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "W1 降 partial：成员分页 count 语义契约缺口待补"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F6 行 CMD-212",
+        "C-3 修订（2026-11-12）：原「成员分页 count 语义」表述与源码不符——真实缺口=终验步 verifyNoPendingStep 无已校准「请求清空页」锚点、两分支皆 Failure，命令级成功不可达（以源码为准）"
       ],
-      "currentPatch": "W1 ★修订"
+      "currentPatch": "W1 ★修订",
+      "candidateStateBeforeP4Verdict": "已实现未验",
+      "remainingBeforeP4Verdict": [
+        "W1 降 partial：成员分页 count 语义契约缺口待补"
+      ]
     },
     {
       "id": "CMD-213",
@@ -280,13 +344,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F6 行 CMD-213"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-214",
@@ -300,13 +368,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F5 行 CMD-214"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-218",
@@ -324,13 +396,17 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "完整可信发送闭环尚未实现；保留的动作代码被生产首门阻断，不能算可用功能。",
-        "可信目标、动作关联新增发出消息及失败状态证据尚未齐备，不沿用全树同文判据。",
-        "当前最终候选真实发送验收 NOT_RUN；原有发送未知结果不得重发。"
+        "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待批准。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F4 行 CMD-218"
       ],
       "currentPatch": "Post-5cd96d67 safety admission: default production plan rejects before downloads/navigation/input/send because trusted outgoing postcondition is unavailable. No runtime bypass. Existing action code retained but not production-accepted; send functionality remains blocked.",
       "historicalPatchBeforeIndependentReview": "94939de: +发送后上屏后验步",
-      "availability": "UNAVAILABLE_TRUSTED_SEND_POSTCONDITION"
+      "availability": "UNAVAILABLE_TRUSTED_SEND_POSTCONDITION",
+      "candidateStateBeforeP4Verdict": "未实现",
+      "remainingBeforeP4Verdict": [
+        "完整可信发送闭环尚未实现；保留的动作代码被生产首门阻断，不能算可用功能。",
+        "可信目标、动作关联新增发出消息及失败状态证据尚未齐备，不沿用全树同文判据。",
+        "当前最终候选真实发送验收 NOT_RUN；原有发送未知结果不得重发。"
+      ]
     },
     {
       "id": "CMD-219",
@@ -344,13 +420,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "部分",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F5 行 CMD-219"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-220",
@@ -364,13 +444,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F6 行 CMD-220"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-221",
@@ -384,13 +468,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "部分",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-221"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-222",
@@ -404,13 +492,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "部分",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-222"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-223",
@@ -424,13 +516,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "部分",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-223"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-224",
@@ -444,13 +540,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F6 行 CMD-224"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-225",
@@ -464,13 +564,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F5 行 CMD-225"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-226",
@@ -484,13 +588,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实机撤回窗/多匹配真机行为验收（live）"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待批准。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F4 行 CMD-226"
       ],
-      "currentPatch": "裁决 A-226：originalContent 冻结为待撤回消息原文（同字段名语义漂移修正，零协议变更）；服务端 Desc/example+四份夹具字节一致+admin 提示+端侧 3 锚定（fcb9210/370f5e6/78ab350/a655a90）"
+      "currentPatch": "裁决 A-226：originalContent 冻结为待撤回消息原文（同字段名语义漂移修正，零协议变更）；服务端 Desc/example+四份夹具字节一致+admin 提示+端侧 3 锚定（fcb9210/370f5e6/78ab350/a655a90）",
+      "candidateStateBeforeP4Verdict": "已实现未验",
+      "remainingBeforeP4Verdict": [
+        "实机撤回窗/多匹配真机行为验收（live）"
+      ]
     },
     {
       "id": "CMD-227",
@@ -504,13 +612,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F4 行 CMD-227"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-228",
@@ -524,13 +636,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F4 行 CMD-228"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-229",
@@ -544,13 +660,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F4 行 CMD-229"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-230",
@@ -564,13 +684,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F4 行 CMD-230"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-233",
@@ -584,13 +708,18 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "部分",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实现。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F6 行 CMD-233",
+        "注：P4 C-5 KDoc 修正已由 W2-5 完成（qrContent 直传未实现如实登记）；选图步/qrContent 消费实现待 233 语义裁定"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-234",
@@ -604,13 +733,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "部分",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "W1 降 partial：上下游存证缺口"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F6 行 CMD-234"
       ],
-      "currentPatch": "W1 ★修订"
+      "currentPatch": "W1 ★修订",
+      "candidateStateBeforeP4Verdict": "已实现未验",
+      "remainingBeforeP4Verdict": [
+        "W1 降 partial：上下游存证缺口"
+      ]
     },
     {
       "id": "CMD-236",
@@ -624,13 +757,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "部分",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "W1 降 partial：占位 id 待校准"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F6 行 CMD-236"
       ],
-      "currentPatch": "W1 ★修订"
+      "currentPatch": "W1 ★修订",
+      "candidateStateBeforeP4Verdict": "已实现未验",
+      "remainingBeforeP4Verdict": [
+        "W1 降 partial：占位 id 待校准"
+      ]
     },
     {
       "id": "CMD-237",
@@ -644,13 +781,18 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "部分",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "W1 降 partial：占位 id 待校准"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-237",
+        "C-2 修订（2026-11-12）：原「占位 id 待校准」注记指向的 resourceId 占位已不存在——现为代码内置文本锚（WeworkScreenRules），但仍无 dump 级校准证据"
       ],
-      "currentPatch": "W1 ★修订"
+      "currentPatch": "W1 ★修订",
+      "candidateStateBeforeP4Verdict": "已实现未验",
+      "remainingBeforeP4Verdict": [
+        "W1 降 partial：占位 id 待校准"
+      ]
     },
     {
       "id": "CMD-238",
@@ -664,13 +806,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待批准。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F4 行 CMD-238"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-239",
@@ -684,13 +830,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "部分",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F5 行 CMD-239"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-240",
@@ -704,13 +854,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待批准。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F5 行 CMD-240"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-244",
@@ -724,13 +878,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "部分",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "W1 降 partial：上下游存证缺口"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F5 行 CMD-244"
       ],
-      "currentPatch": "W1 ★修订"
+      "currentPatch": "W1 ★修订",
+      "candidateStateBeforeP4Verdict": "已实现未验",
+      "remainingBeforeP4Verdict": [
+        "W1 降 partial：上下游存证缺口"
+      ]
     },
     {
       "id": "CMD-303",
@@ -744,13 +902,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F3 行 CMD-303"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-304",
@@ -764,13 +926,18 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "部分",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实现。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F3 行 CMD-304",
+        "注：P4 C-4 注释对齐已由 W2-5 完成（RobotOpsExecutors KDoc）；指令面逐条 101018 回执兑现与否归后续工作包裁决"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-501",
@@ -784,13 +951,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F1 行 CMD-501"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-502",
@@ -804,15 +975,19 @@
         "status": "历史有限证据保留；当前候选实机NOT_RUN",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "同名联系人/真实跨页/真实末页人工样本",
-        "当前候选同commandId端到端验收"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F1 行 CMD-502"
       ],
       "currentPatch": null,
-      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
+      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付",
+      "candidateStateBeforeP4Verdict": "已实现未验",
+      "remainingBeforeP4Verdict": [
+        "同名联系人/真实跨页/真实末页人工样本",
+        "当前候选同commandId端到端验收"
+      ]
     },
     {
       "id": "CMD-503",
@@ -826,15 +1001,19 @@
         "status": "历史有限证据保留；当前候选实机NOT_RUN",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "最终候选持久BODY/RESULT/确认及后台回调全链复核",
-        "其他账号/版本/拒绝与恢复实测"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F3 行 CMD-503"
       ],
       "currentPatch": "R1新命令回调冻结与迁移/降级防护离线回归通过；命令完整业务验收不继承历史PASS",
-      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
+      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付",
+      "candidateStateBeforeP4Verdict": "已实现未验",
+      "remainingBeforeP4Verdict": [
+        "最终候选持久BODY/RESULT/确认及后台回调全链复核",
+        "其他账号/版本/拒绝与恢复实测"
+      ]
     },
     {
       "id": "CMD-504",
@@ -848,13 +1027,17 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F2 行 CMD-504"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
+      ]
     },
     {
       "id": "CMD-505",
@@ -868,12 +1051,16 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
-      "remaining": "当前实现存在；旧矩阵基本保持。实际同名语义/原APK等价性未确认，不能承诺不丢同名。",
+      "remaining": [
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F2 行 CMD-505"
+      ],
       "currentPatch": "R1新命令回调冻结与迁移/降级防护离线回归通过；命令完整业务验收不继承历史PASS",
-      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
+      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付",
+      "candidateStateBeforeP4Verdict": "已实现未验",
+      "remainingBeforeP4Verdict": "当前实现存在；旧矩阵基本保持。实际同名语义/原APK等价性未确认，不能承诺不丢同名。"
     },
     {
       "id": "CMD-506",
@@ -887,12 +1074,16 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
-      "remaining": "实现存在未验；原文件注释称FR-34自拟契约，不能当原APK逐字段等价证据。",
+      "remaining": [
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F2 行 CMD-506"
+      ],
       "currentPatch": null,
-      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
+      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付",
+      "candidateStateBeforeP4Verdict": "已实现未验",
+      "remainingBeforeP4Verdict": "实现存在未验；原文件注释称FR-34自拟契约，不能当原APK逐字段等价证据。"
     },
     {
       "id": "CMD-507",
@@ -906,12 +1097,16 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
-      "remaining": "部分范围实现，存在同名合并残余；不能把全部好友标题当全账户完成。",
+      "remaining": [
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F1 行 CMD-507"
+      ],
       "currentPatch": "A1定向修复离线回归通过；原同名/目标/链歧义反例保留；完整范围和最终实机仍未验",
-      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
+      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付",
+      "candidateStateBeforeP4Verdict": "已实现未验",
+      "remainingBeforeP4Verdict": "部分范围实现，存在同名合并残余；不能把全部好友标题当全账户完成。"
     },
     {
       "id": "CMD-508",
@@ -925,15 +1120,19 @@
         "status": "历史阻断已修；生产链存在，当前实机NOT_RUN",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "当前真实群列表/跨页/同名/返回变化/末页证据",
-        "签名只证观察一致性非稳定群身份；完整性不承诺"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F2 行 CMD-508"
       ],
       "currentPatch": null,
-      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
+      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付",
+      "candidateStateBeforeP4Verdict": "已实现未验",
+      "remainingBeforeP4Verdict": [
+        "当前真实群列表/跨页/同名/返回变化/末页证据",
+        "签名只证观察一致性非稳定群身份；完整性不承诺"
+      ]
     },
     {
       "id": "CMD-509",
@@ -947,14 +1146,18 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
       },
-      "candidateState": "未实现",
+      "candidateState": "部分",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实机 stat 元数据验收（live，可选；字节通道已裁决不冻结）"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F3 行 CMD-509"
       ],
       "currentPatch": "裁决（用户 2026-11-12 批准）：维持 stat-only 诚实语义并从待裁决清单关闭——原 APK 字节通道契约缺失+路径隐私风险，冻结新契约收益低于风险；元数据报告语义不变",
-      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
+      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成",
+      "candidateStateBeforeP4Verdict": "未实现",
+      "remainingBeforeP4Verdict": [
+        "实机 stat 元数据验收（live，可选；字节通道已裁决不冻结）"
+      ]
     },
     {
       "id": "CMD-510",
@@ -968,15 +1171,19 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "实机上传/打包验收（live）",
-        "dayZip meta 尾行字节不计入 rawBytes 预算（info 级已登记，W6-B2 独审）"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F3 行 CMD-510"
       ],
       "currentPatch": "；批2：SR-06 落地=LogExportPolicy 单源（514 规则逐字符复用）+dayZip 敏感行排除/sanitize/128KiB 未压缩预算/诚实截断+包内 meta（533382d）",
-      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
+      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付",
+      "candidateStateBeforeP4Verdict": "已实现未验",
+      "remainingBeforeP4Verdict": [
+        "实机上传/打包验收（live）",
+        "dayZip meta 尾行字节不计入 rawBytes 预算（info 级已登记，W6-B2 独审）"
+      ]
     },
     {
       "id": "CMD-511",
@@ -990,15 +1197,19 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "部分",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "真机日历入口/会议页校准仍缺（离线无法验）"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F3 行 CMD-511"
       ],
       "currentPatch": "Independent review: same-page duplicate names stop navigation; pre-click page signature must match located page. Cross-page identity and live selectors remain unproven.",
       "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成",
-      "historicalPatchBeforeIndependentReview": "326e90f: goBack false→ACTION_REJECTED 显式传播；跨页双向重找(10页护栏)+签名重观察；无校准仍 NOT_CALIBRATED"
+      "historicalPatchBeforeIndependentReview": "326e90f: goBack false→ACTION_REJECTED 显式传播；跨页双向重找(10页护栏)+签名重观察；无校准仍 NOT_CALIBRATED",
+      "candidateStateBeforeP4Verdict": "已实现未验",
+      "remainingBeforeP4Verdict": [
+        "真机日历入口/会议页校准仍缺（离线无法验）"
+      ]
     },
     {
       "id": "CMD-512",
@@ -1012,12 +1223,16 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
-      "remaining": "当前可见成员子集实现；范围/目标绑定/完整性未闭环，原APK字段等价待核。",
+      "remaining": [
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F1 行 CMD-512"
+      ],
       "currentPatch": "A1定向修复离线回归通过；原同名/目标/链歧义反例保留；完整范围和最终实机仍未验",
-      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
+      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付",
+      "candidateStateBeforeP4Verdict": "已实现未验",
+      "remainingBeforeP4Verdict": "当前可见成员子集实现；范围/目标绑定/完整性未闭环，原APK字段等价待核。"
     },
     {
       "id": "CMD-513",
@@ -1031,12 +1246,16 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
-      "remaining": "生产入口与服务消费者存在；当前资源值/字段单位/三端结果和失败恢复未实机核验。",
+      "remaining": [
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实现。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F3 行 CMD-513"
+      ],
       "currentPatch": null,
-      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
+      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付",
+      "candidateStateBeforeP4Verdict": "已实现未验",
+      "remainingBeforeP4Verdict": "生产入口与服务消费者存在；当前资源值/字段单位/三端结果和失败恢复未实机核验。"
     },
     {
       "id": "CMD-514",
@@ -1050,15 +1269,19 @@
         "status": "历史阻断已修；生产链存在，当前实机NOT_RUN",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "真实日志日期/跨年/授权读取与回调验收",
-        "排除敏感行和截断边界不能称完整原始日志"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F2 行 CMD-514"
       ],
       "currentPatch": null,
-      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
+      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付",
+      "candidateStateBeforeP4Verdict": "已实现未验",
+      "remainingBeforeP4Verdict": [
+        "真实日志日期/跨年/授权读取与回调验收",
+        "排除敏感行和截断边界不能称完整原始日志"
+      ]
     },
     {
       "id": "CMD-515",
@@ -1072,12 +1295,16 @@
         "status": "待逐行语义核验；历史状态不自动继承",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\QUERY-DELTA-2.json"
       },
-      "candidateState": "已实现未验",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
-      "remaining": "轻查询实现存在；未校准形态、目标归属及实际后台/回调仍待验。",
+      "remaining": [
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F1 行 CMD-515"
+      ],
       "currentPatch": "A1定向修复离线回归通过；原同名/目标/链歧义反例保留；完整范围和最终实机仍未验",
-      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付"
+      "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付",
+      "candidateStateBeforeP4Verdict": "已实现未验",
+      "remainingBeforeP4Verdict": "轻查询实现存在；未校准形态、目标归属及实际后台/回调仍待验。"
     },
     {
       "id": "CMD-215",
@@ -1095,12 +1322,16 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "业务契约定义及明确纳入范围",
-        "所有入口全量动态反例本轮未重跑"
+        "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待定义。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-215"
       ],
       "currentPatch": null,
       "scope": "待定义，入口不可用；首发范围待用户裁决",
-      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
+      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成",
+      "candidateStateBeforeP4Verdict": "未实现",
+      "remainingBeforeP4Verdict": [
+        "业务契约定义及明确纳入范围",
+        "所有入口全量动态反例本轮未重跑"
+      ]
     },
     {
       "id": "CMD-216",
@@ -1118,12 +1349,16 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "业务契约定义及明确纳入范围",
-        "所有入口全量动态反例本轮未重跑"
+        "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待定义。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-216"
       ],
       "currentPatch": null,
       "scope": "待定义，入口不可用；首发范围待用户裁决",
-      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
+      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成",
+      "candidateStateBeforeP4Verdict": "未实现",
+      "remainingBeforeP4Verdict": [
+        "业务契约定义及明确纳入范围",
+        "所有入口全量动态反例本轮未重跑"
+      ]
     },
     {
       "id": "CMD-217",
@@ -1141,12 +1376,16 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "业务契约定义及明确纳入范围",
-        "所有入口全量动态反例本轮未重跑"
+        "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待定义。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-217"
       ],
       "currentPatch": null,
       "scope": "待定义，入口不可用；首发范围待用户裁决",
-      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
+      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成",
+      "candidateStateBeforeP4Verdict": "未实现",
+      "remainingBeforeP4Verdict": [
+        "业务契约定义及明确纳入范围",
+        "所有入口全量动态反例本轮未重跑"
+      ]
     },
     {
       "id": "CMD-231",
@@ -1164,12 +1403,16 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "业务契约定义及明确纳入范围",
-        "所有入口全量动态反例本轮未重跑"
+        "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待定义。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-231"
       ],
       "currentPatch": null,
       "scope": "待定义，入口不可用；首发范围待用户裁决",
-      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
+      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成",
+      "candidateStateBeforeP4Verdict": "未实现",
+      "remainingBeforeP4Verdict": [
+        "业务契约定义及明确纳入范围",
+        "所有入口全量动态反例本轮未重跑"
+      ]
     },
     {
       "id": "CMD-232",
@@ -1187,12 +1430,16 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "业务契约定义及明确纳入范围",
-        "所有入口全量动态反例本轮未重跑"
+        "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待定义。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-232"
       ],
       "currentPatch": null,
       "scope": "待定义，入口不可用；首发范围待用户裁决",
-      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
+      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成",
+      "candidateStateBeforeP4Verdict": "未实现",
+      "remainingBeforeP4Verdict": [
+        "业务契约定义及明确纳入范围",
+        "所有入口全量动态反例本轮未重跑"
+      ]
     },
     {
       "id": "CMD-241",
@@ -1210,12 +1457,16 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "业务契约定义及明确纳入范围",
-        "所有入口全量动态反例本轮未重跑"
+        "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待定义。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-241"
       ],
       "currentPatch": null,
       "scope": "待定义，入口不可用；首发范围待用户裁决",
-      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
+      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成",
+      "candidateStateBeforeP4Verdict": "未实现",
+      "remainingBeforeP4Verdict": [
+        "业务契约定义及明确纳入范围",
+        "所有入口全量动态反例本轮未重跑"
+      ]
     },
     {
       "id": "CMD-242",
@@ -1233,12 +1484,16 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "业务契约定义及明确纳入范围",
-        "所有入口全量动态反例本轮未重跑"
+        "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待定义。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-242"
       ],
       "currentPatch": null,
       "scope": "待定义，入口不可用；首发范围待用户裁决",
-      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
+      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成",
+      "candidateStateBeforeP4Verdict": "未实现",
+      "remainingBeforeP4Verdict": [
+        "业务契约定义及明确纳入范围",
+        "所有入口全量动态反例本轮未重跑"
+      ]
     },
     {
       "id": "CMD-243",
@@ -1256,11 +1511,15 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "可信二维码/真实个微流程校准与生产端口",
-        "副作用另授权，当前不下载/入群"
+        "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待实现。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-243"
       ],
       "currentPatch": null,
-      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成"
+      "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成",
+      "candidateStateBeforeP4Verdict": "未实现",
+      "remainingBeforeP4Verdict": [
+        "可信二维码/真实个微流程校准与生产端口",
+        "副作用另授权，当前不下载/入群"
+      ]
     },
     {
       "id": "CAP-IDENTITY",
@@ -1274,13 +1533,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F8 行 CAP-IDENTITY"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-ROBOT",
@@ -1294,13 +1557,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F9 行 CAP-ROBOT"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-SESSION",
@@ -1314,11 +1581,11 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F8 行 CAP-SESSION"
       ],
       "currentPatch": null,
       "latestOfflineSlice": {
@@ -1326,7 +1593,11 @@
         "scope": "前台恢复拒绝与pending完成观察者、无loop停止及旧回调/新准备竞态修复；真实服务生命周期未验",
         "source": "docs/delivery/R3-PERMISSION-RECOVERY.md",
         "receipt": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r3-evidence-20261111\\DELIVERY.json"
-      }
+      },
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-CAPTURE",
@@ -1340,12 +1611,11 @@
         "status": "生产生命周期/同意门已接；实际采集未校准关闭",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "部分",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "真实页面/room reader 校准与限定授权（G4-CALIBRATION 子门）",
-        "生产启用（flag 默认关闭）"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F9 行 CAP-CAPTURE"
       ],
       "currentPatch": "Post-5cd96d67: metadata-only schema v4 durable probe reservation (scope/TTL/state/count/wall-clock cooldown before wire), restart-safe cooldown and failed-write budget; SQLite newest metadata retention; callback missing-row race skips without permit. No private body queue or replay; production profile/calibration and real migration remain unaccepted.",
       "currentOfflineSlice": {
@@ -1354,7 +1624,12 @@
         "source": "docs/delivery/R2-STARTUP-CAPTURE-SUBMISSION.md",
         "receipt": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json"
       },
-      "historicalPatchBeforeIndependentReview": "capture_receipt_v1 跨端持久接纳记账（合同 v1.3）：端侧 PENDING/SENT/CONFIRMED/EXPIRED 账本（零正文落盘）+服务端 admission marker/只读探针/原始字节口径；W6 三轮独审 APPROVE-MERGE"
+      "historicalPatchBeforeIndependentReview": "capture_receipt_v1 跨端持久接纳记账（合同 v1.3）：端侧 PENDING/SENT/CONFIRMED/EXPIRED 账本（零正文落盘）+服务端 admission marker/只读探针/原始字节口径；W6 三轮独审 APPROVE-MERGE",
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "真实页面/room reader 校准与限定授权（G4-CALIBRATION 子门）",
+        "生产启用（flag 默认关闭）"
+      ]
     },
     {
       "id": "CAP-CALLBACK",
@@ -1368,11 +1643,11 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F9 行 CAP-CALLBACK"
       ],
       "currentPatch": "；本轮：列表内联失败摘要(errorCode 最新值语义)/commandId 过滤/版本端点(B1-B3)",
       "latestOfflineSlice": {
@@ -1380,7 +1655,11 @@
         "scope": "新标记dead仅本地补审计、不再发HTTP；D2完成持久失败恢复unknown；旧无标记不收编",
         "source": "docs/delivery/R3-PERMISSION-RECOVERY.md",
         "receipt": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r3-evidence-20261111\\DELIVERY.json"
-      }
+      },
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-ACCESSIBILITY",
@@ -1394,13 +1673,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F8 行 CAP-ACCESSIBILITY"
       ],
-      "currentPatch": "；G5：5.0.13(84802) 主界面选择器校准（真机脱敏取证）——底部 Tab 文本锚定(ibe 容器+MatchSpec)/通讯录 hlo 族/搜索入口结构兜底(o6j-o70 相对几何)/m0f 搜索输入；聊天输入/发送沿用旧校准待 live 复验"
+      "currentPatch": "；G5：5.0.13(84802) 主界面选择器校准（真机脱敏取证）——底部 Tab 文本锚定(ibe 容器+MatchSpec)/通讯录 hlo 族/搜索入口结构兜底(o6j-o70 相对几何)/m0f 搜索输入；聊天输入/发送沿用旧校准待 live 复验",
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-NOTIFICATION",
@@ -1414,13 +1697,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F8 行 CAP-NOTIFICATION"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-OVERLAY",
@@ -1434,13 +1721,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F8 行 CAP-OVERLAY"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-VERSION",
@@ -1454,13 +1745,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "部分",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实现。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F8 行 CAP-VERSION"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-CONFIG",
@@ -1474,13 +1769,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F8 行 CAP-CONFIG"
       ],
-      "currentPatch": "A2-SAFE配置读取/保存失败闭门及同代次执行离线回归通过；通用UI读取和真实冷启动ANR仍未验，不能宣布整项完成"
+      "currentPatch": "A2-SAFE配置读取/保存失败闭门及同代次执行离线回归通过；通用UI读取和真实冷启动ANR仍未验，不能宣布整项完成",
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-COLDSTART",
@@ -1494,11 +1793,11 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "部分",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实现。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F8 行 CAP-COLDSTART"
       ],
       "currentPatch": "A2-SAFE配置读取/保存失败闭门及同代次执行离线回归通过；通用UI读取和真实冷启动ANR仍未验，不能宣布整项完成",
       "currentOfflineSlice": {
@@ -1512,7 +1811,11 @@
         "scope": "严格恢复读取区分持久凭据缺席与不可读；权限页读盘/路由后台化，失败不自动配对；全ANR未验",
         "source": "docs/delivery/R3-PERMISSION-RECOVERY.md",
         "receipt": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r3-evidence-20261111\\DELIVERY.json"
-      }
+      },
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-STOP",
@@ -1526,13 +1829,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F8 行 CAP-STOP"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-QUEUE",
@@ -1546,11 +1853,11 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F9 行 CAP-QUEUE"
       ],
       "currentPatch": null,
       "currentOfflineSlice": {
@@ -1558,7 +1865,11 @@
         "scope": "本轮修复普通派发业务年龄刷新，真实本地WS+SQLite故障回归；设备断电和全故障矩阵未验",
         "source": "docs/delivery/R2-STARTUP-CAPTURE-SUBMISSION.md",
         "receipt": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json"
-      }
+      },
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-OPENAPI",
@@ -1572,13 +1883,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F9 行 CAP-OPENAPI"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-RECOVERY",
@@ -1592,13 +1907,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "部分",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实现。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F9 行 CAP-RECOVERY"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-BACKUP",
@@ -1612,13 +1931,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "未实现",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待实现。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F9 行 CAP-BACKUP"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-UPGRADE",
@@ -1632,13 +1955,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "未实现",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待实现。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F9 行 CAP-UPGRADE"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-LOCALRULE",
@@ -1652,13 +1979,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "部分",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实现。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F8 行 CAP-LOCALRULE"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-LOGGING",
@@ -1672,13 +2003,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F9 行 CAP-LOGGING"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-ADMIN-HOME",
@@ -1692,13 +2027,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F9 行 CAP-ADMIN-HOME"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-ADMIN-DEVICES",
@@ -1712,13 +2051,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实现。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F9 行 CAP-ADMIN-DEVICES"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-ADMIN-TASKS",
@@ -1732,11 +2075,11 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F9 行 CAP-ADMIN-TASKS"
       ],
       "currentPatch": null,
       "currentOfflineSlice": {
@@ -1744,7 +2087,11 @@
         "scope": "本轮修复提交函数并发防重、过期页面回包与确认草稿一致性；真实浏览器业务未验",
         "source": "docs/delivery/R2-STARTUP-CAPTURE-SUBMISSION.md",
         "receipt": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r2-evidence-20261111\\DELIVERY.json"
-      }
+      },
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-ADMIN-QUEUES",
@@ -1758,13 +2105,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F9 行 CAP-ADMIN-QUEUES"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-ADMIN-APPROVALS",
@@ -1778,11 +2129,11 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F9 行 CAP-ADMIN-APPROVALS"
       ],
       "currentPatch": null,
       "latestOfflineSlice": {
@@ -1790,7 +2141,11 @@
         "scope": "旧读取代次隔离、决议未知锁定与只读核查；当前JS进程范围，不宣称跨重载持久幂等",
         "source": "docs/delivery/R3-PERMISSION-RECOVERY.md",
         "receipt": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-delivery-r3-evidence-20261111\\DELIVERY.json"
-      }
+      },
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-ADMIN-CRON",
@@ -1804,13 +2159,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F9 行 CAP-ADMIN-CRON"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-ADMIN-CALLBACKS",
@@ -1824,13 +2183,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F9 行 CAP-ADMIN-CALLBACKS"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-ADMIN-OBSERVABILITY",
@@ -1844,13 +2207,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F9 行 CAP-ADMIN-OBSERVABILITY"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-ADMIN-APIUI",
@@ -1864,13 +2231,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F9 行 CAP-ADMIN-APIUI"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-ADMIN-SECURITYUI",
@@ -1884,13 +2255,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F9 行 CAP-ADMIN-SECURITYUI"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     },
     {
       "id": "CAP-APPUI",
@@ -1904,13 +2279,17 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "待核",
+      "candidateState": "已接线",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "生产接线及后续证据未逐项深核"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F8 行 CAP-APPUI"
       ],
-      "currentPatch": null
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": "待核",
+      "remainingBeforeP4Verdict": [
+        "生产接线及后续证据未逐项深核"
+      ]
     }
   ],
   "independentReview": {
@@ -1929,5 +2308,125 @@
     "currentKnownImplementationScopeOnly": 11,
     "currentUnimplementedOrIncomplete": 10,
     "remainingCommandsForDeepReview": 39
+  },
+  "baselineHistory": "fc6725109048b6cd9adda21a4aff190fa69012b0（账本成文基线，2026-11-11；P4 C-10=事实注记非缺陷，本轮改账同步 baseline）",
+  "offLedgerSuggestions": {
+    "note": "P4 §4 账外新增清单（九族 extraScope 去重 19 项）：未登记为正式行、不计入 counts.totalRows=90；处置建议照录 P4，是否立行归所有者裁决",
+    "items": [
+      {
+        "id": "EX-01",
+        "name": "CMD-508-ALIAS-501（508 全量群查询的 type=501 别名推送通道）",
+        "source": "AllListExecutors.kt:199,228 + QueryOutputScope.kt:24 + events.go:577",
+        "disposition": "对账时显式归属 508 行；501 结果通道语义边界已注记"
+      },
+      {
+        "id": "EX-02",
+        "name": "FLAG-D2-QUERY-RETENTION（-enable-query-retention/-514/-508/-239 部署 flag 族）",
+        "source": "config.go:176-181,245 + main.go:107,177-181",
+        "disposition": "505/506/508/514/239 结果通道部署门，建议入部署清单"
+      },
+      {
+        "id": "EX-03",
+        "name": "CH-EVENT-BYPASS（socketType=2 查询推送 EventBypass 通道，10 型共用）",
+        "source": "gateway/v2.go:798-804,863 + api/events.go:568-612",
+        "disposition": "通道级账外项，随查询族行注记"
+      },
+      {
+        "id": "EX-04",
+        "name": "CH-RAWCONFIRM-EXT（socketType=3 RAW_CONFIRM 扩展回执通道，508/514 共用）",
+        "source": "gateway/log514_result.go:9-33 + scheduler/log514_result.go:14 + multi508_result.go:14",
+        "disposition": "通道级账外项"
+      },
+      {
+        "id": "EX-05",
+        "name": "API-CORPS-GROUPS-SNAPSHOT（GET …/corps 与 …/groups 快照端点）",
+        "source": "spec.md:562-563,767；实现 openapi_rest.go",
+        "disposition": "账未见对应行，建议补记"
+      },
+      {
+        "id": "EX-06",
+        "name": "ADMIN-MULTI-508-QUERY（admin 508 逐项结果查询面）",
+        "source": "admin/multi_query.go:71 + admin/index.html:3106,3190-3232",
+        "disposition": "账外管理面"
+      },
+      {
+        "id": "EX-07",
+        "name": "CH-239-ATTACHED-504（239 成功附推 504 retained 专用通道，extraText=\"239\" 隔离）",
+        "source": "events.go:252-254 + console.go:185-188",
+        "disposition": "与 504 普通面（type=0 回调）双轨分离，已注记"
+      },
+      {
+        "id": "EX-08",
+        "name": "CMD-301/302（运行/错误日志上报，端侧本地触发面）",
+        "source": "RobotOpsExecutors.kt:31-106（ExecutorRegistry.kt:227-228）；REST 刻意不收（openapi_registry.go:35-37）",
+        "disposition": "上报类非提交面，维持账外"
+      },
+      {
+        "id": "EX-09",
+        "name": "CMD-305/306/307（清除指定指令/队列查询/配置更新通知）",
+        "source": "RobotOpsExecutors.kt:151/187/228；REST 等价面 openapi_rest.go:1093/1158/1063；注册表注明不收",
+        "disposition": "语义承接已在 docs/05:43 登记"
+      },
+      {
+        "id": "EX-10",
+        "name": "MOD-BESTEFFORT-SEND（BestEffortTextSend 实验发送通道，203 子机制）",
+        "source": "DeviceSessionLoop.kt:519-545 + commands/BestEffortTextSend.kt + docs/60",
+        "disposition": "生产未装配（bestEffortText 默认 null），不新增分母行"
+      },
+      {
+        "id": "EX-11",
+        "name": "MOD-TRUSTED-SCREEN-ADAPTERS（TrustedTextSend/ScreenEvidenceTextSend 证据适配器）",
+        "source": "DeviceSessionLoop.kt:547-612；SessionRuntime.kt:374-393 生产装配全 null",
+        "disposition": "203 行内机制，不新增分母行"
+      },
+      {
+        "id": "EX-12",
+        "name": "CTRL-901-902（控制消息凭据轮换/撤销；服务端无生产广播路径）",
+        "source": "wire/control.go:13-14 + fixtures + DeviceSessionLoop.kt:90-93",
+        "disposition": "账外；如需闭环另立卡"
+      },
+      {
+        "id": "EX-13",
+        "name": "CTRL-903-904（控制消息 RESYNC/journal_replay）",
+        "source": "v2.go:1169 sendResync + :810-820 ReconcileJournal；端侧 DeviceSessionLoop.kt:59-63",
+        "disposition": "生产接线完整但不在账内"
+      },
+      {
+        "id": "EX-14",
+        "name": "MOD-RUNTIME-WINDOW（U1 运行时段调度器 RuntimeWindowScheduler）",
+        "source": "SessionRuntime.kt:73-87",
+        "disposition": "可归 CAP-CONFIG 消费面"
+      },
+      {
+        "id": "EX-15",
+        "name": "CTL-904-CAPTURE-SCOPE（capture_scope_v1 直达加密控制交换）",
+        "source": "gateway/capture_scope.go:38-87 + DeviceSessionLoop.kt:410",
+        "disposition": "W2A 已补冻结面（spec v1.3.0 §5.7.4 + capture-scope.schema.json）；账本立行仍待裁决"
+      },
+      {
+        "id": "EX-16",
+        "name": "CTL-101-CAPTURE-RECEIPT（socketType=101 上报内联 captureReceipt ACK marker）",
+        "source": "DeviceSessionLoop.kt:439-447 + spec.md:404（2026-11-12 增补节）+ fixtures golden",
+        "disposition": "已有合同，账外注记"
+      },
+      {
+        "id": "EX-17",
+        "name": "MOD-CONTROLLED-ADMIN（受控管理面独立装配 6002/6003 profile）",
+        "source": "cmd/controlled-bootstrap/main.go + controlled_lifecycle.go + admin/controlled.go:16-40",
+        "disposition": "显式旗标进入，非默认装配"
+      },
+      {
+        "id": "EX-18",
+        "name": "CMD-235（点击聊天推荐条；官方定案、排期 W-M6 B3）",
+        "source": "openapi_registry.go:41-43 排除注释；端侧 ClickRecommendItemExecutor.kt:26 已实现并注册",
+        "disposition": "账内无行=既定口径；W-M6 开闸时须同步分级表"
+      },
+      {
+        "id": "EX-19",
+        "name": "MOD-D2-QUERY-RETENTION（D2 查询结果保留运行时，跨指令服务端子系统）",
+        "source": "sqlite/query_retention.go 等 + flag 族 + main.go:107-118/176-259",
+        "disposition": "账内仅散见注记，无独立 CAP 行"
+      }
+    ]
   }
 }
