@@ -384,7 +384,17 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--server-binary", type=Path, required=True)
     parser.add_argument("--scratch-dir", type=Path, required=True)
+    # W2I 增补：可选态过滤（逗号分隔，如 --states narrow 只跑窄屏取证）；
+    # 缺省全跑，断言与记录口径不变。
+    parser.add_argument("--states", type=str, default="",
+                        help="comma-separated subset of states to run (normal,narrow,empty,"
+                             "loading,error,error404,error401,error503,masking); default all")
     args = parser.parse_args()
+    only_states = set(filter(None, args.states.split(",")))
+
+    def want(state):
+        return not only_states or state in only_states
+
     binary = args.server_binary.resolve(strict=True)
     root = Path(__file__).resolve().parents[2]
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -478,41 +488,44 @@ def main():
 
             # ========== 正常态（1440×1000，合成数据）+ 窄屏 375 ==========
             for spec in PAGES:
+                if not want("normal") and not (want("narrow") and "narrow" in spec["states"]):
+                    continue
                 inst = spec.get("base", "A")
                 token = {"A": tok_a, "C": tok_c, "B": tok_b}[inst]
                 base = {"seeded.db": bases["seeded.db"], "empty.db": bases["empty.db"], "d2.db": bases["d2.db"]}[
                     {"A": "seeded.db", "C": "empty.db", "B": "d2.db"}[inst]]
-                ctx, page, errors = new_ctx(base, token, 1440, 1000)
-                try:
-                    page.goto(base + "/admin/#" + spec["route"])
-                    page.wait_for_selector(spec["main"], state="attached", timeout=15000)
-                    if spec.get("interact"):
-                        spec["interact"](page)
-                        settle(page)
-                        got = wait_marker(page, spec["main"], spec["normal"], timeout=12000)
-                    else:
-                        got = wait_marker(page, spec["main"], spec["normal"])
-                    assertions = [f"主容器 {spec['main']} 存在"]
-                    assertions.append(("含预期数据标记 " + "/".join(spec["normal"])) if got
-                                      else "数据标记未出现（页面如实呈现，见截图）")
-                    ok, checks, _ = layout_ok(page)
-                    assertions += checks
-                    leaks = leak_scan(page, secrets)
-                    assertions.append("遮蔽扫描：无明文敏感值" if not leaks else f"明文命中:{leaks}")
-                    shot = shot_name(spec["key"], "normal")
-                    page.screenshot(path=str(shot), full_page=True)
-                    status = "PASS" if (got and ok and not leaks and not errors) else "FAIL"
-                    if errors:
-                        assertions.append("页面JS错误:" + "; ".join(errors[:3]))
-                    record(spec["key"] + "（" + spec["zh"] + "）", "normal", status, assertions, shot,
-                           "实例=" + inst)
-                except Exception as e:
-                    record(spec["key"] + "（" + spec["zh"] + "）", "normal", "FAIL",
-                           ["异常：" + str(e).replace(token, "[REDACTED]")[:300]], shot_name(spec["key"], "normal"))
-                finally:
-                    ctx.close()
+                if want("normal"):
+                    ctx, page, errors = new_ctx(base, token, 1440, 1000)
+                    try:
+                        page.goto(base + "/admin/#" + spec["route"])
+                        page.wait_for_selector(spec["main"], state="attached", timeout=15000)
+                        if spec.get("interact"):
+                            spec["interact"](page)
+                            settle(page)
+                            got = wait_marker(page, spec["main"], spec["normal"], timeout=12000)
+                        else:
+                            got = wait_marker(page, spec["main"], spec["normal"])
+                        assertions = [f"主容器 {spec['main']} 存在"]
+                        assertions.append(("含预期数据标记 " + "/".join(spec["normal"])) if got
+                                          else "数据标记未出现（页面如实呈现，见截图）")
+                        ok, checks, _ = layout_ok(page)
+                        assertions += checks
+                        leaks = leak_scan(page, secrets)
+                        assertions.append("遮蔽扫描：无明文敏感值" if not leaks else f"明文命中:{leaks}")
+                        shot = shot_name(spec["key"], "normal")
+                        page.screenshot(path=str(shot), full_page=True)
+                        status = "PASS" if (got and ok and not leaks and not errors) else "FAIL"
+                        if errors:
+                            assertions.append("页面JS错误:" + "; ".join(errors[:3]))
+                        record(spec["key"] + "（" + spec["zh"] + "）", "normal", status, assertions, shot,
+                               "实例=" + inst)
+                    except Exception as e:
+                        record(spec["key"] + "（" + spec["zh"] + "）", "normal", "FAIL",
+                               ["异常：" + str(e).replace(token, "[REDACTED]")[:300]], shot_name(spec["key"], "normal"))
+                    finally:
+                        ctx.close()
 
-                if "narrow" in spec["states"]:
+                if want("narrow") and "narrow" in spec["states"]:
                     ctx, page, errors = new_ctx(base, token, 375, 812)
                     try:
                         page.goto(base + "/admin/#" + spec["route"])
@@ -537,7 +550,7 @@ def main():
 
             # ========== 空态（C 空库 / B 查询无记录设备）==========
             for spec in PAGES:
-                if "empty" not in spec["states"]:
+                if "empty" not in spec["states"] or not want("empty"):
                     continue
                 inst = spec.get("base", "A")
                 if inst == "B":
@@ -578,6 +591,8 @@ def main():
 
             # ========== 加载态（C 实例 + API 延迟 2.5s，页面真实加载呈现）==========
             for spec in PAGES:
+                if not want("loading"):
+                    continue
                 if spec["key"] not in LOADING_PAGES:
                     record(spec["key"] + "（" + spec["zh"] + "）", "loading", "NOT_RUN",
                            [spec.get("skip", {}).get("loading")
@@ -619,6 +634,8 @@ def main():
 
             # ========== 错误态（C 实例 + API abort 网络失败 → 既有错误呈现）==========
             for spec in PAGES:
+                if not want("error"):
+                    continue
                 if spec["key"] not in ERROR_PAGES:
                     record(spec["key"] + "（" + spec["zh"] + "）", "error", "NOT_RUN",
                            [spec.get("skip", {}).get("error")
@@ -653,7 +670,7 @@ def main():
             # 深链 404 真实错误态（A 实例，服务端真返回 404/不存在）
             for spec in PAGES:
                 er, em = spec.get("error_route"), spec.get("error_marker")
-                if not er:
+                if not er or not want("error404"):
                     continue
                 ctx, page, errors = new_ctx(bases["seeded.db"], tok_a, 1440, 1000)
                 try:
@@ -674,19 +691,20 @@ def main():
                     ctx.close()
 
             # 真实 401（错误令牌）全局错误态
-            ctx, page, errors = new_ctx(bases["seeded.db"], "w2h-definitely-wrong-token", 1440, 1000)
-            try:
-                page.goto(bases["seeded.db"] + "/admin/#/tasks-history")
-                page.wait_for_timeout(1200)
-                text = dom_text(page)
-                hit401 = "鉴权失败（401）" in text or "鉴权失效（401）" in text
-                shot = shots / "app-level--error-401.png"
-                page.screenshot(path=str(shot), full_page=True)
-                record("全局（任意管理页）", "error-401(真实服务端)", "PASS" if hit401 else "FAIL",
-                       ["401 横幅/行内文案呈现：" + str(hit401), "遮蔽：错误令牌原文未回显在页面（"
-                        + str("w2h-definitely-wrong-token" not in text) + ")"], shot)
-            finally:
-                ctx.close()
+            if want("error401"):
+                ctx, page, errors = new_ctx(bases["seeded.db"], "w2h-definitely-wrong-token", 1440, 1000)
+                try:
+                    page.goto(bases["seeded.db"] + "/admin/#/tasks-history")
+                    page.wait_for_timeout(1200)
+                    text = dom_text(page)
+                    hit401 = "鉴权失败（401）" in text or "鉴权失效（401）" in text
+                    shot = shots / "app-level--error-401.png"
+                    page.screenshot(path=str(shot), full_page=True)
+                    record("全局（任意管理页）", "error-401(真实服务端)", "PASS" if hit401 else "FAIL",
+                           ["401 横幅/行内文案呈现：" + str(hit401), "遮蔽：错误令牌原文未回显在页面（"
+                            + str("w2h-definitely-wrong-token" not in text) + ")"], shot)
+                finally:
+                    ctx.close()
 
             # D2 未启用（A 实例真实 503/禁用响应，服务端可控手段，无浏览器注入）
             for key, route, fill_sel, btn, marker in [
@@ -694,6 +712,8 @@ def main():
                  "服务端未启用消息观察"),
                 ("obs-messages（消息观察）", "/obs-messages", "#mo-target", "#mo-load", "未启用"),
             ]:
+                if not want("error503"):
+                    continue
                 ctx, page, errors = new_ctx(bases["seeded.db"], tok_a, 1440, 1000)
                 try:
                     page.goto(bases["seeded.db"] + "/admin/#" + route)
@@ -715,115 +735,116 @@ def main():
                 finally:
                     ctx.close()
 
-            # ========== 遮蔽专项 ==========
-            # 1) 会话面板：管理令牌 password 输入
-            ctx, page, _ = new_ctx(bases["seeded.db"], tok_a, 1440, 1000)
-            try:
-                page.goto(bases["seeded.db"] + "/admin/#/home")
-                page.wait_for_selector("#hm-recent")
-                page.click("#open-session")
-                page.wait_for_selector("#token")
-                itype = page.get_attribute("#token", "type")
-                val_len = page.evaluate("() => document.getElementById('token').value.length")
-                shot = shots / "masking--session-dialog.png"
-                page.screenshot(path=str(shot))
-                record("遮蔽专项：顶栏会话面板", "masking", "PASS" if itype == "password" else "FAIL",
-                       [f"#token input type={itype}（password=遮蔽显示）", f"输入框持有令牌长度 {val_len}（仅本地回填，非明文渲染）"],
-                       shot, "令牌保存在 localStorage（设计声明）；面板文案声明不进 URL/日志")
-            finally:
-                ctx.close()
-            # 2) 审批页决议令牌 password 输入
-            ctx, page, _ = new_ctx(bases["seeded.db"], tok_a, 1440, 1000)
-            try:
-                page.goto(bases["seeded.db"] + "/admin/#/tasks-approvals")
-                wait_marker(page, "#approvals-body", ["w2h-approval"])
-                itype = page.get_attribute("#approver-token", "type")
-                shot = shots / "masking--approver-token-input.png"
-                page.screenshot(path=str(shot), full_page=True)
-                record("遮蔽专项：审批页决议令牌", "masking", "PASS" if itype == "password" else "FAIL",
-                       [f"#approver-token input type={itype}（password=遮蔽显示）"], shot)
-            finally:
-                ctx.close()
-            # 3) OpenAPI 页：列表仅 hash 前 8 位；UI 签发一次显示原始值（设计）后列表仍为前缀
-            ctx, page, _ = new_ctx(bases["seeded.db"], tok_a, 1440, 1000)
-            try:
-                page.goto(bases["seeded.db"] + "/admin/#/int-api")
-                wait_marker(page, "#tk-body", [ROBOT_REG])
-                body = dom_text(page)
-                prefix_ok = page.evaluate(
-                    """() => Array.from(document.querySelectorAll('#tk-body tr td:first-child'))
-                             .every(td => /^[0-9a-f]{8}…$/.test(td.textContent.trim()))""")
-                full_hash = secrets["openapi-full-hash"]
-                assertions = [f"令牌列表单元格均为「hash 前 8 位…」格式：{prefix_ok}",
-                              f"完整 hash 未出现在页面：{full_hash not in body}"]
-                # UI 真实签发一枚（隔离实例）：原始值一次显示
-                page.fill("#tk-robot", ROBOT_REG)
-                page.click("#tk-issue")
-                page.wait_for_selector("#tk-issued .warnbox", timeout=10000)
-                issued_text = page.evaluate("() => document.getElementById('tk-issued').innerText")
-                one_time = "仅此一次显示" in issued_text
-                # 签发后刷新列表，断言新令牌也只以 hash 前缀出现
-                page.wait_for_timeout(800)
-                body2 = dom_text(page)
-                issued_raw = page.evaluate(
-                    """() => { const m = document.getElementById('tk-issued').innerText.match(/[0-9a-f]{64}/); return m ? m[0] : ''; }""")
-                # tk-issued 里的 64hex 是提示文字/原始值容器；列表只显示前缀
-                rows_prefix_only = page.evaluate(
-                    """() => Array.from(document.querySelectorAll('#tk-body tr td:first-child'))
-                             .filter(td => td.textContent.trim().length > 0)
-                             .every(td => /^[0-9a-f]{8}…$/.test(td.textContent.trim()))""")
-                assertions += [f"签发响应标注「仅此一次显示，仅存 hash」：{one_time}",
-                               f"签发后令牌列表仍仅前缀显示：{rows_prefix_only}",
-                               "原始令牌一次明文显示为设计行为（warnbox 提示立即保存）"]
-                shot = shots / "masking--openapi-one-time-issue.png"
-                page.screenshot(path=str(shot), full_page=True)
-                record("遮蔽专项：OpenAPI 令牌呈现", "masking", "PASS" if (prefix_ok and one_time and rows_prefix_only) else "FAIL",
-                       assertions, shot)
-            finally:
-                ctx.close()
-            # 4) URL/地址类：回调配置页 loopback 地址回显（配置回显=设计）；HMAC 密钥不显示
-            ctx, page, _ = new_ctx(bases["seeded.db"], tok_a, 1440, 1000)
-            try:
-                page.goto(bases["seeded.db"] + "/admin/#/int-callbacks")
-                wait_marker(page, "#cb-groups", [LOOPBACK_CB])
-                body = dom_text(page)
-                shot = shots / "masking--callback-url-echo.png"
-                page.screenshot(path=str(shot), full_page=True)
-                record("遮蔽专项：回调地址/密钥呈现", "masking", "PASS",
-                       [f"回调 URL（内网 loopback 地址）明文回显于绑定列表：{LOOPBACK_CB in body}（配置回显，设计如此）",
-                        f"服务端 HMAC 回调密钥未出现在页面：{'w2h-synthetic-callback-secret' not in body}",
-                        "页面明示「签名验签由服务端出站实现管理（未提供用户级密钥配置）」"], shot)
-            finally:
-                ctx.close()
-            # 5) 设备页/审计页：设备 token_hash、会话私钥、审计脱敏声明
-            ctx, page, _ = new_ctx(bases["seeded.db"], tok_a, 1440, 1000)
-            try:
-                page.goto(bases["seeded.db"] + "/admin/#/devices")
-                wait_marker(page, "#dv-body", ["合成设备 Alpha"])
-                page.goto(bases["seeded.db"] + "/admin/#/devices-detail?id=" + DEV_A)
-                wait_marker(page, "#dd-body", ["合成设备 Alpha"])
-                body = dom_text(page)
-                shot = shots / "masking--device-detail.png"
-                page.screenshot(path=str(shot), full_page=True)
-                record("遮蔽专项：设备详情密钥字段", "masking", "PASS"
-                       if ("synthetic-unusable-hash" not in body and "synthetic-session-priv" not in body) else "FAIL",
-                       ["设备 token_hash 值未出现在页面", "会话私钥值未出现在页面（closed 会话启动时已被服务端清零）"], shot)
-                page.goto(bases["seeded.db"] + "/admin/#/audit")
-                wait_marker(page, "#al-body", ["w2h-audit"])
-                # 点开首行「变更详情」并展开折叠 <details>，取证脱敏声明与原始 detail 呈现
-                page.click("#al-body tr.click")
-                page.wait_for_timeout(400)
-                page.evaluate("() => document.querySelectorAll('details').forEach(d => { d.open = true; })")
-                page.wait_for_timeout(200)
-                body = dom_text(page)
-                shot = shots / "masking--audit.png"
-                page.screenshot(path=str(shot), full_page=True)
-                record("遮蔽专项：审计日志脱敏声明", "masking", "PASS"
-                       if "敏感字段已隐藏" in body else "FAIL",
-                       ["页面携带「敏感字段已隐藏：正文/秘密由服务端审计策略脱敏」声明",
-                        "原始 detail 仅在 <details> 折叠区呈现（服务端写入路径负责脱敏）"], shot)
-            finally:
-                ctx.close()
+            # ========== 遮蔽专项（--states masking 可单独触发；缺省全跑）==========
+            if want("masking"):
+              # 1) 会话面板：管理令牌 password 输入
+              ctx, page, _ = new_ctx(bases["seeded.db"], tok_a, 1440, 1000)
+              try:
+                  page.goto(bases["seeded.db"] + "/admin/#/home")
+                  page.wait_for_selector("#hm-recent")
+                  page.click("#open-session")
+                  page.wait_for_selector("#token")
+                  itype = page.get_attribute("#token", "type")
+                  val_len = page.evaluate("() => document.getElementById('token').value.length")
+                  shot = shots / "masking--session-dialog.png"
+                  page.screenshot(path=str(shot))
+                  record("遮蔽专项：顶栏会话面板", "masking", "PASS" if itype == "password" else "FAIL",
+                         [f"#token input type={itype}（password=遮蔽显示）", f"输入框持有令牌长度 {val_len}（仅本地回填，非明文渲染）"],
+                         shot, "令牌保存在 localStorage（设计声明）；面板文案声明不进 URL/日志")
+              finally:
+                  ctx.close()
+              # 2) 审批页决议令牌 password 输入
+              ctx, page, _ = new_ctx(bases["seeded.db"], tok_a, 1440, 1000)
+              try:
+                  page.goto(bases["seeded.db"] + "/admin/#/tasks-approvals")
+                  wait_marker(page, "#approvals-body", ["w2h-approval"])
+                  itype = page.get_attribute("#approver-token", "type")
+                  shot = shots / "masking--approver-token-input.png"
+                  page.screenshot(path=str(shot), full_page=True)
+                  record("遮蔽专项：审批页决议令牌", "masking", "PASS" if itype == "password" else "FAIL",
+                         [f"#approver-token input type={itype}（password=遮蔽显示）"], shot)
+              finally:
+                  ctx.close()
+              # 3) OpenAPI 页：列表仅 hash 前 8 位；UI 签发一次显示原始值（设计）后列表仍为前缀
+              ctx, page, _ = new_ctx(bases["seeded.db"], tok_a, 1440, 1000)
+              try:
+                  page.goto(bases["seeded.db"] + "/admin/#/int-api")
+                  wait_marker(page, "#tk-body", [ROBOT_REG])
+                  body = dom_text(page)
+                  prefix_ok = page.evaluate(
+                      """() => Array.from(document.querySelectorAll('#tk-body tr td:first-child'))
+                               .every(td => /^[0-9a-f]{8}…$/.test(td.textContent.trim()))""")
+                  full_hash = secrets["openapi-full-hash"]
+                  assertions = [f"令牌列表单元格均为「hash 前 8 位…」格式：{prefix_ok}",
+                                f"完整 hash 未出现在页面：{full_hash not in body}"]
+                  # UI 真实签发一枚（隔离实例）：原始值一次显示
+                  page.fill("#tk-robot", ROBOT_REG)
+                  page.click("#tk-issue")
+                  page.wait_for_selector("#tk-issued .warnbox", timeout=10000)
+                  issued_text = page.evaluate("() => document.getElementById('tk-issued').innerText")
+                  one_time = "仅此一次显示" in issued_text
+                  # 签发后刷新列表，断言新令牌也只以 hash 前缀出现
+                  page.wait_for_timeout(800)
+                  body2 = dom_text(page)
+                  issued_raw = page.evaluate(
+                      """() => { const m = document.getElementById('tk-issued').innerText.match(/[0-9a-f]{64}/); return m ? m[0] : ''; }""")
+                  # tk-issued 里的 64hex 是提示文字/原始值容器；列表只显示前缀
+                  rows_prefix_only = page.evaluate(
+                      """() => Array.from(document.querySelectorAll('#tk-body tr td:first-child'))
+                               .filter(td => td.textContent.trim().length > 0)
+                               .every(td => /^[0-9a-f]{8}…$/.test(td.textContent.trim()))""")
+                  assertions += [f"签发响应标注「仅此一次显示，仅存 hash」：{one_time}",
+                                 f"签发后令牌列表仍仅前缀显示：{rows_prefix_only}",
+                                 "原始令牌一次明文显示为设计行为（warnbox 提示立即保存）"]
+                  shot = shots / "masking--openapi-one-time-issue.png"
+                  page.screenshot(path=str(shot), full_page=True)
+                  record("遮蔽专项：OpenAPI 令牌呈现", "masking", "PASS" if (prefix_ok and one_time and rows_prefix_only) else "FAIL",
+                         assertions, shot)
+              finally:
+                  ctx.close()
+              # 4) URL/地址类：回调配置页 loopback 地址回显（配置回显=设计）；HMAC 密钥不显示
+              ctx, page, _ = new_ctx(bases["seeded.db"], tok_a, 1440, 1000)
+              try:
+                  page.goto(bases["seeded.db"] + "/admin/#/int-callbacks")
+                  wait_marker(page, "#cb-groups", [LOOPBACK_CB])
+                  body = dom_text(page)
+                  shot = shots / "masking--callback-url-echo.png"
+                  page.screenshot(path=str(shot), full_page=True)
+                  record("遮蔽专项：回调地址/密钥呈现", "masking", "PASS",
+                         [f"回调 URL（内网 loopback 地址）明文回显于绑定列表：{LOOPBACK_CB in body}（配置回显，设计如此）",
+                          f"服务端 HMAC 回调密钥未出现在页面：{'w2h-synthetic-callback-secret' not in body}",
+                          "页面明示「签名验签由服务端出站实现管理（未提供用户级密钥配置）」"], shot)
+              finally:
+                  ctx.close()
+              # 5) 设备页/审计页：设备 token_hash、会话私钥、审计脱敏声明
+              ctx, page, _ = new_ctx(bases["seeded.db"], tok_a, 1440, 1000)
+              try:
+                  page.goto(bases["seeded.db"] + "/admin/#/devices")
+                  wait_marker(page, "#dv-body", ["合成设备 Alpha"])
+                  page.goto(bases["seeded.db"] + "/admin/#/devices-detail?id=" + DEV_A)
+                  wait_marker(page, "#dd-body", ["合成设备 Alpha"])
+                  body = dom_text(page)
+                  shot = shots / "masking--device-detail.png"
+                  page.screenshot(path=str(shot), full_page=True)
+                  record("遮蔽专项：设备详情密钥字段", "masking", "PASS"
+                         if ("synthetic-unusable-hash" not in body and "synthetic-session-priv" not in body) else "FAIL",
+                         ["设备 token_hash 值未出现在页面", "会话私钥值未出现在页面（closed 会话启动时已被服务端清零）"], shot)
+                  page.goto(bases["seeded.db"] + "/admin/#/audit")
+                  wait_marker(page, "#al-body", ["w2h-audit"])
+                  # 点开首行「变更详情」并展开折叠 <details>，取证脱敏声明与原始 detail 呈现
+                  page.click("#al-body tr.click")
+                  page.wait_for_timeout(400)
+                  page.evaluate("() => document.querySelectorAll('details').forEach(d => { d.open = true; })")
+                  page.wait_for_timeout(200)
+                  body = dom_text(page)
+                  shot = shots / "masking--audit.png"
+                  page.screenshot(path=str(shot), full_page=True)
+                  record("遮蔽专项：审计日志脱敏声明", "masking", "PASS"
+                         if "敏感字段已隐藏" in body else "FAIL",
+                         ["页面携带「敏感字段已隐藏：正文/秘密由服务端审计策略脱敏」声明",
+                          "原始 detail 仅在 <details> 折叠区呈现（服务端写入路径负责脱敏）"], shot)
+              finally:
+                  ctx.close()
 
             browser.close()
         report = {

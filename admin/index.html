@@ -406,6 +406,31 @@
     .pagehead h1 { font-size:24px; } .pageacts { padding-top:6px; }
     .statband { border-radius:12px; } .sb-item { padding:6px 12px; } .bandstats .bs { padding:8px 14px; }
   }
+  /* ===== 窄屏收窄策略（≤768px，W2I）：宽表容器内横滚 + 控件/流程带换行 =====
+     根因：多列宽表（nowrap 表头 + mono 长标识）与长选项下拉框的内容最小宽把
+     卡片（网格项 min-width:auto=内容最小宽）撑到 375px 视口之外 → 文档横向溢出。
+     策略（不删列、不裁切、桌面态零影响——全部限定 ≤768px）：
+       1) 网格子项允许收缩至轨道宽（滚动容器自动最小尺寸为 0）；
+       2) 卡片/日志壳成为横向滚动容器：宽表在容器内滚动（无内容裁切）；
+       3) 表单控件按容器收窄（长选项下拉折行显示，弹开仍见全文）；
+       4) 深色流程节点带四节点折两行；键值行长键允许换行。 */
+  @media (max-width:768px){
+    .wiz > *, .grid2 > *, .grid-home > *, .grid-main-side > * { min-width:0; }
+    section.card, #modal .box { overflow-x:auto; }
+    .logwrap { overflow-x:auto; overflow-y:hidden; }
+    select, input { max-width:100%; }
+    thead th { white-space:normal; }
+    .pagehead { flex-wrap:wrap; }
+    .row label { flex-wrap:wrap; min-width:0; }
+    .kvrow { flex-wrap:wrap; }
+    .kvrow .k { white-space:normal; }
+    .dpflow { flex-wrap:wrap; row-gap:12px; }
+    .dpflow::before { display:none; }
+    .fl-node { width:46%; min-width:0; }
+    .miniflow { flex-wrap:wrap; row-gap:10px; }
+    .miniflow::before { display:none; }
+    .mf-node { width:46%; }
+  }
 </style>
 </head>
 <body>
