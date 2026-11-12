@@ -104,10 +104,65 @@ class AccessibilityUiDriver(
             QueryWindowPolicy.rejection(initial.copy(rootPresent = root != null,
                 rootPackageMatches = rootMetadata.first, rootWindowId = rootMetadata.second))
                 ?.let { refuse(it) }
-            QueryWindowObservation(AndroidUiNode(active), activeMetadata.second)
+            // G5 root 选取缺陷修复（2026-11-12，507 live 诊断：企微 AI 助手常驻悬浮窗占据
+            // rootInActiveWindow）：以上窗口清单/归属校验全部通过后，active root 仍可能是
+            // 无主界面锚的辅助浮层。此时在已核 TARGET 属主 application 窗口内确定性选取
+            // 主内容根（MainRootSelection：含 ibe 优先 → 节点数最大且面积≈最大观测根）。
+            // 校验代码路径零改动；UNKNOWN 属主窗口绝入候选。决策按窗口集键缓存
+            //（观察根本身每次仍取现窗新快照，页面导航不致读到陈树）。
+            val windowKey = queryRead(QueryWindowRejection.WINDOW_METADATA_READ_FAILED) {
+                windows.joinToString(",") { window -> "${window.id}:${window.type}" } + "@${activeMetadata.second}"
+            }
+            val cached = mainRootDecision
+            val decision = if (cached != null && cached.key == windowKey) cached else {
+                val computed = queryRead(QueryWindowRejection.WINDOW_ROOT_READ_FAILED) {
+                    val candidates = windows.mapIndexed { index, window ->
+                        val candidateRoot = try { window.root } catch (_: Exception) { null }
+                        val wrapped = candidateRoot?.let(::AndroidUiNode)
+                        MainRootSelection.Candidate(
+                            ordinal = index,
+                            root = wrapped,
+                            windowId = window.id,
+                            application = window.type == AccessibilityWindowInfo.TYPE_APPLICATION,
+                            targetOwner = wrapped?.packageName == WETARGET_PACKAGE,
+                        )
+                    }
+                    MainRootSelection.select(AndroidUiNode(active), activeMetadata.second, candidates)
+                }
+                SelectionDecision(windowKey, computed.changedRoot,
+                    computed.takeIf { it.changedRoot }?.windowId, computed.summary).also { mainRootDecision = it }
+            }
+            lastMainRootSelectionDiagnostic = decision.summary
+            if (!decision.changedRoot) {
+                QueryWindowObservation(AndroidUiNode(active), activeMetadata.second)
+            } else {
+                val freshRoot = queryRead(QueryWindowRejection.WINDOW_ROOT_READ_FAILED) {
+                    windows.firstOrNull { window -> window.id == decision.selectedWindowId }?.root
+                } ?: throw QueryWindowRejected(QueryWindowRejection.WINDOW_ROOT_READ_FAILED)
+                val wrapped = AndroidUiNode(freshRoot)
+                val freshWindowId = queryRead(QueryWindowRejection.WINDOW_ROOT_READ_FAILED) {
+                    wrapped.windowId ?: decision.selectedWindowId
+                } ?: throw QueryWindowRejected(QueryWindowRejection.ACTIVE_WINDOW_ID_UNKNOWN)
+                QueryWindowObservation(wrapped, freshWindowId)
+            }
         },
         back = { service?.performGlobalAction(AccessibilityServiceHelper.GLOBAL_ACTION_BACK) == true },
     )
+
+    /** Cached main-root decision; the key covers the window set (id:type) plus the active window id. */
+    private class SelectionDecision(
+        val key: String,
+        val changedRoot: Boolean,
+        val selectedWindowId: Int?,
+        val summary: String?,
+    )
+
+    @Volatile private var mainRootDecision: SelectionDecision? = null
+
+    /** G5 选取诊断（本地取证元数据；单窗/主界面锚在场恒 null）。 */
+    @Volatile private var lastMainRootSelectionDiagnostic: String? = null
+
+    override val mainRootSelectionDiagnostic: String? get() = lastMainRootSelectionDiagnostic
 
     private data class WindowMetadata(val window: AccessibilityWindowInfo, val active: Boolean,
         val focused: Boolean)

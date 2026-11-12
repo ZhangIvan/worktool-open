@@ -106,6 +106,9 @@ class QueryWindowGuard(
 
     override val lastTargetForegroundFailure: String get() = rejectionDiagnostic ?: "Query requires an unambiguous active application window"
 
+    /** Local main-root selection diagnostic from the underlying adapter; never an ownership input. */
+    override val mainRootSelectionDiagnostic: String? get() = timing.mainRootSelectionDiagnostic
+
     override fun currentRoot(): UiNode {
         val observed = observation()
         return GuardedNode(emptyList(), listOf(stamp(observed.root)), observed.windowId).also { lastRoot = it }

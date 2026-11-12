@@ -286,7 +286,8 @@ internal object CommonSteps {
         val tab = rules.bottomBarTab(root, WeworkSelectorIds.MESSAGE_TAB)
             ?: return@PlanStep StepOutcome.Failure(
                 ExecutorErrorCodes.NODE_NOT_FOUND,
-                "「消息」Tab 缺失（底栏容器或标签未命中；当前不在主界面？）",
+                "「消息」Tab 缺失（底栏容器或标签未命中；当前不在主界面？）" +
+                    (driver.mainRootSelectionDiagnostic?.let { " [$it]" } ?: ""),
             )
         clickOrReject(driver, tab, "「消息」Tab")
     }
@@ -302,7 +303,8 @@ internal object CommonSteps {
             ?.let { rules.bottomBarTab(it, WeworkSelectorIds.CONTACTS_TAB) }
             ?: return@PlanStep StepOutcome.Failure(
                 ExecutorErrorCodes.NODE_NOT_FOUND,
-                "「通讯录」Tab 缺失（底栏容器或标签未命中；当前不在主界面？）",
+                "「通讯录」Tab 缺失（底栏容器或标签未命中；当前不在主界面？）" +
+                    (driver.mainRootSelectionDiagnostic?.let { " [$it]" } ?: ""),
             )
         clickOrReject(driver, tab, "「通讯录」Tab")
     }
