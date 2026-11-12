@@ -452,6 +452,9 @@ class DeviceSessionLoop(
                 }
                 return
             }
+            // W2E：服务端回执 echo/重写（rememberReceipt 面）= 该终态已持久送达的观测
+            // 证据——标记后停止重连补发（503/capture marker 已在上方分支提前 return）。
+            session.confirmExecResultReceipt(frame.meta.commandId)
             onEvent?.invoke(
                 "回执帧已消费（socketType=3 commandId=${frame.meta.commandId} 单向确认，不入门禁）",
             )
