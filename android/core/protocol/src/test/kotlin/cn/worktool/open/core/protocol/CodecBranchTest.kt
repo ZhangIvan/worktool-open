@@ -5,6 +5,9 @@ package cn.worktool.open.core.protocol
 
 import cn.worktool.open.core.protocol.session.FrameBuilder
 import cn.worktool.open.core.protocol.session.SendSequencer
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -151,6 +154,63 @@ class CodecBranchTest {
         val env = (codec.decode(text) as WireMessage.V1).envelope
         val back = (codec.decode(codec.encodeV1(env)) as WireMessage.V1).envelope
         assertEquals(env.list[0].extras, back.list[0].extras)
+    }
+
+    // ---- 239 修复（W4Q6）：extras 中 KNOWN_KEYS 同名键的线上投影 ----
+
+    /**
+     * 239/504 源标记上线：执行器经 extras map 携带 extraText="239"/"504"（发布面
+     * WeworkMessageBean(type, extras=payload)，DeviceSessionLoop.publishStructuredReport），
+     * 序列化后 extraText 必须在线上帧存在（服务端 alias239 校验链依赖，W2D §七登记）。
+     * 修复前红：serialize 对 extras 中 KNOWN_KEYS 键无条件丢弃 → 线上帧无该字段。
+     */
+    @Test
+    fun `239修复-extras 携带的 extraText 源标记序列化上线`() {
+        val bean = WeworkMessageBean(
+            type = 504,
+            extras = mapOf(
+                "groupName" to kotlinx.serialization.json.JsonPrimitive("交付群"),
+                "qrcode" to kotlinx.serialization.json.JsonPrimitive("https://work.weixin.qq.com/ct/xyz"),
+                "extraText" to kotlinx.serialization.json.JsonPrimitive("239"),
+            ),
+        )
+        val wire = kotlinx.serialization.json.Json.encodeToString(WeworkMessageBeanSerializer, bean)
+        val obj = kotlinx.serialization.json.Json.parseToJsonElement(wire).jsonObject
+        assertEquals("239", obj["extraText"]?.jsonPrimitive?.content)
+        assertEquals("交付群", obj["groupName"]?.jsonPrimitive?.content)
+        // 504 主动面同族：extraText="504" 同样上线
+        val wire504 = kotlinx.serialization.json.Json.encodeToString(
+            WeworkMessageBeanSerializer,
+            bean.copy(extras = bean.extras + ("extraText" to kotlinx.serialization.json.JsonPrimitive("504"))),
+        )
+        assertEquals("504", kotlinx.serialization.json.Json.parseToJsonElement(wire504).jsonObject["extraText"]?.jsonPrimitive?.content)
+    }
+
+    /** 类型化字段优先（putIfAbsent 语义）：typed extraText 已写入 known 时不被 extras 同名值覆盖。 */
+    @Test
+    fun `239修复-类型化字段优先于 extras 同名键`() {
+        val bean = WeworkMessageBean(
+            type = 504,
+            extraText = "504",
+            extras = mapOf("extraText" to kotlinx.serialization.json.JsonPrimitive("239")),
+        )
+        val wire = kotlinx.serialization.json.Json.encodeToString(WeworkMessageBeanSerializer, bean)
+        assertEquals("504", kotlinx.serialization.json.Json.parseToJsonElement(wire).jsonObject["extraText"]?.jsonPrimitive?.content)
+    }
+
+    /** 线上往返回归护栏：deserialize 将已知键投影为类型化字段后再序列化，线上形态字节稳定。 */
+    @Test
+    fun `239修复-线上帧往返后 extraText 投影类型化字段且字节稳定`() {
+        val wire = """{"socketType":2,"meta":"m","list":[{"type":504,"groupName":"交付群","qrcode":"https://work.weixin.qq.com/ct/xyz","extraText":"239"}]}"""
+        val env = (codec.decode(wire) as WireMessage.V1).envelope
+        val bean = env.list[0]
+        assertEquals("239", bean.extraText)
+        assertTrue("extraText" !in bean.extras) // 已知键投影为类型化字段，不双写
+        val reEncoded = codec.encodeV1(env)
+        val obj = kotlinx.serialization.json.Json.parseToJsonElement(reEncoded).jsonObject
+        val item = obj["list"]!!.jsonArray[0].jsonObject
+        assertEquals("239", item["extraText"]?.jsonPrimitive?.content)
+        assertEquals(reEncoded, codec.encodeV1((codec.decode(reEncoded) as WireMessage.V1).envelope))
     }
 
     // ---- FrameBuilder 构造入口 ----

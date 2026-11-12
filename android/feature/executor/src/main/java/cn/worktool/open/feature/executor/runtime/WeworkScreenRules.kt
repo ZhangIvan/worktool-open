@@ -341,6 +341,19 @@ object WeworkSelectorIds {
     /** 扫一扫「相册」入口（233）。 */
     const val SCAN_ALBUM_ENTRY = "wework.scan.album_entry"
 
+    /**
+     * 扫一扫相册选图网格容器（233 选图步，W4Q6 补）：容器+首图（最近一张）模式
+     * 对齐 501/507 已校准容器族；**占位默认未真机校准，live 复验待校准**——
+     * 漂移时优先外置规则配置覆盖。
+     */
+    const val SCAN_ALBUM_GRID_CONTAINER = "wework.scan.album_grid_container"
+
+    /**
+     * 扫一扫相册网格最近一张图片条目（233 选图步，W4Q6 补；首图=最近，同 243
+     * 「相册第一张」假设）：**占位默认未真机校准，live 复验待校准**。
+     */
+    const val SCAN_ALBUM_RECENT_IMAGE = "wework.scan.album_recent_image"
+
     /** 扫码结果「加入群聊」按钮（233/243）。 */
     const val SCAN_JOIN_BUTTON = "wework.scan.join_button"
 
@@ -791,6 +804,16 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
             WeworkSelectorIds.BOARD_SUBMIT to sel(text = "确定", className = TEXT_VIEW),
             WeworkSelectorIds.SCAN_ENTRY to sel(text = "扫一扫", className = TEXT_VIEW),
             WeworkSelectorIds.SCAN_ALBUM_ENTRY to sel(text = "相册", className = TEXT_VIEW),
+            // 233 选图步（W4Q6 补）：容器+首图两选择器为占位默认（相册页网格未真机
+            // 校准，live 复验待校准）；选择器形态沿用既有版本化模式，漂移时外置配置覆盖。
+            WeworkSelectorIds.SCAN_ALBUM_GRID_CONTAINER to sel(
+                resourceId = "com.tencent.wework:id/scan_album_grid_container",
+                className = VIEW_GROUP_PLACEHOLDER,
+            ),
+            WeworkSelectorIds.SCAN_ALBUM_RECENT_IMAGE to sel(
+                resourceId = "com.tencent.wework:id/scan_album_recent_image",
+                className = "android.widget.ImageView",
+            ),
             WeworkSelectorIds.SCAN_JOIN_BUTTON to sel(text = "加入群聊", className = TEXT_VIEW),
             WeworkSelectorIds.CUSTOMER_GROUP_ENTRY to sel(text = "客户群", className = TEXT_VIEW),
             WeworkSelectorIds.LIVE_QR_NAME_INPUT to sel(

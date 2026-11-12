@@ -97,17 +97,17 @@ func TestCatalogExamplesFixtureInSync(t *testing.T) {
 }
 
 // TestSpecSection42RequiredInSync（2026-11-12 W2-1 协议车道登记补行，P4 C-8 收口
-// 配套；同日 W6 独审 F-2 注释对齐）：spec.md §4.2（v1.3.0）为 W-M5/W-M6 扩展段
-// 八型（236/237/238/239/240/512/514/515）补行后，登记面与本目录契约面必须保持
-// 一致——①八型在 §4.2 表内有行且常量名与上游 APK 常量实证一致；②§4.2 表下
-// 「补行八型必填集」块与目录 Required 逐字一致。断言面与实现严格一致（F-2 修正
-// 原注「块内顺序=目录顺序」的过宽声明）：只锁——条目数恰为八且键集=八型；每型
-// 条目文本与 strings.Join(Required, ", ") 逐字相等（单行内字段排列由此连带
-// 锁定与目录一致）；**不锁块内八条目之间的排列顺序**（当前按编号升序书写，属
-// 书写惯例非断言面）。任何一侧改动（目录必填增删/单行字段换序、spec 表行删除/
-// 改名/必填块值改写）不同步另一侧即红——防「spec 登记」与「提交面契约」漂移
-// 复发（八型均不在 prevalidate 表内，fixtures 由 TestCatalogExamplesFixtureInSync
-// 另行锁定，本测试补 spec 这第三面）。
+// 配套；同日 W6 独审 F-2 注释对齐；2026-11-13 W4Q6 增 244 扩为九型）：spec.md
+// §4.2 为 W-M5/W-M6 扩展段九型（236/237/238/239/240/244/512/514/515）补行后，
+// 登记面与本目录契约面必须保持一致——①九型在 §4.2 表内有行且常量名与上游 APK
+// 常量实证一致；②§4.2 表下「补行九型必填集」块与目录 Required 逐字一致。断言面
+// 与实现严格一致（F-2 修正原注「块内顺序=目录顺序」的过宽声明）：只锁——条目数
+// 恰为九且键集=九型；每型条目文本与 strings.Join(Required, ", ") 逐字相等（单行
+// 内字段排列由此连带锁定与目录一致）；**不锁块内九条目之间的排列顺序**（当前按
+// 编号升序书写，属书写惯例非断言面）。任何一侧改动（目录必填增删/单行字段换序、
+// spec 表行删除/改名/必填块值改写）不同步另一侧即红——防「spec 登记」与「提交面
+// 契约」漂移复发（九型均不在 prevalidate 表内，fixtures 由
+// TestCatalogExamplesFixtureInSync 另行锁定，本测试补 spec 这第三面）。
 func TestSpecSection42RequiredInSync(t *testing.T) {
 	raw, err := os.ReadFile("../../../protocol/spec.md")
 	if err != nil {
@@ -140,13 +140,14 @@ func TestSpecSection42RequiredInSync(t *testing.T) {
 		specConstants[typ] = strings.TrimSpace(fields[3])
 	}
 
-	// §4.2 表下「补行八型必填集」块：type → 必填列表（", " 分隔；「无」=空）。
+	// §4.2 表下「补行九型必填集」块：type → 必填列表（", " 分隔；「无」=空）。
 	expectedConstants := map[int]string{
 		236: "DELETE_SINGLE_DIRECTIONAL_CONTACT",
 		237: "WEWORK_CLEAN_CACHE",
 		238: "SEND_BATCH_TEXT_MESSAGE",
 		239: "CREATE_CUSTOMER_GROUP_LIVE_QRCODE",
 		240: "ADD_GROUP_BOARD_WEBPAGE",
+		244: "EXIT_GROUP",
 		512: "GET_GROUP_MEMBER_INFO",
 		514: "GET_LOG_SNIPPET",
 		515: "GET_GROUP_NAME_INFO",
@@ -155,7 +156,7 @@ func TestSpecSection42RequiredInSync(t *testing.T) {
 	inBlock := false
 	for _, ln := range lines {
 		if !inBlock {
-			if strings.Contains(ln, "补行八型必填集") {
+			if strings.Contains(ln, "补行九型必填集") {
 				inBlock = true
 			}
 			continue
@@ -185,7 +186,7 @@ func TestSpecSection42RequiredInSync(t *testing.T) {
 		specRequired[typ] = strings.TrimSpace(parts[1])
 	}
 	if len(specRequired) != len(expectedConstants) {
-		t.Fatalf("必填集块应恰含八型，实际 %d 条: %v", len(specRequired), specRequired)
+		t.Fatalf("必填集块应恰含九型，实际 %d 条: %v", len(specRequired), specRequired)
 	}
 
 	byType := map[int]adminCommandEntry{}
