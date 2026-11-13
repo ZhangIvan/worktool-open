@@ -165,6 +165,14 @@ class DeviceSessionLoop(
      * null (default) keeps 203 blocked exactly as before.
      */
     private val screenEvidenceSend: ScreenEvidenceSendConfiguration? = null,
+    /**
+     * W1 block 1c — TrustedTextSend V2 生产装配面。null（SessionRuntime 缺省；显式
+     * 用户裁决开关 [TrustedSendV2EnableSwitch] 关闭）= 203 保持既有阻断语义不变。
+     * 非空时逐指令经 [ClaimedTextAuthority.senderV2] 铸造：身份证据链 BOUND（块 1a）
+     * + 注册表校准 profile + 同一 durable journal CAS claim；外来窗口哨兵（块 1b）
+     * 由装配面注入。LOCAL_SENT 仍是本地证据；UNKNOWN 绝不自动重发。
+     */
+    private val trustedSendV2: TrustedSendV2Configuration? = null,
     /** Fresh executors capture these attempt-owned sinks, including their plan callbacks. */
     private val queryRegistryFactory: ((cn.worktool.open.feature.executor.query.QueryResultSink,
         cn.worktool.open.feature.executor.ports.StructuredResultSink) -> ExecutorRegistry)? = null,
@@ -585,15 +593,83 @@ class DeviceSessionLoop(
         }
 
         /**
+         * W1 block 1c — TrustedTextSend V2 mint. Same admission as the strict v1 path:
+         * only this successful durable CAS authorizes the attempt; the identity-evidence
+         * chain (block 1a) must re-bind the configured scope to the observed window for
+         * THIS intent's target, else null (203 blocked for this command, no fallback to
+         * a weaker sender). Authority loss mid-flight (session stop, pause, config change,
+         * accessibility unbind via snapshot null) resolves UNKNOWN with fault
+         * classification, never success and never auto-retry.
+         */
+        fun senderV2(intent: cn.worktool.open.feature.executor.intent.CommandIntent.SendText):
+            cn.worktool.open.feature.executor.commands.TrustedTextSendV2? {
+            val config = trustedSendV2 ?: return null
+            val installed = config.installedTargetVersion()
+            val configured = config.scopeFor(intent.targetRoom, installed)
+            if (configured.device != mode.scope.deviceId || configured.device != credentials.deviceId) return null
+            val admittedIntent = normalizer.normalize(codec.beans(record.body.getValue("payload")).single())
+            if (admittedIntent !is NormalizedIntent.Valid || admittedIntent.intent != intent) return null
+            // Block 1a live identity binding: refuse (not block the whole session) when the
+            // evidence chain cannot bind the configured target to the observed window/tree.
+            var blockedReason = TrustedSendV2BlockedReason.NOT_ADJUDICATED
+            val provision = config.assembly.assemble(configured, intent.targetRoom, installed) { blockedReason = it }
+            if (provision == null) {
+                onEvent?.invoke("Trusted send V2 not provisioned for commandId=${record.id} reason=$blockedReason; 203 stays blocked for this command")
+                return null
+            }
+            val scoped = provision.scope
+            val attempt = object : cn.worktool.open.feature.executor.commands.DurableSendAttempt {
+                override fun claim(request: cn.worktool.open.feature.executor.intent.CommandIntent.SendText,
+                    scope: cn.worktool.open.feature.executor.commands.SendScope): Boolean = synchronized(sendAuthorityLock) {
+                    if (!valid() || consumed || request != intent || scope != scoped) return@synchronized false
+                    val persisted = mode.journal.command(record.id) ?: return@synchronized false
+                    if (persisted.state != CommandState.STARTED || persisted.canonical != record.canonical) return@synchronized false
+                    consumed = true
+                    true
+                }
+            }
+            fun <T> mutate(action: () -> T): T? {
+                var result: T? = null
+                session.withReliableReady {
+                    synchronized(sendAuthorityLock) {
+                        if (valid() && consumed) result = action()
+                    }
+                }
+                return result
+            }
+            val inner = provision.ui
+            val innerDiagnostics = inner as? cn.worktool.open.feature.executor.commands.TrustedTextUiV2Diagnostics
+            fun authorityLost(): cn.worktool.open.feature.executor.commands.SendObservationFailure? =
+                if (!valid()) cn.worktool.open.feature.executor.commands.SendObservationFailure(
+                    cn.worktool.open.feature.executor.commands.SendFaultKind.AUTHORITY_LOST,
+                    "durable authority, session validity or permission lost mid-flight",
+                ) else null
+            val guardedUi = object : cn.worktool.open.feature.executor.commands.TrustedTextUiV2,
+                cn.worktool.open.feature.executor.commands.TrustedTextUiV2Diagnostics {
+                override fun snapshot() = synchronized(sendAuthorityLock) {
+                    if (valid()) inner.snapshot() else null
+                }
+                override fun inputIfUnchanged(before: cn.worktool.open.feature.executor.commands.SendSnapshotV2, text: String) =
+                    mutate { inner.inputIfUnchanged(before, text) } == true
+                override fun sendIfUnchanged(before: cn.worktool.open.feature.executor.commands.SendSnapshotV2) =
+                    mutate { inner.sendIfUnchanged(before) } == true
+                override fun pause() = inner.pause()
+                override fun lastObservationFailure() =
+                    authorityLost() ?: innerDiagnostics?.lastObservationFailure()
+            }
+            return cn.worktool.open.feature.executor.commands.TrustedTextSendV2(guardedUi, attempt, scoped)
+        }
+
+        /**
          * Screen-evidence 203 adapter, minted only from this successful durable CAS (same
          * admission as the strict path; A2-SAFE configuration gate stays in front, unchanged).
-         * Strict reviewed composition (trustedText) stays authoritative when provisioned.
+         * Strict reviewed composition (trustedText / trustedSendV2) stays authoritative when provisioned.
          * LOCAL_SENT is screen evidence only; recipient delivery is never claimed.
          */
         fun evidenceSender(intent: cn.worktool.open.feature.executor.intent.CommandIntent.SendText):
             cn.worktool.open.feature.executor.commands.ScreenEvidenceTextSend? {
             val config = screenEvidenceSend ?: return null
-            if (trustedText != null || mode.scope.deviceId != credentials.deviceId) return null
+            if (trustedText != null || trustedSendV2 != null || mode.scope.deviceId != credentials.deviceId) return null
             val admittedIntent = normalizer.normalize(codec.beans(record.body.getValue("payload")).single())
             if (admittedIntent !is NormalizedIntent.Valid || admittedIntent.intent != intent) return null
             val authority = object : cn.worktool.open.feature.executor.commands.ClaimedSendAuthority {
@@ -1022,10 +1098,13 @@ class DeviceSessionLoop(
             onEvent?.invoke("Experimental text ${observation.phase}: ${observation.reason}; durable UNKNOWN; phase not recoverable")
             return
         }
-        // Trusted send composition: strict reviewed evidence wins; the screen-evidence
-        // adapter is the fallback minted from the same durable claim (never both).
+        // Trusted send composition: strict reviewed evidence (v1) wins, then the v2
+        // evidence-ledger core (identity-evidence chain + foreign-window sentinel), then
+        // the screen-evidence adapter as the last fallback minted from the same durable
+        // claim (never more than one).
         val textSender: cn.worktool.open.feature.executor.commands.TextSendEvidence? =
             textIntent?.let { textAuthority?.sender(it) }
+                ?: textIntent?.let { textAuthority?.senderV2(it) }
                 ?: textIntent?.let { textAuthority?.evidenceSender(it) }
         val executionRegistry = if (textSender != null) ExecutorRegistry.of(
             cn.worktool.open.feature.executor.commands.SendTextExecutor(trustedSend = textSender,
@@ -1035,7 +1114,10 @@ class DeviceSessionLoop(
             // A local failure cannot prove the remote service did not accept an earlier action.
             // Nor may this execution's refusal overwrite a historical uncertain attempt.
             reliableMode!!.journal.unknown(commandId)
-            onEvent?.invoke("Trusted text execution unresolved: ${textResult?.observation ?: "UNKNOWN_NO_RESULT"}; no automatic resend")
+            // W1 block 1d: the machine-readable fault class (window drift / foreign window /
+            // tree broken / timeout / authority lost / ...) travels with the unresolved result.
+            onEvent?.invoke("Trusted text execution unresolved: ${textResult?.observation ?: "UNKNOWN_NO_RESULT"}" +
+                (textResult?.fault?.let { "/fault=$it" } ?: "") + "; no automatic resend")
             return
         }
         // 采纳项（docs/16 #12）：失败重试可配（app 装配层整单重跑；0 = 首错即停）。

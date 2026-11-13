@@ -58,9 +58,13 @@ import cn.worktool.open.feature.executor.intent.CommandIntent
  * re-opening user adjudication. Except for E-1, v2 does not lower the v1 safety
  * semantics.
  *
- * NOT PROVISIONED IN PRODUCTION: SessionRuntime does not assemble this contract; 203
- * stays blocked. Enabling real sends requires explicit user adjudication of the residual
- * platform risks documented in the lane delivery doc.
+ * PROVISIONING (W1 2026-11-13 update): SessionRuntime now owns a CODED assembly surface
+ * for this contract (app TrustedSendV2Assembly: explicit user-adjudication switch +
+ * calibrated chat-evidence profile registry + the block-1a target identity evidence
+ * chain). The switch defaults OFF and no production code path turns it on, so 203 stays
+ * blocked until the user adjudicates the residual platform risks documented above; the
+ * assembly is no longer an empty adapter placeholder. LOCAL_SENT remains local evidence
+ * only; UNKNOWN never authorizes an automatic resend.
  */
 
 /** Row state as OBSERVED from the accessibility tree (never platform send-receipt truth). */
@@ -162,32 +166,56 @@ class TrustedTextSendV2(
     init { require(maxPolls in 1..100) }
 
     override fun execute(intent: CommandIntent.SendText): TextSendResult {
-        fun result(state: SendObservation, reason: String) = TextSendResult(state, reason)
+        fun result(state: SendObservation, reason: String, fault: SendFaultKind) =
+            TextSendResult(state, reason, fault)
+
+        /** Adapter-side classification of a null/invalid snapshot; never weakens [state]. */
+        fun snapshotFault(default: SendFaultKind): SendFaultKind {
+            val diagnostics = ui as? TrustedTextUiV2Diagnostics ?: return default
+            return diagnostics.lastObservationFailure()?.takeIf { it.kind != SendFaultKind.LOCAL_SENT_EVIDENCE }
+                ?.kind ?: default
+        }
+
         fun valid(s: SendSnapshotV2) = expectedScope.valid() && s.scope == expectedScope &&
             s.exactTarget == intent.targetRoom && s.uniqueTarget && s.revision >= 0 &&
             s.rows.all { it.rowId.isNotBlank() && it.sequence > 0 } &&
             s.rows.map { it.rowId }.distinct().size == s.rows.size &&
             s.rows.zipWithNext().all { (a, b) -> a.sequence < b.sequence }
         if (intent.atList.isNotEmpty() || intent.targetRoom.isBlank() || intent.content.isBlank())
-            return result(SendObservation.NOT_ATTEMPTED, "unsupported target, content or mentions")
+            return result(SendObservation.NOT_ATTEMPTED, "unsupported target, content or mentions",
+                SendFaultKind.NOT_ATTEMPTED_UNSUPPORTED)
         var consumed = false
         try {
             val before = ui.snapshot()?.let { it.copy(rows = it.rows.toList()) }
             if (before == null || !valid(before) || before.draft.isNotEmpty())
-                return result(SendObservation.NOT_ATTEMPTED, "untrusted scope or existing draft")
+                return result(SendObservation.NOT_ATTEMPTED,
+                    if (before == null) "untrusted scope (no trustworthy observation) or existing draft"
+                    else "untrusted scope or existing draft",
+                    if (before == null) snapshotFault(SendFaultKind.NOT_ATTEMPTED_UNTRUSTED_SCOPE)
+                    else SendFaultKind.NOT_ATTEMPTED_UNTRUSTED_SCOPE)
             if (!attempt.claim(intent, expectedScope))
-                return result(SendObservation.NOT_ATTEMPTED, "no fresh durable execution authority; earlier attempt not assessed")
+                return result(SendObservation.NOT_ATTEMPTED, "no fresh durable execution authority; earlier attempt not assessed",
+                    SendFaultKind.NOT_ATTEMPTED_NO_AUTHORITY)
             consumed = true
             val inputGate = ui.snapshot()?.let { it.copy(rows = it.rows.toList()) }
             if (inputGate == null || inputGate.revision != before.revision ||
                 !inputGate.ledgerMatches(before) || !ui.inputIfUnchanged(before, intent.content))
-                return result(SendObservation.UNKNOWN, "input gate changed or input outcome uncertain")
+                return result(SendObservation.UNKNOWN,
+                    if (inputGate == null) "input gate unavailable (observation broken or authority lost); input outcome uncertain"
+                    else "input gate changed or input outcome uncertain",
+                    if (inputGate == null) snapshotFault(SendFaultKind.AUTHORITY_LOST)
+                    else SendFaultKind.WINDOW_DRIFT)
             val sendGate = ui.snapshot()?.let { it.copy(rows = it.rows.toList()) }
             if (sendGate == null || !valid(sendGate) || sendGate.revision <= before.revision ||
                 sendGate.draft != intent.content || !sendGate.ledgerRowsMatch(before))
-                return result(SendObservation.UNKNOWN, "send gate changed; draft preserved")
+                return result(SendObservation.UNKNOWN,
+                    if (sendGate == null) "send gate unavailable (observation broken or authority lost); draft preserved"
+                    else "send gate changed; draft preserved",
+                    if (sendGate == null) snapshotFault(SendFaultKind.WINDOW_DRIFT)
+                    else SendFaultKind.WINDOW_DRIFT)
             if (!ui.sendIfUnchanged(sendGate))
-                return result(SendObservation.UNKNOWN, "send action outcome uncertain")
+                return result(SendObservation.UNKNOWN, "send action outcome uncertain",
+                    SendFaultKind.ACTION_UNCERTAIN)
             val oldIds = before.rows.map { it.rowId }.toSet()
             var lastRevision = sendGate.revision
             var lastRows = sendGate.rows
@@ -195,35 +223,46 @@ class TrustedTextSendV2(
                 val after = ui.snapshot()?.let { it.copy(rows = it.rows.toList()) }
                 if (after == null || !valid(after) || after.revision <= sendGate.revision ||
                     after.revision < lastRevision || !appendOnlyLedger(lastRows, after.rows))
-                    return result(SendObservation.UNKNOWN, "stale, missing, changed scope or broken append-only observation")
+                    return result(SendObservation.UNKNOWN,
+                        if (after == null) "post-send observation unavailable (window drift, foreign window, broken ledger or authority lost)"
+                        else "stale, missing, changed scope or broken append-only observation",
+                        if (after == null) snapshotFault(SendFaultKind.OBSERVATION_UNAVAILABLE)
+                        else if (!valid(after)) SendFaultKind.WINDOW_DRIFT
+                        else SendFaultKind.TREE_BROKEN)
                 lastRevision = after.revision
                 lastRows = after.rows
                 val candidates = after.rows.filter {
                     it.rowId !in oldIds && it.outgoing && it.text == intent.content
                 }
-                if (candidates.size > 1) return result(SendObservation.UNKNOWN, "ambiguous new outgoing messages")
+                if (candidates.size > 1) return result(SendObservation.UNKNOWN, "ambiguous new outgoing messages",
+                    SendFaultKind.AMBIGUOUS_EVIDENCE)
                 candidates.singleOrNull()?.let { row ->
                     when (row.state) {
                         SendRowStateV2.RENDERED -> return if (after.draft.isEmpty()) result(
                             SendObservation.LOCAL_SENT,
                             "local send confirmed by stable strictly-new outgoing row; recipient delivery unknown",
+                            SendFaultKind.LOCAL_SENT_EVIDENCE,
                         ) else result(
                             SendObservation.UNKNOWN,
                             "new outgoing row rendered but draft not cleared; outcome ambiguous; no retry",
+                            SendFaultKind.DRAFT_NOT_CLEARED,
                         )
                         SendRowStateV2.LOCAL_FAILED -> return result(
                             SendObservation.LOCAL_FAILED,
                             "calibrated local failure indicator matched; no automatic resend",
+                            SendFaultKind.LOCAL_FAILURE_INDICATOR,
                         )
                         SendRowStateV2.OBSERVED -> Unit // not yet stable; keep polling
                     }
                 }
                 ui.pause()
             }
-            return result(SendObservation.UNKNOWN, "no strictly new outgoing confirmation before deadline")
+            return result(SendObservation.UNKNOWN, "no strictly new outgoing confirmation before deadline",
+                SendFaultKind.POSTVERIFY_TIMEOUT)
         } catch (_: Throwable) {
             return result(if (consumed) SendObservation.UNKNOWN else SendObservation.NOT_ATTEMPTED,
-                "evidence or persistence unavailable; no retry")
+                "evidence or persistence unavailable; no retry",
+                if (consumed) SendFaultKind.EVIDENCE_UNAVAILABLE else SendFaultKind.NOT_ATTEMPTED_UNTRUSTED_SCOPE)
         }
     }
 

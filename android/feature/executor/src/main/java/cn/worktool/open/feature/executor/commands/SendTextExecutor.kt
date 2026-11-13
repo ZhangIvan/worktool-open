@@ -48,7 +48,12 @@ class SendTextExecutor(
                 val result = sender.execute(intent)
                 observed(result)
                 if (result.observation == SendObservation.LOCAL_SENT) StepOutcome.Success
-                else StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, result.reason)
+                else StepOutcome.Failure(
+                    ExecutorErrorCodes.VERIFY_FAILED,
+                    // W1 block 1d: machine-readable fault class travels into the receipt
+                    // reason; legacy senders without a class keep their historical reason.
+                    result.fault?.let { kind -> "send_fault=$kind: ${result.reason}" } ?: result.reason,
+                )
             }
         }),
     )

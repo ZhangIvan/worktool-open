@@ -87,7 +87,15 @@ object CalibratedChatEvidenceRegistry {
  *    account is principledly indistinguishable and is attributed as ours);
  *  - [inputIfUnchanged]/[sendIfUnchanged] revalidate a fresh observation with
  *    [ledgerMatches] before acting; the residual check-to-action race is a documented
- *    platform limit (detected afterwards by the core gates -> UNKNOWN, never success).
+ *    platform limit (detected afterwards by the core gates -> UNKNOWN, never success);
+ *  - W1 block 1b: when a [SendWindowWatch] is provided, the adapter arms an explicit
+ *    foreign-window sentinel for the whole observation session. Every snapshot and both
+ *    actions verify (a) the watch is still observable and (b) the foreign-intrusion
+ *    counter has not advanced; any foreign active/focused window between the send
+ *    action and post-verification — including one that came and went between two tree
+ *    polls — permanently breaks the session (the core resolves UNKNOWN, never success).
+ *    Without a watch the behavior is unchanged (the platform-limit race stays covered
+ *    by the core's post-action gates).
  */
 class AccessibilityTrustedTextUi(
     private val driver: UiDriver,
@@ -95,7 +103,8 @@ class AccessibilityTrustedTextUi(
     private val expectedScope: SendScope,
     private val stableObservations: Int = 2,
     private val pollIntervalMs: Long = 150L,
-) : TrustedTextUiV2 {
+    private val windowWatch: SendWindowWatch? = null,
+) : TrustedTextUiV2, TrustedTextUiV2Diagnostics {
     init {
         require(stableObservations >= 2) { "a rendered row needs at least two observations" }
         require(pollIntervalMs >= 0) { "poll interval must not be negative" }
@@ -123,6 +132,78 @@ class AccessibilityTrustedTextUi(
     private var lastTreeSignature: String? = null
     private val ledger = mutableListOf<Tracked>()
 
+    /** W1 block 1b: foreign-window sentinel state; null while no watch is armed. */
+    private var armedIntrusionBaseline: Long? = null
+    private var lastFailure: SendObservationFailure? = null
+
+    /** Arms the foreign-window sentinel (idempotent; called at first observation). */
+    private fun armWatch() {
+        val watch = windowWatch ?: return
+        if (armedIntrusionBaseline != null) return
+        val count = watch.foreignIntrusionCount()
+        if (count == null) { // unobservable watch arms fail-closed: session cannot start
+            breakSession(
+                SendObservationFailure(
+                    SendFaultKind.FOREIGN_WINDOW,
+                    "window watch unobservable; foreign-window boundary cannot be verified",
+                ),
+            )
+            return
+        }
+        armedIntrusionBaseline = count
+        verifyNoForeignWindow()
+    }
+
+    /**
+     * Explicit foreign-window verification between actions and post-verification
+     * snapshots: counter advance OR foreign active/focused window OR unobservable watch
+     * breaks the session permanently.
+     */
+    private fun verifyNoForeignWindow() {
+        val watch = windowWatch ?: return
+        val baseline = armedIntrusionBaseline ?: return
+        val count = watch.foreignIntrusionCount()
+        if (count == null || count > baseline) {
+            breakSession(
+                SendObservationFailure(
+                    SendFaultKind.FOREIGN_WINDOW,
+                    if (count == null) "window watch became unobservable between action and post-verification"
+                    else "foreign active/focused window observed between action and post-verification",
+                ),
+            )
+            return
+        }
+        val windows = watch.foregroundWindows()
+        if (windows == null) {
+            breakSession(
+                SendObservationFailure(
+                    SendFaultKind.FOREIGN_WINDOW,
+                    "foreground window inventory unobservable between action and post-verification",
+                ),
+            )
+            return
+        }
+        val targetPackage = expectedScope.windowGeneration.substringBefore('#')
+        val foreignActive = windows.filter { it.active || it.focused }
+            .filterNot { it.packageName == null || it.packageName == targetPackage }
+        if (foreignActive.isNotEmpty()) {
+            breakSession(
+                SendObservationFailure(
+                    SendFaultKind.FOREIGN_WINDOW,
+                    "non-target application window is active/focused during trusted-send verification",
+                ),
+            )
+        }
+    }
+
+    override fun lastObservationFailure(): SendObservationFailure? = lastFailure
+
+    private fun breakSession(failure: SendObservationFailure): Boolean {
+        broken = true
+        if (lastFailure == null) lastFailure = failure
+        return false
+    }
+
     /** Immutable structural observation of the current active tree (no derived state). */
     private class ObservedRow(val outgoing: Boolean, val text: String, val failed: Boolean)
 
@@ -139,8 +220,12 @@ class AccessibilityTrustedTextUi(
     @Synchronized
     override fun snapshot(): SendSnapshotV2? {
         if (broken) return null
+        armWatch()
+        if (broken) return null // arming failed fail-closed
         val observed = observe() ?: return null
         if (!applyContinuity(observed)) return null
+        verifyNoForeignWindow()
+        if (broken) return null // foreign window intruded between action and this verification
         return SendSnapshotV2(
             scope = expectedScope.copy(windowGeneration = observed.windowToken),
             exactTarget = observed.title,
@@ -157,10 +242,20 @@ class AccessibilityTrustedTextUi(
         if (!fresh.ledgerMatches(before)) return false
         // Resolving again from the fresh active root keeps the action on a node obtained
         // after validation; the residual race to SET_TEXT is a documented platform limit.
-        val root = driver.currentActiveRoot() ?: return false
-        val inputNode = unique(root, profile.chatInput) ?: return false
+        val root = driver.currentActiveRoot() ?: return failObservation(
+            SendObservationFailure(SendFaultKind.WINDOW_DRIFT, "active root unavailable before input"),
+        )
+        val inputNode = unique(root, profile.chatInput) ?: return failObservation(
+            SendObservationFailure(SendFaultKind.OBSERVATION_UNAVAILABLE, "chat input anchor missing or ambiguous before input"),
+        )
         val accepted = driver.inputText(inputNode, text)
-        if (accepted) bumpRevision() // the adapter's own action is an observable session event
+        if (accepted) {
+            bumpRevision() // the adapter's own action is an observable session event
+            // Post-action sentinel: a foreign window here breaks the session; the action
+            // result stays honest (accepted), and the NEXT snapshot reports null so the
+            // core resolves UNKNOWN with the FOREIGN_WINDOW class, never success.
+            verifyNoForeignWindow()
+        }
         return accepted
     }
 
@@ -168,10 +263,19 @@ class AccessibilityTrustedTextUi(
     override fun sendIfUnchanged(before: SendSnapshotV2): Boolean {
         val fresh = snapshot() ?: return false
         if (!fresh.ledgerMatches(before)) return false
-        val root = driver.currentActiveRoot() ?: return false
-        val sendNode = unique(root, profile.sendButton) ?: return false
+        val root = driver.currentActiveRoot() ?: return failObservation(
+            SendObservationFailure(SendFaultKind.WINDOW_DRIFT, "active root unavailable before send"),
+        )
+        val sendNode = unique(root, profile.sendButton) ?: return failObservation(
+            SendObservationFailure(SendFaultKind.OBSERVATION_UNAVAILABLE, "send anchor missing or ambiguous before send"),
+        )
         val accepted = driver.click(sendNode)
-        if (accepted) bumpRevision() // v1 parity: the send action bumps the observation revision
+        if (accepted) {
+            bumpRevision() // v1 parity: the send action bumps the observation revision
+            // Post-action sentinel: same honesty contract as inputIfUnchanged — the action
+            // result reflects the action; a broken session surfaces at the next snapshot.
+            verifyNoForeignWindow()
+        }
         return accepted
     }
 
@@ -179,21 +283,48 @@ class AccessibilityTrustedTextUi(
 
     // ---- observation ----
 
+    /** Record the failure and report false without breaking the whole session. */
+    private fun failObservation(failure: SendObservationFailure): Boolean {
+        if (lastFailure == null) lastFailure = failure
+        return false
+    }
+
     private fun observe(): Observation? {
-        val root = driver.currentActiveRoot() ?: return null
+        val root = driver.currentActiveRoot() ?: return failObservationNullable(
+            SendObservationFailure(SendFaultKind.WINDOW_DRIFT, "active root unavailable"),
+        )
         val windowToken = "${root.packageName ?: "unknown"}#${root.windowId ?: -1}"
-        val titleNode = unique(root, profile.chatTitle) ?: return null
-        val title = titleNode.text ?: return null
-        val listNode = unique(root, profile.messageList) ?: return null
-        val inputNode = unique(root, profile.chatInput) ?: return null
-        val sendNode = unique(root, profile.sendButton) ?: return null
+        if (windowToken.substringBefore('#') != expectedScope.windowGeneration.substringBefore('#')) {
+            return failObservationNullable(
+                SendObservationFailure(SendFaultKind.WINDOW_DRIFT, "active window package drift"),
+            )
+        }
+        val titleNode = unique(root, profile.chatTitle) ?: return failObservationNullable(
+            SendObservationFailure(SendFaultKind.OBSERVATION_UNAVAILABLE, "chat title anchor missing or ambiguous"),
+        )
+        val title = titleNode.text ?: return failObservationNullable(
+            SendObservationFailure(SendFaultKind.OBSERVATION_UNAVAILABLE, "chat title anchor carries no text"),
+        )
+        val listNode = unique(root, profile.messageList) ?: return failObservationNullable(
+            SendObservationFailure(SendFaultKind.OBSERVATION_UNAVAILABLE, "message list anchor missing or ambiguous"),
+        )
+        val inputNode = unique(root, profile.chatInput) ?: return failObservationNullable(
+            SendObservationFailure(SendFaultKind.OBSERVATION_UNAVAILABLE, "chat input anchor missing or ambiguous"),
+        )
+        val sendNode = unique(root, profile.sendButton) ?: return failObservationNullable(
+            SendObservationFailure(SendFaultKind.OBSERVATION_UNAVAILABLE, "send anchor missing or ambiguous"),
+        )
         val draft = inputNode.text ?: ""
         val rowNodes = engine.resolveAll(listNode, profile.messageRow).distinctBy { it.identityKey() }
         val rows = mutableListOf<ObservedRow>()
         for (rowNode in rowNodes) {
             val textNodes = engine.resolveAll(rowNode, profile.rowTextNode).distinctBy { it.identityKey() }
-            if (textNodes.size != 1) return null // zero or ambiguous row text is untrusted
-            val rowText = textNodes.single().text ?: return null
+            if (textNodes.size != 1) return failObservationNullable( // zero or ambiguous row text is untrusted
+                SendObservationFailure(SendFaultKind.TREE_BROKEN, "row text anchor missing or ambiguous"),
+            )
+            val rowText = textNodes.single().text ?: return failObservationNullable(
+                SendObservationFailure(SendFaultKind.TREE_BROKEN, "row text anchor carries no text"),
+            )
             val outgoing = engine.resolveAll(rowNode, profile.outgoingMarker).isNotEmpty()
             val failed = profile.failureIndicator?.let {
                 engine.resolveAll(rowNode, it).isNotEmpty()
@@ -212,14 +343,23 @@ class AccessibilityTrustedTextUi(
         return Observation(windowToken, title, draft, rows.toList(), signature, inputNode, sendNode)
     }
 
+    private fun failObservationNullable(failure: SendObservationFailure): Observation? {
+        failObservation(failure)
+        return null
+    }
+
     /** Prefix continuity: the ledger may only grow at the tail; any other change is a
      *  permanent break (returns false and marks the session broken). */
     private fun applyContinuity(observed: Observation): Boolean {
-        if (observed.rows.size < ledger.size) return breakSession()
+        if (observed.rows.size < ledger.size) return breakSession(
+            SendObservationFailure(SendFaultKind.TREE_BROKEN, "ledger shrank (tracked rows disappeared)"),
+        )
         for (i in ledger.indices) {
             val tracked = ledger[i]
             val current = observed.rows[i]
-            if (tracked.outgoing != current.outgoing || tracked.text != current.text) return breakSession()
+            if (tracked.outgoing != current.outgoing || tracked.text != current.text) return breakSession(
+                SendObservationFailure(SendFaultKind.TREE_BROKEN, "tracked row changed or reordered"),
+            )
             if (current.failed) {
                 if (tracked.state != SendRowStateV2.LOCAL_FAILED) tracked.state = SendRowStateV2.LOCAL_FAILED
             } else if (tracked.state != SendRowStateV2.LOCAL_FAILED) {
@@ -241,11 +381,6 @@ class AccessibilityTrustedTextUi(
             )
         }
         return true
-    }
-
-    private fun breakSession(): Boolean {
-        broken = true
-        return false
     }
 
     @Synchronized
