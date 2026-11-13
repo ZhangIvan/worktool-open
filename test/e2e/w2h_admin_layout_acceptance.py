@@ -849,7 +849,7 @@ def main():
             browser.close()
         report = {
             "scope": "W2H-ADMIN-BROWSER-LAYOUT / isolated loopback Chromium + fresh SQLite + synthetic data",
-            "runId": run_id, "repoRev": "ad0a0045", "pages": len(PAGES), "results": results,
+            "runId": run_id, "repoRev": subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip(), "pages": len(PAGES), "results": results,
             "secretsNeverInDeliverable": True,
         }
     finally:
