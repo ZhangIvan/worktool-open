@@ -255,12 +255,17 @@ await test("home: per-panel revision stamps — panel A success cannot promote p
   h.saveToken("u02-synthetic-token-b");
   // 令牌 B 下：overview（面板 A）以新数据成功；devices（面板 B）失败——
   // 共享栅栏实现会因 A 先成功提权代次，B 误放旧令牌设备数据；独立代次戳必须拒绝回放。
+  // F-G 修复（W6 复核）：resolve 与 reject 之间必须排空微任务（await settle()），
+  // 使 devices 失败确定发生在 overview 成功提权栅栏【之后】——对共享栅栏旧实现
+  // 本负例必须红（B 回放旧令牌数据）；同批 resolve+reject 时 api() 拒绝路径微
+  // 任务跳数少、devices.catch 恒先于 overview.then，旧实现会假绿（不判别）。
   const bodies = homeBodies();
   bodies["/api/v1/admin/overview"] = { devicesOnline: 9, devicesTotal: 9 };
   for (const sub of ["/api/v1/admin/catalog", "/api/v1/admin/overview", "state=execution_unknown&limit=1",
                      "status=pending", "state=execution_unknown&limit=5", "limit=6"]) {
     for (const r of h.pending(sub)) { r.settled = true; r.resolve(response(bodies[sub])); }
   }
+  await settle(); // 真实时序：面板 A 成功先结算（旧实现此刻提权共享栅栏）
   for (const r of h.pending("/api/v1/admin/devices")) { r.settled = true; r.reject(netError()); }
   await settle();
   assert.equal(h.el("hm-dev").textContent, "9", "panel A (overview) paints NEW token data");
