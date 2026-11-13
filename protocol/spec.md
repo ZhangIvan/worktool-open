@@ -1,6 +1,6 @@
 # WorkTool-Open 通讯协议规格 v1.0（T2.1）
 
-- 版本：1.3.0（2026-11-12，W2-1：§4.2 补登记八型（236/237/238/239/240/512/514/515，P4 C-8）+ EX-15 capture_scope_v1 冻结面（§5.7.4 + `schema/capture-scope.schema.json`）；变更明细见 §10 变更记录）
+- 版本：1.4.0（2026-11-13，W4Q9：版本头勘误——头部仍写 1.3.0「八型」而内容已九型（W4Q6 补 244，W6-Q6 Low）；本版纯登记勘误，零行为变更；变更明细见 §10 变更记录）
 - 权威声明：本目录（`protocol/`）是协议**唯一权威**（ADR-08）。机器可读权威件：`schema/*.schema.json`（报文）、`state-transitions.csv`（状态机边集）、`state-policy.json`（终态与策略）。本文与机器件冲突时，以机器件为准并登记 AUD 复核。
 - 字段语义来源：v1 兼容面 = 上游开源仓库 v2.8.1 还原（证据 `local-private/audit/02` §A，仅字段名/指令号/枚举值/行为语义入库，涉密值一律不录入）；v2 增量 = `docs/02-ARCHITECTURE.md` §5（2026-11-02 用户审阅意见精确规格）。
 - 消费方：L1 `android core:protocol`（T2.2）、L2 `server internal/gateway|scheduler|api`（T2.3/T3.2/T3.4）。夹具与金标准向量见 `fixtures/`（§7 消费契约）。
@@ -110,7 +110,7 @@
 | **v2 控制类** | 904 | JOURNAL_REPLAY | 端→云 | 离线 journal 补报（§5.4.5） |
 
 - 9xx 为 WorkTool-Open 扩展段：90x 无碰撞；新增控制类型必须先在本表登记。
-- **段位事实（2026-11-12 W2-1 核对修正；2026-11-13 W4Q6 补 244 行后更新）**：W-M5/W-M6 批（上游 APK 常量实证 cmd-catalog 对账 + apifox 全量映射，openapi_registry.go）入册的 236~240/244、510~515 中，本表登记 236/237/238/239/240/244 与 512/514/515 九型（v1.3.0 起八型，W4Q6 补 244；此前 v1.0「上游已还原类型仅 11~509」的段位自述已过期；补行依据=catalog/prevalidate/fixtures 三面真实契约，见下方必填集）。**尚无表行**：仅 510/511/513（机器契约分布于 `openapi/compat-openapi.yaml`+catalog+fixtures，P4 判定=扩展段分布事实，非欠账）。244 EXIT_GROUP 补行（W4Q6，P4 C-8 登记欠账销账）：与 236~240 同族同批、三面契约齐备（catalog Required=groupName、prevalidate 表外透传、fixtures 已由 TestCatalogExamplesFixtureInSync 锁定）。
+- **段位事实（2026-11-12 W2-1 核对修正；2026-11-13 W4Q6 补 244 行后更新，W4Q9 头部勘误）**：W-M5/W-M6 批（上游 APK 常量实证 cmd-catalog 对账 + apifox 全量映射，openapi_registry.go）入册的 236~240/244、510~515 中，本表登记 236/237/238/239/240/244 与 512/514/515 九型（v1.3.0 八型 + W4Q6 补 244 = 九型；此前 v1.0「上游已还原类型仅 11~509」的段位自述已过期；补行依据=catalog/prevalidate/fixtures 三面真实契约，见下方必填集）。**尚无表行**：仅 510/511/513（机器契约分布于 `openapi/compat-openapi.yaml`+catalog+fixtures，P4 判定=扩展段分布事实，非欠账）。244 EXIT_GROUP 补行（W4Q6，P4 C-8 登记欠账销账）：与 236~240 同族同批、三面契约齐备（catalog Required=groupName、prevalidate 表外透传、fixtures 已由 TestCatalogExamplesFixtureInSync 锁定）。
 - **补行九型必填集（2026-11-12 W2-1 登记，同日 W6 独审 F-4 口径澄清；2026-11-13 W4Q6 增 244；与 `server/internal/admin/catalog.go` `Required` 逐字一致——注意该值是「提交面」（catalog Required=管理台最小可提交必填字段）口径，非端侧解析全集：端侧实际解析更宽，236=nameList|friend.name 至少其一（nameList 优先，≤50）、514=消息 ID 模式（objectName，originalContent 兼容读）或时间段模式（logStartTime/logEndTime）至少其一，其余七型两口径一致；九型均不在 `compat/prevalidate.go` 提交面必填表内=表外透传；防漂移断言=server `TestSpecSection42RequiredInSync`）**：
   - 236: friend.name
   - 237: 无
@@ -392,6 +392,16 @@ W-M3R 真机回归暴露的三方不一致（Go 产 hello_ack / python 收 / Kot
 | Q4 | 231/232 我方语义（自动拒接 FR-51 vs 禁用） | FR-51 落位 | T3.1 |
 
 ## 10. 变更记录（下游车道消费点，字段级）
+
+### 1.4.0（2026-11-13，W4Q9 版本头勘误——头部「八型」与内容九型不一致修正；W6-Q6 Low）
+
+**背景**：W4Q6 已在 §4.2 表补 244（EXIT_GROUP）行并在段位注记与必填集同步更新（内容层面九型齐备、`TestSpecSection42RequiredInSync` 同步测试绿），但文档头部版本行仍写 1.3.0 且描述停留在「§4.2 补登记八型」，与正文形成自相矛盾（W6-Q6 独立复核 Low 项）。本版**纯登记勘误**：内容零变更，零行为变更，不新增/修改任何机器件与表行。
+
+- **版本行更新**：1.3.0 → 1.4.0，头部描述如实改为「版本头勘误」；1.3.0 的原始描述保留于 1.3.0 变更记录条目。
+- **段位注记措辞修正**：§4.2 表下段位注记原文「九型（v1.3.0 起八型，W4Q6 补 244）」存在版本归属歧义（读作「v1.3.0 已九型」与史实不符——v1.3.0 冻结时为八型，244 由 W4Q6 后补且未升版，正是本版要修的欠账）；改为「九型（v1.3.0 八型 + W4Q6 补 244 = 九型）」并标注 W4Q9 头部勘误。
+- **勘误范围声明**：本版不改 §4.2 表行、必填集、schema/state 机器件、fixtures——244 的三面契约（catalog Required=groupName、prevalidate 表外透传、fixtures 锁测）在 W4Q6 已齐备，本版仅消除版本头与正文的不一致，使「头部所述版本内容 = 正文实际内容」成立。
+- **一致性核验**：`TestSpecSection42RequiredInSync`（server/internal/admin）解析的必填集块与表行本版零改动，保持全绿；`TestCatalogExamplesFixtureInSync` 等既有同步测试不受影响。
+- **关联**：W4Q9 迭代设计实现批（docs/17 T3.7~T3.10 定稿）四项均为服务端/管理面加法（admin REST + sqlite 迁移 v8~v11 + 本地域配置），不触线缆协议字段（spec §1 Out：admin API 不在本文范围），故本批 spec 变更仅本勘误条目。
 
 ### 1.3.0（2026-11-12，W2-1 协议车道登记补行 + EX-15 capture_scope_v1 冻结——P4 复核 C-8/EX-15 收口）
 

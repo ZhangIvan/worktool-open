@@ -1,9 +1,17 @@
-# 迭代设计稿：收口后批 deferred 四项（T3.7~T3.10）v0.1
+# 迭代设计稿：收口后批 deferred 四项（T3.7~T3.10）v0.2 定稿
 
-- 版本：v0.1（2026-11-05；源=迭代设计文档车道）
-- **性质：设计稿，非实现**——本车道零代码行为变更（仅本文件 + CHANGELOG「收口后批」小节）；
-  文中全部表结构/端点/语义为草案，动工前须经编排者评审立卡。设计依据全部锚定现有代码与
-  既有规格（逐处标注 `文件:行`），不含臆测字段。
+- 版本：v0.2（2026-11-13 定稿=W4Q9 迭代设计实现批勘误+定稿；v0.1 2026-11-05 源=迭代设计文档车道）
+- **勘误（v0.2，迁移编号对齐 sqlite 实况）**：v0.1/7cde8cb 部分重编号后文档仍用
+  v5/v6/v7/v8 旧号且各节与 M1 表自相矛盾（§2.3 写 v6 而 §2.6 M1 写 v5 等）。sqlite
+  实况已占用 v2~v7（v2=dry_run、v3=allowed_file_domains、v4=outbox.http_status、
+  v5=cron occurrences 状态机、v6=cron creations、v7=W2C wecom 版本列，
+  server/internal/store/sqlite/sqlite.go 迁移序；5→6 严格相邻门见
+  cron_creations.go）。本文四卡迁移**全文档统一改为 v8~v11**：
+  T3.7 批次=v8、T3.8 cron 时区=v9、T3.9 token scope=v10、T3.10 config 三态=v11，
+  登记序保持严格相邻推进（v7→v8→v9→v10→v11）。
+- **性质（v0.2 起）**：设计定稿（T2-DEL 自决权）——W4Q9 实现批以本文为基线落地
+  M1+M2（机制+服务端/核心面）；M3（批量编辑器 UI/设备域新指令+四态徽标等）立卡
+  挂 backlog。设计依据全部锚定现有代码与既有规格（逐处标注 `文件:行`），不含臆测字段。
 - **契约纪律**：rc2 冻结的指令字段契约（`protocol/fixtures/admin-command-examples.json` +
   `server/internal/admin/catalog_test.go` +
   `android/feature/executor/src/test/java/cn/worktool/open/feature/executor/runtime/CatalogExampleContractTest.kt`）
@@ -54,7 +62,7 @@
   目标任意重排需 queueRevision 与独立排序键」）。队列清空/移除仅 queued 态
   （console.go:691-695、709-741），无并发版本防抖。
 
-### 1.3 数据模型（迁移 v5，全部加法）
+### 1.3 数据模型（迁移 v8，全部加法）
 
 ```sql
 -- 新表：批次根（仅元数据；行载荷在 commands，不复制正文防双源漂移）
@@ -147,7 +155,7 @@ CREATE INDEX IF NOT EXISTS idx_commands_batch ON commands(batch_id, child_key);
 
 | 步 | 交付 | 回归测试（先写失败断言） |
 |---|---|---|
-| M1（W-M5） | 迁移 v5 + batches 表 + 批次建/读端点 | `TestBatchMigratePreservesLegacyRows`（旧行零值语义）；`TestBatchChildKeyIdempotentResubmit`（断网重试同 childKey 返回原 commandId，变参 409） |
+| M1（W-M5） | 迁移 v8 + batches 表 + 批次建/读端点 | `TestBatchMigratePreservesLegacyRows`（旧行零值语义）；`TestBatchChildKeyIdempotentResubmit`（断网重试同 childKey 返回原 commandId，变参 409） |
 | M2（W-M5） | submit 部分受理 + revision 乐观锁 + sort_key 重排 | `TestBatchSubmitPartialAcceptance`（风控拒一行不回滚已受理行）；`TestQueueRevisionConflict`（并发 remove/priority 0 行生效 → 409 带快照）；`TestQueueSortKeyPreservesCreatedAt`（重排不改 created_at） |
 | M3（W-M6，随第三批 P2 维护闭环） | 管理台批量编排行编辑器（交互图05）+ 批次摘要/取消 | `test/admin_ui_v3.spec.mjs` 增批量编辑器节（逐行校验态/重复行/提交禁用/409 保留本地编辑）；Go 侧批次聚合计数含未知不并入失败断言 |
 
@@ -186,7 +194,7 @@ next_fire 计算与预览（管理台 cron 页）按同一 zone 口径修正。
   （cron.go:211）——推进逻辑（fireCronJob cron.go:187-241，堆积保护跳过时 next_fire
   照常推进）与 zone 无关，改造须保持该键稳定性语义。
 
-### 2.3 数据模型（迁移 v6，加法）
+### 2.3 数据模型（迁移 v9，加法）
 
 ```sql
 ALTER TABLE cron_jobs ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC';
@@ -236,7 +244,7 @@ ALTER TABLE cron_jobs ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC';
 
 | 步 | 交付 | 回归测试（先写失败断言） |
 |---|---|---|
-| M1（W-M5） | 迁移 v5 + CreateCronJob/更新带 timezone + TickCron 按 zone 计算 | `TestCronJobZoneLocalFire`（Asia/Shanghai 「0 9 * * *」在 UTC 01:00 触发——当前实现该断言失败）；`TestCronJobZoneValidation`（拒 Local/乱串） |
+| M1（W-M5） | 迁移 v9 + CreateCronJob/更新带 timezone + TickCron 按 zone 计算 | `TestCronJobZoneLocalFire`（Asia/Shanghai 「0 9 * * *」在 UTC 01:00 触发——当前实现该断言失败）；`TestCronJobZoneValidation`（拒 Local/乱串） |
 | M2（W-M5） | DST 两规则 + 审计 | `TestCronDSTNonexistentTimeDeferred`（构造 2026-03-08 America/New_York 02:30 计划 → 实际 03:00 本地 + cron_dst_skipped 审计）；`TestCronDSTAmbiguousFirstOccurrence`（2026-11-01 01:30 取 EDT 首次）；`TestCronNextFireStoredAsUTC`（落库恒纪元毫秒） |
 | M3（W-M5） | 预览带 zone + 管理台时区 UI | `TestCronPreviewZone`（预览响应含 local 偏移与 dstNote）；`test/admin_ui_v3.spec.mjs` cron 节增时区双行展示断言 |
 
@@ -277,7 +285,7 @@ api_tokens 落**显式 scope 列**（admin/approver/readonly/robot 四枚举）�
   无过期判定**；`TouchAPIToken` last_used 留痕（sqlite.go:1386-1389）。
 - 管理台：`GET /api/v1/admin/tokens` 只读投影（console.go:1446-1449）。
 
-### 3.3 数据模型（迁移 v7，加法 + 一次性回填）
+### 3.3 数据模型（迁移 v10，加法 + 一次性回填）
 
 ```sql
 ALTER TABLE api_tokens ADD COLUMN scope        TEXT NOT NULL DEFAULT 'robot'; -- admin|approver|readonly|robot
@@ -327,7 +335,7 @@ ALTER TABLE api_tokens ADD COLUMN rotated_from TEXT NOT NULL DEFAULT '';      --
 
 | 步 | 交付 | 回归测试（先写失败断言） |
 |---|---|---|
-| M1（W-M5） | 迁移 v6 + 回填 + 双读 | `TestAPITokenScopeBackfill`（admin/approver/robot 三类旧行回填断言）；`TestScopeDualReadParity`（双读期两判定路径结果一致） |
+| M1（W-M5） | 迁移 v10 + 回填 + 双读 | `TestAPITokenScopeBackfill`（admin/approver/robot 三类旧行回填断言）；`TestScopeDualReadParity`（双读期两判定路径结果一致） |
 | M2（W-M5） | 过期判定 + 签发扩展 | `TestAPITokenExpiredRejected401`（注入过去 expires_ms → 401 + api_token_expired 审计）；`TestIssueTokenWithScopeAndExpiry`（robot 面拒铸 admin/approver scope 断言沿用保留名测试口径） |
 | M3（W-M5） | rotate 端点 + readonly 面 + 管理台投影扩展 | `TestTokenRotateAtomic`（旧吊销+新签同事务，中断无中间态）；`TestRotateChainsRotatedFrom`；`TestReadonlyScopeWriteRejected`（写端点 403 READONLY_SCOPE）；`test/admin_ui_v3.spec.mjs` tokens 节断言新列 |
 
@@ -369,7 +377,7 @@ txt 行 82：「前端不能只看布尔值画『已保护』」）；不一致�
 - 全仓 grep `desired/runtimeApplied` 零命中——三态模型为纯新增。v3 规格 §245 已把
   「配置desired/persisted/applied」登记为缺合同项。
 
-### 4.3 数据模型（迁移 v8，加法；KV 单一事实源不动）
+### 4.3 数据模型（迁移 v11，加法；KV 单一事实源不动）
 
 ```sql
 -- 配置状态影子表：admin_settings.value 仍为现行单一事实源（console.go:69-72 注释纪律），
@@ -437,7 +445,7 @@ CREATE TABLE IF NOT EXISTS config_state (
 
 | 步 | 交付 | 回归测试（先写失败断言） |
 |---|---|---|
-| M1（W-M6） | 迁移 v7 + 本地域三态回填 + settings 响应版本块 | `TestConfigStateBackfillApplied`（本地域迁移后三版相等）；`TestGuardPutIncrementsDesiredVersion`（保存推进版本，value 形状不变） |
+| M1（W-M6） | 迁移 v11 + 本地域三态回填 + settings 响应版本块 | `TestConfigStateBackfillApplied`（本地域迁移后三版相等）；`TestGuardPutIncrementsDesiredVersion`（保存推进版本，value 形状不变） |
 | M2（W-M6） | 收敛端点 + 审计 | `TestReconcileIdempotentPerVersion`（同版本重发命中重放；版本推进后新键）；`TestReconcileFailureStaysPending`（失败保持 pending + config_reconcile_failed 审计，不自动重试） |
 | M3（W-M6+） | 设备域试点（runtime_window）：配置指令 + configAck + 301 版本回报 + 管理台四态徽标 | Go：`TestDeviceConfigAckAdvancesPersisted`（回执推进 persisted、伪版本拒收）；Kotlin：配置指令消费写 AppSettings 断言（JVM）；UI：unreportable 不显示已生效断言 |
 
@@ -461,5 +469,6 @@ CREATE TABLE IF NOT EXISTS config_state (
 - CHANGELOG rc2 节追加「收口后批」小节：登记 rc2 条目落定（face47f）后本冲刺实际入库的
   收尾产出（按 `git log` 实际提交写：233a2a0 / 9629254 / ec38e32 / 9d40409 / 7aa12f7，
   不虚构提交号；契约冻结批与既有 [Unreleased]「指令字段契约冻结」节互引不重复）。
-- 本文四卡（T3.7~T3.10）为**设计稿**：后续立卡时以本文为基线，动工前按编排者四门复核；
-  本文不产生任何代码/测试行为变更，门禁在本车道以「基线复跑」口径执行（结果见交付说明）。
+- 本文四卡（T3.7~T3.10）v0.1 时为**设计稿**（零代码行为变更）；v0.2 起定稿并作为
+  W4Q9 迭代设计实现批基线：范围=M1+M2（机制+服务端/核心面），M3 立卡挂 backlog；
+  发现草案矛盾按最安全解释定稿，D-DEL 决策点随实现批交付文件登记。
