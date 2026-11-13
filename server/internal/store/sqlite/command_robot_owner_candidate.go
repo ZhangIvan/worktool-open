@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"time"
 )
 
 // EnableImmutableRobotOwnershipCandidate is explicit ownership assembly,
@@ -90,18 +91,15 @@ func (db *DB) ValidateCommandAdmissionScope(ctx context.Context, tx *sql.Tx, sco
 	if !validCommandScope(scope) {
 		return ErrCommandRobotOwnerCandidate
 	}
-	var count int
-	query := `SELECT COUNT(*) FROM api_tokens WHERE token_hash=? AND robot_id=? AND tenant=? AND status='active'`
-	var err error
-	if tx == nil {
-		err = db.sql.QueryRowContext(ctx, query, scope.tokenHash, scope.robotID, scope.tenant).Scan(&count)
-	} else {
-		err = tx.QueryRowContext(ctx, query, scope.tokenHash, scope.robotID, scope.tenant).Scan(&count)
+	token, err := db.currentAuthorizationToken(ctx, tx, scope.tokenHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrCommandRobotOwnerCandidate
 	}
 	if err != nil {
 		return err
 	}
-	if count != 1 {
+	if token.Status != "active" || token.RobotID != scope.robotID || token.Tenant != scope.tenant ||
+		token.EffectiveScope() != TokenScopeRobot || token.Expired(time.Now()) {
 		return ErrCommandRobotOwnerCandidate
 	}
 	return nil

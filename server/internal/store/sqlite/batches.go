@@ -220,3 +220,21 @@ func (db *DB) SetQueueSortKeyFrontTx(ctx context.Context, tx *sql.Tx, commandID,
 	}
 	return next, nil
 }
+
+// ErrBatchRevisionConflict rejects stale whole-draft writes without merging receipts.
+var ErrBatchRevisionConflict = errors.New("batch changed; read current state before retry")
+
+func (db *DB) UpdateBatchRowsCASTx(ctx context.Context, tx *sql.Tx, batchID, expected, rowsJSON string, rowCount int, status string) error {
+	res, err := db.exec(ctx, tx)(`UPDATE batches SET rows_json=?,row_count=?,status=? WHERE batch_id=? AND rows_json=?`, rowsJSON, rowCount, status, batchID, expected)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrBatchRevisionConflict
+	}
+	return nil
+}

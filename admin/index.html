@@ -5512,6 +5512,53 @@ function renderAuditLogs() {
 }
 
 /* ============ 设置 · OpenAPI 接入（S14：凭据/文档/吊销范围如实） ============ */
+var TOKEN_ISSUE_ATTEMPTS = Object.create(null);
+var TOKEN_ISSUE_LOCK_KEY = "wt.admin.token-issue.locks.v1";
+function installTokenIssueAction(reload) {
+  var button = $("tk-issue"), robotInput = $("tk-robot"), tenantInput = $("tk-tenant"), issued = $("tk-issued");
+  var auth = AUTH_REVISION, route = location.hash, edit = 0, completed = false, storageReady = true;
+  function current() { return AUTH_REVISION === auth && location.hash === route && $("tk-issue") === button && $("tk-issued") === issued; }
+  function persist() {
+    try { sessionStorage.setItem(TOKEN_ISSUE_LOCK_KEY, JSON.stringify(TOKEN_ISSUE_ATTEMPTS)); return true; }
+    catch (_) { storageReady = false; return false; }
+  }
+  try {
+    var saved = JSON.parse(sessionStorage.getItem(TOKEN_ISSUE_LOCK_KEY) || "{}");
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) throw new Error("invalid lock store");
+    Object.keys(saved).forEach(function (key) { TOKEN_ISSUE_ATTEMPTS[key] = "unknown"; });
+  } catch (_) { storageReady = false; }
+  robotInput.addEventListener("input", function () { edit++; });
+  tenantInput.addEventListener("input", function () { edit++; });
+  button.onclick = function () {
+    if (!current() || completed) return;
+    var robot = robotInput.value.trim(), tenant = tenantInput.value.trim(), revision = edit;
+    if (!robot) { banner("robotId 必填。"); return; }
+    if (!storageReady) { banner("无法可靠保存签发状态，已停止签发；请先恢复浏览器会话存储。"); return; }
+    if (TOKEN_ISSUE_ATTEMPTS[robot]) { banner("该 robot 的令牌签发结果待核；请只读检查令牌列表和审计，不要重复签发。原始值不能通过列表恢复。"); return; }
+    TOKEN_ISSUE_ATTEMPTS[robot] = "pending";
+    if (!persist()) { delete TOKEN_ISSUE_ATTEMPTS[robot]; banner("无法保存签发状态，未发送请求。"); return; }
+    button.disabled = true;
+    function sameIntent() { return current() && revision === edit && robotInput.value.trim() === robot && tenantInput.value.trim() === tenant; }
+    api("POST", "/api/v1/admin/robots/" + encodeURIComponent(robot) + "/openapi-tokens", tenant ? { tenant: tenant } : undefined, undefined, sameIntent)
+      .then(function (j) {
+        if (!sameIntent() || !j || j.robotId !== robot || typeof j.token !== "string" || !j.token.trim()) {
+          TOKEN_ISSUE_ATTEMPTS[robot] = "unknown"; persist();
+          if (current()) banner("签发结果待核，未显示凭据；请只读核对，不要重复签发。");
+          return;
+        }
+        completed = true;
+        delete TOKEN_ISSUE_ATTEMPTS[robot]; persist();
+        $("tk-state").className = "headlink pill on"; $("tk-state").textContent = "凭证已签发";
+        $("tk-state2").textContent = "已签发（原始值见下方，仅此一次）";
+        issued.innerHTML = "<div class='warnbox'>robot " + esc(robot) + " 令牌（<b>仅此一次显示，仅存 hash</b>；关闭后不可恢复，请立即保存到受控凭据库）：<div class='mono' style='word-break:break-all'>" + esc(j.token) + "</div></div>";
+        okmsg("令牌已签发；本页已完成本次签发，不会重复提交"); reload();
+      }).catch(function (e) {
+        if (e && (e.status === 401 || e.status === 403)) { delete TOKEN_ISSUE_ATTEMPTS[robot]; persist(); if (current()) button.disabled = false; }
+        else { TOKEN_ISSUE_ATTEMPTS[robot] = "unknown"; persist(); if (current()) banner("令牌签发结果未知；请只读核对列表和审计，不要重复签发。"); }
+      });
+  };
+}
+
 function renderApi() {
   $("view").innerHTML = wsTabs("config", "int-api") +
     pageHead({ eyebrow: "OPENAPI INTEGRATION", title: "OpenAPI 接入", sub: "安全连接你的 Android 设备与业务系统。外部系统经同一管线提交指令（幂等/风控/审批/白名单与 Admin 一致）· API 前缀 /api/v1 · 认证 Bearer Token",
@@ -5556,9 +5603,13 @@ function renderApi() {
     "<table><thead><tr><th>hash 标识</th><th>scope</th><th>tenant</th><th>状态</th><th>签发时间</th><th>最近使用</th><th>操作</th></tr></thead>" +
     "<tbody id='tk-body'><tr><td colspan='7' class='empty'>加载中…</td></tr></tbody></table>" +
     "<p class='note'>吊销范围（如实）：当前后端仅支持按 robot <b>全量吊销</b>——按钮即「吊销该 robot 的全部有效令牌」，受影响集成需换用新令牌；不存在单令牌吊销。保留名 admin/approver 的 scope 令牌不适用兼容面吊销；过期时间服务端未提供（状态列无 expiry 语义）。</p></section>";
+  var tokenViewAuth = AUTH_REVISION, tokenViewRoute = location.hash, tokenViewBody = $("tk-body");
+  function tokenViewCurrent() { return AUTH_REVISION === tokenViewAuth && location.hash === tokenViewRoute && $("tk-body") === tokenViewBody; }
   function tkLoad() {
+    if (!tokenViewCurrent()) return;
     setState($("tk-body"), "loading", 7);
-    api("GET", "/api/v1/admin/tokens").then(function (j) {
+    api("GET", "/api/v1/admin/tokens", undefined, undefined, tokenViewCurrent).then(function (j) {
+      if (!tokenViewCurrent()) return;
       var rows = (j.tokens || []).map(function (t) {
         var isScope = t.scope.indexOf("admin") === 0 || t.scope.indexOf("approver") === 0;
         var revoke = isScope ? "<span class='dim'>scope 令牌（服务器签发，不在本页操作）</span>"
@@ -5575,31 +5626,19 @@ function renderApi() {
             "<p>确认吊销 robot <span class='mono'>" + esc(rid) + "</span> 名下<b>全部 active</b> 令牌？</p>" +
             "<p class='dim'>该 robot 的所有在用集成将立即 401，须换用新签发令牌；这是当前后端唯一的吊销粒度（无单令牌吊销）。操作落审计。</p>",
             "确认吊销", function () {
+              if (!tokenViewCurrent()) return;
               api("DELETE", "/api/v1/admin/robots/" + encodeURIComponent(rid) + "/openapi-tokens")
-                .then(function (j2) { okmsg("已吊销 " + j2.revoked + " 枚"); tkLoad(); }).catch(function () {});
+                .then(function (j2) { if (!tokenViewCurrent()) return; okmsg("已吊销 " + j2.revoked + " 枚"); tkLoad(); }).catch(function () {});
             });
         };
       });
     }).catch(function (e) {
+      if (!tokenViewCurrent()) return;
       setState($("tk-body"), (e && e.timeout) ? "timeout" : "error", 7, "", errName(e));
     });
   }
   $("tk-refresh").onclick = tkLoad;
-  $("tk-issue").onclick = function () {
-    var robot = $("tk-robot").value.trim();
-    if (!robot) { banner("robotId 必填。"); return; }
-    // tenant 留空 = 默认租户 default——不发请求体（服务端亦对 {} 体回落 default）
-    var tenant = $("tk-tenant").value.trim();
-    var req = tenant
-      ? api("POST", "/api/v1/admin/robots/" + encodeURIComponent(robot) + "/openapi-tokens", { tenant: tenant })
-      : api("POST", "/api/v1/admin/robots/" + encodeURIComponent(robot) + "/openapi-tokens");
-    req.then(function (j) {
-      $("tk-state").className = "headlink pill on"; $("tk-state").textContent = "凭证已签发";
-      $("tk-state2").textContent = "已签发（原始值见下方，仅此一次）";
-      $("tk-issued").innerHTML = "<div class='warnbox'>robot " + esc(j.robotId) + " 令牌（<b>仅此一次显示，仅存 hash</b>；关闭后不可恢复，请立即保存到受控凭据库）：<div class='mono' style='word-break:break-all'>" + esc(j.token) + "</div></div>";
-      okmsg("令牌已签发（原始值仅此一次显示）"); tkLoad();
-    }).catch(function () {});
-  };
+  installTokenIssueAction(tkLoad);
   tkLoad();
 }
 

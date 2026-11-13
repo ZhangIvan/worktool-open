@@ -2,7 +2,7 @@
 // 建批/行编辑/批次聚合读/逐行提交/批次取消。语义边界（v3 规格 §13.1）：
 // 一批（batchId）聚合多行（childKey），每行一条独立指令、独立受理、独立回执；
 // **不做**跨设备原子串行、不承诺整批全成/全败——部分失败不回滚已受理行。
-// 行幂等：每行经统一管线 Submit，幂等四元组 = tenant|actor|batch.row|childKey
+// 行幂等：每行经统一管线 Submit，幂等四元组 = tenant|batch-original-actor|batch.row|batchId:childKey
 // ——同一行携原 childKey 重试 = 幂等重放返回原 commandId，变参 409；
 // 受理后行载荷不可变（改参须删旧增新换 childKey，防审批后偷换参数）。
 package admin
@@ -83,6 +83,10 @@ func (s *Server) handleBatches(w http.ResponseWriter, r *http.Request) {
 	seen := make(map[string]bool, len(req.Rows))
 	for i := range req.Rows {
 		row := &req.Rows[i]
+		if row.Receipt != nil {
+			(&adminError{http.StatusBadRequest, "INVALID_BODY", "receipt is server-owned"}).write(w)
+			return
+		}
 		row.ChildKey = strings.TrimSpace(row.ChildKey)
 		row.Target = strings.TrimSpace(row.Target)
 		row.ApprovalID = strings.TrimSpace(row.ApprovalID)
@@ -143,10 +147,10 @@ func parseBatchRows(raw string) ([]batchRowDraft, error) {
 // batchRowState 行现行态投影（终态名优先；awaiting_approval 无 commands 行，
 // 以回执指针为准；unsubmitted = 草稿未提交）。
 func batchRowState(row batchRowDraft, cmd *sqlitestore.Command) string {
-	if row.Receipt == nil {
-		return "unsubmitted"
-	}
 	if cmd == nil {
+		if row.Receipt == nil {
+			return "unsubmitted"
+		}
 		return row.Receipt.State
 	}
 	if cmd.TerminalState.Valid && cmd.TerminalState.String != "" {
@@ -195,7 +199,7 @@ func (s *Server) handleBatchGet(w http.ResponseWriter, r *http.Request) {
 	for _, row := range rows {
 		item := map[string]any{"childKey": row.ChildKey, "target": row.Target, "type": row.Type, "dryRun": row.DryRun}
 		var live *sqlitestore.Command
-		if c, ok := byChild[row.ChildKey]; ok && row.Receipt != nil && row.Receipt.CommandID != "" {
+		if c, ok := byChild[row.ChildKey]; ok {
 			live = &c
 			item["commandId"] = c.CommandID
 			item["revision"] = c.Revision
@@ -208,7 +212,7 @@ func (s *Server) handleBatchGet(w http.ResponseWriter, r *http.Request) {
 			summary["succeeded"]++
 		case "failed", "expired", "rejected", "cancelled":
 			summary["failed"]++
-		case "execution_unknown":
+		case "execution_unknown", "submitting", "submission_unknown":
 			summary["unknown"]++ // 未知不并入失败（v3 规格 §13.1 摘要口径）
 		case "queued", "created":
 			summary["queued"]++
@@ -321,7 +325,14 @@ func (s *Server) handleBatchRowPut(w http.ResponseWriter, r *http.Request) {
 		(&adminError{http.StatusNotFound, "ROW_NOT_FOUND", "行 " + childKey + " 不在批次中"}).write(w)
 		return
 	}
-	if rec := rows[idx].Receipt; rec != nil && (rec.CommandID != "" || rec.State == "awaiting_approval") {
+	if _, exists, e := s.db.CommandByChildKey(ctx, batchID, childKey); e != nil {
+		s.storeError(w, e)
+		return
+	} else if exists {
+		(&adminError{http.StatusConflict, "ROW_IMMUTABLE", "row already admitted"}).write(w)
+		return
+	}
+	if rec := rows[idx].Receipt; rec != nil && (rec.CommandID != "" || rec.State == "awaiting_approval" || rec.State == "submitting" || rec.State == "submission_unknown") {
 		(&adminError{http.StatusConflict, "ROW_IMMUTABLE",
 			"行 " + childKey + " 已受理（载荷不可变）——改参须删除旧行并新增行（新 childKey），防审批后偷换参数；门拒绝行（rejected）可修复后编辑重试"}).write(w)
 		return
@@ -336,7 +347,7 @@ func (s *Server) handleBatchRowPut(w http.ResponseWriter, r *http.Request) {
 		(&adminError{http.StatusBadRequest, "INVALID_TARGET", "target 必填（deviceId 或 v1:robotId）"}).write(w)
 		return
 	}
-	if err := s.updateBatchRows(ctx, batchID, rows, batch.Status); err != nil {
+	if err := s.updateBatchRows(ctx, batchID, batch.RowsJSON, rows, batch.Status); err != nil {
 		s.storeError(w, err)
 		return
 	}
@@ -345,46 +356,19 @@ func (s *Server) handleBatchRowPut(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"batchId": batchID, "childKey": childKey, "state": "unsubmitted"})
 }
 
-// updateBatchRows 同事务重读合并后覆写 rows_json（并发提交回执按 childKey
-// 归并收敛，防读改写丢失）。
-func (s *Server) updateBatchRows(ctx context.Context, batchID string, rows []batchRowDraft, status string) error {
+// updateBatchRows compares the exact persisted draft. Never merge stale payloads
+// with newer receipt pointers: losing this CAS means the caller must read back.
+func (s *Server) updateBatchRows(ctx context.Context, batchID, expected string, rows []batchRowDraft, status string) error {
+	raw, err := json.Marshal(rows)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.Tx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	latest, ok, err := s.db.GetBatchTx(ctx, tx, batchID)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return sqlitestore.ErrBatchNotFound
-	}
-	// 以调用方 rows 为基线，重放 latest 中已有回执（childKey 归并）。
-	var latestRows []batchRowDraft
-	if err := json.Unmarshal([]byte(latest.RowsJSON), &latestRows); err != nil {
-		return err
-	}
-	receipts := make(map[string]*batchRowReceipt, len(latestRows))
-	for i := range latestRows {
-		if latestRows[i].Receipt != nil {
-			receipts[latestRows[i].ChildKey] = latestRows[i].Receipt
-		}
-	}
-	for i := range rows {
-		if rec, ok := receipts[rows[i].ChildKey]; ok && rows[i].Receipt == nil {
-			cp := *rec
-			rows[i].Receipt = &cp
-		}
-	}
-	raw, err := json.Marshal(rows)
-	if err != nil {
-		return err
-	}
-	if status == "" {
-		status = latest.Status
-	}
-	if err := s.db.UpdateBatchRowsTx(ctx, tx, batchID, string(raw), len(rows), status); err != nil {
+	if err = s.db.UpdateBatchRowsCASTx(ctx, tx, batchID, expected, string(raw), len(rows), status); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -429,7 +413,15 @@ func (s *Server) handleBatchSubmit(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	actor := scopedIdentity("admin-token:", tok.TokenHash, "")
+	actor := batch.Actor // Stable admission identity across administrative sessions.
+	saveRows := func() error {
+		if e := s.updateBatchRows(ctx, batchID, batch.RowsJSON, rows, batch.Status); e != nil {
+			return e
+		}
+		raw, _ := json.Marshal(rows)
+		batch.RowsJSON = string(raw)
+		return nil
+	}
 	results := make([]map[string]any, 0, len(rows))
 	anyAccepted := false
 	for i := range rows {
@@ -438,25 +430,38 @@ func (s *Server) handleBatchSubmit(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		res := map[string]any{"childKey": row.ChildKey}
-		// 已受理行重提交 = 幂等重放（同 childKey 返回原 commandId，不换新键）。
-		if row.Receipt != nil && row.Receipt.CommandID != "" {
-			if cmd, ok, cerr := s.db.CommandByChildKey(ctx, batchID, row.ChildKey); cerr == nil && ok {
-				res["commandId"] = cmd.CommandID
-				res["state"] = batchRowState(*row, &cmd)
-				res["replay"] = true
-				results = append(results, res)
-				anyAccepted = true
-				continue
-			}
+		// Commands are authoritative even if a crash lost the JSON receipt write.
+		if cmd, exists, e := s.db.CommandByChildKey(ctx, batchID, row.ChildKey); e != nil {
+			s.storeError(w, e)
+			return
+		} else if exists {
+			row.Receipt = &batchRowReceipt{CommandID: cmd.CommandID, State: cmd.State}
+			res["commandId"], res["state"], res["replay"] = cmd.CommandID, batchRowState(*row, &cmd), true
+			results = append(results, res)
+			anyAccepted = true
+			continue
 		}
-		if row.Receipt != nil && row.Receipt.State == "awaiting_approval" {
-			// 待审批行重提交仍登记待审批（审批对象已存在；approver 决议后携
-			// approvalId 重新提交该行）。
-			res["state"] = "awaiting_approval"
-			res["approvalId"] = row.Receipt.ApprovalID
-			res["replay"] = true
+		if row.Receipt != nil && row.Receipt.CommandID != "" {
+			s.storeError(w, errors.New("batch receipt has no matching command"))
+			return
+		}
+		if row.Receipt != nil && (row.Receipt.State == "submitting" || row.Receipt.State == "submission_unknown") {
+			res["state"], res["message"] = "submission_unknown", "no matching command confirmed; inspect original admission, do not resubmit"
 			results = append(results, res)
 			continue
+		}
+		if row.Receipt != nil && row.Receipt.State == "awaiting_approval" {
+			approval, exists, e := s.db.GetApproval(ctx, row.Receipt.ApprovalID)
+			if e != nil {
+				s.storeError(w, e)
+				return
+			}
+			if !exists || approval.Status != "approved" {
+				res["state"], res["approvalId"], res["replay"] = "awaiting_approval", row.Receipt.ApprovalID, true
+				results = append(results, res)
+				continue
+			}
+			row.ApprovalID = row.Receipt.ApprovalID // Original immutable payload goes through normal approval binding.
 		}
 		payload, perr := batchRowPayload(row)
 		if perr != nil {
@@ -478,8 +483,16 @@ func (s *Server) handleBatchSubmit(w http.ResponseWriter, r *http.Request) {
 			s.storeError(w, derr)
 			return
 		}
+		// Durable reservation prevents a concurrent editor from replacing the
+		// payload after this snapshot but before command admission. An interrupted
+		// reservation is unknown, never reported as unsubmitted or editable.
+		row.Receipt = &batchRowReceipt{State: "submitting", ApprovalID: row.ApprovalID, SubmittedMs: s.now().UTC().UnixMilli()}
+		if e := saveRows(); e != nil {
+			s.storeError(w, e)
+			return
+		}
 		submitted, serr := s.pipeline.Submit(ctx, scheduler.SubmitRequest{
-			Tenant: "default", Actor: actor, Operation: "batch.row", Key: row.ChildKey,
+			Tenant: "default", Actor: actor, Operation: "batch.row", Key: batchID + ":" + row.ChildKey,
 			Target: resolvedTarget, CommandType: row.Type, Payload: payload,
 			ApprovalID: row.ApprovalID, DryRun: row.DryRun,
 			BatchID: batchID, ChildKey: row.ChildKey,
@@ -497,8 +510,14 @@ func (s *Server) handleBatchSubmit(w http.ResponseWriter, r *http.Request) {
 			}
 			// 管线门拒绝（E02/风控/幂等冲突等）：受理失败回执留痕（摘要计失败、
 			// 可修复后重试；行仍可编辑——未受理载荷未冻结）。
-			row.Receipt = &batchRowReceipt{State: "rejected", SubmittedMs: now.UnixMilli()}
-			res["state"], res["message"] = "rejected", serr.Error()
+			state := "submission_unknown"
+			message := "submission outcome unknown; inspect this batch and original row before any explicit retry"
+			if scheduler.IsDefiniteSubmissionRejection(serr) {
+				state = "rejected"
+				message = serr.Error()
+			}
+			row.Receipt = &batchRowReceipt{State: state, ApprovalID: row.ApprovalID, SubmittedMs: now.UnixMilli()}
+			res["state"], res["message"] = state, message
 			results = append(results, res)
 			continue
 		}
@@ -514,14 +533,16 @@ func (s *Server) handleBatchSubmit(w http.ResponseWriter, r *http.Request) {
 	if anyAccepted && status == "open" {
 		status = "submitted"
 	}
-	if err := s.updateBatchRows(ctx, batchID, rows, status); err != nil {
+	if err := s.updateBatchRows(ctx, batchID, batch.RowsJSON, rows, status); err != nil {
 		s.storeError(w, err)
 		return
 	}
-	accepted, rejected := 0, 0
+	accepted, rejected, unknown := 0, 0, 0
 	for _, res := range results {
 		if res["state"] == "rejected" {
 			rejected++
+		} else if res["state"] == "submission_unknown" || res["state"] == "submitting" {
+			unknown++
 		} else {
 			accepted++
 		}
@@ -530,7 +551,7 @@ func (s *Server) handleBatchSubmit(w http.ResponseWriter, r *http.Request) {
 		fmt.Sprintf("attempted=%d accepted=%d rejected=%d actor=%s（逐行独立受理，部分失败不回滚）", len(results), accepted, rejected, actor), s.now().UTC())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"batchId": batchID, "status": status, "results": results,
-		"attempted": len(results), "accepted": accepted, "rejected": rejected,
+		"attempted": len(results), "accepted": accepted, "rejected": rejected, "unknown": unknown,
 		"partialAcceptance": rejected > 0 && accepted > 0,
 	})
 }
@@ -591,18 +612,33 @@ func (s *Server) handleBatchCancel(w http.ResponseWriter, r *http.Request) {
 	cancelled := 0
 	for _, row := range rows {
 		res := map[string]any{"childKey": row.ChildKey}
-		if row.Receipt == nil || row.Receipt.CommandID == "" {
-			res["cancelled"], res["state"] = false, "unsubmitted"
+		cmd, exists, e := s.db.CommandByChildKey(ctx, batchID, row.ChildKey)
+		if e != nil {
+			s.storeError(w, e)
+			return
+		}
+		if !exists {
+			state := "unsubmitted"
+			if row.Receipt != nil {
+				state = row.Receipt.State
+				if state == "submitting" {
+					state = "submission_unknown"
+				}
+			}
+			res["cancelled"], res["state"] = false, state
+			if row.Receipt != nil && row.Receipt.ApprovalID != "" {
+				res["approvalId"] = row.Receipt.ApprovalID
+			}
 			results = append(results, res)
 			continue
 		}
-		out := s.cancelQueuedOne(ctx, row.Receipt.CommandID)
+		out := s.cancelQueuedOne(ctx, cmd.CommandID)
 		switch out.Status {
 		case "cancelled":
 			cancelled++
-			res["cancelled"], res["state"], res["commandId"] = true, "cancelled", row.Receipt.CommandID
+			res["cancelled"], res["state"], res["commandId"] = true, "cancelled", cmd.CommandID
 		case "not_queued", "not_found":
-			res["cancelled"], res["commandId"] = false, row.Receipt.CommandID
+			res["cancelled"], res["commandId"] = false, cmd.CommandID
 			if out.State != "" {
 				res["state"] = out.State
 			} else {

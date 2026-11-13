@@ -6,6 +6,7 @@ package cn.worktool.open.feature.executor.commands
 import cn.worktool.open.core.protocol.MessageTypes
 import cn.worktool.open.feature.executor.exec.ExecutorErrorCodes
 import cn.worktool.open.feature.executor.exec.ExecutorRegistry
+import cn.worktool.open.feature.executor.fake.testBindings
 import cn.worktool.open.feature.executor.fake.FakeClock
 import cn.worktool.open.feature.executor.fake.FakePauseGate
 import cn.worktool.open.feature.executor.fake.FakeQrJoin
@@ -88,95 +89,46 @@ class ScanAndUnimplementedExecutorsTest {
         return driver
     }
 
-    @Test
-    fun `233成功-相册扫码入群`() {
-        val driver = scanWorld()
-        val registry = ExecutorRegistry.of(ScanQrCodeExecutor(timeouts = timeouts))
-        val report = CommandRunner(driver, gate).execute(
-            CommandIntent.ScanQrCode(),
-            registry,
-        )
-
-        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
-        assertEquals(RiskLevel.L0, report.riskLevel)
-        assertEquals("join-group", report.executedSteps.last().id)
-    }
 
     @Test
-    fun `233成功-qrContent 直传跳过相机相册直接入群判定`() {
-        // 直传分支（W4Q6）：qrContent 非空 → 无 open-scan/open-album/pick-recent-image
-        // 步，直接「识别结果（直传内容）→入群判定」；结果页假定已可达（识别结果
-        // 已由直传内容给出，判定步仍走「加入群聊」按钮，不虚构成功）。
-        val result = ScanResultFixture(withJoin = true)
-        val driver = FakeUiDriver(clock).apply {
-            show(result.screen)
-            result.joinNode?.let { onClick(result.screen, it) { /* 入群成功 */ } }
+    fun `233 refuses unbound direct content despite stale join button without any action`() {
+        for (content in listOf("unrelated", "https://synthetic.example/other-target")) {
+            val result = ScanResultFixture(withJoin = true)
+            val driver = FakeUiDriver(clock).apply {
+                show(result.screen)
+                result.joinNode?.let { onClick(result.screen, it) { error("must not join stale target") } }
+            }
+            val report = CommandRunner(driver, gate).execute(CommandIntent.ScanQrCode(qrContent = content),
+                ExecutorRegistry.defaultFullBatch(testBindings()))
+            assertEquals(ExecutionStatus.FAILED, report.status)
+            assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
+            assertEquals("require-bound-qr-evidence", report.errorStepId)
+            assertTrue(driver.actionLog.isEmpty())
         }
-        val registry = ExecutorRegistry.of(ScanQrCodeExecutor(timeouts = timeouts))
-        val report = CommandRunner(driver, gate).execute(
-            CommandIntent.ScanQrCode(qrContent = "https://work.weixin.qq.com/ca/xxxx"),
-            registry,
-        )
-
-        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
-        assertEquals(RiskLevel.L0, report.riskLevel)
-        assertEquals(listOf("direct-qr-result", "join-group"), report.executedSteps.map { it.id })
-        // 直传分支零相机/相册动作：唯一动作=点击「加入群聊」
-        assertEquals(1, driver.actionLog.size)
-        assertTrue(driver.actionLog.single().contains("click"))
-        assertTrue(driver.actionLog.single().contains("加入群聊"))
     }
 
     @Test
-    fun `233直传干跑-两步计划且 qrContent 消费进 paramsSummary`() {
-        val driver = FakeUiDriver(clock)
-        val registry = ExecutorRegistry.of(ScanQrCodeExecutor(timeouts = timeouts))
-        val dry = CommandRunner(driver, gate).dryRun(
-            CommandIntent.ScanQrCode(qrContent = "https://work.weixin.qq.com/ca/xxxx"),
-            registry,
-        )
-        assertEquals(0, driver.actionLog.size)
-        assertEquals(2, dry.plannedSteps.size)
-        assertTrue(dry.plannedSteps[0].contains("direct-qr-result"))
-        // qrContent 消费实际值（长度观测），不再仅布尔
-        assertTrue(dry.paramsSummary.contains("qrContent.length=34"))
-        assertTrue(dry.paramsSummary.contains("direct=true"))
+    fun `233 default registry refuses album and blank inputs before navigation`() {
+        for (content in listOf(null, "", "   ")) {
+            val driver = scanWorld()
+            val report = CommandRunner(driver, gate).execute(CommandIntent.ScanQrCode(qrContent = content),
+                ExecutorRegistry.defaultFullBatch(testBindings()))
+            assertEquals(ExecutionStatus.FAILED, report.status)
+            assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
+            assertEquals("require-bound-qr-evidence", report.errorStepId)
+            assertTrue(driver.actionLog.isEmpty())
+        }
     }
 
     @Test
-    fun `233负例-相册网格未出现选图步如实失败`() {
-        // 选图步（W4Q6）：点「相册」后无网格容器 → NODE_NOT_FOUND（选择器 live 复验
-        // 待校准，未命中即如实失败，不猜坐标）。
-        val driver = scanWorld(withAlbumGrid = false)
-        val registry = ExecutorRegistry.of(ScanQrCodeExecutor(timeouts = timeouts))
-        val report = CommandRunner(driver, gate).execute(CommandIntent.ScanQrCode(), registry)
-
-        assertEquals(ExecutionStatus.FAILED, report.status)
-        assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
-        assertEquals("pick-recent-image", report.errorStepId)
-        assertTrue(report.errorReason.orEmpty().contains("相册图片网格"))
-    }
-
-    @Test
-    fun `233负例-扫码结果无加入入口`() {
-        val driver = scanWorld(withJoinButton = false)
-        val registry = ExecutorRegistry.of(ScanQrCodeExecutor(timeouts = timeouts))
-        val report = CommandRunner(driver, gate).execute(CommandIntent.ScanQrCode(), registry)
-
-        assertEquals(ExecutionStatus.FAILED, report.status)
-        assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
-        assertTrue(report.errorReason.orEmpty().contains("加入群聊"))
-    }
-
-    @Test
-    fun `233干跑-零动作`() {
-        val driver = scanWorld()
-        val registry = ExecutorRegistry.of(ScanQrCodeExecutor(timeouts = timeouts))
-        val dry = CommandRunner(driver, gate).dryRun(CommandIntent.ScanQrCode(), registry)
-        assertEquals(0, driver.actionLog.size)
-        // 相机分支五步：open-scan → open-album → pick-recent-image → await-result → join-group
-        assertEquals(5, dry.plannedSteps.size)
-        assertTrue(dry.plannedSteps.any { it.contains("pick-recent-image") })
+    fun `233 dry run exposes binding gate and performs no actions`() {
+        for (content in listOf(null, "synthetic-content")) {
+            val driver = scanWorld()
+            val dry = CommandRunner(driver, gate).dryRun(CommandIntent.ScanQrCode(qrContent = content),
+                ExecutorRegistry.defaultFullBatch(testBindings()))
+            assertTrue(dry.plannedSteps.first().contains("require-bound-qr-evidence"))
+            assertTrue(driver.actionLog.isEmpty())
+        }
     }
 
     // ---- 243 ----

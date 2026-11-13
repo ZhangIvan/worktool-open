@@ -19,14 +19,10 @@ import cn.worktool.open.feature.executor.runtime.WeworkScreenRules
 import cn.worktool.open.feature.executor.runtime.WeworkSelectorIds
 
 /**
- * 指令 233 SCAN_QR_CODE 扫一扫（docs/10 B3，L0；双语义：入群扫码/登录验证码，
- * 字段名未冻结）。W4Q6（2026-11-13）对齐 P4 C-5 两待实现项落地：
- * - **qrContent 直传分支**：qrContent 非空时跳过相机/相册步，直接进入
- *   「识别结果→入群判定」流程——识别结果=直传内容（消费进 paramsSummary 与
- *   判定步，不再仅布尔观测），入群判定仍走结果页「加入群聊」按钮；
- * - **相册选图步**：相机分支在「打开相册」后补「选择最近一张二维码图」步
- *   （容器+首图=最近，同 243「相册第一张」假设；选择器占位默认，
- *   **live 复验待校准**，未命中=如实失败不虚构）。
+ * 233 is blocked before all effects: qrContent has no trusted binding to the
+ * currently displayed decoded destination, and album selection is uncalibrated.
+ * The historical action plan below is retained for review, not reachable production
+ * functionality. A nonempty input or a visible join button cannot authorize joining.
  */
 class ScanQrCodeExecutor(
     private val rules: WeworkScreenRules = WeworkScreenRules(),
@@ -48,7 +44,10 @@ class ScanQrCodeExecutor(
             } else {
                 "qrContent=null, direct=false"
             },
-            steps = if (qrContent != null) {
+            steps = listOf(PlanStep("require-bound-qr-evidence", "未执行：缺二维码输入与目标页面的可信绑定") { _ ->
+                StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,
+                    "未执行：缺二维码输入与目标页面的可信绑定；不导航、不选择相册首图、不点击入群")
+            }) + if (qrContent != null) {
                 // 直传分支：跳过相机/相册步（含选图），直接进入识别结果→入群判定。
                 listOf(directQrResultStep(qrContent), joinStep())
             } else {

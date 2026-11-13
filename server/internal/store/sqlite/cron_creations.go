@@ -170,7 +170,7 @@ func (db *DB) authorizedCronCreation(ctx context.Context, adminHash, key, digest
 	defer tx.Rollback()
 	// First write acquires the cross-process SQLite writer lock before current
 	// authorization, time, receipt, ownership, or request comparison is observed.
-	res, err := tx.ExecContext(ctx, `UPDATE api_tokens SET last_used_ms=last_used_ms WHERE token_hash=? AND robot_id=? AND status='active'`, adminHash, ReservedAdminScopeRobotID)
+	res, err := tx.ExecContext(ctx, `UPDATE api_tokens SET last_used_ms=last_used_ms WHERE token_hash=?`, adminHash)
 	if err != nil {
 		return result, err
 	}
@@ -181,11 +181,15 @@ func (db *DB) authorizedCronCreation(ctx context.Context, adminHash, key, digest
 	if n != 1 {
 		return result, ErrAdminMutationUnauthorized
 	}
-	var tenant string
-	if err = tx.QueryRowContext(ctx, `SELECT tenant FROM api_tokens WHERE token_hash=?`, adminHash).Scan(&tenant); err != nil {
+	token, err := db.currentAuthorizationToken(ctx, tx, adminHash)
+	if err != nil {
 		return result, err
 	}
 	now := clock().UTC()
+	if token.RobotID != ReservedAdminScopeRobotID || token.Status != "active" || token.EffectiveScope() != TokenScopeAdmin || token.Expired(now) {
+		return result, ErrAdminMutationUnauthorized
+	}
+	tenant := token.Tenant
 	result.ServerTimeMS = now.UnixMilli()
 	var high int64
 	if err = tx.QueryRowContext(ctx, `SELECT high_ms FROM cron_creation_clock WHERE id=1`).Scan(&high); err != nil {

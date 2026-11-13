@@ -84,7 +84,7 @@ func TestBatchChildKeyIdempotentResubmit(t *testing.T) {
 	// 同键变参 → 管线幂等冲突 409 口径（childKey↔payloadDigest 绑定）。
 	actor := scopedIdentity("admin-token:", sha256HexForTest(f.token), "")
 	_, err := f.s.pipeline.Submit(context.Background(), scheduler.SubmitRequest{
-		Tenant: "default", Actor: actor, Operation: "batch.row", Key: "k1",
+		Tenant: "default", Actor: actor, Operation: "batch.row", Key: batchID + ":k1",
 		Target: "dev-batch-0001", CommandType: 303, Payload: `{"type":303,"changed":true}`,
 		BatchID: batchID, ChildKey: "k1",
 	})

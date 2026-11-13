@@ -104,6 +104,13 @@ func (s *Server) handleConfigReconcile(w http.ResponseWriter, r *http.Request) {
 			"配置域须为 guard|encryption|event_callbacks（本地域）；设备域（device.<id>.*）试点=后续卡（docs/17 §4.7 M3）"}).write(w)
 		return
 	}
+	// Serialize replay with ordinary setting publication and startup restoration.
+	s.breakerSettingsMu.Lock()
+	defer s.breakerSettingsMu.Unlock()
+	if s.breakerSettingsUncertain {
+		(&adminError{http.StatusServiceUnavailable, "SETTINGS_UNCERTAIN", "配置持久化状态待核对，暂不执行收敛"}).write(w)
+		return
+	}
 	ctx := r.Context()
 	cs, ok, err := s.db.GetConfigState(ctx, domain)
 	if err != nil {

@@ -81,7 +81,7 @@ func (t APIToken) EffectiveScope() string {
 
 // Expired 按给定时刻判定过期（NULL = 不过期，现状兼容）。
 func (t APIToken) Expired(now time.Time) bool {
-	return t.ExpiresMs.Valid && now.After(time.UnixMilli(t.ExpiresMs.Int64))
+	return t.ExpiresMs.Valid && !now.Before(time.UnixMilli(t.ExpiresMs.Int64))
 }
 
 // InsertAPITokenScoped 显式 scope/有效期签发（管理面扩展签发口，T3.9）。

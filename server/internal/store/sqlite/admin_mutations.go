@@ -20,7 +20,7 @@ func (db *DB) withAuthorizedAdminMutation(ctx context.Context, adminHash string,
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE api_tokens SET last_used_ms=last_used_ms WHERE token_hash=? AND robot_id=? AND status='active'`, adminHash, ReservedAdminScopeRobotID)
+	res, err := tx.ExecContext(ctx, `UPDATE api_tokens SET last_used_ms=last_used_ms WHERE token_hash=?`, adminHash)
 	if err != nil {
 		return err
 	}
@@ -29,6 +29,13 @@ func (db *DB) withAuthorizedAdminMutation(ctx context.Context, adminHash string,
 		return err
 	}
 	if n != 1 {
+		return ErrAdminMutationUnauthorized
+	}
+	token, err := db.currentAuthorizationToken(ctx, tx, adminHash)
+	if err != nil {
+		return err
+	}
+	if token.RobotID != ReservedAdminScopeRobotID || token.Status != "active" || token.EffectiveScope() != TokenScopeAdmin || token.Expired(time.Now()) {
 		return ErrAdminMutationUnauthorized
 	}
 	if err = fn(tx); err != nil {
@@ -127,4 +134,14 @@ func (db *DB) MutateAuthorizedAdminCallback(ctx context.Context, adminHash, op, 
 // lock. The callback must use tx for all database reads and writes.
 func (db *DB) WithAuthorizedAdminMutation(ctx context.Context, adminHash string, fn func(*sql.Tx) error) error {
 	return db.withAuthorizedAdminMutation(ctx, adminHash, fn)
+}
+
+// Read the same scope/expiry facts as HTTP authentication under the caller's
+// transaction. Reserved-name compatibility remains EffectiveScope's contract.
+func (db *DB) currentAuthorizationToken(ctx context.Context, tx *sql.Tx, hash string) (APIToken, error) {
+	var token APIToken
+	token.TokenHash = hash
+	err := db.query(ctx, tx)(`SELECT robot_id,tenant,status,scope,expires_ms FROM api_tokens WHERE token_hash=?`, hash).Scan(
+		&token.RobotID, &token.Tenant, &token.Status, &token.Scope, &token.ExpiresMs)
+	return token, err
 }

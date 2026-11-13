@@ -157,33 +157,9 @@ func (c *CronExpr) Next(after time.Time) (time.Time, bool) {
 // "ambiguous: …" = 计划墙钟重复出现（秋跳）已取首次出现。note 即审计
 // detail 文案（cron_dst_skipped / cron_dst_ambiguous 落库直接使用）。
 func (c *CronExpr) NextWithDST(after time.Time) (time.Time, string, bool) {
-	t := after
-	for {
-		cand, hour, minute, ok := c.nextCandidate(t)
-		if !ok {
-			return time.Time{}, "", false
-		}
-		resolved, note := resolveDSTWall(cand, hour, minute)
-		if resolved.After(after) {
-			return resolved, note, true
-		}
-		// DST 归一可能把候选拉回到 after 之前/相等（如 after 恰为缺口终点）：
-		// 从归一时刻继续搜索下一候选（严格推进，收敛）。
-		t = resolved
-	}
-}
-
-// nextCandidate 逐日搜索原始候选（time.Date 构造——Go 对不存在墙钟的归一
-// 行为不做依赖，由 resolveDSTWall 显式检测修正）。返回候选 + 命中的墙钟
-// 时/分（供 DST 归一比对）。
-func (c *CronExpr) nextCandidate(after time.Time) (time.Time, int, int, bool) {
-	// 从下一分钟整分开始逐分搜索的上界优化版：先逐日，再在日内找 hour/minute。
-	t := after.Truncate(time.Minute).Add(time.Minute)
-	// 当前语法中 dom/dow 受限时取并集，最稀疏的合法日期是 2 月 29 日。
-	// Gregorian 非闰世纪（如 2100）会使相邻闰日间隔 8 年；不能以 365 天
-	// 代替日历年。按日期包含上界日，避免该日的扫描时分晚于边界而漏掉它。
-	// 至多检查约 2923 个日期，不扩大为逐分钟扫描。
-	firstDay := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
+	// Iterate civil dates in UTC: local midnight can itself be skipped. Never
+	// feed a DST-normalized instant back into the search cursor.
+	firstDay := time.Date(after.Year(), after.Month(), after.Day(), 0, 0, 0, 0, time.UTC)
 	lastDay := firstDay.AddDate(8, 0, 0)
 	for d := firstDay; !d.After(lastDay); d = d.AddDate(0, 0, 1) {
 		if !c.hits(c.month, int(d.Month())) || !c.dayMatches(d) {
@@ -197,63 +173,66 @@ func (c *CronExpr) nextCandidate(after time.Time) (time.Time, int, int, bool) {
 				if !c.hits(c.minute, m) {
 					continue
 				}
-				cand := time.Date(d.Year(), d.Month(), d.Day(), h, m, 0, 0, d.Location())
-				if cand.After(after) && !cand.Before(t.Truncate(time.Minute)) {
-					return cand, h, m, true
+				wall := time.Date(d.Year(), d.Month(), d.Day(), h, m, 0, 0, time.UTC)
+				resolved, note, ok := resolveCronWall(wall, after.Location())
+				if ok && resolved.After(after) {
+					return resolved, note, true
 				}
 			}
 		}
 	}
-	return time.Time{}, 0, 0, false
+	return time.Time{}, "", false
 }
 
-// resolveDSTWall 对 time.Date 产出的候选做显式 DST 归一（docs/17 §2.4 两规则，
-// 不依赖 Go 对不存在/重复墙钟的未定义归一行为）：
-//   - 候选墙钟 == 请求墙钟：存在。再查 1 小时前同墙钟（秋跳重复窗口恰为 1h）
-//     ——命中则候选为第二次出现，取首次（较早偏移）；否则候选即首次/唯一。
-//   - 候选墙钟 ≠ 请求墙钟：落入春跳缺口。自请求墙钟逐分钟前扫至第一个存在
-//     的整分（= 缺口终点，如 02:00→03:00 跳变中 02:30 → 03:00；与 Vixie cron
-//     「缺口内任务在跳变后立即执行」口径一致）。
-//
-// UTC 与无 DST 固定偏移区走快速路径（wall 恒等请求，1h 前墙钟必不同）——
-// 既有全部 UTC 调用方逐字节等价。
-func resolveDSTWall(cand time.Time, hour, minute int) (time.Time, string) {
-	loc := cand.Location()
-	wall := cand.In(loc)
-	if loc != time.UTC {
-		if wall.Hour() == hour && wall.Minute() == minute {
-			// 重复检测（秋跳窗口恰 1h）：任一方向同墙钟即重复。Go 对重复墙钟
-			// 取哪次不做依赖——两向都查：早侧命中 → Go 取了第二次，改取首次；
-			// 晚侧命中 → Go 已取首次；都不命中 → 唯一出现。
-			ambiguous := func(t time.Time) bool {
-				w := t.In(loc)
-				return w.Hour() == hour && w.Minute() == minute
-			}
-			note := fmt.Sprintf("ambiguous: local %s occurs twice (%s); first occurrence taken",
-				wall.Format("2006-01-02T15:04"), loc.String())
-			if earlier := cand.Add(-time.Hour); ambiguous(earlier) {
-				return earlier, note
-			}
-			if later := cand.Add(time.Hour); ambiguous(later) {
-				return cand, note
-			}
-			return cand, ""
-		}
-		// 不存在时刻：自请求墙钟逐分钟前扫至第一个存在整分（缺口终点）。
-		req := time.Date(wall.Year(), wall.Month(), wall.Day(), hour, minute, 0, 0, time.UTC)
-		for i := 1; i <= 180; i++ { // 缺口通常 1h；3h 上界防御异常 zone 数据
-			want := req.Add(time.Duration(i) * time.Minute)
-			try := time.Date(want.Year(), want.Month(), want.Day(), want.Hour(), want.Minute(), 0, 0, loc)
-			tw := try.In(loc)
-			if tw.Hour() == want.Hour() && tw.Minute() == want.Minute() {
-				return try, fmt.Sprintf("skipped: local %02d:%02d nonexistent in %s (gap); deferred to first existing minute %s",
-					hour, minute, loc.String(), tw.Format("2006-01-02T15:04"))
-			}
-		}
-		// zone 数据异常不可归一：保留 Go 归一值（不 panic、不跳过触发）。
-		return cand, ""
+// wall is a civil date/time encoded in UTC, not an actual instant. Enumerate
+// zone offsets around it, rather than assuming every DST transition is 1h.
+// Full civil-date comparison prevents a different day's same clock time from
+// being mistaken for an occurrence. Unresolvable zone data fails closed.
+func resolveCronWall(wall time.Time, loc *time.Location) (time.Time, string, bool) {
+	if loc == time.UTC {
+		return wall, "", true
 	}
-	return cand, ""
+	guess := time.Date(wall.Year(), wall.Month(), wall.Day(), wall.Hour(), wall.Minute(), 0, 0, loc)
+	offsets := map[int]bool{}
+	end := guess.Add(48 * time.Hour)
+	for p := guess.Add(-48 * time.Hour); !p.After(end); {
+		_, offset := p.In(loc).Zone()
+		offsets[offset] = true
+		_, bound := p.In(loc).ZoneBounds()
+		if bound.IsZero() || !bound.After(p) || bound.After(end) {
+			break
+		}
+		p = bound
+	}
+	exact := func(w time.Time) (time.Time, int) {
+		var earliest time.Time
+		count := 0
+		for offset := range offsets {
+			instant := w.Add(-time.Duration(offset) * time.Second).In(loc)
+			if instant.Year() != w.Year() || instant.Month() != w.Month() || instant.Day() != w.Day() || instant.Hour() != w.Hour() || instant.Minute() != w.Minute() || instant.Second() != 0 {
+				continue
+			}
+			count++
+			if earliest.IsZero() || instant.Before(earliest) {
+				earliest = instant
+			}
+		}
+		return earliest, count
+	}
+	if instant, count := exact(wall); count > 0 {
+		if count > 1 {
+			return instant, fmt.Sprintf("ambiguous: local %s occurs twice (%s); first occurrence taken", wall.Format("2006-01-02T15:04"), loc.String()), true
+		}
+		return instant, "", true
+	}
+	// Includes non-hour gaps and a skipped civil day. This is bounded and only
+	// used for nonexistent wall times; never fall back to Go's arbitrary choice.
+	for i := 1; i <= 48*60; i++ {
+		if instant, count := exact(wall.Add(time.Duration(i) * time.Minute)); count > 0 {
+			return instant, fmt.Sprintf("skipped: local %s nonexistent in %s (gap); deferred to first existing minute %s", wall.Format("2006-01-02T15:04"), loc.String(), instant.Format("2006-01-02T15:04")), true
+		}
+	}
+	return time.Time{}, "", false
 }
 
 // String 返回原始表达式。

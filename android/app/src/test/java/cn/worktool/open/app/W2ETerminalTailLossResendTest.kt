@@ -36,16 +36,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
-/**
- * W2E（终态尾丢缺口）端到端接线回归（方向 b：重连同 eventId 幂等补发 + 回执 echo 停发）：
- * - 故障注入：终态回执（socketType=3）ws.send 返回 true（journal DONE）后连接即断
- *   ——发送缓冲未 flush 到对端，服务端永远收不到终态（ACK 死线后 execution_unknown
- *   的根因场景）；
- * - 重连 hello_ack 后：同 eventId + 同载荷 + 新 nonce/ts/seq 幂等补发（幂等键
- *   spec §5.4.3：服务端 eventId 去重回原确认/按新结果处理），零 UI 重跑；
- * - 服务端回执 echo（rememberReceipt 面：socketType=3 同 commandId 重签回写）被
- *   DeviceSessionLoop 回执消费分支观测 → 确认 → 后续重连不再补发；
- * - echo 先到（同连接内正常回执）→ 断连重连后同样不补发。
+/** Actual DeviceSessionLoop regression: completed terminal results are not replayed
+ * merely because a connection is restored. Ordinary echo is consumed without another
+ * UI execution. Historical automatic replay expectations are retained in audit evidence.
  */
 class W2ETerminalTailLossResendTest {
 
@@ -237,10 +230,10 @@ class W2ETerminalTailLossResendTest {
         assertEquals("终态回执恰好一帧", 1, resultFrames(transport, commandId).size)
     }
 
-    // ---- ① 尾丢主路径：send=true DONE → 断开 → 重连幂等补发 → echo 确认 → 不再补发 ----
+    // ---- ① DONE tail loss remains uncertain; reconnect never authorizes replay ----
 
     @Test
-    fun `终态尾丢-重连同eventId幂等补发-echo确认后停发`() {
+    fun `终态尾丢-重连不补投-echo保持单次执行`() {
         val transport = FakeTransport()
         val journal = InMemoryJournalStore()
         val scheduler = ManualScheduler()
@@ -256,20 +249,13 @@ class W2ETerminalTailLossResendTest {
         transport.close(1006, "tail-loss")
         now += 6_000
         scheduler.advance(6_000) // 退避重连 → 新连接 hello
-        transport.serverMessage(helloAckText()) // 会话建立 → W2E 补发
+        transport.serverMessage(helloAckText()) // 会话建立不授权旧回执补投
 
         val afterResend = resultFrames(transport, commandId)
-        assertEquals("尾丢终态重连补发恰好一帧", 2, afterResend.size)
-        val resent = afterResend[1]
-        assertEquals(
-            "补发帧 eventId 与原帧一致（§5.4.3 幂等键：服务端同 ID 同 digest 幂等）",
-            original["meta"]!!.jsonObject["eventId"]!!.jsonPrimitive.content,
-            resent["meta"]!!.jsonObject["eventId"]!!.jsonPrimitive.content,
-        )
-        assertEquals("载荷逐值一致（同 payloadDigest）", original["list"]!!, resent["list"]!!)
-        assertEquals("零 UI 重跑（补发≠重执行）", 1, executions.get())
+        assertEquals("重连无权补投已完成回执", listOf(original), afterResend)
+        assertEquals("零 UI 重跑", 1, executions.get())
 
-        // 服务端回执 echo 到达（rememberReceipt 重签回写）→ 回执消费分支 → W2E 确认
+        // 服务端回执 echo 到达仅消费；不授权重执行或补投
         transport.serverMessage(receiptEchoFrame(commandId))
         assertTrue("回执消费分支留痕", events.any { it.contains("回执帧已消费") && it.contains(commandId) })
 
@@ -278,7 +264,7 @@ class W2ETerminalTailLossResendTest {
         now += 6_000
         scheduler.advance(6_000)
         transport.serverMessage(helloAckText())
-        assertEquals("echo 确认后不再补发", 2, resultFrames(transport, commandId).size)
+        assertEquals("echo 确认后不再补发", 1, resultFrames(transport, commandId).size)
         assertEquals("全程 UI 仅执行一次", 1, executions.get())
         loop.stop()
     }

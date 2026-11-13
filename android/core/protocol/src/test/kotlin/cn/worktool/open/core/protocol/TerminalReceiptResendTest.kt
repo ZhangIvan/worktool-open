@@ -19,19 +19,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * W2E（AtLeastOnceQueue 终态尾丢缺口）故障注入回归：
- * 「发送成功即 DONE」（docs/16 H1）的终态回执（socketType=3）在连接断开时可能尾丢
- * （发送缓冲未 flush 到对端）——journal 已 DONE 不再重放 → 服务端永远收不到终态 →
- * ACK 死线后 execution_unknown。修复面（方向 b，零协议改动）：
- * - 重连 hello_ack 后对「出向接纳成功且服务端回执 echo（rememberReceipt 面，socket3
- *   同 commandId 重签回写）未观测」的终态以**同 eventId + 新 nonce/ts/seq + 重算
- *   HMAC** 幂等补发（spec §5.4.3 幂等键；服务端 eventId 去重回原确认/按新结果处理，
- *   双路幂等）；
- * - 回执 echo 观测（confirmExecResultReceipt，DeviceSessionLoop 回执消费分支接线）
- *   后不再补发；
- * - 首投失败（journal 未 DONE）条目不经直连补发——flushPending 重放唯一负责，不双发。
- */
+/** Reconnect must not replay completed results. Historical unsafe expectations are
+ * archived in independent-takeover evidence; pending queue contract is retained. */
 class TerminalReceiptResendTest {
 
     private val tokenHex = "5dbf5c6a4465c44060e763c9cff7711d7eae18c2ef75b96cab1790ef092d08a4"
@@ -163,53 +152,32 @@ class TerminalReceiptResendTest {
             it["meta"]!!.jsonObject["commandId"]!!.jsonPrimitive.content == commandId
     }
 
-    // ---- ① 尾丢主路径：send=true DONE → 断开（对端未收）→ 重连 hello_ack → 同 eventId 幂等补发 ----
 
     @Test
-    fun `终态尾丢-重连hello_ack后同eventId幂等补发`() {
-        val transport = FakeTransport()
-        val scheduler = ManualScheduler()
-        val journal = InMemoryJournalStore()
-        val events = mutableListOf<String>()
-        val session = newSession(transport, scheduler, journal, onTransportEvent = { events.add(it) })
-        session.start()
-        transport.serverMessage(helloAckText()) // 会话建立（hello_ack seq=1）
-
-        // 终态回执上网成功（ws.send true → journal DONE，H1）；对端 echo 未到
-        assertTrue(session.sendExecResult("cmd-w2e-1", WeworkMessageBean(type = 203, errorCode = 0)))
-        val original = terminalFrames(transport, "cmd-w2e-1").single()
-        val origMeta = original["meta"]!!.jsonObject
-        assertEquals("发送成功即 DONE（H1 不变）", JournalState.DONE, journal.entries().single().state)
-
-        // 故障注入：连接即断——终态帧尾丢（发送缓冲未 flush 到对端），journal 已 DONE 不再重放
-        transport.close(1006, "tail-loss")
-        now += 60_000 // 越过 ts±30s / nonce 5min 冻结窗口
-        scheduler.advance(10_000) // 退避重连 → 新 hello（seq 复位为 1）
-        transport.serverMessage(helloAckText()) // 新会话建立 → W2E 补发（先于 flushPending）
-
-        val terminals = terminalFrames(transport, "cmd-w2e-1")
-        assertEquals("尾丢终态重连补发恰好一帧", 2, terminals.size)
-        val resent = terminals[1]
-        val resentMeta = resent["meta"]!!.jsonObject
-        assertEquals("补发帧 eventId 与原帧一致（§5.4.3 幂等键）", origMeta["eventId"]!!.jsonPrimitive.content, resentMeta["eventId"]!!.jsonPrimitive.content)
-        assertEquals("载荷逐值一致（同 payloadDigest，服务端同 ID 同 digest 幂等回执原确认）", original["list"]!!, resent["list"]!!)
-        assertTrue("nonce 须新鲜（原样重发会被冻结入站规则拒收）", origMeta["nonce"]!!.jsonPrimitive.content != resentMeta["nonce"]!!.jsonPrimitive.content)
-        assertEquals("补发帧 seq = 重连 hello(1) 后下一帧序", 2L, resentMeta["seq"]!!.jsonPrimitive.content.toLong())
-        assertTrue(
-            "补发帧 HMAC 按新信封重算（整链可验签）",
-            FrameAuth.verifyHmac(
-                token,
-                resentMeta["hmac"]!!.jsonPrimitive.content,
-                "cmd-w2e-1",
-                resentMeta["eventId"]!!.jsonPrimitive.content,
-                2L, now,
-                resentMeta["nonce"]!!.jsonPrimitive.content,
-                FrameAuth.payloadDigestOfList(resent["list"]),
-            ),
-        )
-        assertEquals("journal 条目仍单条（不因补发新增/重放）", 1, journal.entries().size)
-        assertTrue("补发诊断留痕", events.any { it.contains("W2E 终态回执重连补发") })
-        session.stop()
+    fun `completed result variants never automatically resend on reconnect`() {
+        for (type in listOf(203, 502, 503, 508, 514)) for (withJournal in listOf(false, true)) {
+            val transport = FakeTransport()
+            val scheduler = ManualScheduler()
+            val journal = if (withJournal) InMemoryJournalStore() else null
+            val session = newSession(transport, scheduler, journal)
+            session.start()
+            transport.serverMessage(helloAckText())
+            val id = "completed-$type-$withJournal"
+            assertTrue(session.sendExecResult(id, WeworkMessageBean(type = type, errorCode = 0,
+                extras = mapOf("syntheticPrivateBody" to kotlinx.serialization.json.JsonPrimitive("must-not-replay")))))
+            val original = terminalFrames(transport, id).single()
+            repeat(2) {
+                transport.close(1006, "tail-loss")
+                now += 60_000
+                scheduler.advance(10_000)
+                // No completed result before or after authenticated hello_ack.
+                assertEquals(listOf(original), terminalFrames(transport, id))
+                transport.serverMessage(helloAckText())
+                assertEquals(listOf(original), terminalFrames(transport, id))
+            }
+            if (journal != null) assertEquals(JournalState.DONE, journal.entries().single().state)
+            session.stop()
+        }
     }
 
     // ---- ② 回执 echo 观测后停止补发；未知/空 commandId 无副作用 ----
@@ -268,30 +236,32 @@ class TerminalReceiptResendTest {
         session.stop()
     }
 
-    // ---- ④ 补发后再次断开（echo 仍缺席）：下次重连继续补发（at-least-once 不封顶于一次） ----
-
     @Test
-    fun `补发后又断开-echo仍缺席-再次重连继续补发`() {
+    fun `reconnect keeps explicit 503 metadata only probe without completed result replay`() {
         val transport = FakeTransport()
         val scheduler = ManualScheduler()
         val journal = InMemoryJournalStore()
         val session = newSession(transport, scheduler, journal)
         session.start()
         transport.serverMessage(helloAckText())
-        assertTrue(session.sendExecResult("cmd-w2e-4", WeworkMessageBean(type = 203, errorCode = 0)))
-
-        // 第一次尾丢 → 重连补发（帧 2）
-        transport.close(1006, "tail-loss-1")
-        now += 60_000; scheduler.advance(10_000); transport.serverMessage(helloAckText())
-        assertEquals(2, terminalFrames(transport, "cmd-w2e-4").size)
-
-        // 补发帧再次尾丢（echo 仍缺席）→ 再次重连继续补发（同 eventId，第三次上网）
-        transport.close(1006, "tail-loss-2")
-        now += 60_000; scheduler.advance(10_000); transport.serverMessage(helloAckText())
-        val terminals = terminalFrames(transport, "cmd-w2e-4")
-        assertEquals("echo 缺席期间每次重连均补发（at-least-once）", 3, terminals.size)
-        val ids = terminals.map { it["meta"]!!.jsonObject["eventId"]!!.jsonPrimitive.content }.toSet()
-        assertEquals("三次上网同一 eventId（幂等键不变）", 1, ids.size)
+        assertTrue(session.sendExecResult("completed-query", WeworkMessageBean(type = 503, errorCode = 0)))
+        transport.close(1006, "disconnect")
+        now += 60_000
+        scheduler.advance(10_000)
+        assertTrue(!session.sendQuery503ReceiptProbe("completed-query", "original-body-event",
+            cn.worktool.open.core.protocol.delivery.Query503Phase.BODY, "a".repeat(64)))
+        transport.serverMessage(helloAckText())
+        assertTrue(session.sendQuery503ReceiptProbe("completed-query", "original-body-event",
+            cn.worktool.open.core.protocol.delivery.Query503Phase.BODY, "a".repeat(64)))
+        val probe = frames(transport).last()["list"]!!.let {
+            (it as kotlinx.serialization.json.JsonArray).single().jsonObject
+        }
+        assertEquals(setOf("type", "request", "eventId", "phase", "payloadDigest"), probe.keys)
+        assertEquals("query503_receipt_v1", probe["request"]!!.jsonPrimitive.content)
+        assertEquals("original-body-event", probe["eventId"]!!.jsonPrimitive.content)
+        assertEquals(1, terminalFrames(transport, "completed-query").size)
+        assertEquals(1, journal.entries().size)
         session.stop()
     }
+
 }

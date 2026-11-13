@@ -843,8 +843,8 @@ object ProtocolClient {
                 val built = builder.buildExecResult(commandId, *beans)
                 val q = queue
                 if (q != null) {
-                    // W2E：wire 接纳（H1 发送成功即 DONE）≠ 对端已收——记录为重连补发候选
-                    //（服务端回执 echo 观测前，见 [resendUnconfirmedResultsLocked]）。
+                    // Local queue acceptance is not peer receipt. Retain result only for the
+                    // existing explicit duplicate-command response, never an automatic reconnect scan.
                     val wireAccepted = q.enqueue(built.eventId, built.text, clock()).state == JournalState.DONE
                     rememberResult(commandId, built.eventId, beans.toList(), wireAccepted)
                     return true
@@ -891,44 +891,6 @@ object ProtocolClient {
                 replayEventId = record.eventId,
             )
             return try { ws.send(built.text) } catch (_: Exception) { false }
-        }
-
-        /**
-         * W2E 终态尾丢补发（hello_ack 后、flushPending 前——保持「终态先于推送」上网序，
-         * W2-3）：「发送成功即 DONE」（H1）的终态回执在连接断开时可能尾丢（发送缓冲
-         * 未 flush 到对端，journal 已 DONE 不再重放）→ 服务端永远收不到终态 → ACK 死线
-         * 后 execution_unknown。补发面 = [lastResults] 中「发送后连接代次已更换（断连/
-         * 重连推进；同连接重复 hello_ack 不触发）且最近一次出向接纳成功、服务端回执
-         * echo（rememberReceipt 面，socketType=3 同 commandId 重签回写/重复帧原确认）
-         * 未观测」条目，以 [rebuildAndSendResultLocked] 同 eventId 幂等直发——服务端
-         * eventId 去重（同 ID 同 digest 幂等回执原确认）+ 结果幂等（已终态不重复副作用；
-         * execution_unknown 经 reconcile_evidence E12/E14 收敛）双路安全。仅普通装配：
-         * reliable 有专用 reliable_ack 确认面；503 持久确认/514/508 控制回执不入
-         * lastResults 或由服务端 eventID 去重（log514-v1 marker）兜底。journal 中仍有
-         * 未 DONE 同 eventId 条目（首投失败）的记录不在本面——flushPending 重放负责，
-         * 不双发；补发成功与否均保持未确认态（echo 到达即停，尾丢则下次重连再试）。
-         */
-        private fun resendUnconfirmedResultsLocked() {
-            if (reliableMode != null) return
-            val generation = queryConnectionGeneration
-            // 首投失败且仍待重放的 eventId（本次 hello_ack 的 flushPending 将处理）
-            val replayPending = HashSet<String>()
-            try {
-                journal?.entries()?.forEach { if (it.state != JournalState.DONE) replayPending.add(it.eventId) }
-            } catch (_: Exception) {
-                onTransportEvent?.invoke("W2E 补发扫描 journal 不可读；本轮仅按内存接纳态补发")
-            }
-            val pending = synchronized(lastResults) { lastResults.entries.toList() }
-                .filter { (_, r) ->
-                    !r.confirmed && r.sendGeneration != generation &&
-                        (r.wireAccepted || r.eventId !in replayPending)
-                }
-            if (pending.isEmpty()) return
-            var sent = 0
-            for ((commandId, record) in pending) {
-                if (rebuildAndSendResultLocked(commandId, record)) sent++
-            }
-            onTransportEvent?.invoke("W2E 终态回执重连补发 $sent/${pending.size} 条（同 eventId 幂等重建；回执 echo 未观测）")
         }
 
         /**
@@ -1017,8 +979,8 @@ object ProtocolClient {
                         // 未完成握手（含 hello_ack 缺失/失败）的连接不发业务帧/查询确认。
                         // 此处在 reader 线程 strictSendLock 内 → 帧序分配与发送串行。
                         if (reliableMode == null) {
-                            // W2E：终态尾丢补发先于队列重放（终态先于推送上网，W2-3 序保持）。
-                            resendUnconfirmedResultsLocked()
+                            // Reconnect is not authority to resend completed results/private bodies.
+                            // Preserve only the pre-existing pending queue and read-only probes.
                             queue?.flushPending()
                         }
                     }
