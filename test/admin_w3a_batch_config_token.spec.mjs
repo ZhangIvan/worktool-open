@@ -218,13 +218,14 @@ const CATALOG = { commands: [{ type: 303, name: "接口连通测试", risk: "L0"
   ok(s.el("bt-results-body").textContent.includes("受理 1") && s.el("bt-results-body").textContent.includes("cmd-new-0001"), "A9 提交回执面板（受理计数 + commandId）");
 
   // A10 提交未知结果 → 不自动重发 + 只读读回
+  // （F5 顺手清理：原 assert.ok(pend) + ok(!!pend) 为前置重复——assert 先抛则
+  //   ok 不可达失败（W6 R5 遗留 INFO）；合并为单一可失败 ok，判别力不变。）
   const submitRoute = s.routes.find(r => r.path === undefined && r.method === "POST" && /submit/.test(String(r.match)));
   s.deferred.splice(0); // 丢弃挂起的假定时器/残留承诺
   submitRoute.defer = true;
   s.el("bt-det-submit-all").click(); await settle();
   const pend = takeFetch(s);
-  assert.ok(pend, "A10 挂起的提交请求在位");
-  ok(!!pend, "A10 提交挂起（超时窗口）");
+  ok(!!pend, "A10 提交挂起（超时窗口）", "挂起的提交请求应在位");
   const readsBefore = s.requests.filter(r => r.method === "GET" && r.path.endsWith("/batches/batch-created-0001")).length;
   pend.reject(new Error("offline")); await settle();
   const readsAfter = s.requests.filter(r => r.method === "GET" && r.path.endsWith("/batches/batch-created-0001")).length;
@@ -396,6 +397,8 @@ const CATALOG = { commands: [{ type: 303, name: "接口连通测试", risk: "L0"
   ]);
   await settle();
   const tk = s.el("tk-body").textContent;
+  // INFO（W6 R5 遗留，按 F5 记录不降断言）：下行因运算符优先级 (A&&B)||A 弱化
+  // 等值于 A——仍可失败；实效断言面 = readonly 可见（tokenScope 列头由 :403 锁定）。
   ok(tk.includes("readonly") && tk.includes("tokenScope") === false || tk.includes("readonly"), "C1 tokenScope 列展示（readonly 可见）");
   ok(tk.includes("已到期"), "C1 已到期令牌如实标注");
   ok(tk.includes("不过期"), "C1 无 expiresMs 显示不过期");

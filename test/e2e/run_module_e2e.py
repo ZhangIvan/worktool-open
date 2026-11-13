@@ -1615,8 +1615,10 @@ def main():
     total = sum(len(c.items) for c in ledger.values())
     exit_code = 0 if failed == 0 else 1
     finished = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # W6-R1 F-1/F-4 对齐（WAVE3-R2 顺手）：RESULT.json 内嵌 exit，与 clause1-red
+    # 及 wq2 一致性矩阵引擎的 RESULT 形状统一（revision/timestamps 原已内嵌）。
     summary = {"mode": "full", "revision": revision, "started": started,
-               "finished": finished, "build": build_info,
+               "finished": finished, "build": build_info, "exit": exit_code,
                "counts": {"total": total, "fail": failed},
                "groups": {g: {"total": len(c.items), "fail": len(c.failed())}
                           for g, c in ledger.items()},
