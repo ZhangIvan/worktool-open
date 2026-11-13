@@ -171,7 +171,12 @@ object WeworkMessageBeanSerializer : KSerializer<WeworkMessageBean> {
             value.rawMsg?.let { put("rawMsg", JsonPrimitive(it)) }
         }
         val merged = LinkedHashMap<String, JsonElement>(known)
-        value.extras.forEach { (k, v) -> if (!KNOWN_KEYS.contains(k)) merged[k] = v }
+        // 239 修复（W4Q6，W2D §七/勘误 L2 登记）：extras 中与 KNOWN_KEYS 同名的键不再
+        // 无条件丢弃——已写入 `known` 的类型化字段优先（putIfAbsent 语义），类型化
+        // 字段缺席时 extras 值上线。恢复 239/504 执行器经 extras map 携带的
+        // extraText="239"/"504" 源标记线上帧（服务端 alias239 校验依赖，query_source.go）。
+        // deserialize 侧已知键已投影为类型化字段（extras 不含同名键），线上往返不受影响。
+        value.extras.forEach { (k, v) -> if (k !in merged) merged[k] = v }
         encoder.encodeSerializableValue(delegate, JsonObject(merged))
     }
 

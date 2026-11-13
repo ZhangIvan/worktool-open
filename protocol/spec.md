@@ -88,6 +88,7 @@
 | 操作 | 238 | SEND_BATCH_TEXT_MESSAGE | 云→端 | 批量连续文本发送（W-M5 补登记；receivedContent=JSON 数组字符串 ≥2 条非空；二维矩阵逐格回执；服务端显式钉 L2，docs/10 规划 L1 待裁决——分级漂移登记见 P4 C-7） |
 | 操作 | 239 | CREATE_CUSTOMER_GROUP_LIVE_QRCODE | 云→端 | 创建客户群永久入群活码（W-M5 补登记；newGroupName 必填、兼容 groupName；select 模式 selectList≤5；成功经 504 通道回传二维码（extraText="239" 隔离留存）；REST/cron 提交门=`-enable-query-239` 默认关；服务端显式钉 L2） |
 | 操作 | 240 | ADD_GROUP_BOARD_WEBPAGE | 云→端 | 添加群公告网页（W-M5 补登记；groupName+http(s) 网页 URL，objectName/fileUrl 双读——字段名 WorkTool-Open 自拟未冻结；仅内部群；服务端显式钉 L2） |
+| 操作 | 244 | EXIT_GROUP | 云→端 | 退群（W4Q6 补登记；groupName 必填；离开群聊破坏性写面；服务端显式钉 L2，docs/10 规划 L1、端侧执行器 L1——分级漂移待裁决） |
 | 日志 | 301/302 | ROBOT_LOG / ROBOT_ERROR_LOG | 端→云 | 运行日志上报（v2 须过脱敏管道 SR-06） |
 | 日志 | 303 | ROBOT_CONTROLLER_TEST | 云→端 | 接口测试 |
 | 日志 | 304 | ROBOT_QUEUE_CLEAR | 云→端 | 清空待执行指令队列 |
@@ -109,13 +110,14 @@
 | **v2 控制类** | 904 | JOURNAL_REPLAY | 端→云 | 离线 journal 补报（§5.4.5） |
 
 - 9xx 为 WorkTool-Open 扩展段：90x 无碰撞；新增控制类型必须先在本表登记。
-- **段位事实（2026-11-12 W2-1 核对修正）**：W-M5/W-M6 批（上游 APK 常量实证 cmd-catalog 对账 + apifox 全量映射，openapi_registry.go）入册的 236~240/244、510~515 中，本表自 v1.3.0 起登记 236/237/238/239/240 与 512/514/515 八型（此前 v1.0「上游已还原类型仅 11~509」的段位自述已过期；本版补行依据=catalog/prevalidate/fixtures 三面真实契约，见下方必填集）。**尚无表行**：510/511/513（机器契约分布于 `openapi/compat-openapi.yaml`+catalog+fixtures，P4 判定=扩展段分布事实，非欠账）与 244 EXIT_GROUP（与 236~240 同族同批、三面契约齐备——P4 C-8 未列入八型，登记欠账留下一协议车道卡，如实登记不静默）。
-- **补行八型必填集（2026-11-12 W2-1 登记，同日 W6 独审 F-4 口径澄清；与 `server/internal/admin/catalog.go` `Required` 逐字一致——注意该值是「提交面」（catalog Required=管理台最小可提交必填字段）口径，非端侧解析全集：端侧实际解析更宽，236=nameList|friend.name 至少其一（nameList 优先，≤50）、514=消息 ID 模式（objectName，originalContent 兼容读）或时间段模式（logStartTime/logEndTime）至少其一，其余六型两口径一致；八型均不在 `compat/prevalidate.go` 提交面必填表内=表外透传；防漂移断言=server `TestSpecSection42RequiredInSync`）**：
+- **段位事实（2026-11-12 W2-1 核对修正；2026-11-13 W4Q6 补 244 行后更新）**：W-M5/W-M6 批（上游 APK 常量实证 cmd-catalog 对账 + apifox 全量映射，openapi_registry.go）入册的 236~240/244、510~515 中，本表登记 236/237/238/239/240/244 与 512/514/515 九型（v1.3.0 起八型，W4Q6 补 244；此前 v1.0「上游已还原类型仅 11~509」的段位自述已过期；补行依据=catalog/prevalidate/fixtures 三面真实契约，见下方必填集）。**尚无表行**：仅 510/511/513（机器契约分布于 `openapi/compat-openapi.yaml`+catalog+fixtures，P4 判定=扩展段分布事实，非欠账）。244 EXIT_GROUP 补行（W4Q6，P4 C-8 登记欠账销账）：与 236~240 同族同批、三面契约齐备（catalog Required=groupName、prevalidate 表外透传、fixtures 已由 TestCatalogExamplesFixtureInSync 锁定）。
+- **补行九型必填集（2026-11-12 W2-1 登记，同日 W6 独审 F-4 口径澄清；2026-11-13 W4Q6 增 244；与 `server/internal/admin/catalog.go` `Required` 逐字一致——注意该值是「提交面」（catalog Required=管理台最小可提交必填字段）口径，非端侧解析全集：端侧实际解析更宽，236=nameList|friend.name 至少其一（nameList 优先，≤50）、514=消息 ID 模式（objectName，originalContent 兼容读）或时间段模式（logStartTime/logEndTime）至少其一，其余七型两口径一致；九型均不在 `compat/prevalidate.go` 提交面必填表内=表外透传；防漂移断言=server `TestSpecSection42RequiredInSync`）**：
   - 236: friend.name
   - 237: 无
   - 238: titleList, receivedContent
   - 239: groupName
   - 240: groupName
+  - 244: groupName
   - 512: groupName
   - 514: objectName
   - 515: groupName

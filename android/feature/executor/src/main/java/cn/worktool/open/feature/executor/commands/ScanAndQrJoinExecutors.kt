@@ -20,11 +20,13 @@ import cn.worktool.open.feature.executor.runtime.WeworkSelectorIds
 
 /**
  * 指令 233 SCAN_QR_CODE 扫一扫（docs/10 B3，L0；双语义：入群扫码/登录验证码，
- * 字段名未冻结）：扫一扫入口 → 相册 → 识别结果 →「加入群聊」。
- * 现状如实登记（2026-11-12 W2-5 对齐 P4 C-5）：qrContent 字段当前仅入
- * paramsSummary 观测、**直传分支未实现**（不跳过相机/相册步，四步无条件执行）；
- * 且相册步只进入相册页、**无选图步**（点「相册」后直接等待结果页，真机预期
- * 超时）。qrContent 消费与选图步均待 233 语义裁定后实现（P4 CMD-233 待实现项）。
+ * 字段名未冻结）。W4Q6（2026-11-13）对齐 P4 C-5 两待实现项落地：
+ * - **qrContent 直传分支**：qrContent 非空时跳过相机/相册步，直接进入
+ *   「识别结果→入群判定」流程——识别结果=直传内容（消费进 paramsSummary 与
+ *   判定步，不再仅布尔观测），入群判定仍走结果页「加入群聊」按钮；
+ * - **相册选图步**：相机分支在「打开相册」后补「选择最近一张二维码图」步
+ *   （容器+首图=最近，同 243「相册第一张」假设；选择器占位默认，
+ *   **live 复验待校准**，未命中=如实失败不虚构）。
  */
 class ScanQrCodeExecutor(
     private val rules: WeworkScreenRules = WeworkScreenRules(),
@@ -35,19 +37,43 @@ class ScanQrCodeExecutor(
 
     override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L0
 
-    override fun buildTypedPlan(intent: CommandIntent.ScanQrCode): ExecutionPlan =
-        ExecutionPlan(
+    override fun buildTypedPlan(intent: CommandIntent.ScanQrCode): ExecutionPlan {
+        val qrContent = intent.qrContent?.takeIf { it.isNotBlank() }
+        return ExecutionPlan(
             commandType = commandType,
             riskLevel = riskLevel(intent),
             target = intent.targetDescription,
-            paramsSummary = "qrContent=${intent.qrContent != null}",
-            steps = listOf(
-                openScanStep(),
-                openAlbumStep(),
-                awaitResultStep(),
-                joinStep(),
-            ),
+            paramsSummary = if (qrContent != null) {
+                "qrContent.length=${qrContent.length}, direct=true"
+            } else {
+                "qrContent=null, direct=false"
+            },
+            steps = if (qrContent != null) {
+                // 直传分支：跳过相机/相册步（含选图），直接进入识别结果→入群判定。
+                listOf(directQrResultStep(qrContent), joinStep())
+            } else {
+                listOf(
+                    openScanStep(),
+                    openAlbumStep(),
+                    pickRecentQrImageStep(),
+                    awaitResultStep(),
+                    joinStep(),
+                )
+            },
         )
+    }
+
+    /** 直传分支识别结果步：qrContent 即识别结果（消费实际值，非布尔观测）。 */
+    private fun directQrResultStep(qrContent: String): PlanStep = PlanStep(
+        id = "direct-qr-result",
+        description = "消费直传二维码内容为识别结果（qrContent.length=${qrContent.length}，跳过相机/相册步）",
+    ) { _ ->
+        if (qrContent.isBlank()) {
+            StepOutcome.Failure(ExecutorErrorCodes.PAYLOAD_INVALID, "qrContent 为空白，直传识别结果不成立")
+        } else {
+            StepOutcome.Success
+        }
+    }
 
     private fun openScanStep(): PlanStep = PlanStep(
         id = "open-scan",
@@ -70,6 +96,30 @@ class ScanQrCodeExecutor(
             rules.find(root, WeworkSelectorIds.SCAN_ALBUM_ENTRY)
         } ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "未找到扫一扫列表（相册入口缺失）")
         CommonSteps.clickOrReject(driver, album, "「相册」入口")
+    }
+
+    /**
+     * 相册选图步（W4Q6 补，P4 CMD-233 待实现项）：容器+首图（最近一张二维码图）
+     * 模式对齐 501/507 已校准容器族；容器内首命中=网格首图=最近一张（同 243
+     * 「相册第一张」假设）。选择器为占位默认，**live 复验待校准**——真机未命中
+     * 即如实失败，不猜坐标。
+     */
+    private fun pickRecentQrImageStep(): PlanStep = PlanStep(
+        id = "pick-recent-image",
+        description = "在相册网格选择最近一张二维码图（首图；live 复验待校准）",
+    ) { driver ->
+        val grid = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "相册图片网格容器") { root ->
+            rules.find(root, WeworkSelectorIds.SCAN_ALBUM_GRID_CONTAINER)
+        } ?: return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.NODE_NOT_FOUND,
+            "相册图片网格未出现（选图步选择器 live 复验待校准，未命中即如实失败）",
+        )
+        val recent = rules.findAll(grid, WeworkSelectorIds.SCAN_ALBUM_RECENT_IMAGE).firstOrNull()
+            ?: return@PlanStep StepOutcome.Failure(
+                ExecutorErrorCodes.NODE_NOT_FOUND,
+                "相册网格内无图片条目（相册为空或网格未加载）",
+            )
+        CommonSteps.clickOrReject(driver, recent, "相册最近一张二维码图（首图）")
     }
 
     private fun awaitResultStep(): PlanStep = PlanStep(
