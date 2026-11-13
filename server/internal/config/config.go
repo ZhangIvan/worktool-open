@@ -35,6 +35,11 @@ const (
 	// H-2（安全审计 TOP5）：v1 兼容 WS 面开关（默认 false = 不挂载）。
 	EnvEnableV1Compat      = "WT_ENABLE_V1_COMPAT"
 	EnvEnableRobotRegistry = "WT_ENABLE_ROBOT_REGISTRY"
+
+	// X11（2026-11-13；W6 复核通过转正）：D2 × ImmutableRobotOwnership 组合模式显式
+	// 声明旗标。不设置时两开关互斥 guard 原样生效；设置后允许组合启动，组合面
+	// 的不兼容消费端在运行时逐项降级（带审计），不放宽任何归属校验。
+	EnvEnableCombinedD2Registry = "WT_ENABLE_COMBINED_D2_REGISTRY"
 )
 
 // Config 为服务端启动配置。
@@ -78,6 +83,10 @@ type Config struct {
 	EnableV1Compat bool
 	// EnableRobotRegistry explicitly enables stable identities and immutable routing.
 	EnableRobotRegistry bool
+	// EnableCombinedD2Registry（X11）显式声明 D2 query retention 与
+	// ImmutableRobotOwnership 的组合部署：仅放行启动组合，不删除未声明组合的
+	// 互斥 guard；组合面不兼容消费端在运行时逐项降级并留审计。
+	EnableCombinedD2Registry bool
 
 	// ---- 保留期 config 化（2026-11-05，秒数旗标；默认值 = 既有硬编码窗口）----
 
@@ -169,6 +178,12 @@ func Load(argv []string, environ []string) (Config, error) {
 			cfg.EnableRobotRegistry = value
 		case EnvEnableV1Compat:
 			cfg.EnableV1Compat = v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")
+		case EnvEnableCombinedD2Registry:
+			value, err := strconv.ParseBool(v)
+			if err != nil {
+				return Config{}, fmt.Errorf("config: invalid WT_ENABLE_COMBINED_D2_REGISTRY boolean")
+			}
+			cfg.EnableCombinedD2Registry = value
 		}
 	}
 	fs := flag.NewFlagSet("server", flag.ContinueOnError)
@@ -193,6 +208,7 @@ func Load(argv []string, environ []string) (Config, error) {
 	fs.BoolVar(&cfg.IssueApproverToken, "issue-approver-token", false, "签发一枚审批决议令牌（approver scope，打印原始值后退出；仅存 SHA-256 hash）")
 	fs.BoolVar(&cfg.EnableV1Compat, "enable-v1-compat", cfg.EnableV1Compat, "挂载 v1 兼容 WS 面 /webserver/wework/{robotId}（默认 false；弱鉴权面仅迁移期显式开启，H-2）")
 	fs.BoolVar(&cfg.EnableRobotRegistry, "enable-robot-registry", cfg.EnableRobotRegistry, "enable stable Admin robot registry and immutable ownership; persistent opt-in, no historical backfill")
+	fs.BoolVar(&cfg.EnableCombinedD2Registry, "enable-combined-d2-registry", cfg.EnableCombinedD2Registry, "(X11): explicitly declare D2 query retention combined with immutable robot registry; incompatible consumers degrade per-feature at runtime with audits; without this flag the combination is still rejected")
 	// 保留期 config 化（2026-11-05）：单位 = 秒；默认值 = 既有硬编码窗口。
 	var (
 		retentionOutboxDeliveredSec = int64(cfg.RetentionOutboxDelivered / time.Second)
@@ -248,8 +264,14 @@ func (c Config) Validate() error {
 	if c.Query503GlobalDevice != "" && (!c.EnableQueryRetention || c.Query503GlobalDevice != "lab-5e2abbae427894be" || c.CallbackURL == "") {
 		return fmt.Errorf("config: 503 global callback requires query retention, the authorized Lab device and an explicit callback URL")
 	}
-	if c.EnableQueryRetention && c.EnableRobotRegistry {
+	// X11：D2 × ImmutableRobotOwnership 互斥 guard 保留——未显式
+	// 声明组合旗标时组合依旧启动即拒（不得静默放宽）；显式声明仅放行启动，
+	// 组合面的不兼容消费端按运行时降级清单执行（见 events.go 拆分与启动审计）。
+	if c.EnableQueryRetention && c.EnableRobotRegistry && !c.EnableCombinedD2Registry {
 		return fmt.Errorf("config: ordinary D2 retention cannot yet be combined with immutable robot registry")
+	}
+	if c.EnableCombinedD2Registry && !(c.EnableQueryRetention && c.EnableRobotRegistry) {
+		return fmt.Errorf("config: -enable-combined-d2-registry requires both -enable-query-retention and -enable-robot-registry")
 	}
 	if c.EnableQueryRetention && (c.ControlledQueryRetentionSynthetic || c.EnableV1Compat) {
 		return fmt.Errorf("config: ordinary query retention cannot use synthetic or v1 compatibility mode")

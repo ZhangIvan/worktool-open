@@ -232,11 +232,39 @@ func (s *Server) HandleDeviceEvent(ctx context.Context, target string, item json
 
 // ---- ② 查询结果推送（511/512/513/515） ----
 
+// retainedQueryPushItem reports whether the item belongs to the D2-retained push
+// family: types 503/505/506/507, or a 239-attached 504 (exact extraText marker).
+// Malformed or non-retained items are not admitted through the retained chain.
+func retainedQueryPushItem(item json.RawMessage) bool {
+	var probe struct {
+		Type  *int   `json:"type"`
+		Extra string `json:"extraText"`
+	}
+	if json.Unmarshal(item, &probe) != nil || probe.Type == nil {
+		return false
+	}
+	switch *probe.Type {
+	case 503, 505, 506, 507:
+		return true
+	case 504:
+		return probe.Extra == "239"
+	}
+	return false
+}
+
 // HandleQueryResult 处理查询结果推送单项（type 511/512/513/515；数据本体轨道，
 // 与 ExecCallbackBean 回执双轨独立，E7）。commandID 为提交侧指令号（对账键；
 // 可空——空时投递目标回落全局 URL）。返回 enqueued 语义同 HandleDeviceEvent。
+//
+// X11（组合模式，2026-11-13；W6 复核通过转正）：ImmutableRobotOwnership 装配下查询
+// 推送整体拒绝的 guard 保留；唯一例外是 D2 runtime 同时激活的组合部署中，
+// retained 家族（503/505/506/507 + 239 附 504）走既有 D2 接纳链——该链自带
+// pairing-owner 会话归属、enrollment 冻结与 checkCurrentOwnerTx 复核，不因组合
+// 放宽任何归属校验。非 retained 家族（511/512/513/515、普通 504）在组合部署下
+// 依旧拒绝（运行时降级项，见启动审计）。纯 registry 部署（D2 关闭）行为不变：
+// 一律 ErrEventProvenanceCandidate。
 func (s *Server) HandleQueryResult(ctx context.Context, target, commandID string, item json.RawMessage) (bool, error) {
-	if s.DB.ImmutableRobotOwnershipEnabled() {
+	if s.DB.ImmutableRobotOwnershipEnabled() && (s.QueryRetention == nil || !retainedQueryPushItem(item)) {
 		return false, sqlite.ErrEventProvenanceCandidate
 	} // No D2 retention policy change.
 	var probe struct {
