@@ -1563,7 +1563,8 @@ function renderHome() {
     HM.devs = null; HM.todoStates.devices = "error"; HM.todoTimedOut.devices = !!(e && e.timeout); hmPaintTodo();
   });
   // 待处理清单：待决议审批 + 结果未知任务 + 离线设备提示，仅显示前 5 条
-  api("GET", "/api/v1/admin/approvals?status=pending").then(function (a) {
+  Promise.all([loadCatalog(activeHome), api("GET", "/api/v1/admin/approvals?status=pending")]).then(function (r) {
+    var a = r[1];
     if (!activeHome()) return;
     HM.todoAps = homeRows(a, "approvals", function (x) { return typeof x.approvalId === "string" && x.approvalId && x.status === "pending" && homeType(x.type) && typeof x.target === "string"; });
     HM.todoStates.approvals = "success"; HM.todoTimedOut.approvals = false; hmPaintTodo();
@@ -1571,7 +1572,8 @@ function renderHome() {
     if (!activeHome()) return;
     HM.todoAps = null; HM.todoStates.approvals = "error"; HM.todoTimedOut.approvals = !!(e && e.timeout); hmPaintTodo();
   });
-  api("GET", "/api/v1/admin/commands?state=execution_unknown&limit=5").then(function (u) {
+  Promise.all([loadCatalog(activeHome), api("GET", "/api/v1/admin/commands?state=execution_unknown&limit=5")]).then(function (r) {
+    var u = r[1];
     if (!activeHome()) return;
     var total = homeTotal(u);
     HM.todoUnks = homeRows(u, "commands", function (c) { return typeof c.commandId === "string" && c.commandId && c.state === "execution_unknown" && homeType(c.type) && typeof c.target === "string"; });
@@ -1580,7 +1582,8 @@ function renderHome() {
     if (!activeHome()) return;
     HM.todoUnks = null; HM.todoUnkTotal = null; HM.todoStates.unknowns = "error"; HM.todoTimedOut.unknowns = !!(e && e.timeout); hmPaintTodo();
   });
-  api("GET", "/api/v1/admin/commands?limit=6").then(function (j) {
+  Promise.all([loadCatalog(activeHome), api("GET", "/api/v1/admin/commands?limit=6")]).then(function (r) {
+    var j = r[1];
     if (!activeHome()) return;
     var rows = (j.commands || []).map(function (c) {
       var next;
@@ -2148,7 +2151,7 @@ function renderDeviceDetail(continuedOperations) {
       "<div class='kvrow'><span class='k'>任务接收</span><span class='v'>" + (d.status === "paused" ? "<span class='pill st-paused'>已暂停</span>" : "<span class='pill on'>正常</span>") + "</span></div>" +
       "<div class='dp-foot'>" + ico("info", 13) + " 蓝色: 在线 · 暂停为独立管理状态</div></div>" +
       "<div><section class='card'><h3>设备信息</h3>" +
-      "<div class='kvrow'><span class='k'>设备 ID</span><span class='v mono'>" + esc(d.deviceId) + "</span></div>" +
+      "<div class='kvrow'><span class='k'>设备 ID</span><span class='v'>" + shortId(d.deviceId) + "</span></div>" +
       "<div class='kvrow'><span class='k'>设备登记</span><span class='v'>" + (d.pairedAtMs ? "已有登记记录" : "登记时间未上报") + "</span></div>" +
       "<div class='kvrow'><span class='k'>业务机器人绑定</span><span class='v mono'>" + (d.robotId ? esc(d.robotId) : "未绑定") + "</span></div>" +
       "<div class='kvrow'><span class='k'>设备型号</span><span class='v'>" + esc(d.deviceName || "—") + "（型号含于设备名）</span></div>" +
@@ -2199,7 +2202,8 @@ function renderDeviceDetail(continuedOperations) {
       if (!currentDetail() || cmdsLoaded) return;
       cmdsLoaded = true;
       setState($("dd-cmds"), "loading", 5);
-      api("GET", "/api/v1/admin/commands?target=" + encodeURIComponent(d.deviceId) + "&limit=20", undefined, undefined, currentDetail).then(function (j) {
+      Promise.all([loadCatalog(currentDetail), api("GET", "/api/v1/admin/commands?target=" + encodeURIComponent(d.deviceId) + "&limit=20", undefined, undefined, currentDetail)]).then(function (r) {
+        var j = r[1];
         if (!currentDetail()) return;
         var rows = detailRows(j, "commands", function (c) { return typeof c.commandId === "string" && c.commandId && typeof c.type === "number" && typeof c.state === "string" && typeof c.riskClass === "string" && typeof c.createdAtMs === "number" && isFinite(c.createdAtMs); }).map(function (c) {
           return "<tr><td class='mono'>" + fmtMs(c.createdAtMs) + "</td><td>" + typeCell(c.type) + "</td>" +
@@ -3920,8 +3924,8 @@ function renderCommands() {
         "<div style='display:flex;gap:8px;align-items:center;flex-wrap:wrap'><b style='font-size:16px'>" + (CAT.byType[c.type] ? esc(CAT.byType[c.type].name) : (c.type ? "type " + esc(String(c.type)) : "未获取任务详情")) + "</b>" + (c.state ? stPill(c.state) : "") + "</div>" +
         "<div class='vsteps' style='margin-top:10px'>" + vsteps(heroStepsMini(c, j.events)) + "</div>" +
         "<div class='warnbox'>" + ico("warn") + " " + esc(concl.detail) + "</div>" +
-        "<div class='kvrow'><span class='k'>设备</span><span class='v mono'>" + esc(c.target || "—") + "</span></div>" +
-        "<div class='kvrow'><span class='k'>目标</span><span class='v mono'>" + esc(c.target || "—") + "</span></div>" +
+        "<div class='kvrow'><span class='k'>设备</span><span class='v'>" + (c.target ? shortId(c.target) : "<span class='dim'>—</span>") + "</span></div>" +
+        "<div class='kvrow'><span class='k'>目标</span><span class='v'>" + (c.target ? shortId(c.target) : "<span class='dim'>—</span>") + "</span></div>" +
         "<div class='kvrow'><span class='k'>最近事件</span><span class='v mono'>" + ((j.events || [])[0] ? fmtMs(j.events[0].atMs) : "—") + "</span></div>" +
         "<div class='row' style='margin-top:12px'>" +
         "<button class='primary mini' id='cmd-side-open'>核对任务结果</button>" +
@@ -4172,13 +4176,18 @@ function renderQueue() {
     "<p class='note'>「移到队首」= 队列序键抬至队首前（原序键留痕审计），不是任意拖拽排序；仅 queued 待执行指令可操作。恢复接管后，暂存指令按恢复即丢弃、服务端对账收敛语义处理（v0.1 边界，登记 docs/16）。</p></details></section>" +
     "<div><section class='card' id='q-side'><h3>选中指令 <span class='hint'>点左侧行查看回执状态</span></h3><div class='empty'>尚未选择指令。</div></section></div>" +
     "</div>" +
-    "<div class='infoband'>" + ico("info") + "<span>状态图例：<span class='pill st-queued'>排队</span> 蓝色=进行中（排队/下发/执行） · <span class='pill st-pending'>待审批</span> 黄色=等待 · <span class='pill st-execution_unknown'>结果未知</span> 灰色=需核对证据。</span></div>";
+    "<div class='infoband'>" + ico("info") + "<span>状态图例：<span class='pill st-queued' id='q-lg-queued'>排队</span> 蓝色=进行中（排队/下发/执行） · <span class='pill st-pending'>待审批</span> 黄色=等待 · <span class='pill st-execution_unknown' id='q-lg-unk'>结果未知</span> 灰色=需核对证据。</span></div>";
   Q_STALE = false;
   queueClearLocksRestore();
   renderQueueClearLocks(load);
   function load() {
     setState($("queue-body"), "loading", 6);
     loadCatalog().then(function () {
+      // 图例徽标文案与目录 statusLegend 同步（壳层先以 STNAME 兜底渲染，
+      // 目录解析完成后对齐契约标签——与行内 stPill 同源同文案）
+      var lgQ = $("q-lg-queued"), lgU = $("q-lg-unk");
+      if (lgQ) lgQ.textContent = stName("queued");
+      if (lgU) lgU.textContent = stName("execution_unknown");
       var q = "";
       if ($("q-target").value.trim()) q = "?target=" + encodeURIComponent($("q-target").value.trim());
       api("GET", "/api/v1/admin/queue" + q).then(function (j) {
@@ -4211,7 +4220,7 @@ function renderQueue() {
           var ageTxt = ageH >= 1 ? (ageH + " 小时") : Math.max(0, Math.floor(ageMs / 60000)) + " 分钟";
           return "<tr class='click' data-qrow='" + esc(c.commandId) + "'><td>" + c.position + "</td>" +
             "<td><div class='cell-main'>" + esc(shortIdPlain(c.commandId)) + "</div><div class='cell-sub'>" + typeCell(c.type) + "</div></td>" +
-            "<td class='mono'>" + esc(c.target) + "</td><td>" + stPill(c.state || "queued") + "</td>" +
+            "<td>" + (c.target ? shortId(c.target) : "<span class='dim'>—</span>") + "</td><td>" + stPill(c.state || "queued") + "</td>" +
             "<td>" + (ageH >= 1 ? "<span class='pill st-pending' title='排队超过 1 小时（24h 自动取消 E19）'>已等 " + ageTxt + "</span>" : "<span class='dim'>" + ageTxt + "</span>") + "</td>" +
             "<td><button class='mini' data-prio='" + esc(c.commandId) + "'>移到队首</button> " +
             "<button class='no mini' data-rm='" + esc(c.commandId) + "'>取消待执行</button></td></tr>";
@@ -4272,7 +4281,7 @@ function renderQueue() {
       card.innerHTML =
         "<h3>选中指令 <span class='hint'>" + esc(shortIdPlain(id)) + "</span></h3>" +
         "<div style='display:flex;gap:8px;align-items:center;flex-wrap:wrap'><b style='font-size:16px'>" + esc(shortIdPlain(id)) + "</b>" + (c.state ? stPill(c.state) : stPill("queued")) + "</div>" +
-        "<div class='dim' style='margin:2px 0 10px'>" + (c.type ? typeCell(c.type) + " · " : "") + esc(c.target || "—") + "</div>" +
+        "<div class='dim' style='margin:2px 0 10px'>" + (c.type ? typeCell(c.type) + " · " : "") + (c.target ? shortId(c.target) : "—") + "</div>" +
         vsteps([
           { t: "已入队", d: "已进入待派发队列", st: "done" },
           { t: "已投递", d: inQueue ? "尚未投递（等待设备可达）" : "已投递至设备通道", st: inQueue ? "" : "done" },
@@ -4735,7 +4744,8 @@ function renderCronJobs() {
     setState(owner.node, "loading", 10);
     Promise.all([
       api("GET", "/api/v1/admin/cron-jobs", undefined, undefined, currentLoad),
-      api("GET", "/api/v1/admin/devices", undefined, undefined, currentLoad).catch(function () { return null; })
+      api("GET", "/api/v1/admin/devices", undefined, undefined, currentLoad).catch(function () { return null; }),
+      loadCatalog(currentCron)
     ]).then(function (r) {
       if (!currentLoad()) return; owner.pending = false;
       var jobs = (r[0] && r[0].jobs) || [];
@@ -5335,7 +5345,7 @@ function renderObsExecLogs() {
     $("el-detail").innerHTML =
       "<h3>事件详情 <span class='pill " + (adv[1] === "unk" ? "st-execution_unknown" : adv[1] === "ok" ? "on" : "") + " big'>" + esc(adv[0].slice(0, 4)) + "</span></h3>" +
       "<div class='kvrow'><span class='k'>关联任务</span><span class='v'>" + (e.commandId ? "<a href='#/tasks-current?id=" + encodeURIComponent(e.commandId) + "' class='mono'>" + esc(shortIdPlain(e.commandId)) + "</a>" : "<span class='dim'>—</span>") + "</span></div>" +
-      "<div class='kvrow'><span class='k'>目标设备</span><span class='v mono'>" + esc(e.target || "—") + "</span></div>" +
+      "<div class='kvrow'><span class='k'>目标设备</span><span class='v'>" + (e.target ? shortId(e.target) : "<span class='dim'>—</span>") + "</span></div>" +
       "<div class='kvrow'><span class='k'>执行结果</span><span class='v'>" + esc(stName(e.toState) || "—") + (e.riskClass ? " " + riskPill(e.riskClass) : "") + "</span></div>" +
       "<div class='kvrow'><span class='k'>事件边</span><span class='v'>" + edgePill(e.edge) + " " + esc(stName(e.fromState)) + " → " + esc(stName(e.toState)) + "</span></div>" +
       "<div class='kvrow'><span class='k'>发生时间</span><span class='v mono'>" + fmtMs(e.atMs) + "</span></div>" +
@@ -5362,7 +5372,8 @@ function renderObsExecLogs() {
     var q = "?limit=" + $("el-limit").value;
     var cid = $("el-cmd").value.trim();
     if (cid) q += "&commandId=" + encodeURIComponent(cid);
-    api("GET", "/api/v1/admin/logs/executions" + q).then(function (j) {
+    Promise.all([loadCatalog(), api("GET", "/api/v1/admin/logs/executions" + q)]).then(function (r) {
+      var j = r[1];
       EL_CACHE = j.events || [];
       var rows = EL_CACHE.map(function (e, i) {
         var lvl = edgeLevel(e.edge);
