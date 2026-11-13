@@ -23,6 +23,11 @@ import cn.worktool.open.core.task.RuleSetConfig
  *   `engine.fallbackArbiter().onServerReachable()/onServerUnreachable()`。
  *
  * 规则/模式配置的持久化（用户编辑面）与真机事件源接入随后续任务卡落地。
+ *
+ * DEC-6 / CAP-LOCALRULE=RETIRED-BY-USER（2026-11-14 WAVE4-L2）：生产零调用实证
+ * +维护成本 → 用户裁定退役。本文件随迁 labDebug 源集（连同测试）——产品
+ * debug/release 变体不再装载本地规则执行装配面；lab 变体保留供实验室侧
+ * 回归（docs/delivery/CAPABILITY-LEDGER.json CAP-LOCALRULE 行=RETIRED-BY-USER）。
  */
 object LocalMode {
 

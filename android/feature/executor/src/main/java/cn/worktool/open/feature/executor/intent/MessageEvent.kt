@@ -17,7 +17,8 @@ import cn.worktool.open.core.protocol.TextTypes
  *
  * 命名说明：core:task-engine（T3.3）已有同名的入站消息快照
  * `cn.worktool.open.core.task.MessageEvent`（本地规则输入）——两者字段语义一致，
- * 由 app 装配层做映射（范式同 FeatureExecutorBinding.mapIntent）；本模块按
+ * 由 app 装配层做映射（范式同 FeatureExecutorBinding.mapIntent——DEC-6 后该绑定
+ * 已随 CAP-LOCALRULE 退役迁 labDebug 源集，此处仅存历史范式指称）；本模块按
  * docs/02 §3 分工**不直接依赖** core:task-engine（并行车道，构建解耦）。
  *
  * 字段口径：

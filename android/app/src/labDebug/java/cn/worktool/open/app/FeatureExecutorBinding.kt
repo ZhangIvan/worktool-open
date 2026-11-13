@@ -26,6 +26,11 @@ import cn.worktool.open.feature.executor.runtime.ExecutionStatus
  *   CommandRunner 的只读暂停门实现）保持一致；
  * - 真机 UiDriver = T3.1 侧接口（设备驱动归后续任务卡/W-M3R），本适配器只做
  *   意图映射与结果回传，不引入设备耦合。
+ *
+ * DEC-6 / CAP-LOCALRULE=RETIRED-BY-USER（2026-11-14 WAVE4-L2）：本地规则→执行面
+ * 绑定随 LocalMode 一并退役，随迁 labDebug 源集（测试随迁 testLabDebug 不删：
+ * LocalModeTest/FeatureExecutorBindingTest/SendTextBindingSafetyTest——其中
+ * SendTextBindingSafetyTest 的「本地绑定不得绕过生产 203 拒绝」安全断言在 lab 侧继续生效）。
  */
 object FeatureExecutorBinding {
 
