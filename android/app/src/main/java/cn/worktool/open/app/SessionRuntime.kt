@@ -458,7 +458,11 @@ class SessionRuntime(
                 loop = l; activeSigningIdentity = signingIdentity
                 previousCapture=captureConsent;captureConsent=controller
                 messageCollection?.stop()
-                messageCollection = MessageCollectionSubscription {
+                messageCollection = MessageCollectionSubscription(
+                    // W2G-6：会话在跑时失绑（用户中途关闭无障碍）→ 事件行提示。
+                    // 此前只有指令失败回执间接暴露，后台期用户无感（审计 §3.1 缺口）。
+                    onServiceLost = { appendEvent(A11yUnbindNotice.MESSAGE) },
+                ) {
                     ContinuousMessageCollection(extractor = calibratedExtractor,
                         generation = { if (startGate.valid(ticket) && cn.worktool.open.core.accessibility.WorkToolAccessibilityService.instance != null) l.observationGeneration() else null },
                         admit = { generation, bean -> controller.admit(generation, bean) },
