@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// X11（PROVISIONAL，2026-11-13）：部署模式组合 × 启动门禁矩阵。
+// X11（2026-11-13；W6 复核通过转正）：部署模式组合 × 启动门禁矩阵。
 // 互斥 guard 不删除——D2 × registry 未声明组合旗标依旧启动即拒；
 // 显式声明组合仅放行启动，消费端兼容性由 api 层行为矩阵测试覆盖。
 func TestX11DeploymentModeStartupMatrix(t *testing.T) {

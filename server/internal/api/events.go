@@ -256,7 +256,7 @@ func retainedQueryPushItem(item json.RawMessage) bool {
 // 与 ExecCallbackBean 回执双轨独立，E7）。commandID 为提交侧指令号（对账键；
 // 可空——空时投递目标回落全局 URL）。返回 enqueued 语义同 HandleDeviceEvent。
 //
-// X11（PROVISIONAL 组合模式，2026-11-13）：ImmutableRobotOwnership 装配下查询
+// X11（组合模式，2026-11-13；W6 复核通过转正）：ImmutableRobotOwnership 装配下查询
 // 推送整体拒绝的 guard 保留；唯一例外是 D2 runtime 同时激活的组合部署中，
 // retained 家族（503/505/506/507 + 239 附 504）走既有 D2 接纳链——该链自带
 // pairing-owner 会话归属、enrollment 冻结与 checkCurrentOwnerTx 复核，不因组合
