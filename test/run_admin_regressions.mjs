@@ -23,6 +23,7 @@ const suites = [
   "admin_device_dry_run_claim.spec.mjs",
   "admin_query_pagination.spec.mjs",
   "admin_queue_clear_async.spec.mjs",
+  "admin_consistency_matrix.spec.mjs",
 ];
 
 // Individual suites may support overlays for diagnostics. Never silently accept
