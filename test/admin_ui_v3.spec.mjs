@@ -565,6 +565,34 @@ section("H. 视觉基线 / 零外部资源 / 脱敏");
 ok(html.includes("#0a1120") && html.includes("#3d7bfd") && html.includes("#25446e"), "视觉 token：暗色科技底/钴蓝主色/深空蓝强调在位");
 ok(html.includes("--r-lg:12px") && html.includes("--e1:") && html.includes("--shadow"), "卡片圆角+阴影在位（圆角/阴影 token）");
 ok(/--ok:var\(--green-400\)[\s\S]*--warn:var\(--amber-400\)[\s\S]*--err:var\(--red-400\)[\s\S]*--unk:var\(--slate-400\)/.test(html), "状态徽标四色 token（成功绿/失败红/等待黄/未知灰）");
+// W4L1 tokens v2（D-DEL-4 / DEC-7 OB-1）：WCAG AA 对比度硬门层——语义可读前景
+// *-tx 族 + 实心按钮深渐变端点 + 面板底端点入 :root（判官动态重锚的事实源）。
+{
+  const txTokens = ["--ok-tx:", "--warn-tx:", "--err-tx:", "--info-tx:", "--unk-tx:"];
+  ok(txTokens.every(t => html.includes(t)), "语义可读前景 *-tx 五族 token 在位（淡底上文字 AA≥4.5 载体）");
+  ok(html.includes("--btn-top:#2a5ccc") && html.includes("--btn-bot:#1f4496")
+     && html.includes("--danger-top:#b93838"), "实心按钮深渐变端点 token 在位（白字 AA 端点约束）");
+  ok(html.includes("--deep-accent:#25446e") && html.includes("--card-top:#131e39")
+     && html.includes("--log-a:#1e3a5f"), "面板底渐变端点集中 :root（组件不散落硬编码色值）");
+  // 反向证（红面）：承文字的实心面（primary/seg.active/step.active.n）必须用深渐变端点
+  // ——brand-400 亮端白字 CR≈2.9=OB-1 根因；非文字装饰条（导航下划线/卡片题标）
+  // 不受此约束（仍可用亮端渐变）。
+  {
+    const solidTextRules = [
+      [/button\.primary\s*\{[^}]*?background:([^;]*);/s, "button.primary"],
+      [/\.seg a\.active,\s*\.seg button\.active\s*\{[^}]*?background:([^;]*);/s, ".seg active"],
+      [/\.step\.active \.n\s*\{[^}]*?background:([^;]*);/s, ".step.active .n"],
+    ];
+    ok(solidTextRules.every(([re]) => {
+      const m = html.match(re);
+      return m && m[1].includes("var(--btn-top)");
+    }), "承文字实心面（primary/seg/step）均走 --btn-top 深渐变（OB-1 根因清除）");
+  }
+  // 辅助文本 ≥12px（设计包 §2.1：中文正文 14-16px、辅助文本不小于 12px）
+  const cssBlock = html.slice(html.indexOf("<style>"), html.indexOf("</style>"));
+  const sub12 = [...cssBlock.matchAll(/font-size:(\d+(?:\.\d+)?)px/g)].map(m => parseFloat(m[1])).filter(v => v < 12);
+  ok(sub12.length === 0, "CSS 无 <12px 字号（辅助文本最小 12px；设计包 §2.1）", sub12);
+}
 ok(!/<script\s+src=/i.test(html) && !/href="https?:/i.test(html) && !/src="https?:/i.test(html) && !/@import/i.test(html) && !/\burl\(/i.test(html), "零外部资源（无 CDN/字体/图片/导入）");
 ok(!html.includes(">000000<"), "无 000000 配对码占位（S04 验收；注释中的否定说明不计）");
 ok(!/192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+/.test(html), "无内网网段字面量（脱敏纪律）");

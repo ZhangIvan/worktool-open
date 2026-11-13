@@ -1,23 +1,27 @@
 # -*- coding: utf-8 -*-
-"""WAVE3-R3 视觉判官 V2 轮 · 新 UI 段取证脚本（用户缺口③）。
+"""WAVE4-L1 视觉判官取证脚本（R3 V2 轮扩展：全路由覆盖 + 禁用态遮罩面）。
 
-对 V2 新 UI 段做 Playwright 双断点（1440/375）全页截图 + DOM 计量采集：
+对 V2 UI 做 Playwright 双断点（1440/375）全页截图 + DOM 计量采集：
   S1 tasks-batches 路由全五态（normal/narrow/empty/loading/error）
      + batch 详情（claim 对账卡 detail-recon / closed 投影 detail-closed）
   S2 settings config 三态卡 + reconcile 确认弹层
   S3 int-api token 面板（签发表单 + 列表 scope/有效期列）
   S4 U02 stale 呈现（home 保留箱 / obs-execlogs 保留详情 / audit stale 槽）
   S5 X11 组合模式降级提示横幅（M3 实例 scope 定制 400 ISSUE_PARAMS_UNSUPPORTED）
+  S6 W4L1 全路由补面（R3 轮未覆盖的 12 路由 × 双断点）——判官六类计量扩为
+     「全 19+1 路由」，配合 tokens v2 对比度硬门（P99≥4.5 全站 0 例外）
   B* Q1 基线页（devices / tasks-history / home）同实例对照——供像素审计⑤
      「新段与 Q1 基线页 tokens 一致性（同站孤例检测）」取同跑基线。
+  D2 实例（B）：obs-messages / capture-approvals 需 -enable-query-retention
+     -enable-message-observations 运行时（与 w2h 同款：先启建表→停→播种→重启）。
 
 纪律（与 w2h/wq2/run_module_e2e 同源）：
   - 全新隔离实例（全新 SQLite + 合成 seed；随机回环端口；自有子进程；
     绝不触真实设备/外网），BuildRevision 注入构建（裸 go build revision=unknown
     会使 server-version 呈现失真——教训在案）。
   - 复用 wq2 的 V2 新面种子（seed_supplement/seed_supplement_v2）与 w2h 的
-    实例基建（seed_main/run_token/start_server/wait_ready/free_port），不复制
-    副本语义；本脚本只新增「取证段编排 + DOM 计量 + 工件自检」。
+    实例基建（seed_main/seed_d2/run_token/start_server/wait_ready/free_port），
+    不复制副本语义；本脚本只新增「取证段编排 + DOM 计量 + 工件自检」。
   - 失败即抛（Python 版 set -euo pipefail 对应物）：任何计划内截图缺失/
     空文件/清单不合法 → 非零退出，不做静默退化。
   - 本脚本只取证不判定；判定在 run_r3_pixel_audit.py（判官脚本）。
@@ -43,7 +47,8 @@ from playwright.sync_api import sync_playwright
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from w2h_admin_layout_acceptance import (  # noqa: E402
-    ROBOT_REG, seed_main, run_token, start_server, wait_ready, free_port)
+    ROBOT_REG, DEV_A, CMD_OK, LOOPBACK_CB, seed_main, seed_d2,
+    run_token, start_server, wait_ready, free_port)
 from wq2_admin_consistency_matrix import (  # noqa: E402
     BATCH_CLOSED_ID, BATCH_RECON_ID, X11_MODE_FLAGS,
     seed_supplement, seed_supplement_v2, issue_admin_token_with_flags)
@@ -51,9 +56,10 @@ from wq2_admin_consistency_matrix import (  # noqa: E402
 REPO = HERE.resolve().parents[1]
 WIDE, NARROW = dict(width=1440, height=1000), dict(width=375, height=812)
 
-# DOM 计量（像素审计②⑥的 DOM 侧事实源；像素侧在判官脚本复核）：
+# DOM 计量（像素审计②③⑥的 DOM 侧事实源；像素侧在判官脚本复核）：
 #  顶栏高度/位置、#content 盒、横向溢出、表格右缘、卡片 padding 阶、字号阶、
-#  空/错态插画（.empty/.bigempty::before 盒宽）、stalebox/banner 在位。
+#  空/错态插画（.empty/.bigempty::before 盒宽）、stalebox/banner 在位、
+#  禁用控件矩形（WCAG 1.4.3 豁免白名单——判官字芯计量按页坐标遮罩）。
 DOMAUDIT_JS = """
 () => {
   const out = {};
@@ -89,7 +95,7 @@ DOMAUDIT_JS = """
   out.cardPaddings = Object.keys(pd);
   // 空/错/加载态插画在位（纯 CSS ::before 图形——宽≥40px 视为插画盒绘制）
   out.illus = Array.from(document.querySelectorAll('.empty, .bigempty')).map(el => {
-    const before = getComputedStyle(el, '::before');
+    const before = getComputedStyle(el, ':before');
     return {cls: el.className, w: before.width, h: before.height,
             drawn: parseFloat(before.width) >= 40 && before.content !== 'none'};
   });
@@ -99,6 +105,39 @@ DOMAUDIT_JS = """
                          text: banner.textContent.trim().slice(0, 120)} : null;
   const modal = document.getElementById('modal');
   out.modalOpen = modal ? getComputedStyle(modal).display !== 'none' : false;
+  // W4L1 对比度硬门豁免面：禁用控件矩形（页面绝对坐标；全页截图与视口截图同系）
+  out.disabledRects = Array.from(document.querySelectorAll(
+      'button:disabled, input:disabled, select:disabled, textarea:disabled')).map(el => {
+    const r = el.getBoundingClientRect();
+    return [Math.round(r.x + window.scrollX), Math.round(r.y + window.scrollY),
+            Math.round(r.width), Math.round(r.height)];
+  });
+  // W4L1 字芯锚定面：真实文本节点行盒矩形（Range.getClientRects，页面绝对坐标）。
+  // 判官字芯计量只对「单元中心落在文本行盒内」的单元计量——图标描边/控件边框
+  // 弧线/复选框/插画等非文字对象不入 1.4.3 文字分布（它们属 1.4.11 3:1 口径，
+  // 由 cr_calc 实心对计算覆盖）。占位符与 input value 非文本节点，不入像素门
+  //（占位/输入值前景由实心对计算覆盖：n8@n4=5.87 等）。
+  out.textRects = [];
+  try {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let n = 0;
+    while (walker.nextNode() && n < 6000) {
+      const t = walker.currentNode;
+      if (!t.textContent.trim()) continue;
+      const el = t.parentElement;
+      if (!el) continue;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || +cs.opacity === 0) continue;
+      const range = document.createRange();
+      range.selectNodeContents(t);
+      for (const r of range.getClientRects()) {
+        if (r.width < 2 || r.height < 2) continue;
+        out.textRects.push([r.x + window.scrollX, r.y + window.scrollY, r.width, r.height]);
+        n++;
+        if (n >= 6000) break;
+      }
+    }
+  } catch (e) { out.textRects = null; }
   return out;
 }
 """
@@ -196,6 +235,60 @@ SHOTS = [
          route="/int-api", main="#tk-body", markers=["ISSUE_PARAMS_UNSUPPORTED"]),
     dict(seg="S5", key="x11-degrade-banner--narrow-375", kind="x11", vp=NARROW,
          route="/int-api", main="#tk-body", markers=["ISSUE_PARAMS_UNSUPPORTED"]),
+    # ---- S6 W4L1 全路由补面（R3 未覆盖的 12 路由 × 双断点；标记口径=w2h 现值）----
+    #  interact=[("fill",sel,val)|("click",sel)|("wait",ms)]——D2 两页需真实查询交互
+    dict(seg="S6", key="robots--normal", kind="plain", base="A", vp=WIDE,
+         route="/robots", main="#rr-list", markers=[ROBOT_REG]),
+    dict(seg="S6", key="robots--narrow-375", kind="plain", base="A", vp=NARROW,
+         route="/robots", main="#rr-list", markers=[ROBOT_REG]),
+    dict(seg="S6", key="devices-detail--normal", kind="plain", base="A", vp=WIDE,
+         route="/devices-detail?id=" + DEV_A, main="#dd-cmds, #dd-body", markers=["合成设备 Alpha"]),
+    dict(seg="S6", key="devices-detail--narrow-375", kind="plain", base="A", vp=NARROW,
+         route="/devices-detail?id=" + DEV_A, main="#dd-cmds, #dd-body", markers=["合成设备 Alpha"]),
+    dict(seg="S6", key="devices-pair--normal", kind="plain", base="A", vp=WIDE,
+         route="/devices-pair", main="#pd-digits", markers=["尚未生成"]),
+    dict(seg="S6", key="devices-pair--narrow-375", kind="plain", base="A", vp=NARROW,
+         route="/devices-pair", main="#pd-digits", markers=["尚未生成"]),
+    dict(seg="S6", key="tasks-send--normal", kind="plain", base="A", vp=WIDE,
+         route="/tasks-send", main="#send-type", markers=["发送文本"]),
+    dict(seg="S6", key="tasks-send--narrow-375", kind="plain", base="A", vp=NARROW,
+         route="/tasks-send", main="#send-type", markers=["发送文本"]),
+    dict(seg="S6", key="tasks-current--normal", kind="plain", base="A", vp=WIDE,
+         route="/tasks-current?id=" + CMD_OK, main="#tc-body", markers=["任务轨迹"]),
+    dict(seg="S6", key="tasks-current--narrow-375", kind="plain", base="A", vp=NARROW,
+         route="/tasks-current?id=" + CMD_OK, main="#tc-body", markers=["任务轨迹"]),
+    dict(seg="S6", key="tasks-queue--normal", kind="plain", base="A", vp=WIDE,
+         route="/tasks-queue", main="#queue-body", markers=["待执行 2 条"]),
+    dict(seg="S6", key="tasks-queue--narrow-375", kind="plain", base="A", vp=NARROW,
+         route="/tasks-queue", main="#queue-body", markers=["待执行 2 条"]),
+    dict(seg="S6", key="tasks-approvals--normal", kind="plain", base="A", vp=WIDE,
+         route="/tasks-approvals", main="#approvals-body", markers=["w2h-appr"]),
+    dict(seg="S6", key="tasks-approvals--narrow-375", kind="plain", base="A", vp=NARROW,
+         route="/tasks-approvals", main="#approvals-body", markers=["w2h-appr"]),
+    dict(seg="S6", key="tasks-cron--normal", kind="plain", base="A", vp=WIDE,
+         route="/tasks-cron", main="#cj-body", markers=["合成定时任务"]),
+    dict(seg="S6", key="tasks-cron--narrow-375", kind="plain", base="A", vp=NARROW,
+         route="/tasks-cron", main="#cj-body", markers=["合成定时任务"]),
+    dict(seg="S6", key="obs-messages--normal", kind="plain", base="B", vp=WIDE,
+         route="/obs-messages", main="#mo-panel", markers=["条观察记录"],
+         interact=[("fill", "#mo-target", DEV_A), ("click", "#mo-load"), ("wait", 600)]),
+    dict(seg="S6", key="obs-messages--narrow-375", kind="plain", base="B", vp=NARROW,
+         route="/obs-messages", main="#mo-panel", markers=["条观察记录"],
+         interact=[("fill", "#mo-target", DEV_A), ("click", "#mo-load"), ("wait", 600)]),
+    dict(seg="S6", key="int-deliveries--normal", kind="plain", base="A", vp=WIDE,
+         route="/int-deliveries", main="#cl-body", markers=["w2h-cmd"]),
+    dict(seg="S6", key="int-deliveries--narrow-375", kind="plain", base="A", vp=NARROW,
+         route="/int-deliveries", main="#cl-body", markers=["w2h-cmd"]),
+    dict(seg="S6", key="int-callbacks--normal", kind="plain", base="A", vp=WIDE,
+         route="/int-callbacks", main="#cb-groups", markers=[LOOPBACK_CB]),
+    dict(seg="S6", key="int-callbacks--narrow-375", kind="plain", base="A", vp=NARROW,
+         route="/int-callbacks", main="#cb-groups", markers=[LOOPBACK_CB]),
+    dict(seg="S6", key="capture-approvals--normal", kind="plain", base="B", vp=WIDE,
+         route="/capture-approvals", main="#ca-panel", markers=["w2h-grant"],
+         interact=[("fill", "#ca-target", DEV_A), ("click", "#ca-load"), ("wait", 600)]),
+    dict(seg="S6", key="capture-approvals--narrow-375", kind="plain", base="B", vp=NARROW,
+         route="/capture-approvals", main="#ca-panel", markers=["w2h-grant"],
+         interact=[("fill", "#ca-target", DEV_A), ("click", "#ca-load"), ("wait", 600)]),
     # ---- B* Q1 基线页（同实例同跑对照；判官⑤同站孤例检测的基线组）----
     dict(seg="B1", key="baseline-devices--normal", kind="plain", base="A", vp=WIDE,
          route="/devices", main="#dv-body", markers=["合成设备 Alpha"]),
@@ -253,31 +346,47 @@ def main():
         build_info = build_server(REPO, binary, revision, scratch / "build")
     print(f"[build] {build_info['path']}")
 
-    # ---- 隔离实例：A=V2 种子（reg 装配）/ C=空库 / X=X11 组合模式（M3）----
-    db_a, db_c, db_x = (scratch / "db" / n for n in ("seeded.db", "empty.db", "x-combined.db"))
-    for p in (db_a, db_c, db_x):
+    # ---- 隔离实例：A=V2 种子（reg 装配）/ B=D2（消息观察+采集审批，w2h 同款
+    #      先启建表→停→播种→重启）/ C=空库 / X=X11 组合模式（M3）----
+    db_a, db_c, db_x, db_b = (scratch / "db" / n for n in ("seeded.db", "empty.db", "x-combined.db", "d2.db"))
+    for p in (db_a, db_c, db_x, db_b):
         if p.exists():
             raise EnvError(f"拒绝复用已存在数据库 {p}；请用全新运行目录")
     admin_ui = str(REPO / "admin")
     reg_flags = ["-admin-ui", admin_ui, "-enable-robot-registry"]
+    d2_flags = ["-admin-ui", admin_ui, "-enable-query-retention", "-enable-message-observations",
+                "-message-observation-policy", "incoming-text-snapshot-24h-v1",
+                "-callback-secret", "w2h-synthetic-callback-secret"]
     tok_a = run_token(binary, db_a, "-issue-admin-token", scratch)
     seed_main(db_a)
     seed_supplement(db_a)
     seed_supplement_v2(db_a)
     tok_c = run_token(binary, db_c, "-issue-admin-token", scratch)
+    tok_b = run_token(binary, db_b, "-issue-admin-token", scratch)
     tok_x = issue_admin_token_with_flags(binary, db_x, scratch, X11_MODE_FLAGS["m3"])
     seed_main(db_x)
     seed_supplement(db_x)
     seed_supplement_v2(db_x)
 
-    port_a, port_c, port_x = free_port(), free_port(), free_port()
+    port_a, port_c, port_x, port_b = free_port(), free_port(), free_port(), free_port()
     proc_a, _, log_a = start_server(binary, db_a, port_a, scratch, scratch / "logs" / "server-a.log", reg_flags)
     proc_c, _, log_c = start_server(binary, db_c, port_c, scratch, scratch / "logs" / "server-c.log", reg_flags)
     proc_x, _, log_x = start_server(binary, db_x, port_x, scratch, scratch / "logs" / "server-x.log",
                                     ["-admin-ui", admin_ui] + X11_MODE_FLAGS["m3"])
-    bases = {"A": f"http://127.0.0.1:{port_a}", "C": f"http://127.0.0.1:{port_c}",
-             "X": f"http://127.0.0.1:{port_x}"}
-    toks = {"A": tok_a, "C": tok_c, "X": tok_x}
+    # B（D2）：首启建 D2 表 → 停 → seed_d2 播种 → 重启（w2h 同款两段式）
+    proc_b, _, log_b = start_server(binary, db_b, port_b, scratch, scratch / "logs" / "server-b-first.log", d2_flags)
+    wait_ready(f"http://127.0.0.1:{port_b}", proc_b, timeout=40)
+    proc_b.terminate()
+    try:
+        proc_b.wait(timeout=15)
+    except Exception:
+        pass
+    log_b.close()
+    seed_d2(db_b)
+    proc_b, _, log_b = start_server(binary, db_b, port_b, scratch, scratch / "logs" / "server-b.log", d2_flags)
+    bases = {"A": f"http://127.0.0.1:{port_a}", "B": f"http://127.0.0.1:{port_b}",
+             "C": f"http://127.0.0.1:{port_c}", "X": f"http://127.0.0.1:{port_x}"}
+    toks = {"A": tok_a, "B": tok_b, "C": tok_c, "X": tok_x}
     manifest = {"revision": revision, "build": build_info,
                 "started": datetime.now(timezone.utc).isoformat(), "shots": {}}
 
@@ -296,15 +405,16 @@ def main():
         return problems
 
     try:
-        for proc, base in ((proc_a, bases["A"]), (proc_c, bases["C"]), (proc_x, bases["X"])):
+        for proc, base in ((proc_a, bases["A"]), (proc_b, bases["B"]),
+                           (proc_c, bases["C"]), (proc_x, bases["X"])):
             wait_ready(base, proc, timeout=40)
 
         failures = []
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
 
-            def new_ctx(base, token, vp):
-                ctx = browser.new_context(viewport=vp)
+            def new_ctx(base, token, vp, reduced_motion=False):
+                ctx = browser.new_context(viewport=vp, reduced_motion="reduce" if reduced_motion else "no-preference")
                 ctx.route("**/*", lambda route_: route_.continue_()
                           if route_.request.url.startswith(base) else route_.abort())
                 page = ctx.new_page()
@@ -320,105 +430,130 @@ def main():
                 key, kind, vp = spec["key"], spec["kind"], spec["vp"]
                 inst = spec.get("base") or ("C" if kind == "empty" else "X" if kind == "x11" else "A")
                 base, token = bases[inst], toks[inst]
-                rec = {"seg": spec["seg"], "kind": kind, "vp": f"{vp['width']}x{vp['height']}",
-                       "route": spec["route"], "base": inst}
-                t0 = time.monotonic()
-                try:
-                    if kind == "loading":
-                        ctx, page, errors = new_ctx(base, token, vp)
-                        cdp = ctx.new_cdp_session(page)
-                        cdp.send("Network.enable")
-                        cdp.send("Network.emulateNetworkConditions", {
-                            "offline": False, "latency": 3000,
-                            "downloadThroughput": 2000000, "uploadThroughput": 2000000})
-                        page.goto(base + "/admin/#" + spec["route"])
-                        page.wait_for_selector(spec["main"], state="attached", timeout=20000)
-                        page.wait_for_timeout(700)
-                        rec["markers_ok"] = wait_markers(page, spec["markers"], timeout=2000)
-                        shot_path = shots / (key + ".png")
-                        page.screenshot(path=str(shot_path))  # 加载态取视口（非整页）
-                        try:
+                # 有限重试（仅选择器超时类瞬时失败；重试=全新上下文重走全流程，二次
+                # 仍败=真失败照记——51+ 页长会话下偶发浏览器/服务瞬时抖动不静默吞）
+                attempts = 0
+                while True:
+                    attempts += 1
+                    rec = {"seg": spec["seg"], "kind": kind, "vp": f"{vp['width']}x{vp['height']}",
+                           "route": spec["route"], "base": inst, "attempts": attempts}
+                    t0 = time.monotonic()
+                    ctx = None
+                    try:
+                        if kind == "loading":
+                            # 加载态截图以 reduced_motion 取帧：shimmer/pulse 为装饰动效
+                            # （应用自身 @media prefers-reduced-motion 全停），动画相位会
+                            # 把渐变带拍进文字行盒（v2-run2 实测 loading P99 3.27 抖动）；
+                            # 停动效不改变任何加载态文本/骨架颜色语义。
+                            ctx, page, errors = new_ctx(base, token, vp, reduced_motion=True)
+                            cdp = ctx.new_cdp_session(page)
+                            cdp.send("Network.enable")
                             cdp.send("Network.emulateNetworkConditions", {
-                                "offline": False, "latency": 0,
-                                "downloadThroughput": -1, "uploadThroughput": -1})
+                                "offline": False, "latency": 3000,
+                                "downloadThroughput": 2000000, "uploadThroughput": 2000000})
+                            page.goto(base + "/admin/#" + spec["route"])
+                            page.wait_for_selector(spec["main"], state="attached", timeout=20000)
+                            page.wait_for_timeout(700)
+                            rec["markers_ok"] = wait_markers(page, spec["markers"], timeout=2000)
+                            shot_path = shots / (key + ".png")
+                            page.screenshot(path=str(shot_path))  # 加载态取视口（非整页）
+                            try:
+                                cdp.send("Network.emulateNetworkConditions", {
+                                    "offline": False, "latency": 0,
+                                    "downloadThroughput": -1, "uploadThroughput": -1})
+                            except Exception:
+                                pass
+                        elif kind == "error":
+                            ctx, page, errors = new_ctx(base, token, vp)
+                            ctx.route("**/api/v1/admin/**", lambda route_: route_.abort())
+                            page.goto(base + "/admin/#" + spec["route"])
+                            page.wait_for_selector(spec["main"], state="attached", timeout=15000)
+                            page.wait_for_timeout(1600)
+                            rec["markers_ok"] = any(m in dom_text(page) for m in spec["markers"])
+                            shot_path = shots / (key + ".png")
+                            page.screenshot(path=str(shot_path), full_page=True)
+                            ctx.unroute("**/api/v1/admin/**")
+                        elif kind == "stale":
+                            ctx, page, errors = new_ctx(base, token, vp)
+                            # 哈希路由保持 "#/<route>" 形态（lstrip 会得 "#obs-execlogs"
+                            # → 路由表不命中，走默认 home——首轮取证两槽超时根因）
+                            page.goto(base + "/admin/#" + spec["route"])
+                            page.wait_for_selector(spec["main"], state="attached", timeout=15000)
+                            page.wait_for_timeout(800)  # 成功载入（缓存/数据行在位）
+                            ctx.route("**/api/v1/admin/**", lambda route_: route_.abort())
+                            if spec.get("revisit"):
+                                page.goto(base + "/admin/#" + spec["revisit"])
+                                page.wait_for_timeout(400)
+                                page.goto(base + "/admin/#" + spec["route"])
+                            else:
+                                page.click(spec["refresh"])
+                            page.wait_for_selector(".stalebox", timeout=10000)
+                            page.wait_for_timeout(400)
+                            rec["markers_ok"] = all(m in dom_text(page) for m in spec["stale_markers"])
+                            shot_path = shots / (key + ".png")
+                            page.screenshot(path=str(shot_path), full_page=True)
+                        elif kind == "x11":
+                            ctx, page, errors = new_ctx(base, token, vp)
+                            page.goto(base + "/admin/#" + spec["route"])
+                            page.wait_for_selector(spec["main"], state="attached", timeout=15000)
+                            page.fill("#tk-robot", ROBOT_REG)
+                            page.select_option("#tk-scope", "readonly")
+                            page.click("#tk-issue")
+                            page.wait_for_timeout(900)
+                            rec["markers_ok"] = all(m in dom_text(page) for m in spec["markers"])
+                            shot_path = shots / (key + ".png")
+                            page.screenshot(path=str(shot_path), full_page=True)
+                        else:  # plain / empty / modal
+                            ctx, page, errors = new_ctx(base, token, vp)
+                            page.goto(base + "/admin/#" + spec["route"])
+                            page.wait_for_selector(spec["main"], state="attached", timeout=15000)
+                            # S6 可选前置交互（D2 两页需真实查询；数据步=fill/click/wait 元组）
+                            for step in spec.get("interact", []):
+                                if step[0] == "fill":
+                                    page.fill(step[1], step[2])
+                                elif step[0] == "click":
+                                    page.click(step[1])
+                                elif step[0] == "wait":
+                                    page.wait_for_timeout(step[1])
+                            rec["markers_ok"] = wait_markers(page, spec["markers"])
+                            if kind == "modal":
+                                page.click(spec["open"])
+                                page.wait_for_selector("#modal-box", state="visible", timeout=8000)
+                                page.wait_for_timeout(350)
+                                rec["modal_markers_ok"] = all(
+                                    m in page.locator("#modal-box").inner_text()
+                                    for m in spec["modal_markers"])
+                            page.wait_for_timeout(350)
+                            shot_path = shots / (key + ".png")
+                            page.screenshot(path=str(shot_path), full_page=True)
+                        rec["dom"] = page.evaluate(DOMAUDIT_JS)
+                        rec["js_errors"] = errors[:5]
+                        rec["secs"] = round(time.monotonic() - t0, 1)
+                        ok_png = shot_path.exists() and shot_path.stat().st_size > 0
+                        rec["png_nonempty"] = bool(ok_png)
+                        if not ok_png or errors:
+                            failures.append(f"{key}: png_ok={ok_png} js_errors={errors[:2]}")
+                        manifest["shots"][key] = rec
+                        print(f"[shot] {key} markers={rec.get('markers_ok')} "
+                              f"modal={rec.get('modal_markers_ok', '-')} png={rec['png_nonempty']}")
+                        break  # 成功收尾（finally 关上下文后退出重试环）
+                    except Exception as e:  # 取证失败即记失败项（不静默跳过）
+                        err_text = str(e).replace(token, "[REDACTED]")[:400]
+                        if "Timeout" in err_text and attempts < 2:
+                            print(f"[shot] {key} timeout（第 {attempts} 次），同规格全新上下文重试")
+                            continue  # finally 先关上下文再进下一轮
+                        rec["error"] = err_text
+                        rec["png_nonempty"] = (shots / (key + ".png")).exists()
+                        manifest["shots"][key] = rec
+                        failures.append(f"{key}: {rec['error'][:160]}")
+                        print(f"[shot] {key} ERROR {rec['error'][:160]}")
+                        break  # 真失败：退出重试环（已记录）
+                    finally:
+                        try:
+                            if ctx is not None:
+                                ctx.close()
                         except Exception:
                             pass
-                    elif kind == "error":
-                        ctx, page, errors = new_ctx(base, token, vp)
-                        ctx.route("**/api/v1/admin/**", lambda route_: route_.abort())
-                        page.goto(base + "/admin/#" + spec["route"])
-                        page.wait_for_selector(spec["main"], state="attached", timeout=15000)
-                        page.wait_for_timeout(1600)
-                        rec["markers_ok"] = any(m in dom_text(page) for m in spec["markers"])
-                        shot_path = shots / (key + ".png")
-                        page.screenshot(path=str(shot_path), full_page=True)
-                        ctx.unroute("**/api/v1/admin/**")
-                    elif kind == "stale":
-                        ctx, page, errors = new_ctx(base, token, vp)
-                        # 哈希路由保持 "#/<route>" 形态（lstrip 会得 "#obs-execlogs"
-                        # → 路由表不命中，走默认 home——首轮取证两槽超时根因）
-                        page.goto(base + "/admin/#" + spec["route"])
-                        page.wait_for_selector(spec["main"], state="attached", timeout=15000)
-                        page.wait_for_timeout(800)  # 成功载入（缓存/数据行在位）
-                        ctx.route("**/api/v1/admin/**", lambda route_: route_.abort())
-                        if spec.get("revisit"):
-                            page.goto(base + "/admin/#" + spec["revisit"])
-                            page.wait_for_timeout(400)
-                            page.goto(base + "/admin/#" + spec["route"])
-                        else:
-                            page.click(spec["refresh"])
-                        page.wait_for_selector(".stalebox", timeout=10000)
-                        page.wait_for_timeout(400)
-                        rec["markers_ok"] = all(m in dom_text(page) for m in spec["stale_markers"])
-                        shot_path = shots / (key + ".png")
-                        page.screenshot(path=str(shot_path), full_page=True)
-                    elif kind == "x11":
-                        ctx, page, errors = new_ctx(base, token, vp)
-                        page.goto(base + "/admin/#" + spec["route"])
-                        page.wait_for_selector(spec["main"], state="attached", timeout=15000)
-                        page.fill("#tk-robot", ROBOT_REG)
-                        page.select_option("#tk-scope", "readonly")
-                        page.click("#tk-issue")
-                        page.wait_for_timeout(900)
-                        rec["markers_ok"] = all(m in dom_text(page) for m in spec["markers"])
-                        shot_path = shots / (key + ".png")
-                        page.screenshot(path=str(shot_path), full_page=True)
-                    else:  # plain / empty / modal
-                        ctx, page, errors = new_ctx(base, token, vp)
-                        page.goto(base + "/admin/#" + spec["route"])
-                        page.wait_for_selector(spec["main"], state="attached", timeout=15000)
-                        rec["markers_ok"] = wait_markers(page, spec["markers"])
-                        if kind == "modal":
-                            page.click(spec["open"])
-                            page.wait_for_selector("#modal-box", state="visible", timeout=8000)
-                            page.wait_for_timeout(350)
-                            rec["modal_markers_ok"] = all(
-                                m in page.locator("#modal-box").inner_text()
-                                for m in spec["modal_markers"])
-                        page.wait_for_timeout(350)
-                        shot_path = shots / (key + ".png")
-                        page.screenshot(path=str(shot_path), full_page=True)
-                    rec["dom"] = page.evaluate(DOMAUDIT_JS)
-                    rec["js_errors"] = errors[:5]
-                    rec["secs"] = round(time.monotonic() - t0, 1)
-                    ok_png = shot_path.exists() and shot_path.stat().st_size > 0
-                    rec["png_nonempty"] = bool(ok_png)
-                    if not ok_png or errors:
-                        failures.append(f"{key}: png_ok={ok_png} js_errors={errors[:2]}")
-                    manifest["shots"][key] = rec
-                    print(f"[shot] {key} markers={rec.get('markers_ok')} "
-                          f"modal={rec.get('modal_markers_ok', '-')} png={rec['png_nonempty']}")
-                except Exception as e:  # 取证失败即记失败项（不静默跳过）
-                    rec["error"] = str(e).replace(token, "[REDACTED]")[:400]
-                    rec["png_nonempty"] = (shots / (key + ".png")).exists()
-                    manifest["shots"][key] = rec
-                    failures.append(f"{key}: {rec['error'][:160]}")
-                    print(f"[shot] {key} ERROR {rec['error'][:160]}")
-                finally:
-                    try:
-                        ctx.close()
-                    except Exception:
-                        pass
             browser.close()
 
         manifest["finished"] = datetime.now(timezone.utc).isoformat()
@@ -432,15 +567,15 @@ def main():
         print(f"[selfcheck] PASS {len(SHOTS)} shots -> {shots}")
         return 0
     finally:
-        for proc in (proc_a, proc_c, proc_x):  # 只终止自有隔离子进程
+        for proc in (proc_a, proc_b, proc_c, proc_x):  # 只终止自有隔离子进程
             if proc.poll() is None:
                 proc.terminate()
-        for proc in (proc_a, proc_c, proc_x):
+        for proc in (proc_a, proc_b, proc_c, proc_x):
             try:
                 proc.wait(timeout=15)
             except Exception:
                 pass
-        for log in (log_a, log_c, log_x):
+        for log in (log_a, log_b, log_c, log_x):
             try:
                 log.close()
             except Exception:
