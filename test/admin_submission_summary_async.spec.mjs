@@ -14,7 +14,7 @@ function harness(){
   buildBody:()=>({target:'synthetic-lab',type:502,idempotencyKey:'same-key'}),idemKey:()=> 'same-key',idemDone:()=>rotations++,renderApprovalCard:()=>{},okmsg:msg=>messages.push(msg),banner:msg=>messages.push(msg),location:{hash:'#/tasks-send'},
   api:(method,path,body)=>new Promise((resolve,reject)=>requests.push({method,path,body,resolve,reject})),
  };
- vm.createContext(ctx);for(const name of ['queryBindingReason','commandUnavailableReason','submitRouteDecision','submissionSummaryNote','updateGate','captureSubmissionView','doDry','doSubmit','submitWithApproval'])vm.runInContext(source(name),ctx);
+ vm.createContext(ctx);for(const name of ['queryBindingReason','commandUnavailableReason','submitRouteDecision','submissionSummaryNote','submitChannelNote','updateGate','captureSubmissionView','doDry','doSubmit','submitWithApproval'])vm.runInContext(source(name),ctx);
  return {ctx,nodes,requests,messages,rotations:()=>rotations};
 }
 for(const route of ['ordinary','approval'])for(const failure of ['timeout','network','500','unrecognized']){
@@ -39,6 +39,17 @@ for(const reply of [{commandId:'command-one'},{approvalId:'approval-one',state:'
  assert.match(note,/上一次提交/);assert.match(note,/当前编辑不代表再次提交/);
  assert.equal(h.requests.length,1,'editing a new draft never submits it');
 }
+// X11-P3（DEC-3）：registry 模式回执 channel=openapi-forward → 提交 okmsg 标注转发通道与归属 robot；普通回执无标注
+{
+ const h=harness();
+ h.ctx.doSubmit();h.requests[0].resolve({commandId:'command-fwd',channel:'openapi-forward',forwardRobotId:'robot-x11p3'});await settle();
+ assert.match(h.messages.at(-1),/转发 OpenAPI 通道受理/);
+ assert.match(h.messages.at(-1),/robot-x11p3/);
+ const h2=harness();
+ h2.ctx.doSubmit();h2.requests[0].resolve({commandId:'command-two'});await settle();
+ assert.ok(!h2.messages.at(-1).includes('OpenAPI'),'normal-mode reply carries no channel marker');
+}
+console.log('PASS X11-P3 channel marker only for openapi-forward replies');
 console.log('PASS submission summary actual async consumers');
 
 // Exercise the actual updateGate producer, not just wizardGate with a hand-made numeric type.

@@ -2506,7 +2506,8 @@ function renderTasksSend() {
     "<button id='send-go' class='primary' disabled>确认并提交</button></div>" +
     "<div id='send-gate' class='gatereasons'></div>" +
     "<div id='send-warn'></div><div id='send-dryresult'></div><div id='send-result'></div>" +
-    "<p class='note' id='send-dry-note'>干跑 = 服务端模拟执行：会创建带 dryRun 标记的指令记录并推进模拟事件（不触达真实设备），高风险干跑仍可能进入审批——它不是无副作用的只读预检。干跑与正式提交使用相互独立的幂等键；提交成功后自动打开「任务轨迹」。</p></section>" +
+    "<p class='note' id='send-dry-note'>干跑 = 服务端模拟执行：会创建带 dryRun 标记的指令记录并推进模拟事件（不触达真实设备），高风险干跑仍可能进入审批——它不是无副作用的只读预检。干跑与正式提交使用相互独立的幂等键；提交成功后自动打开「任务轨迹」。</p>" +
+    "<p class='note' id='send-channel-note'>提交通道（X11-P3）：普通模式经统一管线直入；registry/组合模式下由服务端拦截并<b>转发 OpenAPI 通道受理</b>——以登记 robot 身份签发的服务端内部短期令牌（凭据不出服务端、提交后即吊销），指令归属快照=目标设备绑定的登记 robot；目标设备须先在「机器人登记与绑定」完成登记与绑定，回执与审计标注 channel=openapi-forward。</p></section>" +
     "</div>" +
     "<aside class='wizside'><section class='card'><h3>" + ico("shield", 16) + " 任务摘要 <span class='hint'>提交前预检</span></h3>" +
     "<div id='send-summary'><div class='empty'>选择设备与动作后生成</div></div>" +
@@ -3095,6 +3096,13 @@ function submissionSummaryNote() {
   if (WIZ.submitOutcome === "approval") return ico("info") + " 上一次提交的审批申请已登记，尚未受理执行；请核对审批状态。当前编辑不代表再次提交。";
   return ico("warn") + " 尚未提交，当前操作不会发送消息。";
 }
+/* X11-P3（DEC-3）：registry/组合模式下管理台提交经服务端转发 OpenAPI 通道受理，
+ * 响应携带 channel=openapi-forward + forwardRobotId（普通模式无该字段，行为不变）。 */
+function submitChannelNote(j) {
+  if (!j || j.channel !== "openapi-forward") return "";
+  return "（registry 模式：本指令经服务端转发 OpenAPI 通道受理，指令归属=登记 robot" +
+    (j.forwardRobotId ? " " + esc(String(j.forwardRobotId)) : "") + "）";
+}
 function updateGate() {
   if (!$("send-go")) return;
   var entry = currentEntry();
@@ -3238,14 +3246,14 @@ function doSubmit() {
         WIZ.lastBody = body;
         $("send-result").innerHTML = "";
         renderApprovalCard();
-        okmsg("⑤ L2 审批申请已登记（不直达设备）——等待持决议令牌的决议人批准");
+        okmsg("⑤ L2 审批申请已登记（不直达设备）——等待持决议令牌的决议人批准" + submitChannelNote(j));
       } else if (dec.kind === "task") {
         WIZ.submitOutcome = "accepted";
         idemDone("real");
         WIZ.approval = null;
         $("send-result").innerHTML = "";
         CURRENT_CMD_ID = String(dec.commandId);
-        okmsg(dec.replay ? "找到之前提交的任务（幂等重放）——已打开任务轨迹，状态以详情为准" : "⑥ 提交已受理——已打开「任务轨迹」");
+        okmsg((dec.replay ? "找到之前提交的任务（幂等重放）——已打开任务轨迹，状态以详情为准" : "⑥ 提交已受理——已打开「任务轨迹」") + submitChannelNote(j));
         location.hash = "#/tasks-current";
       } else {
         $("send-result").innerHTML = "<div class='warnbox'>响应无法识别（无 commandId 且非待审批），结果待确认。请先到「任务中心」核对记录，不要盲目重发；幂等键保留。</div>";
@@ -3339,7 +3347,7 @@ function submitWithApproval() {
       idemDone("real");
       WIZ.approval = null; WIZ.lastBody = null;
       CURRENT_CMD_ID = String(dec.commandId);
-      okmsg("⑥ 已受理——已打开「任务轨迹」");
+      okmsg("⑥ 已受理——已打开「任务轨迹」" + submitChannelNote(j));
       location.hash = "#/tasks-current";
     } else {
       banner("携审批号提交结果待确认：响应未确认 commandId。请先到「任务中心」核对记录及审批状态，不要盲目重发；幂等键保留。");

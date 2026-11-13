@@ -322,6 +322,8 @@ sandbox.renderTasksSend();
 await settle();
 const sendHtml = renderedAll();
 ok(["id='send-device'", "id='send-type'", "id='send-dryrun'", "id='send-go'"].every(id => view.innerHTML.includes(id)), "发送页四要素：设备下拉/动作下拉/干跑按钮/提交按钮");
+// X11-P3（DEC-3）：registry 模式管理台提交转发 OpenAPI 通道的提示面在发送页 ④ 卡固定在位
+ok(view.innerHTML.includes("send-channel-note") && view.innerHTML.includes("转发 OpenAPI 通道受理") && view.innerHTML.includes("channel=openapi-forward"), "X11-P3 提交通道提示面：registry/组合模式转发说明+回执标记说明在位");
 // D1：离线设备可选（下拉不 disabled），标签说明「可排队，提交前需确认」
 ok(sendHtml.includes("演示设备A") && sendHtml.includes("离线（可排队，提交前需确认）"), "① 设备下拉：离线可选并说明「可排队，提交前需确认」（规格 F01）");
 ok(!/value='dev-1111222233334444'[^>]*disabled/.test(sendHtml), "① 离线设备下拉项不再 disabled（可进草稿）");

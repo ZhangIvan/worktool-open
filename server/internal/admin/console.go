@@ -472,6 +472,10 @@ type adminSubmitRequest struct {
 	IdempotencyKey string `json:"idempotencyKey"`
 }
 
+// adminForwardTokenTTL 为 X11-P3 管理台→OpenAPI 转发凭据的短期有效期（第二道
+// 栅栏：调用方在提交返回后立即吊销；若吊销写失败，凭据也在此窗口后惰性失效）。
+const adminForwardTokenTTL = 10 * time.Minute
+
 // handleCommandSubmit 管理面指令提交：与兼容面同一条统一管线（scheduler.Submit
 // ——幂等/熔断/审批/白名单/限速/风险冻结全链生效），非旁路。鉴权 =
 // requireAdminSubmit（P0-3：approver 决议令牌 403 ADMIN_SCOPE_REQUIRED，决议
@@ -550,6 +554,59 @@ func (s *Server) handleCommandSubmit(w http.ResponseWriter, r *http.Request) {
 	// DispatchQueued 对无前缀 target 直查 h.v1[robotId]（v1 连接按 robotId
 	// 登记）即可路由；改写存储 target 反而破坏 queued-only 用例语义。真正
 	// 缺口是 robot_id 绑定丢失（会话 9 已修），配对设备提交正常归一。
+	//
+	// X11-P3（DEC-3，2026-11-14）：registry/组合装配（ImmutableRobotOwnership）
+	// 下管理台提交改走 OpenAPI 通道——服务端拦截改转发：管理面令牌自身仍无
+	// owner scope（结构性防绕过保持），转发以**登记 robot 身份**铸造一次性
+	// 服务端内部短期凭据（raw 绝不出服务端、不出现在任何响应），经
+	// AuthenticatedCommandAdmissionScope 走与真实 OpenAPI 提交完全相同的归属
+	// 门链（ValidateCommandAdmissionScope / InsertCommandWithRobotOwnerCandidate
+	// ——指令归属快照落 command_robot_owner_candidate，robot_id=目标设备绑定的
+	// 登记 robot），提交返回后凭据立即吊销。普通模式不走此面，行为逐字不变。
+	var ownerScope *sqlite.CommandAdmissionScope
+	channel := ""
+	forwardRobot := ""
+	if s.db.ImmutableRobotOwnershipEnabled() {
+		if strings.HasPrefix(req.Target, "v1:") {
+			(&adminError{http.StatusConflict, "OPENAPI_FORWARD_UNSUPPORTED",
+				"registry/组合模式下管理台提交经服务端转发 OpenAPI 通道，不支持 v1: 前缀目标（owner 归属门要求 deviceId 绑定登记 robot）"}).write(w)
+			return
+		}
+		dev, ok, derr := s.resolveDeviceForTarget(ctx, resolvedTarget)
+		if derr != nil {
+			s.storeError(w, derr)
+			return
+		}
+		if !ok || dev.RobotID == "" {
+			(&adminError{http.StatusConflict, "OPENAPI_FORWARD_UNAVAILABLE",
+				"registry/组合模式下管理台提交经服务端转发 OpenAPI 通道：目标设备不存在或未绑定 robot——先在「机器人登记与绑定」完成登记与绑定"}).write(w)
+			return
+		}
+		forwardRobot = dev.RobotID
+		raw, kerr := wire.RandomHex(32)
+		if kerr != nil {
+			(&adminError{http.StatusInternalServerError, "KEYGEN", kerr.Error()}).write(w)
+			return
+		}
+		forwardHash := sha256Hex(raw)
+		mintAt := s.now().UTC()
+		if ferr := s.db.IssueAdminForwardRobotToken(ctx, sub.TokenHash, forwardHash, forwardRobot, "default",
+			adminForwardTokenTTL, mintAt); ferr != nil {
+			s.registryError(w, ferr)
+			return
+		}
+		// 提交返回（成功或失败）即吊销转发凭据：重试/幂等重放走新铸凭据，
+		// 归属一致性由 ValidateCommandReplayOwner 对 robot/tenant 判定保证。
+		defer func() {
+			if rerr := s.db.RevokeAdminForwardRobotToken(context.Background(), forwardHash); rerr != nil {
+				s.log.Printf("admin: X11-P3 转发凭据吊销失败（hash 前 8=%s，短期过期兜底）: %v", forwardHash[:8], rerr)
+			}
+		}()
+		ownerScope = sqlite.AuthenticatedCommandAdmissionScope(sqlite.APIToken{
+			TokenHash: forwardHash, RobotID: forwardRobot, Tenant: "default", Scope: sqlite.TokenScopeRobot,
+		})
+		channel = "openapi-forward"
+	}
 	// 幂等键（CR ADM-4）：与兼容面同一条统一管线在幂等维度对齐——调用方键优先
 	// （重试复用 → 重放保护），留空则服务端生成（响应回显，供调用方续用）。
 	idemKey := strings.TrimSpace(req.IdempotencyKey)
@@ -557,7 +614,8 @@ func (s *Server) handleCommandSubmit(w http.ResponseWriter, r *http.Request) {
 		idemKey = "admin-" + wire.NewUUID()
 	}
 	res, err := s.pipeline.Submit(ctx, scheduler.SubmitRequest{
-		Tenant: "default", Actor: actor, Operation: "admin.submit", Key: idemKey,
+		OwnerScope: ownerScope,
+		Tenant:     "default", Actor: actor, Operation: "admin.submit", Key: idemKey,
 		Target: resolvedTarget, CommandType: req.CommandType, Payload: payload,
 		DryRun: req.DryRun, ApprovalID: strings.TrimSpace(req.ApprovalID),
 	})
@@ -566,11 +624,18 @@ func (s *Server) handleCommandSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.now().UTC()
-	_ = s.db.InsertAudit(ctx, nil, "admin_command_submitted", res.CommandID,
-		fmt.Sprintf("target=%s type=%d dryRun=%v actor=%s state=%s idemKey=%s", req.Target, req.CommandType, req.DryRun, actor, res.State, idemKey), now)
+	auditDetail := fmt.Sprintf("target=%s type=%d dryRun=%v actor=%s state=%s idemKey=%s", req.Target, req.CommandType, req.DryRun, actor, res.State, idemKey)
+	if channel != "" {
+		auditDetail += fmt.Sprintf(" channel=%s forwardRobot=%s（服务端内部短期凭据已吊销）", channel, forwardRobot)
+	}
+	_ = s.db.InsertAudit(ctx, nil, "admin_command_submitted", res.CommandID, auditDetail, now)
 	status := http.StatusCreated
 	state := res.State
 	body := map[string]any{"commandId": res.CommandID, "state": state, "replay": res.Replay, "dryRun": req.DryRun, "idempotencyKey": idemKey}
+	if channel != "" {
+		body["channel"] = channel
+		body["forwardRobotId"] = forwardRobot
+	}
 	// 设备在线态透出（2026-11-04 所有者反馈：设备离线时指令入队静默无反馈）：
 	// queued + 离线 → UI 明示「设备离线，上线后投递；24h 未投递自动取消」。
 	if state == "queued" {
