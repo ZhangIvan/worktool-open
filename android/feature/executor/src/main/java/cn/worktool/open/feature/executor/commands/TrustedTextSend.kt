@@ -31,7 +31,18 @@ interface DurableSendAttempt {
     fun claim(request: CommandIntent.SendText, scope: SendScope): Boolean
 }
 enum class SendObservation { NOT_ATTEMPTED, UNKNOWN, LOCAL_SENT, LOCAL_FAILED }
-data class TextSendResult(val observation: SendObservation, val reason: String)
+
+/**
+ * Post-send fault classification (W1 block 1d). Null on legacy v1 results; the v2 core
+ * fills a [SendFaultKind] for every exit so receipts and durable-UNKNOWN diagnostics carry
+ * a machine-readable class (window drift / foreign window / tree broken / timeout /
+ * authority lost / ambiguity / ...). The kind never weakens [observation].
+ */
+data class TextSendResult(
+    val observation: SendObservation,
+    val reason: String,
+    val fault: SendFaultKind? = null,
+)
 
 /** Reusable production executor core. Explicit composition only; missing evidence never grants access. */
 class TrustedTextSend(private val ui: TrustedTextUi, private val attempt: DurableSendAttempt,
