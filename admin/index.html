@@ -1468,8 +1468,16 @@ var TOPO_SLOTS = [[15, 24], [50, 10], [85, 24], [15, 72], [50, 86], [85, 72]];
 var HOME_RENDER = 0;
 // U02 过期响应（V2-U02-STATES 车道）：工作台各面板最近一次成功数据（跨 renderHome
 // 重渲染保留；本页唯一刷新路径 hm-retry→renderHome 会整体重建 DOM，若不用缓存，
-// 刷新失败会把旧数据清成错误行/「—」）。令牌代次变更即作废，不跨凭据展示。
-var HOME_LAST = { authRevision: -1, overview: null, devs: null, aps: null, unks: null, unkTotal: null, unkCount: null, recent: null };
+// 刷新失败会把旧数据清成错误行/「—」）。F-F 修复（W6 独审）：每面板独立令牌代次戳
+// （entry={authRevision,data}）——单一共享 authRevision 栅栏存在跨面板提权缺陷：
+// 令牌切换后面板 A 先成功会把共享栅栏提到新代次，面板 B 随后失败即误判「缓存可用」
+// 回放旧令牌数据；改为各面板成功时各自盖章，失败回放只认本面板同代次缓存。
+var HOME_LAST = { overview: null, devices: null, approvals: null, unknowns: null, count: null, recent: null };
+function homeKeep(panel, data) { HOME_LAST[panel] = { authRevision: AUTH_REVISION, data: data }; }
+function homeKept(panel) {
+  var entry = HOME_LAST[panel];
+  return entry && entry.authRevision === AUTH_REVISION ? entry.data : undefined;
+}
 var HOME_STALE_PANELS = { overview: "设备统计", devices: "设备状态/离线拓扑", approvals: "待决议审批", unknowns: "结果未知任务", count: "未知任务数量", recent: "近期任务" };
 function topoSvg(items) {
   var lines = items.map(function (d, i) {
@@ -1541,8 +1549,8 @@ function renderHome() {
     "<tbody id='hm-recent'><tr><td colspan='4' class='empty'>加载中…</td></tr></tbody></table></section>";
   $("home-new").onclick = function () { location.hash = "#/tasks-send"; };
   // U02 过期响应：刷新失败→回放 HOME_LAST 缓存 + 保留箱（hm-stale）；首次（无缓存）
-  // 保持既有错误呈现（— / 错误行），不得把未确认数据当新数据。缓存仅同令牌代次有效。
-  function homeCacheOk() { return HOME_LAST.authRevision === AUTH_REVISION; }
+  // 保持既有错误呈现（— / 错误行），不得把未确认数据当新数据。回放仅认本面板
+  // 同令牌代次缓存（homeKept），跨代次一律走错误呈现（F-F）。
   function hmMarkStale(panel) { HM.stale[panel] = true; hmStalePaint(); }
   function hmClearStale(panel) { if (HM.stale[panel]) { delete HM.stale[panel]; hmStalePaint(); } }
   function hmStalePaint() {
@@ -1556,15 +1564,16 @@ function renderHome() {
   // 各面板独立加载：部分失败不影响其余（规格 S01 异常）；失败不归零（保持 —）
   api("GET", "/api/v1/admin/overview").then(function (j) {
     if (!activeHome()) return;
-    HOME_LAST.authRevision = AUTH_REVISION; HOME_LAST.overview = j;
+    homeKeep("overview", j);
     hmClearStale("overview");
     $("hm-dev").innerHTML = esc(String(j.devicesOnline));
     $("hm-devtotal").innerHTML = esc(String(j.devicesTotal));
   }).catch(function (e) {
     if (!activeHome()) return;
-    if (homeCacheOk() && HOME_LAST.overview) {
-      $("hm-dev").innerHTML = esc(String(HOME_LAST.overview.devicesOnline));
-      $("hm-devtotal").innerHTML = esc(String(HOME_LAST.overview.devicesTotal));
+    var keptOverview = homeKept("overview");
+    if (keptOverview) {
+      $("hm-dev").innerHTML = esc(String(keptOverview.devicesOnline));
+      $("hm-devtotal").innerHTML = esc(String(keptOverview.devicesTotal));
       hmMarkStale("overview");
     } else {
       $("hm-dev").textContent = "—"; $("hm-devtotal").textContent = "—";
@@ -1573,13 +1582,14 @@ function renderHome() {
   api("GET", "/api/v1/admin/commands?state=execution_unknown&limit=1").then(function (j) {
     if (!activeHome()) return;
     HM.todoUnknownN = homeTotal(j); HM.todoStates.count = "success"; HM.todoTimedOut.count = false;
-    HOME_LAST.authRevision = AUTH_REVISION; HOME_LAST.unkCount = HM.todoUnknownN;
+    homeKeep("count", HM.todoUnknownN);
     hmClearStale("count");
     hmPaintTodo();
   }).catch(function (e) {
     if (!activeHome()) return;
     // 计数未确认时徽标仍显「—」（未确认不冒充新数）；缓存值仅作保留箱口径的一部分
-    HM.todoUnknownN = (homeCacheOk() && typeof HOME_LAST.unkCount === "number") ? HOME_LAST.unkCount : null;
+    var keptCount = homeKept("count");
+    HM.todoUnknownN = typeof keptCount === "number" ? keptCount : null;
     HM.todoStates.count = "error"; HM.todoTimedOut.count = !!(e && e.timeout);
     if (HM.todoUnknownN !== null) hmMarkStale("count"); else hmClearStale("count");
     hmPaintTodo();
@@ -1587,7 +1597,7 @@ function renderHome() {
   api("GET", "/api/v1/admin/devices").then(function (j) {
     if (!activeHome()) return;
     var ds = homeRows(j, "devices", function (d) { return typeof d.deviceId === "string" && d.deviceId && typeof d.online === "boolean" && typeof d.status === "string"; });
-    HOME_LAST.authRevision = AUTH_REVISION; HOME_LAST.devs = ds;
+    homeKeep("devices", ds);
     hmClearStale("devices");
     var online = ds.filter(function (d) { return d.online; }).length;
     var paused = ds.filter(function (d) { return d.status === "paused"; }).length;
@@ -1597,8 +1607,9 @@ function renderHome() {
     hmPaintTodo(); renderTopo(ds);
   }).catch(function (e) {
     if (!activeHome()) return;
-    if (homeCacheOk() && Array.isArray(HOME_LAST.devs)) {
-      var ds = HOME_LAST.devs;
+    var keptDevs = homeKept("devices");
+    if (Array.isArray(keptDevs)) {
+      var ds = keptDevs;
       var online = ds.filter(function (d) { return d.online; }).length;
       var paused = ds.filter(function (d) { return d.status === "paused"; }).length;
       $("hm-off").textContent = String(Math.max(0, ds.length - online));
@@ -1618,12 +1629,13 @@ function renderHome() {
     var a = r[1];
     if (!activeHome()) return;
     HM.todoAps = homeRows(a, "approvals", function (x) { return typeof x.approvalId === "string" && x.approvalId && x.status === "pending" && homeType(x.type) && typeof x.target === "string"; });
-    HOME_LAST.authRevision = AUTH_REVISION; HOME_LAST.aps = HM.todoAps;
+    homeKeep("approvals", HM.todoAps);
     hmClearStale("approvals");
     HM.todoStates.approvals = "success"; HM.todoTimedOut.approvals = false; hmPaintTodo();
   }).catch(function (e) {
     if (!activeHome()) return;
-    if (homeCacheOk() && Array.isArray(HOME_LAST.aps)) { HM.todoAps = HOME_LAST.aps; hmMarkStale("approvals"); }
+    var keptAps = homeKept("approvals");
+    if (Array.isArray(keptAps)) { HM.todoAps = keptAps; hmMarkStale("approvals"); }
     else { HM.todoAps = null; hmClearStale("approvals"); }
     HM.todoStates.approvals = "error"; HM.todoTimedOut.approvals = !!(e && e.timeout); hmPaintTodo();
   });
@@ -1633,13 +1645,14 @@ function renderHome() {
     var total = homeTotal(u);
     HM.todoUnks = homeRows(u, "commands", function (c) { return typeof c.commandId === "string" && c.commandId && c.state === "execution_unknown" && homeType(c.type) && typeof c.target === "string"; });
     HM.todoUnkTotal = total; HM.todoStates.unknowns = "success"; HM.todoTimedOut.unknowns = false;
-    HOME_LAST.authRevision = AUTH_REVISION; HOME_LAST.unks = HM.todoUnks; HOME_LAST.unkTotal = total;
+    homeKeep("unknowns", { rows: HM.todoUnks, total: total });
     hmClearStale("unknowns");
     hmPaintTodo();
   }).catch(function (e) {
     if (!activeHome()) return;
-    if (homeCacheOk() && Array.isArray(HOME_LAST.unks)) {
-      HM.todoUnks = HOME_LAST.unks; HM.todoUnkTotal = HOME_LAST.unkTotal; hmMarkStale("unknowns");
+    var keptUnks = homeKept("unknowns");
+    if (keptUnks && Array.isArray(keptUnks.rows)) {
+      HM.todoUnks = keptUnks.rows; HM.todoUnkTotal = keptUnks.total; hmMarkStale("unknowns");
     } else {
       HM.todoUnks = null; HM.todoUnkTotal = null; hmClearStale("unknowns");
     }
@@ -1685,12 +1698,14 @@ function renderHome() {
   Promise.all([loadCatalog(activeHome), api("GET", "/api/v1/admin/commands?limit=6")]).then(function (r) {
     var j = r[1];
     if (!activeHome()) return;
-    HOME_LAST.authRevision = AUTH_REVISION; HOME_LAST.recent = j.commands || [];
+    var recent = j.commands || [];
+    homeKeep("recent", recent);
     hmClearStale("recent");
-    paintRecent(HOME_LAST.recent);
+    paintRecent(recent);
   }).catch(function (e) {
     if (!activeHome()) return;
-    if (homeCacheOk() && Array.isArray(HOME_LAST.recent)) { paintRecent(HOME_LAST.recent); hmMarkStale("recent"); }
+    var keptRecent = homeKept("recent");
+    if (Array.isArray(keptRecent)) { paintRecent(keptRecent); hmMarkStale("recent"); }
     else setState($("hm-recent"), e && e.timeout ? "timeout" : "error", 4, "", errName(e));
   });
   // Validate only fields used by this panel. Missing sources are not empty lists.

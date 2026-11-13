@@ -248,6 +248,28 @@ await test("home: credential change invalidates retention cache (no cross-token 
   assert.equal(h.el("hm-stale").innerHTML, "", "no stale keep box without usable cache");
   assert.ok(!h.el("hm-todo").textContent.includes("U02 " + DEV_OFF), "old token data not replayed");
 });
+await test("home: per-panel revision stamps — panel A success cannot promote panel B's old-token cache (F-F)", async () => {
+  const h = harness("#/home");
+  await resolveHome(h);
+  assert.ok(h.el("hm-topo").textContent.includes("U02 " + DEV_OFF), "token A topology painted initially");
+  h.saveToken("u02-synthetic-token-b");
+  // 令牌 B 下：overview（面板 A）以新数据成功；devices（面板 B）失败——
+  // 共享栅栏实现会因 A 先成功提权代次，B 误放旧令牌设备数据；独立代次戳必须拒绝回放。
+  const bodies = homeBodies();
+  bodies["/api/v1/admin/overview"] = { devicesOnline: 9, devicesTotal: 9 };
+  for (const sub of ["/api/v1/admin/catalog", "/api/v1/admin/overview", "state=execution_unknown&limit=1",
+                     "status=pending", "state=execution_unknown&limit=5", "limit=6"]) {
+    for (const r of h.pending(sub)) { r.settled = true; r.resolve(response(bodies[sub])); }
+  }
+  for (const r of h.pending("/api/v1/admin/devices")) { r.settled = true; r.reject(netError()); }
+  await settle();
+  assert.equal(h.el("hm-dev").textContent, "9", "panel A (overview) paints NEW token data");
+  assert.equal(h.el("hm-off").textContent, "—", "panel B (devices) failure must NOT replay old-token cache");
+  assert.ok(h.el("hm-topo").textContent.includes("加载失败"), "topo shows honest failure instead of old-token topology");
+  assert.ok(!h.el("hm-topo").textContent.includes("U02 " + DEV_OFF), "old-token device absent from topo");
+  assert.ok(!h.el("hm-todo").textContent.includes("U02 " + DEV_OFF), "old-token offline device not replayed in todo");
+  assert.equal(h.el("hm-stale").innerHTML, "", "no keep box: no panel legitimately holds same-token cache");
+});
 
 /* ---------------- devices-detail 过期响应 ---------------- */
 await test("devices-detail: internal refresh failure replays last device + stale box + retry", async () => {
@@ -366,7 +388,9 @@ await test("execlogs: refresh failure retains rows/raw/detail + stale box; late 
   assert.equal(h.el("el-body").innerHTML, before, "rows retained");
   assert.ok(h.el("el-stale").textContent.includes("已保留最近一次成功数据"), "el-stale keep box painted");
   assert.ok(h.el("el-raw").textContent.includes(CMD_A), "raw JSON tab data retained");
-  assert.ok(h.el("el-detail").textContent.includes(CMD_A.slice(0, 8)) || h.el("el-detail").textContent.length > 0, "detail panel still populated");
+  // F-A 修复（W6 独审）：删除 || textContent.length > 0 弱析取支——断言钉死为
+  // 「详情面板仍持有保留的选中事件（关联任务可辨）」，非空壳即过。
+  assert.ok(h.el("el-detail").textContent.includes(CMD_A.slice(0, 8)), "detail panel still holds the retained selection (" + CMD_A.slice(0, 8) + ")");
   h.el("el-refresh").click();
   const older = await h.take("/api/v1/admin/logs/executions");
   older.settled = true;
