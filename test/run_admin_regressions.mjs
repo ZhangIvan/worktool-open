@@ -26,6 +26,7 @@ const suites = [
   "admin_query_pagination.spec.mjs",
   "admin_queue_clear_async.spec.mjs",
   "admin_consistency_matrix.spec.mjs",
+  "admin_u02_states_completion.spec.mjs",
 ];
 
 // Individual suites may support overlays for diagnostics. Never silently accept
