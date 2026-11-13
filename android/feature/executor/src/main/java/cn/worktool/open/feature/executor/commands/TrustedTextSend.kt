@@ -18,6 +18,16 @@ data class SendSnapshot(val scope: SendScope, val exactTarget: String, val uniqu
  * sendIfUnchanged returns an action-correlated stable row ID, not an inferred same-text ID.
  * Each mutation must atomically revalidate the entire supplied snapshot and fail without mutation
  * when stale. Android accessibility's generic click/input methods do NOT meet this contract.
+ *
+ * ADJUDICATION STATUS (DEC-1, 2026-11-14): the platform-implementability review concluded this
+ * v1 contract is NOT implementable on WeCom 5.0.13 + Android accessibility (performAction yields
+ * no action-correlation token; only the rendered tree is observable). The user ADOPTED the v2
+ * contract [TrustedTextSendV2] — including its single adjudicated deviation E-1 (concurrent
+ * identical outgoing from the same account attributed LOCAL_SENT) — as the only
+ * platform-implementable trusted-send semantics. This v1 interface stays as the reference
+ * safety semantics and for lab-side local-rule tests only; nothing here authorizes production
+ * enablement: the app assembly switch (TrustedSendV2EnableSwitch) remains default false and
+ * any flip stays chained on the DEC-2 live calibration evidence batch.
  */
 interface TrustedTextUi {
     fun snapshot(): SendSnapshot?

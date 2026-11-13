@@ -66,7 +66,7 @@
 | 操作 | 212 | PASS_ALL_FRIEND_REQUEST | 云→端 | 上游开源版空实现 |
 | 操作 | 213 | ADD_FRIEND_BY_PHONE | 云→端 | 手机号加好友 |
 | 操作 | 214 | SHOW_GROUP_INFO | 云→端 | 展示群信息 |
-| 操作 | 215/216/217 | INIT/UPDATE/DELETED_ANTI_HARASSMENT_RULE | 云→端 | 上游仅常量定义，未见调用 |
+| 操作 | 215/216/217 | INIT/UPDATE/DELETED_ANTI_HARASSMENT_RULE | 云→端 | 上游仅常量定义，未见调用；DEC-3 落账（2026-11-14）：首发排除——用户裁定排除，非自动缩减 |
 | 操作 | 218 | PUSH_FILE | 云→端 | fileUrl/fileBase64/fileType（G11 外链白名单） |
 | 操作 | 219 | DISMISS_GROUP | 云→端 | 解散群 |
 | 操作 | 220 | ADD_FRIEND_BY_GROUP | 云→端 | 群内加好友 |
@@ -80,7 +80,7 @@
 | 操作 | 228 | RELAY_MERGE_MESSAGE | 云→端 | 合并转发 |
 | 操作 | 229 | SEND_MULTI_MESSAGE | 云→端 | 批量发送 |
 | 操作 | 230 | SEND_MERGE_MESSAGE | 云→端 | 合并发送 |
-| 操作 | 231/232 | VOICE_CALL / VIDEO_CALL | 云→端 | 上游仅常量，未见分发；我方语义=自动拒接（FR-51）待 T3.x 冻结 |
+| 操作 | 231/232 | VOICE_CALL / VIDEO_CALL | 云→端 | 上游仅常量，未见分发；我方语义=自动拒接（FR-51）待 T3.x 冻结；DEC-3 落账（2026-11-14）：首发排除——用户裁定排除，非自动缩减 |
 | 操作 | 233 | SCAN_QR_CODE | 云→端 | 扫一扫（传二维码图） |
 | 操作 | 234 | DELETE_CONTACT | 云→端 | 删除联系人 |
 | 操作 | 236 | DELETE_SINGLE_DIRECTIONAL_CONTACT | 云→端 | 删除单向联系人（W-M5 补登记；nameList 优先、兼容 friend.name，≤50/次；逐名 successList/failList 回执；服务端显式钉 L2，docs/10 规划 L2） |
@@ -111,6 +111,7 @@
 
 - 9xx 为 WorkTool-Open 扩展段：90x 无碰撞；新增控制类型必须先在本表登记。
 - **段位事实（2026-11-12 W2-1 核对修正；2026-11-13 W4Q6 补 244 行后更新，W4Q9 头部勘误）**：W-M5/W-M6 批（上游 APK 常量实证 cmd-catalog 对账 + apifox 全量映射，openapi_registry.go）入册的 236~240/244、510~515 中，本表登记 236/237/238/239/240/244 与 512/514/515 九型（v1.3.0 八型 + W4Q6 补 244 = 九型；此前 v1.0「上游已还原类型仅 11~509」的段位自述已过期；补行依据=catalog/prevalidate/fixtures 三面真实契约，见下方必填集）。**尚无表行**：仅 510/511/513（机器契约分布于 `openapi/compat-openapi.yaml`+catalog+fixtures，P4 判定=扩展段分布事实，非欠账）。244 EXIT_GROUP 补行（W4Q6，P4 C-8 登记欠账销账）：与 236~240 同族同批、三面契约齐备（catalog Required=groupName、prevalidate 表外透传、fixtures 已由 TestCatalogExamplesFixtureInSync 锁定）。
+- **首发排除裁决（DEC-3，2026-11-14 WAVE4-L2 落账）**：七项 215/216/217/231/232/241/242 经用户裁定**排除出首发**（上游无契约页实证——双侧皆无定义页，Codex 裁定转呈，用户 D-DEL-3 按建议版纳入；**用户裁定排除，非自动缩减**；241/242 无本表行，账本行见 `docs/delivery/CAPABILITY-LEDGER.json`）。同批维持裁定：243 维持 QR_NOT_RECOGNIZED 诚实失败现状；X11-P2 维持 registry/组合模式普通推送拒绝；X11-P4 维持 239 全模式 L2 审批。排除集与四层拒绝纵深（openapi 注册表/compat 路由/admin 目录/端侧 COMMAND_NOT_IMPLEMENTED）不因裁决放宽——再纳入须新裁决+契约定义先行。
 - **补行九型必填集（2026-11-12 W2-1 登记，同日 W6 独审 F-4 口径澄清；2026-11-13 W4Q6 增 244；与 `server/internal/admin/catalog.go` `Required` 逐字一致——注意该值是「提交面」（catalog Required=管理台最小可提交必填字段）口径，非端侧解析全集：端侧实际解析更宽，236=nameList|friend.name 至少其一（nameList 优先，≤50）、514=消息 ID 模式（objectName，originalContent 兼容读）或时间段模式（logStartTime/logEndTime）至少其一，其余七型两口径一致；九型均不在 `compat/prevalidate.go` 提交面必填表内=表外透传；防漂移断言=server `TestSpecSection42RequiredInSync`）**：
   - 236: friend.name
   - 237: 无

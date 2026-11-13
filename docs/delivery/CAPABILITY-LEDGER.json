@@ -836,13 +836,20 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F5 行 CMD-239"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F5 行 CMD-239",
+        "DEC-3/X11-P4 落账（2026-11-14）：239 全模式维持 L2 审批——用户裁定维持，FR-53 分级不降"
       ],
       "currentPatch": null,
       "candidateStateBeforeP4Verdict": "待核",
       "remainingBeforeP4Verdict": [
         "实际消费者/跨端契约/后验/之后证据尚未逐项复核"
-      ]
+      ],
+      "userAdjudication": {
+        "decision": "user-adjudicated maintain L2 approval in all deployment modes (X11-P4)",
+        "date": "2026-11-14",
+        "source": "DEC-3 / X11-P4（V2-X11-COMPAT-DELIVERY §七 P4 建议版；用户 D-DEL-3 按建议纳入；WAVE4-L2 落账）",
+        "note": "239 在所有部署模式维持 L2 审批（创建活码是写操作；用户裁定维持）"
+      }
     },
     {
       "id": "CMD-240",
@@ -1204,7 +1211,8 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F3 行 CMD-511"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F3 行 CMD-511",
+        "DEC-3/X11-P2 落账（2026-11-14）：组合面降级推送维持拒绝——用户裁定维持；依赖方在 registry/组合模式须走 retained 家族"
       ],
       "currentPatch": "Independent review: same-page duplicate names stop navigation; pre-click page signature must match located page. Cross-page identity and live selectors remain unproven.",
       "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成",
@@ -1212,7 +1220,13 @@
       "candidateStateBeforeP4Verdict": "已实现未验",
       "remainingBeforeP4Verdict": [
         "真机日历入口/会议页校准仍缺（离线无法验）"
-      ]
+      ],
+      "userAdjudication": {
+        "decision": "user-adjudicated maintain registry/combined-mode push rejection (X11-P2)",
+        "date": "2026-11-14",
+        "source": "DEC-3 / X11-P2（V2-X11-COMPAT-DELIVERY §七 P2 建议版：维持拒绝防半套协议；用户 D-DEL-3 按建议纳入；WAVE4-L2 落账）",
+        "note": "registry/组合模式下普通推送维持拒绝；如需补齐须单独设计普通推送的 candidate 归属冻结"
+      }
     },
     {
       "id": "CMD-512",
@@ -1230,12 +1244,19 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F1 行 CMD-512"
+        "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F1 行 CMD-512",
+        "DEC-3/X11-P2 落账（2026-11-14）：组合面降级推送维持拒绝——用户裁定维持；依赖方在 registry/组合模式须走 retained 家族"
       ],
       "currentPatch": "A1定向修复离线回归通过；原同名/目标/链歧义反例保留；完整范围和最终实机仍未验",
       "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付",
       "candidateStateBeforeP4Verdict": "已实现未验",
-      "remainingBeforeP4Verdict": "当前可见成员子集实现；范围/目标绑定/完整性未闭环，原APK字段等价待核。"
+      "remainingBeforeP4Verdict": "当前可见成员子集实现；范围/目标绑定/完整性未闭环，原APK字段等价待核。",
+      "userAdjudication": {
+        "decision": "user-adjudicated maintain registry/combined-mode push rejection (X11-P2)",
+        "date": "2026-11-14",
+        "source": "DEC-3 / X11-P2（V2-X11-COMPAT-DELIVERY §七 P2 建议版：维持拒绝防半套协议；用户 D-DEL-3 按建议纳入；WAVE4-L2 落账）",
+        "note": "registry/组合模式下普通推送维持拒绝；如需补齐须单独设计普通推送的 candidate 归属冻结"
+      }
     },
     {
       "id": "CMD-513",
@@ -1253,12 +1274,19 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "P4 复核判定（2026-11-12）@41e6697：已接线；唯一未关项主分类=待实现（execution_unknown 时序缺陷）。W4-Q8 第二人复核（2026-11-13）@26197e2 修正：W2-3（d938663）+W2D（d0ee498）已修复——即时推送族（含 513）延迟到终态回执接纳后发送，上网序恒终态先于推送（DeviceSessionLoop.kt:1400-1408/:1563），JVM 反例测试锁定（DeviceSessionLoopGateTest.kt:859/:890）；未关项主分类改为=待实机。证据见 P4-SCOPE90-VERDICTS.md §3 F3 行 CMD-513 与 WAVE4-Q8-REVERIFY.md"
+        "P4 复核判定（2026-11-12）@41e6697：已接线；唯一未关项主分类=待实现（execution_unknown 时序缺陷）。W4-Q8 第二人复核（2026-11-13）@26197e2 修正：W2-3（d938663）+W2D（d0ee498）已修复——即时推送族（含 513）延迟到终态回执接纳后发送，上网序恒终态先于推送（DeviceSessionLoop.kt:1400-1408/:1563），JVM 反例测试锁定（DeviceSessionLoopGateTest.kt:859/:890）；未关项主分类改为=待实机。证据见 P4-SCOPE90-VERDICTS.md §3 F3 行 CMD-513 与 WAVE4-Q8-REVERIFY.md",
+        "DEC-3/X11-P2 落账（2026-11-14）：组合面降级推送维持拒绝——用户裁定维持；依赖方在 registry/组合模式须走 retained 家族"
       ],
       "currentPatch": "W2-3/W2D 终态先于推送排序已合入 26197e2（W6 PASS）；资源值/单位/失败恢复实机核验仍未跑（candidateLive=NOT_RUN 不变）",
       "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付",
       "candidateStateBeforeP4Verdict": "已实现未验",
-      "remainingBeforeP4Verdict": "生产入口与服务消费者存在；当前资源值/字段单位/三端结果和失败恢复未实机核验。"
+      "remainingBeforeP4Verdict": "生产入口与服务消费者存在；当前资源值/字段单位/三端结果和失败恢复未实机核验。",
+      "userAdjudication": {
+        "decision": "user-adjudicated maintain registry/combined-mode push rejection (X11-P2)",
+        "date": "2026-11-14",
+        "source": "DEC-3 / X11-P2（V2-X11-COMPAT-DELIVERY §七 P2 建议版：维持拒绝防半套协议；用户 D-DEL-3 按建议纳入；WAVE4-L2 落账）",
+        "note": "registry/组合模式下普通推送维持拒绝；如需补齐须单独设计普通推送的 candidate 归属冻结"
+      }
     },
     {
       "id": "CMD-514",
@@ -1303,12 +1331,19 @@
       "reviewRequired": true,
       "remaining": [
         "P4 复核判定（2026-11-12）：已接线；唯一未关项主分类=待实机。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F1 行 CMD-515",
-        "W4-Q8 注（2026-11-13）@26197e2：维持已接线/待实机——P4 子缺口「spec §4.2 未登记 515」已由 W2-1 关闭（spec v1.3.0 §4.2 :105 行登记+必填集 :121）；W2D 终态先于推送排序同样覆盖 515 推送；退群分支 JVM 分支证据（GroupInfoQueryExecutorsTest.kt:147）与真机 dump 取证缺口不变"
+        "W4-Q8 注（2026-11-13）@26197e2：维持已接线/待实机——P4 子缺口「spec §4.2 未登记 515」已由 W2-1 关闭（spec v1.3.0 §4.2 :105 行登记+必填集 :121）；W2D 终态先于推送排序同样覆盖 515 推送；退群分支 JVM 分支证据（GroupInfoQueryExecutorsTest.kt:147）与真机 dump 取证缺口不变",
+        "DEC-3/X11-P2 落账（2026-11-14）：组合面降级推送维持拒绝——用户裁定维持；依赖方在 registry/组合模式须走 retained 家族"
       ],
       "currentPatch": "A1定向修复离线回归通过；原同名/目标/链歧义反例保留；完整范围和最终实机仍未验",
       "statusMeaning": "仅已有明确生产链及所述范围，不表示完整原APK对等、完整名单或当前真机通过；remaining继续阻断完整交付",
       "candidateStateBeforeP4Verdict": "已实现未验",
-      "remainingBeforeP4Verdict": "轻查询实现存在；未校准形态、目标归属及实际后台/回调仍待验。"
+      "remainingBeforeP4Verdict": "轻查询实现存在；未校准形态、目标归属及实际后台/回调仍待验。",
+      "userAdjudication": {
+        "decision": "user-adjudicated maintain registry/combined-mode push rejection (X11-P2)",
+        "date": "2026-11-14",
+        "source": "DEC-3 / X11-P2（V2-X11-COMPAT-DELIVERY §七 P2 建议版：维持拒绝防半套协议；用户 D-DEL-3 按建议纳入；WAVE4-L2 落账）",
+        "note": "registry/组合模式下普通推送维持拒绝；如需补齐须单独设计普通推送的 candidate 归属冻结"
+      }
     },
     {
       "id": "CMD-215",
@@ -1329,13 +1364,19 @@
         "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待定义。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-215"
       ],
       "currentPatch": null,
-      "scope": "待定义，入口不可用；首发范围待用户裁决",
+      "scope": "待定义，入口不可用；首发范围待用户裁决；DEC-3 落账（2026-11-14）：首发排除——用户裁定排除，非自动缩减",
       "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成",
       "candidateStateBeforeP4Verdict": "未实现",
       "remainingBeforeP4Verdict": [
         "业务契约定义及明确纳入范围",
         "所有入口全量动态反例本轮未重跑"
-      ]
+      ],
+      "userAdjudication": {
+        "decision": "user-adjudicated excluded from first release",
+        "date": "2026-11-14",
+        "source": "DEC-3（WAVE3 决策清单建议版；用户 2026-11-14 D-DEL-3 按建议纳入；WAVE4-L2 落账 2026-11-14）",
+        "note": "用户裁定排除，非自动缩减"
+      }
     },
     {
       "id": "CMD-216",
@@ -1356,13 +1397,19 @@
         "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待定义。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-216"
       ],
       "currentPatch": null,
-      "scope": "待定义，入口不可用；首发范围待用户裁决",
+      "scope": "待定义，入口不可用；首发范围待用户裁决；DEC-3 落账（2026-11-14）：首发排除——用户裁定排除，非自动缩减",
       "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成",
       "candidateStateBeforeP4Verdict": "未实现",
       "remainingBeforeP4Verdict": [
         "业务契约定义及明确纳入范围",
         "所有入口全量动态反例本轮未重跑"
-      ]
+      ],
+      "userAdjudication": {
+        "decision": "user-adjudicated excluded from first release",
+        "date": "2026-11-14",
+        "source": "DEC-3（WAVE3 决策清单建议版；用户 2026-11-14 D-DEL-3 按建议纳入；WAVE4-L2 落账 2026-11-14）",
+        "note": "用户裁定排除，非自动缩减"
+      }
     },
     {
       "id": "CMD-217",
@@ -1383,13 +1430,19 @@
         "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待定义。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-217"
       ],
       "currentPatch": null,
-      "scope": "待定义，入口不可用；首发范围待用户裁决",
+      "scope": "待定义，入口不可用；首发范围待用户裁决；DEC-3 落账（2026-11-14）：首发排除——用户裁定排除，非自动缩减",
       "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成",
       "candidateStateBeforeP4Verdict": "未实现",
       "remainingBeforeP4Verdict": [
         "业务契约定义及明确纳入范围",
         "所有入口全量动态反例本轮未重跑"
-      ]
+      ],
+      "userAdjudication": {
+        "decision": "user-adjudicated excluded from first release",
+        "date": "2026-11-14",
+        "source": "DEC-3（WAVE3 决策清单建议版；用户 2026-11-14 D-DEL-3 按建议纳入；WAVE4-L2 落账 2026-11-14）",
+        "note": "用户裁定排除，非自动缩减"
+      }
     },
     {
       "id": "CMD-231",
@@ -1410,13 +1463,19 @@
         "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待定义。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-231"
       ],
       "currentPatch": null,
-      "scope": "待定义，入口不可用；首发范围待用户裁决",
+      "scope": "待定义，入口不可用；首发范围待用户裁决；DEC-3 落账（2026-11-14）：首发排除——用户裁定排除，非自动缩减",
       "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成",
       "candidateStateBeforeP4Verdict": "未实现",
       "remainingBeforeP4Verdict": [
         "业务契约定义及明确纳入范围",
         "所有入口全量动态反例本轮未重跑"
-      ]
+      ],
+      "userAdjudication": {
+        "decision": "user-adjudicated excluded from first release",
+        "date": "2026-11-14",
+        "source": "DEC-3（WAVE3 决策清单建议版；用户 2026-11-14 D-DEL-3 按建议纳入；WAVE4-L2 落账 2026-11-14）",
+        "note": "用户裁定排除，非自动缩减"
+      }
     },
     {
       "id": "CMD-232",
@@ -1437,13 +1496,19 @@
         "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待定义。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-232"
       ],
       "currentPatch": null,
-      "scope": "待定义，入口不可用；首发范围待用户裁决",
+      "scope": "待定义，入口不可用；首发范围待用户裁决；DEC-3 落账（2026-11-14）：首发排除——用户裁定排除，非自动缩减",
       "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成",
       "candidateStateBeforeP4Verdict": "未实现",
       "remainingBeforeP4Verdict": [
         "业务契约定义及明确纳入范围",
         "所有入口全量动态反例本轮未重跑"
-      ]
+      ],
+      "userAdjudication": {
+        "decision": "user-adjudicated excluded from first release",
+        "date": "2026-11-14",
+        "source": "DEC-3（WAVE3 决策清单建议版；用户 2026-11-14 D-DEL-3 按建议纳入；WAVE4-L2 落账 2026-11-14）",
+        "note": "用户裁定排除，非自动缩减"
+      }
     },
     {
       "id": "CMD-241",
@@ -1464,13 +1529,19 @@
         "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待定义。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-241"
       ],
       "currentPatch": null,
-      "scope": "待定义，入口不可用；首发范围待用户裁决",
+      "scope": "待定义，入口不可用；首发范围待用户裁决；DEC-3 落账（2026-11-14）：首发排除——用户裁定排除，非自动缩减",
       "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成",
       "candidateStateBeforeP4Verdict": "未实现",
       "remainingBeforeP4Verdict": [
         "业务契约定义及明确纳入范围",
         "所有入口全量动态反例本轮未重跑"
-      ]
+      ],
+      "userAdjudication": {
+        "decision": "user-adjudicated excluded from first release",
+        "date": "2026-11-14",
+        "source": "DEC-3（WAVE3 决策清单建议版；用户 2026-11-14 D-DEL-3 按建议纳入；WAVE4-L2 落账 2026-11-14）",
+        "note": "用户裁定排除，非自动缩减"
+      }
     },
     {
       "id": "CMD-242",
@@ -1491,13 +1562,19 @@
         "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待定义。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-242"
       ],
       "currentPatch": null,
-      "scope": "待定义，入口不可用；首发范围待用户裁决",
+      "scope": "待定义，入口不可用；首发范围待用户裁决；DEC-3 落账（2026-11-14）：首发排除——用户裁定排除，非自动缩减",
       "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成",
       "candidateStateBeforeP4Verdict": "未实现",
       "remainingBeforeP4Verdict": [
         "业务契约定义及明确纳入范围",
         "所有入口全量动态反例本轮未重跑"
-      ]
+      ],
+      "userAdjudication": {
+        "decision": "user-adjudicated excluded from first release",
+        "date": "2026-11-14",
+        "source": "DEC-3（WAVE3 决策清单建议版；用户 2026-11-14 D-DEL-3 按建议纳入；WAVE4-L2 落账 2026-11-14）",
+        "note": "用户裁定排除，非自动缩减"
+      }
     },
     {
       "id": "CMD-243",
@@ -1515,7 +1592,8 @@
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待实现。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-243"
+        "P4 复核判定（2026-11-12）：未实现；唯一未关项主分类=待实现。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F7 行 CMD-243",
+        "DEC-3 落账（2026-11-14）：维持 QR_NOT_RECOGNIZED——用户裁定维持，安全门与诚实失败语义不变"
       ],
       "currentPatch": null,
       "statusMeaning": "目标业务合同缺失或必要链路尚不完整；部分辅助实现不构成业务完成",
@@ -1523,7 +1601,13 @@
       "remainingBeforeP4Verdict": [
         "可信二维码/真实个微流程校准与生产端口",
         "副作用另授权，当前不下载/入群"
-      ]
+      ],
+      "userAdjudication": {
+        "decision": "user-adjudicated maintain QR_NOT_RECOGNIZED status quo",
+        "date": "2026-11-14",
+        "source": "DEC-3（WAVE3 决策清单建议版；用户 2026-11-14 D-DEL-3 按建议纳入；WAVE4-L2 落账 2026-11-14）",
+        "note": "243 维持 QR_NOT_RECOGNIZED 现状（用户裁定维持现状，非能力升级承诺）"
+      }
     },
     {
       "id": "CAP-IDENTITY",
@@ -1983,17 +2067,24 @@
         "status": "待逐行语义核验；不继承旧结论",
         "sourceIndex": "C:\\Users\\ivans\\Documents\\Codex\\2026-11-05\\task\\zcode-window-owner-evidence-20261111\\matrix\\DELTA.json"
       },
-      "candidateState": "部分",
+      "candidateState": "未实现（生产移除）",
       "candidateLive": "NOT_RUN",
       "reviewRequired": true,
       "remaining": [
-        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实现。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F8 行 CAP-LOCALRULE"
+        "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实现。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F8 行 CAP-LOCALRULE",
+        "DEC-6 落账（2026-11-14）：CAP-LOCALRULE=RETIRED-BY-USER——生产移除 LocalMode/FeatureExecutorBinding（随迁 labDebug 源集，测试随迁 testLabDebug 不删）；本行 candidateState 由部分改为未实现（生产移除）"
       ],
       "currentPatch": null,
       "candidateStateBeforeP4Verdict": "待核",
       "remainingBeforeP4Verdict": [
         "生产接线及后续证据未逐项深核"
-      ]
+      ],
+      "userAdjudication": {
+        "decision": "RETIRED-BY-USER",
+        "date": "2026-11-14",
+        "source": "DEC-6（WAVE3 决策清单建议版：退役；用户 D-DEL-3 按建议纳入；WAVE4-L2 落账）",
+        "note": "生产零调用实证+维护成本→用户裁定退役；LocalMode 引擎+FeatureExecutorBinding 绑定面生产移除（迁 lab 源集，测试随迁不删）"
+      }
     },
     {
       "id": "CAP-LOGGING",

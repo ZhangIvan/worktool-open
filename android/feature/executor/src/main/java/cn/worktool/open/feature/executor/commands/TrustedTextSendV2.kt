@@ -58,6 +58,12 @@ import cn.worktool.open.feature.executor.intent.CommandIntent
  * re-opening user adjudication. Except for E-1, v2 does not lower the v1 safety
  * semantics.
  *
+ * E-1 ADJUDICATION STATUS (DEC-1, 2026-11-14): ADOPTED-BY-USER — the user adopted the
+ * v2 contract including E-1 as the trusted-send semantics. Adoption is a semantics
+ * decision only: the production assembly switch referenced under PROVISIONING below
+ * stays default false (no production code path sets it true), and any enablement flip
+ * remains chained on the DEC-2 live calibration evidence batch.
+ *
  * PROVISIONING (W1 2026-11-13 update): SessionRuntime now owns a CODED assembly surface
  * for this contract (app TrustedSendV2Assembly: explicit user-adjudication switch +
  * calibrated chat-evidence profile registry + the block-1a target identity evidence
