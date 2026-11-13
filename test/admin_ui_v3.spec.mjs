@@ -9,7 +9,7 @@
  *  E. 异步失败路径          —— fetch 拒绝后列表落「加载失败」而非卡「加载中」；失败不归零
  *  F. 核心流程三步可达      —— 工作台→新建任务→提交路由决策→任务轨迹（时间线/投递独立）
  *  G. 纯函数行为（本车道行为变更的回归点，逐条断言）
- *  H. 视觉基线与脱敏        —— 浅色 token 在位；无 000000 占位/真实网段/手机号/外部资源
+ *  H. 视觉基线与脱敏        —— 暗色科技风 token 在位（W4Q1）；无 000000 占位/真实网段/手机号/外部资源
  *
  * 运行：cwd = 仓库根，`node test/admin_ui_v3.spec.mjs`；退出码 0=全过。
  */
@@ -553,10 +553,12 @@ ok(sandbox.cbWriteMethod("update") === "PUT" && sandbox.cbWriteMethod("replace")
 ok(sandbox.parseQuery("state=execution_unknown").state === "execution_unknown", "parseQuery：状态筛选写入 URL 参数");
 
 /* ---------- H. 视觉基线 / 零外部资源 / 脱敏 ---------- */
+// W4Q1 视觉升级（暗色科技风 Deep-Space token 系统）：断言语义不变（视觉 token 在位），
+// 期望值由浅色基线（#f7f9fc/#2563eb/#1e3a5f + 四色字面量）同步为新 token 原语。
 section("H. 视觉基线 / 零外部资源 / 脱敏");
-ok(html.includes("#f7f9fc") && html.includes("#2563eb") && html.includes("#1e3a5f"), "视觉 token：冰白底/钴蓝主色/深空蓝强调在位");
-ok(html.includes("border-radius:12px") && html.includes("--shadow"), "卡片圆角+阴影在位");
-ok(/--ok:#15803d[\s\S]*--warn:#b45309[\s\S]*--err:#dc2626[\s\S]*--unk:#64748b/.test(html), "状态徽标四色 token（成功绿/失败红/等待黄/未知灰）");
+ok(html.includes("#0a1120") && html.includes("#3d7bfd") && html.includes("#25446e"), "视觉 token：暗色科技底/钴蓝主色/深空蓝强调在位");
+ok(html.includes("--r-lg:12px") && html.includes("--e1:") && html.includes("--shadow"), "卡片圆角+阴影在位（圆角/阴影 token）");
+ok(/--ok:var\(--green-400\)[\s\S]*--warn:var\(--amber-400\)[\s\S]*--err:var\(--red-400\)[\s\S]*--unk:var\(--slate-400\)/.test(html), "状态徽标四色 token（成功绿/失败红/等待黄/未知灰）");
 ok(!/<script\s+src=/i.test(html) && !/href="https?:/i.test(html) && !/src="https?:/i.test(html) && !/@import/i.test(html) && !/\burl\(/i.test(html), "零外部资源（无 CDN/字体/图片/导入）");
 ok(!html.includes(">000000<"), "无 000000 配对码占位（S04 验收；注释中的否定说明不计）");
 ok(!/192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+/.test(html), "无内网网段字面量（脱敏纪律）");
