@@ -458,3 +458,44 @@ func TestL1WhitelistCanonicalFields(t *testing.T) {
 		}
 	}
 }
+
+// TestL1WhitelistRemoveMembers W3R4 集成者补丁：207 踢人名单 removeMembers 同受 L1 白名单
+// 约束并进白名单审计——被踢者不在白名单即拒；全在白名单放行；形态不可识别 fail-closed。
+func TestL1WhitelistRemoveMembers(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	if err := f.svc.AddWhitelist(ctx, testTarget, "白名单群", "admin-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.AddWhitelist(ctx, testTarget, "张三", "admin-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// removeMembers 全在白名单 → 放行
+	if _, err := f.svc.Submit(ctx, SubmitRequest{
+		Actor: "op-1", Target: testTarget, CommandType: 207,
+		Payload: `{"type":207,"targetRoom":"白名单群","removeMembers":["张三"],"receivedContent":"踢人"}`,
+	}); err != nil {
+		t.Fatalf("removeMembers 全在白名单应放行: %v", err)
+	}
+
+	// removeMembers 含白名单外人 → 拒
+	if _, err := f.svc.Submit(ctx, SubmitRequest{
+		Actor: "op-1", Target: testTarget, CommandType: 207,
+		Payload: `{"type":207,"targetRoom":"白名单群","removeMembers":["李四"],"receivedContent":"踢人"}`,
+	}); err == nil {
+		t.Fatal("removeMembers 含白名单外成员应被拒绝")
+	} else if code := guardCode(t, err); code != ErrCodeNotWhitelisted {
+		t.Fatalf("期望 RECIPIENT_NOT_WHITELISTED，实际 %s", code)
+	}
+
+	// 形态不可识别 → fail-closed
+	if _, err := f.svc.Submit(ctx, SubmitRequest{
+		Actor: "op-1", Target: testTarget, CommandType: 207,
+		Payload: `{"type":207,"targetRoom":"白名单群","removeMembers":{"name":"张三"},"receivedContent":"x"}`,
+	}); err == nil {
+		t.Fatal("removeMembers 形态不可识别应默认拒收")
+	} else if code := guardCode(t, err); code != ErrCodeNotWhitelisted {
+		t.Fatalf("期望 RECIPIENT_NOT_WHITELISTED，实际 %s", code)
+	}
+}

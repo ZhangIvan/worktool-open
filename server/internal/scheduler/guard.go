@@ -357,6 +357,9 @@ func payloadRecipients(payload string) (recipients []string, present, recognized
 	fields := []json.RawMessage{
 		probe["targetRoom"], probe["receivedName"], probe["groupMembers"], probe["addMembers"],
 		probe["titleList"], probe["selectList"],
+		// W3R4 集成者补丁（W6-R4 跨面不对称）：207 踢人名单 removeMembers 同受 L1 白名单
+		// 约束并进白名单审计（与 addMembers 同语义：被操作者即接收人面）。
+		probe["removeMembers"],
 	}
 	out := []string{}
 	present, recognized = false, true
