@@ -458,7 +458,11 @@ class SessionRuntime(
                 loop = l; activeSigningIdentity = signingIdentity
                 previousCapture=captureConsent;captureConsent=controller
                 messageCollection?.stop()
-                messageCollection = MessageCollectionSubscription {
+                messageCollection = MessageCollectionSubscription(
+                    // W2G-6：会话在跑时失绑（用户中途关闭无障碍）→ 事件行提示。
+                    // 此前只有指令失败回执间接暴露，后台期用户无感（审计 §3.1 缺口）。
+                    onServiceLost = { appendEvent(A11yUnbindNotice.MESSAGE) },
+                ) {
                     ContinuousMessageCollection(extractor = calibratedExtractor,
                         generation = { if (startGate.valid(ticket) && cn.worktool.open.core.accessibility.WorkToolAccessibilityService.instance != null) l.observationGeneration() else null },
                         admit = { generation, bean -> controller.admit(generation, bean) },
@@ -572,6 +576,9 @@ class SessionRuntime(
 
     /** 当前重连序号（采纳项「重连中(第N次)」文案；无会话 = 0）。 */
     fun reconnectAttempts(): Int = synchronized(lock) { loop }?.reconnectAttempts() ?: 0
+
+    /** W2G-4：设备侧 UI 组件（悬浮窗服务等，无自有事件面）的审计事件入口（状态 tab 日志留痕）。 */
+    internal fun appendDeviceSideEvent(line: String) = appendEvent(line)
 
     /** 事件环形缓冲快照（最新在末尾）。 */
     fun events(): List<String> = synchronized(lock) { eventBuffer.toList() }

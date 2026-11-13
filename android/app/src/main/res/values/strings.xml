@@ -31,8 +31,10 @@
     <string name="main_status_offline">设备连接已断开</string>
     <string name="main_status_not_started">会话未启动</string>
     <string name="main_status_heartbeat">最后心跳：%1$s</string>
-    <!-- 无障碍服务观测（CR UI-02）：服务未连接时指令必然失败，状态卡须可见并给入口 -->
-    <string name="main_a11y_off">无障碍服务尚未连接，需要操作企业微信页面的任务暂不可用。</string>
+    <!-- 无障碍服务观测（CR UI-02 + W2G-1 三态）：服务未连接时指令必然失败，状态卡须可见并给入口；
+         enabled 设置项已开但绑定未完成（MIUI 绑定延迟/BP-3 陷阱态）单独文案，同屏可辨。 -->
+    <string name="main_a11y_off">无障碍服务尚未开启，需要操作企业微信页面的任务不可用；请开启系统无障碍服务。</string>
+    <string name="main_a11y_pending_bound">系统无障碍开关已开启，但自动化服务尚未连接（部分系统（如 MIUI）绑定有延迟）：可稍候观察，或重启一次应用。</string>
     <string name="main_a11y_open">检查无障碍服务</string>
 
     <!-- 快捷操作（FR-52 暂停/恢复 + FR-54 干跑开关） -->
@@ -161,6 +163,8 @@
     <string name="float_resumed_toast">主功能继续~</string>
     <string name="float_resume_ask_toast">3 秒内再次点击确认恢复</string>
     <string name="float_no_permission">缺少悬浮窗权限，请在设置中允许「显示在其他应用上层」</string>
+    <!-- W2G-4 悬浮权限运行期被撤销的自愈提示 -->
+    <string name="float_revoked_self_heal">悬浮窗权限已被撤销，悬浮控制已自动收起；重新授权后可在设置页重新开启。</string>
 
     <!-- U3 待执行队列视图 + 清空（FR-37 设备侧面） -->
     <string name="main_cmd_seg_catalog">目录</string>
@@ -204,6 +208,11 @@
     <!-- 采纳项 #12 重试次数可配 -->
     <string name="settings_retry_button">资源采集失败重试次数：%1$d（仅513本地读取；发布及写操作不重试）</string>
     <string name="settings_retry_title">资源采集失败重试次数（0 = 首错即停）</string>
+
+    <!-- W2G-5 通知权限拒绝恢复（U4）：拒绝后一次性提示 + 设置页深链入口 -->
+    <string name="notify_denied_hint">通知权限未开启：机器人运行状态通知不会显示（服务不受影响）。可在应用「设置」页点「通知设置」开启。</string>
+    <string name="settings_notification_link">通知设置（通知不显示时点此开启）</string>
+    <string name="notify_deep_link_failed">无法打开系统通知设置页，请在系统设置 → 应用 → 通知中手动开启</string>
 
     <!-- U7 引导「不再询问」 -->
     <string name="guide_skip_checkbox">不再询问</string>

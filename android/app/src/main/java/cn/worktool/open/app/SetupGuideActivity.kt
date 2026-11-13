@@ -176,29 +176,68 @@ class SetupGuideActivity : Activity() {
         mainHandler.removeCallbacks(poll)
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        // W2G-5：通知权限拒绝 → 一次性恢复提示（本页为过渡页，深链按钮在主界面设置 tab）。
+        if (requestCode == NotificationPermissionGate.REQUEST_CODE) {
+            NotificationPermissionGate.onPermissionResult(this, grantResults)
+        }
+    }
+
     override fun onDestroy() {
-        preparation.close(); routePreparation.close()
+        preparation.close(); routePreparation.close(); detectionPreparation.close()
         super.onDestroy()
     }
 
-    // ---- 检测刷新（5s 轮询 + 关键时机）----
+    // ---- 检测刷新（5s 轮询 + 关键时机；W2G-2 系统查询后台化）----
+
+    /**
+     * W2G-2 检测快照：系统 binder 读（Settings.Secure enabled 项 + PowerManager
+     * 电池豁免查询）在 worker 上产出，主线程轮询只消费快照重渲染——5s 轮询驱动的
+     * 引导页 UI 不再做跨进程 binder 读（U1 消除；范式同 checkPairingRoute 的
+     * routePreparation：在途去重 + 结果 post 回主线程再应用）。
+     */
+    private data class GuideDetections(val a11yAuthorized: Boolean, val batteryExempt: Boolean)
+
+    private var detections: GuideDetections = GuideDetections(a11yAuthorized = false, batteryExempt = false)
+    private val detectionPreparation =
+        BackgroundPreparation<GuideDetections>(ActivityPreparationWorker) { mainHandler.post(it) }
 
     private fun refreshDetections() {
+        // 系统查询派发到 worker（BackgroundPreparation 在途去重：busy 时本轮跳过派发，
+        // 仍以现有快照立即重渲染；结果 post 回主线程后更新快照再渲染一次）。
+        detectionPreparation.start({
+            val app = applicationContext
+            GuideDetections(
+                a11yAuthorized = AccessibilityServiceGate.isAuthorized(app),
+                batteryExempt = app.getSystemService(PowerManager::class.java)
+                    ?.isIgnoringBatteryOptimizations(app.packageName) == true,
+            )
+        }) { result ->
+            if (isFinishing || isDestroyed) return@start
+            result.getOrNull()?.let {
+                detections = it
+                renderDetections()
+            }
+        }
+        renderDetections()
+    }
+
+    /** 快照→三卡状态映射（纯内存，主线程安全；MIUI 手动确认位保留）。 */
+    private fun renderDetections() {
         // 卡 a：enabled_accessibility_services 含我方服务
         cards[SetupGuideCards.CardKey.ACCESSIBILITY] = SetupGuideCards.Card(
             SetupGuideCards.CardKey.ACCESSIBILITY,
-            if (AccessibilityServiceGate.isAuthorized(this)) {
+            if (detections.a11yAuthorized) {
                 SetupGuideCards.Detection.GREEN
             } else {
                 SetupGuideCards.Detection.PENDING
             },
         )
         // 卡 b：电池优化白名单
-        val power = getSystemService(PowerManager::class.java)
-        val batteryExempt = power?.isIgnoringBatteryOptimizations(packageName) == true
         cards[SetupGuideCards.CardKey.BATTERY_OPTIMIZATION] = SetupGuideCards.Card(
             SetupGuideCards.CardKey.BATTERY_OPTIMIZATION,
-            if (batteryExempt) SetupGuideCards.Detection.GREEN else SetupGuideCards.Detection.PENDING,
+            if (detections.batteryExempt) SetupGuideCards.Detection.GREEN else SetupGuideCards.Detection.PENDING,
         )
         // 卡 c：自启动授权不可检测——MIUI = PENDING（待手动确认）；非 MIUI = 不适用自动绿。
         // 保留既有 manualConfirmed（检测刷新不清掉用户确认）。

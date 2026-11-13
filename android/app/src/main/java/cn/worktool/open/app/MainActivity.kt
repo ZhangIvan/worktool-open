@@ -33,9 +33,10 @@ import cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore
  * - 顶部状态卡：机器人在线/离线（绿/灰圆点）+ server 地址 + 最后心跳时间。
  *   在线判定 = 会话在跑 && 连接开 && 最近心跳 ≤ 心跳间隔（默认 15s，随凭据），
  *   数据源 [SessionRuntime.statusTracker]（对 core:protocol V2Session 的传输层观测）。
- *   另有无障碍服务观测行（CR UI-02）：[WorkToolAccessibilityService.instance] 为 null
- *   （服务未开启/未连接）时显示警示 + 跳系统设置入口——此时一切指令执行都会失败
- *   （AccessibilityUiDriver 无通道），不提示则用户无从知道原因。
+ *   另有无障碍服务观测行（CR UI-02 + W2G-1 三态）：[WorkToolAccessibilityService.instance]
+ *   为 null 时按 enabled 设置项快照区分「未授权」（警示 + 跳系统设置入口）与
+ *   「已授权未绑定」（BP-3 陷阱态：MIUI enabled 已写但绑定延迟）两种文案——此时
+ *   一切指令执行都会失败（AccessibilityUiDriver 无通道），不提示则用户无从知道原因。
  * - 中部快捷操作：暂停/恢复（FR-52，直接绑定 task-engine PauseManager；两步恢复
  *   状态机由 [PausePanelState] 映射，不可绕过）+ 干跑开关（FR-54 端侧干跑门，
  *   [SessionRuntime.dryRunEnabled] → DeviceSessionLoop.dryRunGate：下发指令只产出
@@ -75,6 +76,13 @@ class MainActivity : Activity() {
     private var loadedIdentityRevision: Long = -1
     private var loadedEndpoint: String? = null
     private var credentialChangeBusy = false
+
+    /**
+     * W2G-1：无障碍 enabled 设置项快照（双源之一）。onStart 后台加载块内刷新
+     * （Settings.Secure binder 读不落主线程），renderStatusCard 三态展示只读缓存。
+     */
+    @Volatile
+    private var a11yAuthorizedSnapshot: Boolean = false
 
     private val tick = object : Runnable {
         override fun run() {
@@ -234,6 +242,17 @@ class MainActivity : Activity() {
         }
         Thread {
             // 阻塞面集中在后台线程（与 UI 无关）：Keystore 解密 + binder 查询。
+            // W2G-1：无障碍 enabled 设置项（Settings.Secure binder 读）并入本块——
+            // renderStatusCard 三态展示消费快照 a11yAuthorizedSnapshot，1s tick 主线程
+            // 零 binder（不以周期轮询新引主线程 Settings 读，与 U1/U2 消除方向一致）。
+            // W2G-3：overlay 授权（Settings.canDrawOverlays binder 读）并入本块——
+            // applyStartupData 的悬浮窗启动判定改为纯消费快照。
+            // 两项 Settings 读自身失败不拖垮凭据加载（默认按未授权/未授权呈现，
+            // 随下次 onStart 重查）。
+            val a11yAuthorized = runCatching { AccessibilityServiceGate.isAuthorized(this@MainActivity) }
+                .getOrDefault(false)
+            val overlaysAllowed = runCatching { Settings.canDrawOverlays(this@MainActivity) }
+                .getOrDefault(false)
             val loaded = runCatching {
                 CredentialCommitAuthority.snapshot(credentialStore) to WecomCompatCheck.readInstalledResult(packageManager)
             }
@@ -246,10 +265,11 @@ class MainActivity : Activity() {
                     return@post // unreadable storage is not "unpaired"; never clear/re-pair implicitly
                 }
                 wecomResult = data.second
+                a11yAuthorizedSnapshot = a11yAuthorized
                 loadedIdentity = data.first.first
                 loadedIdentityRevision = data.first.second
                 loadedEndpoint = ticket.serverAddress
-                applyStartupData(data.first.first, ticket.serverAddress)
+                applyStartupData(data.first.first, ticket.serverAddress, a11yAuthorized, overlaysAllowed)
             }
         }.start()
     }
@@ -258,14 +278,16 @@ class MainActivity : Activity() {
      * 当前有效代次的后台启动加载结果回主线程应用：
      * 路由判定（凭据/server 任一缺失 → 配对流）→ 四门设置同步 → 悬浮窗 →
      * SessionAutoStart 幂等自启 → 通知权限一次性请求 → 会话信息/事件渲染 → tick。
+     * W2G-3：无障碍授权与 overlay 授权均以 onStart 后台块产出的快照入参
+     * （[a11yAuthorized]/[overlaysAllowed]）——本段（主线程 post 回调）零 binder 直调。
      */
-    private fun applyStartupData(creds: DeviceCredentials?, loadedAddress: String?) {
+    private fun applyStartupData(creds: DeviceCredentials?, loadedAddress: String?, a11yAuthorized: Boolean, overlaysAllowed: Boolean) {
         if (creds != null && loadedAddress == null) {
             sessionDetail.text = "原配对仍在，但服务器地址不可用；请检查设置，不会自动重新配对。"
             return
         }
         when (AppLaunchRoute.decide(creds != null && loadedAddress != null,
-            AccessibilityServiceGate.isAuthorized(this), settings.guideSkipAccessibility)) {
+            a11yAuthorized, settings.guideSkipAccessibility)) {
             AppLaunchRoute.Route.SETUP_GUIDE -> {
                 startActivity(Intent(this, SetupGuideActivity::class.java)); finish(); return
             }
@@ -283,8 +305,8 @@ class MainActivity : Activity() {
         val creds = decision.credentials
         val baseUrl = decision.baseUrl
         // U4 TTL 门 + 采纳项 #12 重试次数（AppSettings → SessionRuntime → DeviceSessionLoop）。
-        // U2 悬浮窗：开关开 + 已授权 → 拉起（进程重启后恢复常驻气泡）。
-        if (settings.floatWindowEnabled && Settings.canDrawOverlays(this)) {
+        // U2 悬浮窗：开关开 + 已授权（W2G-3 快照，后台块查询）→ 拉起（进程重启后恢复常驻气泡）。
+        if (settings.floatWindowEnabled && overlaysAllowed) {
             FloatControlService.start(this)
         }
         // BP-1/SP-1 ②：已配对 → 自动恢复会话。幂等（SessionAutoStart.KEEP_RUNNING =
@@ -310,6 +332,14 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (!isFinishing && ::eventLogRenderer.isInitialized) renderRecentEvents()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        // W2G-5：通知权限拒绝 → 一次性恢复提示（深链入口在设置 tab）。
+        if (requestCode == NotificationPermissionGate.REQUEST_CODE) {
+            NotificationPermissionGate.onPermissionResult(this, grantResults)
+        }
     }
 
     override fun onStop() {
@@ -417,11 +447,25 @@ class MainActivity : Activity() {
             runtime.windowScheduler.currentVerdict(System.currentTimeMillis()) ==
             cn.worktool.open.core.task.WindowVerdict.OUT_OF_WINDOW
         statusWindow.visibility = if (outOfWindow) View.VISIBLE else View.GONE
-        // CR UI-02 无障碍服务观测：null = 未开启/未连接 → 指令通道不可用，须可见可跳转；
-        // 服务连接后（含从系统设置返回）自动隐藏。观测点与服务/调试页同源（instance）。
+        // CR UI-02 + W2G-1 无障碍三态观测（enabled≠Bound 同屏可辨，BP-3 陷阱显形）：
+        // 双源 = instance（绑定真值，本行实时读）+ a11yAuthorizedSnapshot（enabled
+        // 设置项快照，onStart 后台块刷新）。三态：
+        // ① 未授权（enabled=false）→ 警示 + 跳系统设置入口（服务连接后自动隐藏）；
+        // ② 已授权未绑定（enabled=true 且 instance=null，MIUI 绑定延迟态）→ 如实
+        //   告知「开关已开、服务未连接」，指引等待或重启应用，不再冒称未授权；
+        // ③ 已连接 → 整块隐藏。观测点与服务/调试页同源（instance）。
         val a11yConnected = WorkToolAccessibilityService.instance != null
         statusA11y.visibility = if (a11yConnected) View.GONE else View.VISIBLE
         openA11yButton.visibility = if (a11yConnected) View.GONE else View.VISIBLE
+        if (!a11yConnected) {
+            if (a11yAuthorizedSnapshot) {
+                statusA11y.text = getString(R.string.main_a11y_pending_bound)
+                statusA11y.setTextColor(getColor(R.color.status_warn))
+            } else {
+                statusA11y.text = getString(R.string.main_a11y_off)
+                statusA11y.setTextColor(getColor(R.color.status_offline))
+            }
+        }
     }
 
     /** U6 企微版本行（docs/05 兼容矩阵只读副本；onStart 重查，tick 不重复查 PackageManager）。 */
@@ -738,6 +782,17 @@ class MainActivity : Activity() {
         }
 
         findViewById<Button>(R.id.main_btn_capture_consent).setOnClickListener { showCaptureConsent() }
+        // W2G-5 通知拒绝恢复入口：深链系统应用通知设置页（一次性 toast 之外的常驻入口；fail-soft）。
+        findViewById<Button>(R.id.main_btn_notification_settings).setOnClickListener {
+            runCatching {
+                startActivity(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+                )
+            }.onFailure {
+                Toast.makeText(this, R.string.notify_deep_link_failed, Toast.LENGTH_LONG).show()
+            }
+        }
         bindRuntimeWindowSettings()
         bindFloatWindowSwitch()
         bindSkipExpiredSettings()

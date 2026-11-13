@@ -81,4 +81,52 @@ class MainActivityStartupThreadingTest {
         assertTrue(apply.contains("renderSessionDetail(creds.deviceId, creds.sessionId)"))
         assertTrue(apply.contains("PairingActivity::class.java"))
     }
+
+    // ---- W2G-3：applyStartupData 主线程段 binder 消除（U2）----
+
+    @Test
+    fun `applyStartupData 纯消费快照-主线程零 binder 直调`() {
+        val src = source()
+        val apply = src.substringAfter("private fun applyStartupData(").substringBefore("override fun onResume()")
+        // 剥离注释行（// 与 KDoc 续行 *）后判代码段
+        val code = apply.lineSequence()
+            .filterNot { it.trim().startsWith("//") }
+            .filterNot { it.trim().startsWith("*") }
+            .joinToString("\n")
+        assertFalse(
+            "applyStartupData（主线程 post 回调）不得直调 AccessibilityServiceGate.isAuthorized",
+            code.contains("AccessibilityServiceGate.isAuthorized("),
+        )
+        assertFalse(
+            "applyStartupData（主线程 post 回调）不得直调 Settings.canDrawOverlays",
+            code.contains("Settings.canDrawOverlays("),
+        )
+        assertTrue(
+            "路由判定消费后台 a11y 快照入参",
+            code.contains("a11yAuthorized, settings.guideSkipAccessibility"),
+        )
+        assertTrue(
+            "悬浮窗启动判定消费后台 overlay 快照入参",
+            code.contains("settings.floatWindowEnabled && overlaysAllowed"),
+        )
+    }
+
+    @Test
+    fun `启动应用段两 binder 读并入 onStart 后台块`() {
+        val src = source()
+        val start = src.substringAfter("override fun onStart()").substringBefore("override fun onResume()")
+        val backgroundBlock = start.substringAfter("Thread {").substringBefore("}.start()")
+        assertTrue(
+            "后台块须读取无障碍 enabled 设置项",
+            backgroundBlock.contains("AccessibilityServiceGate.isAuthorized(this@MainActivity)"),
+        )
+        assertTrue(
+            "后台块须读取 overlay 授权（Settings.canDrawOverlays）",
+            backgroundBlock.contains("Settings.canDrawOverlays(this@MainActivity)"),
+        )
+        assertTrue(
+            "回填调用须把两快照传给 applyStartupData",
+            backgroundBlock.contains("applyStartupData(data.first.first, ticket.serverAddress, a11yAuthorized, overlaysAllowed)"),
+        )
+    }
 }
