@@ -20,7 +20,8 @@ func TestAPITokenScopeBackfill(t *testing.T) {
 	}
 	// 构造 v9 旧形状：撤 v10 登记 + 撤三列，注入三类旧行（旧列集）。
 	for _, stmt := range []string{
-		`DELETE FROM schema_migrations WHERE version=10`,
+		`DELETE FROM schema_migrations WHERE version IN (10,11)`,
+		`DROP TABLE IF EXISTS config_state`,
 		`ALTER TABLE api_tokens DROP COLUMN scope`,
 		`ALTER TABLE api_tokens DROP COLUMN expires_ms`,
 		`ALTER TABLE api_tokens DROP COLUMN rotated_from`,
@@ -58,10 +59,10 @@ func TestAPITokenScopeBackfill(t *testing.T) {
 	if got["h-bot"] != TokenScopeRobot {
 		t.Fatalf("业务行须为 robot scope: %v", got)
 	}
-	// 登记严格相邻：v1..v10。
+	// 登记严格相邻：v1..v11（v11=config 三态随后续迁移登记）。
 	reg, err := db2.QueryDump(ctx, `SELECT version FROM schema_migrations ORDER BY version`)
-	if err != nil || len(reg) != 10 {
-		t.Fatalf("迁移登记须为 v1..v10: %v %v", reg, err)
+	if err != nil || len(reg) != 11 {
+		t.Fatalf("迁移登记须为 v1..v11: %v %v", reg, err)
 	}
 }
 

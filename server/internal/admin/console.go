@@ -52,13 +52,18 @@ CREATE TABLE IF NOT EXISTS openapi_callbacks (
   UNIQUE(robot_id, type)
 );`
 
-// ensureSchema 幂等建表（New 时调用一次）。
+// ensureSchema 幂等建表（New 时调用一次）。T3.10：建表后兜底回填 config_state
+// 本地域行（fresh DB 上 sqlite 迁移先于 admin_settings 建表跑过、彼时无 KV 可
+// 读——此处补 0/0/0 applied 默认态行；幂等 INSERT OR IGNORE 不动既有行）。
 func (s *Server) ensureSchema() error {
 	if _, err := s.db.Exec(context.Background(), adminSettingsSchema); err != nil {
 		return fmt.Errorf("admin: 建设置表失败: %w", err)
 	}
 	if _, err := s.db.Exec(context.Background(), openapiCallbacksSchema); err != nil {
 		return fmt.Errorf("admin: 建回调绑定表失败: %w", err)
+	}
+	if err := s.db.EnsureLocalConfigStateTx(context.Background(), nil); err != nil {
+		return fmt.Errorf("admin: 配置三态回填失败: %w", err)
 	}
 	return nil
 }
@@ -95,6 +100,9 @@ ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_ms=excluded.updated
 }
 
 // Caller holds breakerSettingsMu: settings publication and startup replay share one order.
+// T3.10：三态域键（guard/encryption/event_callbacks）保存时同事务推进
+// desired/persisted/runtime 版本（本地域写 KV 成功即三版同进；breaker 为进程
+// 内参数不在三态域集，恒跳过）。
 func (s *Server) persistSettingWithAudit(ctx context.Context, key, value, kind, detail string) error {
 	tx, err := s.db.Tx(ctx)
 	if err != nil {
@@ -108,11 +116,29 @@ func (s *Server) persistSettingWithAudit(ctx context.Context, key, value, kind, 
 	if err = s.db.InsertAudit(ctx, tx, kind, "", detail, now); err != nil {
 		return err
 	}
+	if domain := configDomainForSettingsKey(key); domain != "" {
+		if err = s.db.AdvanceConfigDesiredTx(ctx, tx, domain, now); err != nil {
+			return err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		s.breakerSettingsUncertain = true
 		return err
 	}
 	return nil
+}
+
+// configDomainForSettingsKey 设置 KV 键 → 三态域映射（T3.10 本地域集）。
+func configDomainForSettingsKey(key string) string {
+	switch key {
+	case settingsKeyGuard:
+		return "guard"
+	case settingsKeyEncryption:
+		return "encryption"
+	case settingsKeyEventCallbacks:
+		return "event_callbacks"
+	}
+	return ""
 }
 
 // ApplyPersistedSettings 把持久化设置重放至进程内服务（启动装配时调用一次；
@@ -156,6 +182,12 @@ func (s *Server) ApplyPersistedSettings(ctx context.Context) error {
 			return fmt.Errorf("admin: breaker 配置持久化值越界: %s", raw)
 		}
 		s.pipeline.Breaker().SetConfig(b)
+	}
+	// T3.10：启动重放成功 → 三态 restart_restored=1、runtime 对齐 persisted
+	//（无持久值域保持 0——无恢复即无恢复证据；恢复失败 fail-fast 不进此处）。
+	now := s.now().UTC()
+	for _, domain := range []string{"guard", "encryption", "event_callbacks"} {
+		_ = s.db.MarkConfigRestartRestored(ctx, domain, now)
 	}
 	s.breakerSettingsUncertain = false
 	return nil
@@ -1571,6 +1603,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		guard = map[string]any{"l1WindowSeconds": int(g.L1Window.Seconds()), "l1MaxPerTx": g.L1MaxPerTx, "whitelistDefaultDeny": g.WhitelistDefaultDeny, "source": "persisted"}
 	}
+	guard["configState"] = s.configStateBlock(ctx, "guard")
 
 	// S5：参数为实时值读回（进程内持久经 admin_settings 重放，重启后恢复调整值）。
 	live := s.pipeline.Breaker().Config()
@@ -1595,12 +1628,14 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		"enforced": encEnabled,
 		"note":     "开启后网关要求 v2 AES-GCM 能力并拒绝明文业务帧；v1 与低能力会话不得继续业务。关闭保留能力协商；不关闭 TLS/HMAC。已在途帧不可撤回。",
 	}
+	encryption["configState"] = s.configStateBlock(ctx, "encryption")
 	// 事件回调开关（T3.5）：api/events.go 分发内核逐事件只读同源 KV，改即生效。
 	pushEvent, pushImage, evSource := s.eventCallbackSwitches(ctx)
 	eventCallbacks := map[string]any{
 		"pushEventCallback": pushEvent, "pushImage": pushImage, "source": evSource,
 		"note": "事件类回调开关（T3.5）：pushEventCallback 总门（101 被拉群/102 群名更新/103 群解散/104 被踢/105 好友通过 + 511/512/513/515 查询推送，默认开）；pushImage 图片 fileBase64 回调独立门（默认关）。改即生效（分发内核逐事件读 KV）",
 	}
+	eventCallbacks["configState"] = s.configStateBlock(ctx, "event_callbacks")
 	tokens := map[string]any{}
 	if rows, err := s.db.QueryDump(ctx, `SELECT COUNT(*) FROM api_tokens WHERE status='active'`); err == nil && len(rows) == 1 {
 		tokens["activeTokens"] = atoiDefault(rows[0][0])
@@ -1654,7 +1689,7 @@ func (s *Server) handleGuardSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"applied": true, "guard": map[string]any{
 		"l1WindowSeconds": req.L1WindowSeconds, "l1MaxPerTx": req.L1MaxPerTx,
 		"whitelistDefaultDeny": req.WhitelistDefaultDeny, "source": "persisted",
-	}})
+	}, "configState": s.configStateBlock(ctx, "guard")})
 }
 
 // handleBreakerSettings PUT /api/v1/admin/settings/breaker（S5：熔断参数调整——
@@ -1758,7 +1793,8 @@ func (s *Server) handleEncryptionSettings(w http.ResponseWriter, r *http.Request
 		s.storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"enabled": *req.Enabled, "enforced": *req.Enabled})
+	writeJSON(w, http.StatusOK, map[string]any{"enabled": *req.Enabled, "enforced": *req.Enabled,
+		"configState": s.configStateBlock(ctx, "encryption")})
 }
 
 // ---- ⑦ 事件回调开关（T3.5，W-M6；契约 local-private/parity/b3/events.md） ----
@@ -1838,7 +1874,8 @@ func (s *Server) handleEventCallbackSettings(w http.ResponseWriter, r *http.Requ
 		s.storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"pushEventCallback": pushEvent, "pushImage": pushImage, "source": "persisted"})
+	writeJSON(w, http.StatusOK, map[string]any{"pushEventCallback": pushEvent, "pushImage": pushImage, "source": "persisted",
+		"configState": s.configStateBlock(ctx, "event_callbacks")})
 }
 
 // handleBreakerReset POST /api/v1/admin/breaker/reset（人工复位熔断为 closed；

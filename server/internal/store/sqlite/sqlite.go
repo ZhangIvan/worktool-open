@@ -486,7 +486,7 @@ func (db *DB) migrate() error {
 		if err := db.sql.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&existing); err != nil {
 			return err
 		}
-		if existing > 10 {
+		if existing > 11 {
 			return fmt.Errorf("sqlite: unsupported future schema version %d", existing)
 		}
 		if existing >= 5 {
@@ -569,7 +569,11 @@ func (db *DB) migrate() error {
 		return err
 	}
 	// T3.9 token scope/expiry（v10）：严格相邻推进（v9 之后即 v10）。
-	return db.migrateAPITokenScope()
+	if err := db.migrateAPITokenScope(); err != nil {
+		return err
+	}
+	// T3.10 配置三态（v11）：严格相邻推进（v10 之后即 v11）。
+	return db.migrateConfigState()
 }
 
 // migrateWecomVersionReports v7（W2C CAP-VERSION）：device_client_reports 增

@@ -116,7 +116,7 @@ func asCronInputError(err error, target **CronInputError) bool {
 }
 
 // TestCronDSTNonexistentTimeDeferred M2：2026-03-08 America/New_York 春跳缺口
-//（02:00→03:00）内计划 02:30 → 实际触发 03:00 本地（缺口终点第一个存在整分）
+// （02:00→03:00）内计划 02:30 → 实际触发 03:00 本地（缺口终点第一个存在整分）
 // + cron_dst_skipped 审计。
 func TestCronDSTNonexistentTimeDeferred(t *testing.T) {
 	f := newFixture(t)
@@ -153,7 +153,7 @@ func TestCronDSTNonexistentTimeDeferred(t *testing.T) {
 }
 
 // TestCronDSTAmbiguousFirstOccurrence M2：2026-11-01 America/New_York 秋跳
-//（02:00→01:00 重复）本地 01:30 出现两次 → 取首次出现（EDT -04:00 = 05:30Z，
+// （02:00→01:00 重复）本地 01:30 出现两次 → 取首次出现（EDT -04:00 = 05:30Z，
 // 非 EST -05:00 = 06:30Z）+ cron_dst_ambiguous 审计。
 func TestCronDSTAmbiguousFirstOccurrence(t *testing.T) {
 	f := newFixture(t)
@@ -167,7 +167,7 @@ func TestCronDSTAmbiguousFirstOccurrence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("创建失败: %v", err)
 	}
-	first := time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC) // 01:30 EDT
+	first := time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC)  // 01:30 EDT
 	second := time.Date(2026, 11, 1, 6, 30, 0, 0, time.UTC) // 01:30 EST
 	if !job.NextFireAt.Equal(first) {
 		t.Fatalf("重复墙钟须取首次出现（05:30Z EDT）: %v（第二次=%v）", job.NextFireAt.UTC(), second)

@@ -185,6 +185,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	amux.HandleFunc("PUT /api/v1/admin/batches/{batchId}/rows/{childKey}", s.handleBatchRowPut)
 	amux.HandleFunc("POST /api/v1/admin/batches/{batchId}/submit", s.handleBatchSubmit)
 	amux.HandleFunc("POST /api/v1/admin/batches/{batchId}/cancel", s.handleBatchCancel)
+	// —— T3.10 配置三态收敛（config_state_admin.go：POST settings/{domain}/reconcile）——
+	amux.HandleFunc("POST /api/v1/admin/settings/{domain}/reconcile", s.handleConfigReconcile)
 	// —— W-ops cron 定时任务管理面（cron_admin.go：列表/创建/预览/启停/删除）——
 	amux.HandleFunc("GET /api/v1/admin/cron-jobs", s.handleCronJobList)
 	amux.HandleFunc("POST /api/v1/admin/cron-jobs", s.handleCronJobCreate)
