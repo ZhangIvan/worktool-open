@@ -83,6 +83,15 @@ type Command struct {
 	AckDeadline   sql.NullTime // dispatched_at + ack_ttl_seconds
 	TerminalAt    sql.NullTime
 	TerminalState sql.NullString
+	// 批量合同列（T3.7，迁移 v8；旧行/非批量指令零值 = 现状语义不变）：
+	BatchID  string // 所属批次根（''=非批量指令）
+	ChildKey string // 提交方行键（客户端生成，批次内唯一；幂等键段之一）
+	// Revision 为队列行乐观锁（docs/17 §1.3）：状态迁移单调 +1；管理面行操作可携
+	// If-Match 条件更新（0 行生效 → 409 REVISION_CONFLICT）。
+	Revision int64
+	// SortKey 为队列独立排序键（docs/17 §1.3）：0=未参与重排（按 created_at 回落）；
+	// 插队取当前队首 sort_key-1（负值恒排 created_at 回落行之前）。created_at 不再改写。
+	SortKey int64
 }
 
 // Approval 为 L2 审批记录（FR-53：L2 需独立 approver 确认；T3.2）。
@@ -258,12 +267,32 @@ CREATE TABLE IF NOT EXISTS commands (
   dispatched_at  INTEGER,
   ack_deadline   INTEGER,
   terminal_at    INTEGER,
-  terminal_state TEXT
+  terminal_state TEXT,
+  batch_id       TEXT NOT NULL DEFAULT '',
+  child_key      TEXT NOT NULL DEFAULT '',
+  revision       INTEGER NOT NULL DEFAULT 0,
+  sort_key       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_commands_state ON commands(state);
 CREATE INDEX IF NOT EXISTS idx_commands_target ON commands(target);
 CREATE INDEX IF NOT EXISTS idx_commands_target_state ON commands(target, state, created_at);
 CREATE INDEX IF NOT EXISTS idx_commands_created ON commands(created_at);
+-- idx_commands_batch 不在 base schema 建（legacy 库此处 commands 尚无批量列）：
+-- 由 migrateBatches 在补齐列后统一幂等创建。
+
+-- T3.7（迁移 v8）：批次根（管理台一组独立指令的一等合同，docs/17 §1）。
+-- 行载荷：草稿行存 rows_json（提交方原样）；受理后权威载荷在 commands 行
+-- （batch_id+child_key 关联），不双写正文防双源漂移。note 只存任务名/备注（脱敏纪律）。
+CREATE TABLE IF NOT EXISTS batches (
+  batch_id   TEXT PRIMARY KEY,          -- 服务端 UUID
+  tenant     TEXT NOT NULL DEFAULT '',
+  actor      TEXT NOT NULL DEFAULT '',
+  note       TEXT NOT NULL DEFAULT '',
+  rows_json  TEXT NOT NULL DEFAULT '[]', -- 草稿行 + 受理回执指针（commandId/approvalId）
+  row_count  INTEGER NOT NULL DEFAULT 0,
+  status     TEXT NOT NULL DEFAULT 'open', -- open|submitted|closed（closed=全部行终态）
+  created_ms INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_device_sessions_device ON device_sessions(device_id, opened_at);
 
 CREATE TABLE IF NOT EXISTS command_events (
@@ -445,7 +474,7 @@ func (db *DB) migrate() error {
 		if err := db.sql.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&existing); err != nil {
 			return err
 		}
-		if existing > 7 {
+		if existing > 8 {
 			return fmt.Errorf("sqlite: unsupported future schema version %d", existing)
 		}
 		if existing >= 5 {
@@ -516,7 +545,11 @@ func (db *DB) migrate() error {
 		return err
 	}
 	// v7 必须排在 cron 迁移状态机（5→6 严格相邻版本门）之后登记。
-	return db.migrateWecomVersionReports()
+	if err := db.migrateWecomVersionReports(); err != nil {
+		return err
+	}
+	// T3.7 批量合同（v8）：登记序保持严格相邻推进（v7 之后即 v8）。
+	return db.migrateBatches()
 }
 
 // migrateWecomVersionReports v7（W2C CAP-VERSION）：device_client_reports 增
@@ -999,9 +1032,9 @@ func (db *DB) InsertCommand(ctx context.Context, tx *sql.Tx, c Command) error {
 	}
 	exec := db.exec(ctx, tx)
 	_, err := exec(`
-INSERT INTO commands(command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-		c.CommandID, c.Target, c.CommandType, c.Payload, c.State, c.Epoch, c.Seq, c.EventID, c.RiskClass, boolInt(c.DryRun), c.CreatedAt.UnixMilli())
+INSERT INTO commands(command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, batch_id, child_key)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		c.CommandID, c.Target, c.CommandType, c.Payload, c.State, c.Epoch, c.Seq, c.EventID, c.RiskClass, boolInt(c.DryRun), c.CreatedAt.UnixMilli(), c.BatchID, c.ChildKey)
 	if err != nil {
 		return err
 	}
@@ -1022,7 +1055,8 @@ func (db *DB) UpdateCommandState(ctx context.Context, tx *sql.Tx, c Command) err
 		}
 	}
 	exec := db.exec(ctx, tx)
-	res, err := exec(`UPDATE commands SET state=?, epoch=?, seq=?, event_id=?, dry_run=?, dispatched_at=?, ack_deadline=?, terminal_at=?, terminal_state=? WHERE command_id=?`,
+	// T3.7 队列行乐观锁：状态迁移同语句 revision+1（单调递增；docs/17 §1.3）。
+	res, err := exec(`UPDATE commands SET state=?, epoch=?, seq=?, event_id=?, dry_run=?, dispatched_at=?, ack_deadline=?, terminal_at=?, terminal_state=?, revision=revision+1 WHERE command_id=?`,
 		c.State, c.Epoch, c.Seq, c.EventID, boolInt(c.DryRun),
 		nullMilli(c.DispatchedAt), nullMilli(c.AckDeadline), nullMilli(c.TerminalAt), nullStrPtr(c.TerminalState),
 		c.CommandID)
@@ -1032,7 +1066,7 @@ func (db *DB) UpdateCommandState(ctx context.Context, tx *sql.Tx, c Command) err
 // GetCommand 按 commandID 查询。
 func (db *DB) GetCommand(ctx context.Context, commandID string) (Command, bool, error) {
 	row := db.sql.QueryRowContext(ctx, `
-SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state
+SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state, batch_id, child_key, revision, sort_key
 FROM commands WHERE command_id = ?`, commandID)
 	return scanCommand(row)
 }
@@ -1040,7 +1074,7 @@ FROM commands WHERE command_id = ?`, commandID)
 // GetCommandForUpdate 在事务内取指令行（SQLite 整库锁下仍按约定加 IMMEDIATE 语义由调用方保证）。
 func (db *DB) GetCommandForUpdate(ctx context.Context, tx *sql.Tx, commandID string) (Command, bool, error) {
 	row := tx.QueryRowContext(ctx, `
-SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state
+SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state, batch_id, child_key, revision, sort_key
 FROM commands WHERE command_id = ?`, commandID)
 	return scanCommand(row)
 }
@@ -1051,7 +1085,8 @@ func scanCommand(row interface{ Scan(...any) error }) (Command, bool, error) {
 	var dispatched, deadline, terminal sql.NullInt64
 	var terminalState sql.NullString
 	if err := row.Scan(&c.CommandID, &c.Target, &c.CommandType, &c.Payload, &c.State, &c.Epoch, &c.Seq, &c.EventID,
-		&c.RiskClass, &dryRun, &created, &dispatched, &deadline, &terminal, &terminalState); err != nil {
+		&c.RiskClass, &dryRun, &created, &dispatched, &deadline, &terminal, &terminalState,
+		&c.BatchID, &c.ChildKey, &c.Revision, &c.SortKey); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Command{}, false, nil
 		}
@@ -1098,8 +1133,8 @@ func (db *DB) QueuedForTargetSince(ctx context.Context, target string, limit int
 	}
 	eligibility += extended
 	rows, err := db.sql.QueryContext(ctx, `
-SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state
-FROM commands WHERE target = ? AND state = 'queued' AND dry_run = 0 AND command_type NOT IN (215,216,217,231,232,241,242) AND created_at >= ? `+eligibility+` ORDER BY created_at, rowid LIMIT ?`, target, oldest.UnixMilli(), limit)
+SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state, batch_id, child_key, revision, sort_key
+FROM commands WHERE target = ? AND state = 'queued' AND dry_run = 0 AND command_type NOT IN (215,216,217,231,232,241,242) AND created_at >= ? `+eligibility+` ORDER BY CASE WHEN sort_key<>0 THEN sort_key ELSE created_at END, created_at, rowid LIMIT ?`, target, oldest.UnixMilli(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1110,7 +1145,7 @@ FROM commands WHERE target = ? AND state = 'queued' AND dry_run = 0 AND command_
 // InflightStates 返回处于执行链路上的指令（dispatched/acked/running）。
 func (db *DB) InflightStates(ctx context.Context) (map[string][]Command, error) {
 	rows, err := db.sql.QueryContext(ctx, `
-SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state
+SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state, batch_id, child_key, revision, sort_key
 FROM commands WHERE state IN ('dispatched','acked','running')`)
 	if err != nil {
 		return nil, err
@@ -1130,7 +1165,7 @@ FROM commands WHERE state IN ('dispatched','acked','running')`)
 // DueAckTTL 返回 ACK TTL 到期的 dispatched/acked 指令（E17/E18 扫描输入）。
 func (db *DB) DueAckTTL(ctx context.Context, now time.Time) ([]Command, error) {
 	rows, err := db.sql.QueryContext(ctx, `
-SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state
+SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state, batch_id, child_key, revision, sort_key
 FROM commands WHERE state IN ('dispatched','acked') AND ack_deadline IS NOT NULL AND ack_deadline < ?`, now.UnixMilli())
 	if err != nil {
 		return nil, err
@@ -1161,7 +1196,7 @@ func (db *DB) PendingUnknownRisk(ctx context.Context) (map[string]int, error) {
 // CommandsByState 返回指定状态的指令（测试/对账）。
 func (db *DB) CommandsByState(ctx context.Context, state string) ([]Command, error) {
 	rows, err := db.sql.QueryContext(ctx, `
-SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state
+SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state, batch_id, child_key, revision, sort_key
 FROM commands WHERE state = ? ORDER BY created_at`, state)
 	if err != nil {
 		return nil, err

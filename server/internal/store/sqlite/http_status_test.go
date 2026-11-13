@@ -30,8 +30,8 @@ func TestOutboxHTTPStatusMigrationNewDB(t *testing.T) {
 		t.Fatal("新库 outbox 应含 http_status 列")
 	}
 	rows, err := db.QueryDump(context.Background(), `SELECT MAX(version) FROM schema_migrations`)
-	if err != nil || len(rows) != 1 || rows[0][0] != "7" {
-		t.Fatalf("迁移版本应为 7: rows=%v err=%v", rows, err)
+	if err != nil || len(rows) != 1 || rows[0][0] != "8" {
+		t.Fatalf("迁移版本应为 8: rows=%v err=%v", rows, err)
 	}
 }
 
@@ -86,8 +86,8 @@ VALUES ('cmd-legacy-1','exec_result','{}',1,1)`); err != nil {
 		t.Fatal("老库打开后 outbox 应已 ALTER 补 http_status 列")
 	}
 	rows, err := db.QueryDump(context.Background(), `SELECT MAX(version) FROM schema_migrations`)
-	if err != nil || len(rows) != 1 || rows[0][0] != "7" {
-		t.Fatalf("老库迁移版本应为 7: rows=%v err=%v", rows, err)
+	if err != nil || len(rows) != 1 || rows[0][0] != "8" {
+		t.Fatalf("老库迁移版本应为 8: rows=%v err=%v", rows, err)
 	}
 	legacy, err := db.OutboxByStatus(context.Background(), "pending")
 	if err != nil || len(legacy) != 1 || legacy[0].CommandID != "cmd-legacy-1" {

@@ -717,22 +717,28 @@ SELECT id, kind, status, attempts, COALESCE(last_error,''), payload, created_at 
 
 // ---- ③c 队列视图：GET/DELETE /api/v1/admin/queue(+/{commandId}/priority) ----
 
-// handleQueueList 当前排队指令（queued 且非干跑；FIFO 序 = created_at）。
-// ?target= 过滤；默认全部目标（每目标内按提交序）。
+// handleQueueList 当前排队指令（queued 且非干跑；排序 = sort_key 优先，
+// 未重排行按 created_at FIFO——T3.7 起 created_at 不再被插队改写）。
+// ?target= 过滤；?batchId= 批次过滤（T3.7 additive）；默认全部目标。
+// 行投影带 revision/sortKey（管理台行操作可携 If-Match 乐观锁）。
 func (s *Server) handleQueueList(w http.ResponseWriter, r *http.Request) {
 	if s.requireAdmin(w, r) == nil {
 		return
 	}
 	ctx := r.Context()
 	query := `
-SELECT command_id, target, command_type, risk_class, dry_run, created_at
+SELECT command_id, target, command_type, risk_class, dry_run, created_at, batch_id, child_key, revision, sort_key
 FROM commands WHERE state = 'queued' AND dry_run = 0`
 	var args []any
 	if tg := strings.TrimSpace(r.URL.Query().Get("target")); tg != "" {
 		query += ` AND target = ?`
 		args = append(args, tg)
 	}
-	query += ` ORDER BY target, created_at`
+	if bid := strings.TrimSpace(r.URL.Query().Get("batchId")); bid != "" {
+		query += ` AND batch_id = ?`
+		args = append(args, bid)
+	}
+	query += ` ORDER BY target, CASE WHEN sort_key<>0 THEN sort_key ELSE created_at END, created_at, rowid`
 	rows, err := s.db.QueryDump(ctx, query, args...)
 	if err != nil {
 		s.storeError(w, err)
@@ -742,10 +748,16 @@ FROM commands WHERE state = 'queued' AND dry_run = 0`
 	items := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
 		position[row[1]]++
-		items = append(items, map[string]any{
+		item := map[string]any{
 			"commandId": row[0], "target": row[1], "type": atoiDefault(row[2]),
 			"riskClass": row[3], "position": position[row[1]], "createdAtMs": atoiDefault(row[5]),
-		})
+			"revision":  atoiDefault(row[8]), "sortKey": atoiDefault(row[9]),
+		}
+		if row[6] != "" { // 非批量指令零值不投影（现状消费者零破坏）
+			item["batchId"] = row[6]
+			item["childKey"] = row[7]
+		}
+		items = append(items, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"queue": items, "count": len(items)})
 }
@@ -802,12 +814,42 @@ type queueClearAuditDetail struct {
 // 响应明示再清一次，不以静默截断冒充全部完成）。
 const adminQueueClearSnapshotCap = 500
 
+// ifMatchRevision 解析可选请求头 If-Match: <revision>（T3.7 队列行乐观锁）。
+// 携带且与当前行 revision 不匹配 → 调用方回 409 REVISION_CONFLICT + 当前行
+// 快照；未携带（ok=false）= 现状语义（管理台 v1 逐步切换，不强制破坏）。
+func ifMatchRevision(r *http.Request) (int64, bool) {
+	v := strings.TrimSpace(r.Header.Get("If-Match"))
+	if v == "" {
+		return -1, false
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 0 {
+		return -1, false // 形态不符按未携带处理（additive：不新增拒绝面）
+	}
+	return n, true
+}
+
+// writeRevisionConflict 409 REVISION_CONFLICT + 当前行快照（docs/17 §1.3：
+// 管理台按「保留本地编辑，展示最新服务端差异」处理，不静默覆盖）。
+func (s *Server) writeRevisionConflict(w http.ResponseWriter, cmd sqlite.Command) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusConflict)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"error": "REVISION_CONFLICT",
+		"message": fmt.Sprintf("该行已被其他操作变更（revision=%d；请刷新后重试，本地编辑已保留）",
+			cmd.Revision),
+		"commandId": cmd.CommandID, "state": cmd.State,
+		"revision": cmd.Revision, "sortKey": cmd.SortKey,
+	})
+}
+
 // handleQueueRemove DELETE /api/v1/admin/queue/{commandId}（移除单条 = 上游 305
 // 指定清除语义：仅 queued 可清；取消+101018 回执同事务原子——失败整条回滚，
-// 不再存在「已取消无回执」中间态）。L2 审批豁免登记（REV-SRV-05）：admin scope
-// 即授权决议面（requireAdmin）且操作落审计——兼容面同语义操作须走 L2 审批门
-// （api requireQueueOpApproval），本面豁免已在 docs/05 矩阵登记（两面差异显式
-// 化，不静默）。
+// 不再存在「已取消无回执」中间态）。T3.7：可携 If-Match: <revision> 乐观锁
+// （不匹配 → 409 REVISION_CONFLICT + 当前行快照；不携带 = 现状语义）。
+// L2 审批豁免登记（REV-SRV-05）：admin scope 即授权决议面（requireAdmin）且
+// 操作落审计——兼容面同语义操作须走 L2 审批门（api requireQueueOpApproval），
+// 本面豁免已在 docs/05 矩阵登记（两面差异显式化，不静默）。
 func (s *Server) handleQueueRemove(w http.ResponseWriter, r *http.Request) {
 	if s.requireAdmin(w, r) == nil {
 		return
@@ -826,6 +868,24 @@ func (s *Server) handleQueueRemove(w http.ResponseWriter, r *http.Request) {
 	if cmd.State != "queued" {
 		(&adminError{http.StatusConflict, "NOT_QUEUED",
 			fmt.Sprintf("指令不在队列中（state=%s；仅 queued 待执行指令可移除）", cmd.State)}).write(w)
+		return
+	}
+	if expect, has := ifMatchRevision(r); has {
+		snap, cerr := s.pipeline.CancelQueuedWithReceiptIfMatch(ctx, commandID, "admin", adminQueueCancelReason, expect)
+		if cerr != nil {
+			if errors.Is(cerr, sqlite.ErrRevisionConflict) {
+				s.writeRevisionConflict(w, snap)
+				return
+			}
+			(&adminError{http.StatusInternalServerError, "CANCEL", cerr.Error()}).write(w)
+			return
+		}
+		if raw, jerr := json.Marshal(queueClearAuditDetail{
+			Attempted: 1, Cancelled: []string{commandID},
+		}); jerr == nil {
+			_ = s.db.InsertAudit(ctx, nil, "admin_queue_removed", commandID, string(raw), s.now().UTC())
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"commandId": commandID, "status": "cancelled"})
 		return
 	}
 	out := s.cancelQueuedOne(ctx, commandID)
@@ -947,7 +1007,10 @@ func (s *Server) handleQueueClearsList(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleQueuePriority POST /api/v1/admin/queue/{commandId}/priority（插队：把
-// queued 指令的队列序键抬到队首之前——与兼容面 queue/priority 同实现口径）。
+// queued 指令的独立排序键 sort_key 抬到当前队首之前）。T3.7 起 created_at
+// **不再改写**（v3 规格 §13.4 点名缺陷退役：耗时统计恢复真实）；排序改用
+// sort_key（插队=队首 sort_key-1，未重排行 sort_key=0 按 created_at 回落）。
+// 可携 If-Match: <revision> 乐观锁（不匹配 → 409 REVISION_CONFLICT + 快照）。
 func (s *Server) handleQueuePriority(w http.ResponseWriter, r *http.Request) {
 	if s.requireAdmin(w, r) == nil {
 		return
@@ -968,7 +1031,7 @@ func (s *Server) handleQueuePriority(w http.ResponseWriter, r *http.Request) {
 		s.storeError(w, err)
 		return
 	}
-	prev, origMS := 0, cmd.CreatedAt.UnixMilli()
+	prev := 0
 	for i, c := range queued {
 		if c.CommandID == commandID {
 			prev = i + 1
@@ -980,20 +1043,34 @@ func (s *Server) handleQueuePriority(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	adjusted := false
+	sortKey := cmd.SortKey
 	if prev > 1 {
-		head := queued[0].CreatedAt.UnixMilli()
-		if _, err := s.db.Exec(ctx,
-			`UPDATE commands SET created_at = ? WHERE command_id = ? AND state = 'queued'`, head-1, commandID); err != nil {
-			s.storeError(w, err)
+		expect, has := ifMatchRevision(r)
+		if !has {
+			expect = -1 // 未携带 = 现状语义直通
+		}
+		key, snap, perr := s.pipeline.SetQueuePriorityIfMatch(ctx, commandID, expect)
+		if perr != nil {
+			if errors.Is(perr, sqlite.ErrRevisionConflict) {
+				s.writeRevisionConflict(w, snap)
+				return
+			}
+			if errors.Is(perr, sqlite.ErrNotFound) {
+				(&adminError{http.StatusNotFound, "NOT_QUEUED", "指令不在待执行队列中"}).write(w)
+				return
+			}
+			s.storeError(w, perr)
 			return
 		}
+		sortKey = key
 		adjusted = true
 		now := s.now().UTC()
 		_ = s.db.InsertAudit(ctx, nil, "admin_queue_priority", commandID,
-			fmt.Sprintf("position %d→1（队列序键抬至队首前，原序键 %d 留痕于此）", prev, origMS), now)
+			fmt.Sprintf("position %d→1（sort_key=%d 抬至队首前，created_at %d 未改写——T3.7 排序键独立）", prev, sortKey, cmd.CreatedAt.UnixMilli()), now)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"commandId": commandID, "previousPosition": prev, "position": 1, "adjusted": adjusted,
+		"sortKey": sortKey, "revision": cmd.Revision + map[bool]int64{true: 1, false: 0}[adjusted],
 	})
 }
 

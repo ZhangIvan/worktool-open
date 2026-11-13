@@ -101,6 +101,12 @@ type SubmitRequest struct {
 	DryRun bool
 	// ParamsFingerprint 参与幂等“同键变参”判定的参数指纹（默认取 Payload）。
 	ParamsFingerprint string
+	// BatchID/ChildKey 为批量合同行标识（T3.7，docs/17 §1；空 = 非批量指令，
+	// 现状语义不变）。childKey 由提交方行级生成，随行落 commands（batch_id,
+	// child_key）——网络中断后同一行携原 childKey 重试 = 幂等重放返回原
+	// commandId（幂等四元组 tenant|actor|batch.row|childKey），变参即 409。
+	BatchID  string
+	ChildKey string
 }
 
 // SubmitResult 为提交结果。
@@ -349,6 +355,8 @@ func (s *Service) submit(ctx context.Context, req SubmitRequest, admission *cron
 			RiskClass:   risk,
 			DryRun:      req.DryRun,
 			CreatedAt:   now,
+			BatchID:     req.BatchID,
+			ChildKey:    req.ChildKey,
 		}
 		if s.db.ImmutableRobotOwnershipEnabled() {
 			if err := s.db.InsertCommandWithRobotOwnerCandidate(ctx, tx, cmd, req.OwnerScope); err != nil {
@@ -992,6 +1000,84 @@ func (s *Service) CancelQueuedWithReceipt(ctx context.Context, commandID, by, re
 		})
 		return err
 	})
+}
+
+// CancelQueuedWithReceiptIfMatch 为 CancelQueuedWithReceipt 的乐观锁条件变体
+// （T3.7，docs/17 §1.4 If-Match）：同事务先以 revision 条件占用（不匹配 →
+// ErrRevisionConflict + 当前行快照），再走 E04+101018 回执。revision<0 = 不带
+// 条件（现状语义直通）。
+func (s *Service) CancelQueuedWithReceiptIfMatch(ctx context.Context, commandID, by, reason string, ifMatchRevision int64) (sqlite.Command, error) {
+	now := s.Now().UTC()
+	var out sqlite.Command
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		cmd, ok, err := s.db.GetCommandForUpdate(ctx, tx, commandID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("scheduler: 指令 %s 不存在（cancel）", commandID)
+		}
+		out = cmd
+		if ifMatchRevision >= 0 {
+			// 条件占用（乐观锁写门）：revision 不匹配/已迁出 queued → 冲突快照。
+			claimed, cerr := s.db.ClaimQueuedRevisionTx(ctx, tx, commandID, ifMatchRevision)
+			if cerr != nil {
+				if errors.Is(cerr, sqlite.ErrRevisionConflict) {
+					out = claimed
+				}
+				return cerr
+			}
+			cmd = claimed
+		}
+		edge, ok := s.m.EdgeFor(cmd.State, "cancel_before_delivery")
+		if !ok {
+			return statemachine.NewIllegalTransitionError(cmd.State, "cancel_before_delivery", "CancelQueuedWithReceiptIfMatch")
+		}
+		cmd.TerminalState = sql.NullString{String: "cancelled", Valid: true}
+		receipt := map[string]any{
+			"type": "exec_result", "commandId": cmd.CommandID, "commandType": cmd.CommandType,
+			"errorCode": 101018, "errorReason": reason,
+			"timeCost": 0, "finalState": "cancelled", "dryRun": cmd.DryRun,
+			"at": now.UnixMilli(),
+		}
+		_, err = s.applyEdgeWithEffect(ctx, tx, &cmd, edge, "by="+by, now, func(tx *sql.Tx) error {
+			return s.db.EnqueueOutbox(ctx, tx, "exec_result", cmd.CommandID, receipt, now)
+		})
+		return err
+	})
+	return out, err
+}
+
+// SetQueuePriorityIfMatch 插队（T3.7 sort_key 版）：把 queued 指令排序键抬到
+// 当前队首之前（sort_key=队首-1），created_at 不改写（docs/17 §1.6.4 改写路径
+// 退役）。ifMatchRevision<0 = 不带条件（现状语义直通）。返回写入的 sort_key；
+// 冲突时返回 ErrRevisionConflict + 当前行快照。
+func (s *Service) SetQueuePriorityIfMatch(ctx context.Context, commandID string, ifMatchRevision int64) (int64, sqlite.Command, error) {
+	var cmd sqlite.Command
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		cur, ok, err := s.db.GetCommandForUpdate(ctx, tx, commandID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return sqlite.ErrNotFound
+		}
+		cmd = cur
+		if ifMatchRevision >= 0 && cur.Revision != ifMatchRevision {
+			return sqlite.ErrRevisionConflict
+		}
+		if cur.State != "queued" {
+			return statemachine.NewIllegalTransitionError(cur.State, "queue_priority", "SetQueuePriorityIfMatch")
+		}
+		key, err := s.db.SetQueueSortKeyFrontTx(ctx, tx, commandID, cur.Target, cur.Revision)
+		if err != nil {
+			return err
+		}
+		cmd.SortKey = key
+		cmd.Revision++
+		return nil
+	})
+	return cmd.SortKey, cmd, err
 }
 
 // UserTakeoverStop 落 E16（running→cancelled；用户接管 FR-52 安全断点停止）。
