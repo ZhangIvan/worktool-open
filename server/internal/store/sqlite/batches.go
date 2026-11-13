@@ -23,16 +23,17 @@ var batchMigrationColumns = []struct{ name, ddl string }{
 }
 
 // migrateBatches v8（T3.7）：batches 表（新库 base schema 已建，此处幂等共建）+
-// commands 批量四列（逐列探测、缺即补——SQLite ALTER 无多列原子形态，半迁移
-// 状态重启后由此收敛，同 v7 先例）+ 批次索引 + 登记版本。登记序严格相邻
-// （v7 之后即 v8）。
+// commands 批量四列 + 批次索引，单事务原子执行（SQLite DDL 原生支持事务——多条
+// ALTER 可组进同一事务原子提交；单条 ALTER 语句一次只能加一列，但「多列原子」
+// 由事务保证而非不可能）。逐列探测仅用于收敛历史库的良形残留列；malformed
+// 同名异形对象由登记后的全量形状校验拒绝（migration_integrity.go）。登记序严格
+// 相邻（v7 之后即 v8）。
 func (db *DB) migrateBatches() error {
-	var version int
-	if err := db.sql.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&version); err != nil {
-		return fmt.Errorf("sqlite: 读迁移版本失败: %w", err)
-	}
-	if version < 8 {
-		if _, err := db.sql.Exec(`CREATE TABLE IF NOT EXISTS batches (
+	return db.migrateVersioned(8, func(tx *sql.Tx) error {
+		if err := migrationFault("v8.create.batches"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS batches (
   batch_id   TEXT PRIMARY KEY,
   tenant     TEXT NOT NULL DEFAULT '',
   actor      TEXT NOT NULL DEFAULT '',
@@ -45,24 +46,27 @@ func (db *DB) migrateBatches() error {
 			return fmt.Errorf("sqlite: 迁移 v8（batches 表）失败: %w", err)
 		}
 		for _, col := range batchMigrationColumns {
+			if err := migrationFault("v8.alter." + col.name); err != nil {
+				return err
+			}
 			var hasCol int
-			if err := db.sql.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('commands') WHERE name=?`, col.name).Scan(&hasCol); err != nil {
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('commands') WHERE name=?`, col.name).Scan(&hasCol); err != nil {
 				return fmt.Errorf("sqlite: 探测 commands.%s 失败: %w", col.name, err)
 			}
 			if hasCol == 0 {
-				if _, err := db.sql.Exec(col.ddl); err != nil {
+				if _, err := tx.Exec(col.ddl); err != nil {
 					return fmt.Errorf("sqlite: 迁移 v8（commands.%s）失败: %w", col.name, err)
 				}
 			}
 		}
-		if _, err := db.sql.Exec(`CREATE INDEX IF NOT EXISTS idx_commands_batch ON commands(batch_id, child_key)`); err != nil {
+		if err := migrationFault("v8.index"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_commands_batch ON commands(batch_id, child_key)`); err != nil {
 			return fmt.Errorf("sqlite: 迁移 v8（idx_commands_batch）失败: %w", err)
 		}
-		if _, err := db.sql.Exec(`INSERT INTO schema_migrations(version, applied_at) VALUES (8, ?)`, time.Now().UnixMilli()); err != nil {
-			return fmt.Errorf("sqlite: 登记迁移 v8 失败: %w", err)
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // Batch 为批次根行（docs/17 §1.3；行载荷：草稿存 RowsJSON，受理后权威在 commands）。

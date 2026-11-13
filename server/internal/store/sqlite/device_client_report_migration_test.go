@@ -1,10 +1,11 @@
 package sqlite
 
 // v7 迁移（device_client_reports 企微版本两列）半迁移状态重启收敛回归
-// （W6 审计 LOW finding）：SQLite ALTER 无多列原子形态——首列 ALTER 成功、
-// 次列失败（未登记 v7）的库，重启后必须由 migrateWecomVersionReports 探测
-// 缺列补齐再登记，杜绝「已登记 v7 但 wecom_reported_at 永久缺失 → 301 落库
-// 持续静默失败」。
+// （W6 审计 LOW finding）：首列 ALTER 成功、次列失败（未登记 v7）的库，重启
+// 后必须由 migrateWecomVersionReports 探测缺列补齐再登记，杜绝「已登记 v7 但
+// wecom_reported_at 永久缺失 → 301 落库持续静默失败」。注：SQLite DDL 本身
+// 支持事务（v8 起迁移已单事务化，见 migration_integrity.go）；v7 保留逐列探测
+// 恢复策略，本回归锁定其收敛性。
 
 import (
 	"context"

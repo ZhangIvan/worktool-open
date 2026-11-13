@@ -6,31 +6,27 @@
 package sqlite
 
 import (
+	"database/sql"
 	"fmt"
-	"time"
 )
 
-// migrateCronTimezone v9（T3.8）：cron_jobs.timezone 列（既有库 ALTER 探测
-// 补齐，新库 base schema 已含；缺列半迁移重启收敛，同 v7/v8 先例）+ 登记。
-// 登记序严格相邻（v8 之后即 v9）。
+// migrateCronTimezone v9（T3.8）：cron_jobs.timezone 列（既有库单事务 ALTER
+// 探测补齐，新库 base schema 已含；良形残留列探测收敛，malformed 同名异形由
+// 形状校验拒绝）+ 登记。登记序严格相邻（v8 之后即 v9）。
 func (db *DB) migrateCronTimezone() error {
-	var version int
-	if err := db.sql.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&version); err != nil {
-		return fmt.Errorf("sqlite: 读迁移版本失败: %w", err)
-	}
-	if version < 9 {
+	return db.migrateVersioned(9, func(tx *sql.Tx) error {
+		if err := migrationFault("v9.alter.timezone"); err != nil {
+			return err
+		}
 		var hasCol int
-		if err := db.sql.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('cron_jobs') WHERE name='timezone'`).Scan(&hasCol); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('cron_jobs') WHERE name='timezone'`).Scan(&hasCol); err != nil {
 			return fmt.Errorf("sqlite: 探测 cron_jobs.timezone 失败: %w", err)
 		}
 		if hasCol == 0 {
-			if _, err := db.sql.Exec(`ALTER TABLE cron_jobs ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'`); err != nil {
+			if _, err := tx.Exec(`ALTER TABLE cron_jobs ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'`); err != nil {
 				return fmt.Errorf("sqlite: 迁移 v9（cron_jobs.timezone）失败: %w", err)
 			}
 		}
-		if _, err := db.sql.Exec(`INSERT INTO schema_migrations(version, applied_at) VALUES (9, ?)`, time.Now().UnixMilli()); err != nil {
-			return fmt.Errorf("sqlite: 登记迁移 v9 失败: %w", err)
-		}
-	}
-	return nil
+		return nil
+	})
 }

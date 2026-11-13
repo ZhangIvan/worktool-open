@@ -45,24 +45,24 @@ CREATE TABLE IF NOT EXISTS config_state (
 // migrateConfigState v11（T3.10）：config_state 表 + 本地域回填（幂等 INSERT
 // OR IGNORE：admin_settings 有值域 → 三版 1/1/1 applied；无值域 → 0/0/0
 // applied=默认态运行；admin_settings 表不存在（sqlite.Open 早于 admin 建表）
-// → 跳过，由 admin ensureSchema 兜底回填——D-DEL-5）。登记序严格相邻。
+// → 跳过，由 admin ensureSchema 兜底回填——D-DEL-5），建表/回填/登记单事务
+// 原子执行。登记序严格相邻。
 func (db *DB) migrateConfigState() error {
-	var version int
-	if err := db.sql.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&version); err != nil {
-		return fmt.Errorf("sqlite: 读迁移版本失败: %w", err)
-	}
-	if version < 11 {
-		if _, err := db.sql.Exec(configStateSchema); err != nil {
+	return db.migrateVersioned(11, func(tx *sql.Tx) error {
+		if err := migrationFault("v11.create.config_state"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(configStateSchema); err != nil {
 			return fmt.Errorf("sqlite: 迁移 v11（config_state 表）失败: %w", err)
 		}
-		if err := db.EnsureLocalConfigStateTx(context.Background(), nil); err != nil {
+		if err := migrationFault("v11.backfill"); err != nil {
+			return err
+		}
+		if err := db.EnsureLocalConfigStateTx(context.Background(), tx); err != nil {
 			return fmt.Errorf("sqlite: 迁移 v11（本地域回填）失败: %w", err)
 		}
-		if _, err := db.sql.Exec(`INSERT INTO schema_migrations(version, applied_at) VALUES (11, ?)`, time.Now().UnixMilli()); err != nil {
-			return fmt.Errorf("sqlite: 登记迁移 v11 失败: %w", err)
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // adminSettingsExists 探测 admin_settings 表（admin 包自治表，晚于 sqlite

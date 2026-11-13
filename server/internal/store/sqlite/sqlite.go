@@ -560,7 +560,8 @@ func (db *DB) migrate() error {
 	if err := db.migrateWecomVersionReports(); err != nil {
 		return err
 	}
-	// T3.7 批量合同（v8）：登记序保持严格相邻推进（v7 之后即 v8）。
+	// T3.7 批量合同（v8）：登记序保持严格相邻推进（v7 之后即 v8）。v8 起每版
+	// 迁移单事务原子执行（SQLite DDL 支持事务；见 migration_integrity.go）。
 	if err := db.migrateBatches(); err != nil {
 		return err
 	}
@@ -573,16 +574,24 @@ func (db *DB) migrate() error {
 		return err
 	}
 	// T3.10 配置三态（v11）：严格相邻推进（v10 之后即 v11）。
-	return db.migrateConfigState()
+	if err := db.migrateConfigState(); err != nil {
+		return err
+	}
+	// v8–v11 形状终检（每次 Open）：已登记版本的属主对象形状（列名+类型+默认+
+	// 关键约束）不符即拒开——历史半迁移残留或库外直插的同名异形对象不再被
+	// 静默接受（SERVER-REMAINING-READONLY-FINDINGS 第 3 项）。
+	return verifyMigrationShapesV8Through11(db.sql)
 }
 
 // migrateWecomVersionReports v7（W2C CAP-VERSION）：device_client_reports 增
 // 企微版本列（301 环境快照 workVersion 服务端汇聚；与 hello 观察的
 // client_version 同表不同列、互不覆盖；既有库 ALTER，新库已含列）。
-// 两列各自独立探测、缺任一即补：SQLite ALTER 无多列原子形态，首列成功
-// 次列失败的半迁移状态在重启后由此收敛（缺列补齐后才登记 v7，杜绝
-// 「已登记 v7 但 wecom_reported_at 永久缺失→落库持续静默失败」，W6 审计
-// LOW finding）。
+// 两列各自独立探测、缺任一即补：首列成功次列失败的半迁移状态在重启后由此
+// 收敛（缺列补齐后才登记 v7，杜绝「已登记 v7 但 wecom_reported_at 永久缺失
+// →落库持续静默失败」，W6 审计 LOW finding）。注：SQLite 的 ALTER/DDL 本身
+// 支持事务（v8 起迁移已单事务化，见 migration_integrity.go）；v7 保留既有
+// 逐列探测恢复策略（收敛性由 TestWecomVersionMigrationConvergesFromHalfMigration
+// 锁定）。
 func (db *DB) migrateWecomVersionReports() error {
 	var version int
 	if err := db.sql.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&version); err != nil {

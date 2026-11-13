@@ -21,45 +21,47 @@ const (
 	TokenScopeRobot    = "robot"    // 兼容面业务令牌（现状 robot 令牌；列默认值）
 )
 
-// migrateAPITokenScope v10（T3.9）：api_tokens 三列（既有库 ALTER 探测补齐，
-// 新库 base schema 已含）+ 一次性回填（robot_id 保留值 → scope）。登记序严格
-// 相邻（v9 之后即 v10）。
+// migrateAPITokenScope v10（T3.9）：api_tokens 三列（单事务 ALTER 探测补齐，
+// 新库 base schema 已含）+ 一次性回填（robot_id 保留值 → scope，put-if-absent
+// 语义：仅填仍为列默认 'robot'/空 的行，不覆盖已有显式值——半迁移窗口里显式
+// 签发的 scope 不得被回填改写）。登记序严格相邻（v9 之后即 v10）。
 func (db *DB) migrateAPITokenScope() error {
-	var version int
-	if err := db.sql.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&version); err != nil {
-		return fmt.Errorf("sqlite: 读迁移版本失败: %w", err)
-	}
-	if version < 10 {
+	return db.migrateVersioned(10, func(tx *sql.Tx) error {
 		for _, col := range []struct{ name, ddl string }{
 			{"scope", `ALTER TABLE api_tokens ADD COLUMN scope TEXT NOT NULL DEFAULT 'robot'`},
 			{"expires_ms", `ALTER TABLE api_tokens ADD COLUMN expires_ms INTEGER`},
 			{"rotated_from", `ALTER TABLE api_tokens ADD COLUMN rotated_from TEXT NOT NULL DEFAULT ''`},
 		} {
+			if err := migrationFault("v10.alter." + col.name); err != nil {
+				return err
+			}
 			var hasCol int
-			if err := db.sql.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('api_tokens') WHERE name=?`, col.name).Scan(&hasCol); err != nil {
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('api_tokens') WHERE name=?`, col.name).Scan(&hasCol); err != nil {
 				return fmt.Errorf("sqlite: 探测 api_tokens.%s 失败: %w", col.name, err)
 			}
 			if hasCol == 0 {
-				if _, err := db.sql.Exec(col.ddl); err != nil {
+				if _, err := tx.Exec(col.ddl); err != nil {
 					return fmt.Errorf("sqlite: 迁移 v10（api_tokens.%s）失败: %w", col.name, err)
 				}
 			}
 		}
-		// 一次性回填：保留名 → 对应 scope；其余保持列默认 'robot'。此后签发侧
-		// 显式写 scope（InsertAPIToken 派生 + InsertAPITokenScoped 显式）。
+		// 一次性回填（put-if-absent）：保留名且仍为列默认 'robot'/空 → 对应
+		// scope；已有显式值（含半迁移窗口显式签发的 readonly 等）不动。其余
+		// 保持列默认 'robot'。此后签发侧显式写 scope（InsertAPIToken 派生 +
+		// InsertAPITokenScoped 显式）。
 		for _, bt := range []struct{ robotID, scope string }{
 			{ReservedAdminScopeRobotID, TokenScopeAdmin},
 			{ReservedApproverScopeRobotID, TokenScopeApprover},
 		} {
-			if _, err := db.sql.Exec(`UPDATE api_tokens SET scope=? WHERE robot_id=?`, bt.scope, bt.robotID); err != nil {
+			if err := migrationFault("v10.backfill." + bt.scope); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`UPDATE api_tokens SET scope=? WHERE robot_id=? AND (scope='' OR scope='robot')`, bt.scope, bt.robotID); err != nil {
 				return fmt.Errorf("sqlite: 迁移 v10（回填 scope=%s）失败: %w", bt.scope, err)
 			}
 		}
-		if _, err := db.sql.Exec(`INSERT INTO schema_migrations(version, applied_at) VALUES (10, ?)`, time.Now().UnixMilli()); err != nil {
-			return fmt.Errorf("sqlite: 登记迁移 v10 失败: %w", err)
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // EffectiveScope 双读判定单一来源（T3.9 §3.5：迁移后先双读，scope 列非默认值
