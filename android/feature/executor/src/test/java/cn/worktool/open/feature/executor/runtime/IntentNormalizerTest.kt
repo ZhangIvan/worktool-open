@@ -172,6 +172,36 @@ class IntentNormalizerTest {
         assertTrue((invalid as NormalizedIntent.Invalid).field.contains("announcement"))
     }
 
+    /** Wave3 R4（C-9 原登记「踢人无契约无实现」的消费面补全）：removeMembers 解析+空白过滤。 */
+    @Test
+    fun `207-踢人名单解析且仅踢人构成有效变更`() {
+        val ok = bean(
+            207,
+            extras = mapOf(
+                "groupName" to JsonPrimitive("外部群测试群"),
+                "removeMembers" to JsonArray(
+                    listOf(JsonPrimitive("王五"), JsonPrimitive("  "), JsonPrimitive("赵六")),
+                ),
+            ),
+        )
+        val intent = (normalizer.normalize(ok) as NormalizedIntent.Valid).intent as CommandIntent.UpdateGroup
+        assertEquals("外部群测试群", intent.targetGroup)
+        assertEquals("空白名单项应过滤", listOf("王五", "赵六"), intent.removeMembers)
+        assertEquals(emptyList<String>(), intent.addMembers)
+
+        // 无效踢人名单（全空白）单独不构成变更 → Invalid 且字段名提示含 removeMembers
+        val blankOnly = bean(
+            207,
+            extras = mapOf(
+                "groupName" to JsonPrimitive("外部群测试群"),
+                "removeMembers" to JsonArray(listOf(JsonPrimitive(" "))),
+            ),
+        )
+        val invalidKick = normalizer.normalize(blankOnly)
+        assertTrue(invalidKick is NormalizedIntent.Invalid)
+        assertTrue((invalidKick as NormalizedIntent.Invalid).field.contains("removeMembers"))
+    }
+
     @Test
     fun `225-目标冻结groupName且成员可取Friend已还原子结构`() {
         val b = bean(

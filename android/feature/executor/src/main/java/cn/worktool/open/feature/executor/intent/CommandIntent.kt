@@ -53,12 +53,17 @@ sealed interface CommandIntent {
         override val targetDescription: String get() = groupName
     }
 
-    /** 207 改群配置（FR-10 公告/备注/拉人；踢人非本 P0 子集，留待后续任务卡）。 */
+    /**
+     * 207 改群配置（FR-10 公告/备注/拉人/踢人）。
+     * 踢人（[removeMembers]，Wave3 R4 补全）：移除步在拉人步之后执行；选择器
+     * 占位默认未真机校准——**live 复验待校准**（漂移时外置规则配置覆盖）。
+     */
     data class UpdateGroup(
         val targetGroup: String,
         val announcement: String? = null,
         val groupRemark: String? = null,
         val addMembers: List<String> = emptyList(),
+        val removeMembers: List<String> = emptyList(),
     ) : CommandIntent {
         override val commandType: Int get() = MessageTypes.UPDATE_GROUP
         override val targetDescription: String get() = targetGroup
@@ -700,6 +705,13 @@ object PayloadFields {
 
     /** 改群拉人名单（候选，207；FR-53 拉人 = L1 风险）。 */
     const val ADD_MEMBERS = "addMembers"
+
+    /**
+     * 改群踢人名单（候选，207；Wave3 R4 补全，FR-53 踢人随群写操作 = L1 风险）。
+     * 上游无契约字段实证（C-9：踢人子能力原无契约无实现）——自拟名对齐
+     * [ADD_MEMBERS] 命名族，冻结裁决归 R5（spec 单写者）。
+     */
+    const val REMOVE_MEMBERS = "removeMembers"
 
     /** 成员展示名（候选，225；备选取值为 friend.name）。 */
     const val MEMBER_NAME = "memberName"

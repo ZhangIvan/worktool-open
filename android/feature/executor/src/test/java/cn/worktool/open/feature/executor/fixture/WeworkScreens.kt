@@ -331,6 +331,49 @@ class GroupSettingsFixture(
             memberStrip.add(fakeNode(text = name, cls = TEXT_VIEW, clickable = true))
         }
     }
+
+    /**
+     * 踢人生效：成员区摘除成员（移出确认「移出」效果闭包调用；断言走全树
+     * findByText）。成员不在区中=无操作（不虚构移除）。
+     */
+    fun removeMember(member: String) {
+        memberNodes[member]?.detachFromParent()
+    }
+}
+
+/**
+ * 成员移出链夹具（207 踢人步，Wave3 R4）：成员详情页（名+「移出群聊」入口）
+ * + 移出确认弹窗（「移出」按钮）。与 MEMBER_REMOVE_ENTRY / MEMBER_REMOVE_CONFIRM
+ * 占位默认对齐——**NOT_CALIBRATED，live 复验待校准**（真机校准后由外置规则
+ * 配置覆盖，fixtures 不需要改）。
+ */
+class MemberRemoveFixture(
+    memberName: String,
+    withRemoveEntry: Boolean = true,
+    withRemoveConfirm: Boolean = true,
+) {
+    val nameNode: FakeExecutorNode = fakeNode(text = memberName, cls = TEXT_VIEW)
+
+    /** 成员详情「移出群聊」入口（MEMBER_REMOVE_ENTRY 默认 text 占位）。 */
+    val removeEntry: FakeExecutorNode? =
+        if (withRemoveEntry) fakeNode(text = "移出群聊", cls = TEXT_VIEW, clickable = true) else null
+
+    val detailScreen: FakeScreen = FakeScreen(
+        name = "member-remove-detail",
+        root = fakeNode(cls = VIEW_GROUP) {
+            add(nameNode)
+            removeEntry?.let { add(it) }
+        },
+    )
+
+    /** 移出确认弹窗「移出」按钮（MEMBER_REMOVE_CONFIRM 默认 text 占位）。 */
+    val confirmNode: FakeExecutorNode? =
+        if (withRemoveConfirm) fakeNode(text = "移出", cls = TEXT_VIEW, clickable = true) else null
+
+    val confirmScreen: FakeScreen = FakeScreen(
+        name = "member-remove-confirm",
+        root = fakeNode(cls = VIEW_GROUP) { confirmNode?.let { add(it) } },
+    )
 }
 
 /** 文本编辑页（群公告/群备注共用：选择器同 announcement_input/announcement_confirm）。 */

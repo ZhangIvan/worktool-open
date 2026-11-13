@@ -18,11 +18,17 @@ import cn.worktool.open.feature.executor.runtime.WeworkScreenRules
 import cn.worktool.open.feature.executor.runtime.WeworkSelectorIds
 
 /**
- * 指令 207 UPDATE_GROUP（FR-10 修改群信息，P0 子集：公告/备注/拉人）：
- * 会话列表进入群聊 → 群设置 →（按载荷）改公告 / 改备注 / 拉人 → 返回群聊。
+ * 指令 207 UPDATE_GROUP（FR-10 修改群信息，P0 子集：公告/备注/拉人 + 踢人
+ * （Wave3 R4 补全，C-9 原登记待实现项））：
+ * 会话列表进入群聊 → 群设置 →（按载荷）改公告 / 改备注 / 拉人 / 踢人 → 返回群聊。
  *
- * 风险级（FR-53）：**含拉人（addMembers 非空）→ L1**（FR-53 L1 清单明列「拉人」）；
- * 仅公告/备注变更 → L0。
+ * 踢人链（占位选择器 NOT_CALIBRATED，**live 复验待校准**）：
+ * 群设置成员区定位成员 → 成员详情「移出群聊」→ 确认弹窗「移出」→（逐成员）
+ * → 校验成员列表已不含被移除者。移除步在拉人步之后执行。
+ *
+ * 风险级（FR-53）：**含拉人（addMembers 非空）或踢人（removeMembers 非空）→ L1**
+ * （FR-53 L1 清单明列「拉人」；踢人为群写操作对他成员有副作用，与静态表
+ * guard.go:39「207 含拉人/踢人=L1」同口径）；仅公告/备注变更 → L0。
  */
 class UpdateGroupExecutor(
     private val rules: WeworkScreenRules = WeworkScreenRules(),
@@ -32,7 +38,9 @@ class UpdateGroupExecutor(
     override val commandType: Int get() = MessageTypes.UPDATE_GROUP
 
     override fun riskLevel(intent: CommandIntent): RiskLevel =
-        if (intent is CommandIntent.UpdateGroup && intent.addMembers.isNotEmpty()) {
+        if (intent is CommandIntent.UpdateGroup &&
+            (intent.addMembers.isNotEmpty() || intent.removeMembers.isNotEmpty())
+        ) {
             RiskLevel.L1
         } else {
             RiskLevel.L0
@@ -57,6 +65,16 @@ class UpdateGroupExecutor(
                 add(confirmAddMembersStep(intent.addMembers))
                 add(verifyMembersAddedStep(intent.addMembers))
             }
+            if (intent.removeMembers.isNotEmpty()) {
+                // 逐成员三步（定位/入口/确认）：确认（不可逆移出）单列一步，
+                // FR-52 暂停门在每个成员与每次确认前重查（对齐拉人逐成员步边界）。
+                intent.removeMembers.forEach { member ->
+                    add(openRemoveTargetStep(member))
+                    add(openRemoveEntryStep(member))
+                    add(confirmRemoveStep(member))
+                }
+                add(verifyMembersRemovedStep(intent.removeMembers))
+            }
             add(backToChatStep())
         }
         return ExecutionPlan(
@@ -69,6 +87,10 @@ class UpdateGroupExecutor(
                 append(", addMembers=${intent.addMembers.size}")
                 if (intent.addMembers.isNotEmpty()) {
                     append(intent.addMembers.take(5).joinToString(prefix = "（", separator = "、", postfix = "）"))
+                }
+                append(", removeMembers=${intent.removeMembers.size}")
+                if (intent.removeMembers.isNotEmpty()) {
+                    append(intent.removeMembers.take(5).joinToString(prefix = "（", separator = "、", postfix = "）"))
                 }
             },
             steps = steps,
@@ -238,6 +260,75 @@ class UpdateGroupExecutor(
                 return@PlanStep StepOutcome.Failure(
                     ExecutorErrorCodes.VERIFY_FAILED,
                     "群成员列表未见「$member」（拉人可能未生效）",
+                )
+            }
+        }
+        StepOutcome.Success
+    }
+
+    // ---- 踢人链（Wave3 R4；选择器占位 NOT_CALIBRATED，live 复验待校准） ----
+
+    /**
+     * 在群设置成员区定位成员并进入其详情页（对齐 225 openMemberStep 定位模式：
+     * findByText 精确文本首个命中）。成员不可见（未加载/不在群）= 如实中断，
+     * 未发生任何移出副作用。
+     */
+    private fun openRemoveTargetStep(member: String): PlanStep = PlanStep(
+        id = "open-remove-target:$member",
+        description = "在群设置成员区定位成员「$member」并进入其详情页",
+    ) { driver ->
+        val target = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "成员「$member」") { root ->
+            rules.findByText(root, member)
+        } ?: return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.NODE_NOT_FOUND,
+            "群设置成员区未找到「$member」（已中断，未移出）",
+        )
+        clickOrReject(driver, target, "成员「$member」")
+    }
+
+    /** 成员详情页「移出群聊」入口；缺失=非群主/管理员族或界面改版，如实失败不猜路径。 */
+    private fun openRemoveEntryStep(member: String): PlanStep = PlanStep(
+        id = "open-remove-entry:$member",
+        description = "在成员详情页点击「移出群聊」入口",
+    ) { driver ->
+        val entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "「移出群聊」入口") { root ->
+            rules.find(root, WeworkSelectorIds.MEMBER_REMOVE_ENTRY)
+        } ?: return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.NODE_NOT_FOUND,
+            "成员详情「移出群聊」入口未出现（非群主/管理员身份族？或选择器待 live 校准）",
+        )
+        clickOrReject(driver, entry, "「移出群聊」入口")
+    }
+
+    /** 移出确认弹窗「移出」按钮；弹窗缺失=界面拒绝移出，确认未发生（无移出副作用）。 */
+    private fun confirmRemoveStep(member: String): PlanStep = PlanStep(
+        id = "confirm-remove:$member",
+        description = "在移出确认弹窗点击「移出」（不可逆移出「$member」）",
+    ) { driver ->
+        val confirm = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "移出确认弹窗") { root ->
+            rules.find(root, WeworkSelectorIds.MEMBER_REMOVE_CONFIRM)
+        } ?: return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.NODE_NOT_FOUND,
+            "移出确认弹窗未出现（未确认移出，无「$member」移出副作用）",
+        )
+        clickOrReject(driver, confirm, "移出确认「移出」")
+    }
+
+    /** 变更后校验：群成员区已不含全部被移除成员（移出生效证据，对齐拉人后验）。 */
+    private fun verifyMembersRemovedStep(members: List<String>): PlanStep = PlanStep(
+        id = "verify-members-removed",
+        description = "校验群成员区已不含被移除成员（${members.joinToString("、")}）",
+    ) { driver ->
+        val root = driver.currentRoot()
+            ?: return@PlanStep StepOutcome.Failure(
+                ExecutorErrorCodes.NODE_NOT_FOUND,
+                "界面根节点不可得（无法校验成员列表）",
+            )
+        for (member in members) {
+            if (rules.findByText(root, member) != null) {
+                return@PlanStep StepOutcome.Failure(
+                    ExecutorErrorCodes.VERIFY_FAILED,
+                    "群成员区仍可见「$member」（移出可能未生效）",
                 )
             }
         }

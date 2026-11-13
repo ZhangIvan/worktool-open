@@ -87,7 +87,7 @@ class InitGroupWorld(
     }
 }
 
-/** 207 UPDATE_GROUP 世界（公告/备注/拉人）。 */
+/** 207 UPDATE_GROUP 世界（公告/备注/拉人/踢人——踢人 Wave3 R4 补全）。 */
 class UpdateGroupWorld(
     val targetGroup: String = "外部群测试群",
     existingMembers: List<String> = listOf("王五", "赵六"),
@@ -95,6 +95,14 @@ class UpdateGroupWorld(
     addMembers: List<String> = listOf("张三"),
     /** 选择页缺失的成员（拉人 NODE_NOT_FOUND 场景）。 */
     missingMembers: Set<String> = emptySet(),
+    /** 本轮要移出的成员（=意图 removeMembers；须在 existingMembers 中才可定位）。 */
+    removeMembers: List<String> = emptyList(),
+    /** false = 成员详情页缺「移出群聊」入口（非群主/管理员族场景）。 */
+    withRemoveEntry: Boolean = true,
+    /** false = 移出确认弹窗缺「移出」按钮（界面拒绝移出场景）。 */
+    withRemoveConfirm: Boolean = true,
+    /** false = 点击「移出」后界面未真正移除成员（移出后验 VERIFY_FAILED 场景）。 */
+    removeEffective: Boolean = true,
     withAnnouncementEntry: Boolean = true,
     withRemarkEntry: Boolean = true,
     withAddMemberEntry: Boolean = true,
@@ -119,6 +127,12 @@ class UpdateGroupWorld(
     private val announcementEditor = EditorFixture(screenName = "announcement-editor")
     private val remarkEditor = EditorFixture(screenName = "remark-editor", withConfirm = withRemarkConfirm)
     val picker = MemberPickerFixture(candidates = addMembers - missingMembers + "钱七")
+
+    /** 踢人链：每成员一套详情页+确认弹窗（占位选择器对齐，NOT_CALIBRATED）。 */
+    private val removeFixtures: Map<String, MemberRemoveFixture> =
+        removeMembers.associateWith {
+            MemberRemoveFixture(it, withRemoveEntry, withRemoveConfirm)
+        }
 
     val driver = FakeUiDriver(clock).apply {
         show(home.screen)
@@ -154,6 +168,22 @@ class UpdateGroupWorld(
             onClick(picker.screen, picker.confirmNode) {
                 settings.appendMembers(toAdd)
                 pop()
+            }
+            // 踢人链：定位成员 → 详情「移出群聊」→ 确认弹窗「移出」（生效即摘除成员）。
+            removeFixtures.forEach { (member, fixture) ->
+                settings.memberNodes[member]?.let { memberNode ->
+                    onClick(settings.screen, memberNode) { push(fixture.detailScreen) }
+                    fixture.removeEntry?.let { entry ->
+                        onClick(fixture.detailScreen, entry) { push(fixture.confirmScreen) }
+                    }
+                    fixture.confirmNode?.let { confirm ->
+                        onClick(fixture.confirmScreen, confirm) {
+                            if (removeEffective) settings.removeMember(member)
+                            pop() // 确认弹窗 → 成员详情
+                            pop() // 成员详情 → 群设置
+                        }
+                    }
+                }
             }
         }
     }

@@ -233,4 +233,72 @@ class GroupOpsExecutorsTest {
         assertEquals(0, structured.results.size)
         assertTrue(dry.plannedSteps.isNotEmpty())
     }
+
+    /** 214 已退群分支（离线可测文本锚）：退群横幅 → GROUP_EXITED 失败，零结构化推送。 */
+    @Test
+    fun `214负例-已退群标记则GROUP_EXITED失败且零推送`() {
+        val home = HomeFixture(conversations = listOf("技术交流群", "其他群"))
+        val chat = ChatFixture(title = "技术交流群")
+        val detail = GroupDetailFixture(groupName = "技术交流群", owner = "群主甲", members = listOf("张三"))
+        val settings = GroupSettingsFixture(groupName = "技术交流群", members = listOf("张三"))
+        detail.titleLabelNode.let { settings.screen.root.add(it) }
+        detail.titleNode.let { settings.screen.root.add(it) }
+        detail.ownerNode.let { settings.screen.root.add(it) }
+        detail.announcementNode.let { settings.screen.root.add(it) }
+        detail.memberContainer.let { settings.screen.root.add(it) }
+        settings.screen.root.add(
+            cn.worktool.open.feature.executor.fake.fakeNode(
+                text = "无法在已退出的群聊中发送消息",
+                cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW,
+            ),
+        )
+        val driver = FakeUiDriver(clock).apply {
+            show(home.screen)
+            onClick(home.screen, home.conversationNodes.getValue("技术交流群")) { push(chat.screen) }
+            onClick(chat.screen, chat.titleNode) { push(settings.screen) }
+        }
+        val registry = ExecutorRegistry.of(ShowGroupInfoExecutor(structured, timeouts = timeouts))
+        val report = CommandRunner(driver, gate).execute(CommandIntent.ShowGroupInfo("技术交流群"), registry)
+
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.GROUP_EXITED, report.errorCode)
+        assertEquals("已退群不得推送半份数据", 0, structured.results.size)
+    }
+
+    /**
+     * 214 终验锚登记（Wave3 R4）：群主/公告/成员读取锚为占位 NOT_CALIBRATED
+     * （SETTINGS_GROUP_OWNER / SETTINGS_ANNOUNCEMENT_VALUE / GROUP_MEMBER_LIST_ITEM
+     * 无真机 dump 证据；仅群名标题锚 hn1/lm8 已校准 2026-11-04）——真机侧
+     * 「读取字段=设备真实」终验锚 **BLOCKED（需实机群设置页 dump 校准三锚后补
+     * 实机样本）**。本测试钉死当前降级行为：锚未命中=空串/空列表、仍 SUCCEEDED——
+     * 若未来改为 fail-closed（锚缺失显式失败），本断言先红，防静默语义漂移。
+     */
+    @Test
+    fun `214占位锚未命中-空字段降级推送且仍成功（终验锚BLOCKED现行为钉死）`() {
+        val home = HomeFixture(conversations = listOf("技术交流群", "其他群"))
+        val chat = ChatFixture(title = "技术交流群")
+        val detail = GroupDetailFixture(groupName = "技术交流群")
+        val settings = GroupSettingsFixture(groupName = "技术交流群", members = emptyList())
+        // 仅挂已校准的群名标题锚（hn1/lm8）；owner/公告/成员节点全部缺位
+        detail.titleLabelNode.let { settings.screen.root.add(it) }
+        detail.titleNode.let { settings.screen.root.add(it) }
+        val driver = FakeUiDriver(clock).apply {
+            show(home.screen)
+            onClick(home.screen, home.conversationNodes.getValue("技术交流群")) { push(chat.screen) }
+            onClick(chat.screen, chat.titleNode) { push(settings.screen) }
+        }
+        val registry = ExecutorRegistry.of(ShowGroupInfoExecutor(structured, timeouts = timeouts))
+        val report = CommandRunner(driver, gate).execute(CommandIntent.ShowGroupInfo("技术交流群"), registry)
+
+        assertEquals(
+            "占位锚未命中=当前设计降级不失败（BLOCKED 登记见类注）",
+            ExecutionStatus.SUCCEEDED,
+            report.status,
+        )
+        val (_, payload) = structured.results.single()
+        assertEquals("已校准锚正常读取", "技术交流群", payload["groupName"]!!.toString().trim('"'))
+        assertEquals("未校准锚读空串", "\"\"", payload["groupOwner"].toString())
+        assertEquals("未校准锚读空串", "\"\"", payload["groupAnnouncement"].toString())
+        assertEquals("未校准锚读空列表", 0, payload["memberCount"].toString().toInt())
+    }
 }
