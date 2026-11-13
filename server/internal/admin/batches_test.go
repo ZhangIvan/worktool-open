@@ -389,6 +389,43 @@ func TestBatchesListProjection(t *testing.T) {
 	if st != http.StatusOK || out["status"] != "submitted" {
 		t.Fatalf("详情 status 须与列表同源: %d %v", st, out["status"])
 	}
+
+	// W6 独审第 3 项（状态同源）：全部行终态后，列表与详情共用同一读侧推导
+	//（batchProjectedStatus）同显 closed——根行持久值仍 submitted（不回写），
+	// 两处呈现不允许漂移。
+	st, out = f.call(t, http.MethodPost, "/api/v1/admin/batches/"+ids[0]+"/cancel", "", true)
+	if st != http.StatusOK {
+		t.Fatalf("取消失败: %d %v", st, out)
+	}
+	if cancelled, _ := out["cancelled"].(float64); cancelled < 1 {
+		t.Fatalf("须至少取消一行（排队行）: %v", out)
+	}
+	st, out = f.call(t, http.MethodGet, "/api/v1/admin/batches", "", true)
+	if st != http.StatusOK {
+		t.Fatal(st)
+	}
+	listStatus := ""
+	for _, raw := range out["batches"].([]any) {
+		item := raw.(map[string]any)
+		if item["batchId"] == ids[0] {
+			listStatus = item["status"].(string)
+		}
+	}
+	st, out = f.call(t, http.MethodGet, "/api/v1/admin/batches/"+ids[0], "", true)
+	if st != http.StatusOK {
+		t.Fatal(st)
+	}
+	detailStatus, _ := out["status"].(string)
+	if listStatus != "closed" || detailStatus != "closed" {
+		t.Fatalf("全部行终态后列表/详情须同显 closed（同源推导）: list=%s detail=%s", listStatus, detailStatus)
+	}
+	root, okRoot, rerr := f.db.GetBatch(context.Background(), ids[0])
+	if rerr != nil || !okRoot {
+		t.Fatalf("读根行失败: %v %v", rerr, okRoot)
+	}
+	if root.Status == "closed" {
+		t.Fatalf("根行不应被回写 closed（closed 为读侧投影）: %s", root.Status)
+	}
 }
 
 // TestBatchGetDraftEchoAndSubmitMs W3A：聚合读回显草稿字段（params/payload/

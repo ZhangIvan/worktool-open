@@ -6106,7 +6106,12 @@ function renderBatches() {
       }).catch(function (e) {
         if (!current()) return;
         $("bt-ed-save").disabled = false;
-        if (e && (e.status === 400 || e.status === 401 || e.status === 403)) {
+        if (e && e.status === 409) {
+          // 明确并发拒绝：另一操作者已受理该行（ROW_IMMUTABLE）或批次已关闭。
+          // 不自动重试/不自动关闭弹层——单次只读读回刷新行状态后再由人决定。
+          $("bt-ed-status").textContent = "行已被提交锁定（409 " + (e.serverCode || "") + "）：" +
+            (e.serverMessage || "并发变化或已受理") + "——受理后载荷不可变；点「刷新（只读对账）」以最新行状态为准，无自动重试";
+        } else if (e && (e.status === 400 || e.status === 401 || e.status === 403)) {
           $("bt-ed-status").textContent = "保存被拒绝（" + e.status + " " + (e.serverCode || "") + "）：" + (e.serverMessage || errName(e));
         } else {
           $("bt-ed-status").textContent = "保存结果未确认——不自动重发；关闭后刷新批次只读核对现行草稿";

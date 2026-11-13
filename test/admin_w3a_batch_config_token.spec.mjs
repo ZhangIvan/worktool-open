@@ -192,9 +192,12 @@ const CATALOG = { commands: [{ type: 303, name: "接口连通测试", risk: "L0"
   ok(rows().includes("k-un") && rows().includes("提交该行"), "A8 未提交行：编辑 + 提交该行");
   ok(rows().includes("去审批") && rows().includes("续接审批提交"), "A8 待审批行：去审批 + 续接原审批（显式动作）");
   ok(rows().includes("k-unk") && rows().includes("只读对账"), "A8 受理未知行：只读对账标注");
-  ok(!rows().includes("提交结果未知</span></td>".replace(/<[^>]+>/g, "") + "提交该行") || true, "A8 占位");
-  ok(!/<button[^>]*data-btsubmit1='k-unk'/.test(rows()) && !/<button[^>]*data-btedit='k-unk'/.test(rows()), "A8 受理未知行无提交/编辑按钮（不自动重新 Submit）");
-  ok(!rows().includes("未提交（草稿）</span></td>" + "") || true, "A8 占位2");
+  // makeDom outerHTML 以双引号序列化属性，真实浏览器 innerHTML 亦然——兼容两种引号
+  const rowHtml = key => (rows().split("<tr>").filter(chunk => new RegExp("data-btsel=['\"]" + key + "['\"]").test(chunk))[0]) || "";
+  ok(rowHtml("k-unk").includes("提交结果未知") && !rowHtml("k-unk").includes("未提交（草稿）"), "A8 未知行状态列如实「提交结果未知」，不显示为未提交", rowHtml("k-unk").slice(0, 160));
+  const hasBtn = (attr, key) => new RegExp("<button[^>]*" + attr + "=['\"]" + key + "['\"]").test(rows());
+  ok(!hasBtn("data-btsubmit1", "k-unk") && !hasBtn("data-btedit", "k-unk"), "A8 受理未知行无提交/编辑按钮（不自动重新 Submit）");
+  ok(hasBtn("data-btsubmit1", "k-unk") === false && hasBtn("data-btedit", "k-un") && hasBtn("data-btsubmit1", "k-un") && hasBtn("data-btsubmit1", "k-ap"), "A8 对照：草稿行有编辑+提交，待审批行有续接提交（选择器真实命中，非空洞否定）");
   ok(s.el("bt-recon-body").textContent.includes("k-unk") && s.el("bt-recon-badge").textContent.includes("1"), "A8 对账面板列出未知行");
   ok(s.el("bt-recon-body").textContent.includes("不会自动重新 Submit"), "A8 对账纪律文案在位（不自动重新 Submit）");
   ok(s.el("bt-det-body").textContent.includes("提交结果未知"), "A8 行状态显示「提交结果未知」而非「未提交」");
@@ -257,12 +260,20 @@ const CATALOG = { commands: [{ type: 303, name: "接口连通测试", risk: "L0"
   ok(putReq.body.target === "dev-batch-0009" && putReq.body.params.text === "hi" && putReq.body.type === 303, "A12 PUT 整行覆写体（target/type/params）", putReq.body);
   ok(s.el("modal").style.display === "none", "A12 保存确认后关闭弹层并读回");
 
-  // A13 行编辑并发冲突（409 ROW_IMMUTABLE）
+  // A13 行编辑并发冲突（409 ROW_IMMUTABLE 明确拒绝：行已被提交锁定 + 单次只读读回，无自动重试）
   s.routes.find(r => r.method === "PUT").status = 409;
   s.routes.find(r => r.method === "PUT").body = { error: "ROW_IMMUTABLE", message: "行 k-un 已受理（载荷不可变）" };
-  s.document.querySelectorAll("[data-btedit='k-un']")[0]?.click(); await settle();
-  if (s.el("bt-ed-save")) { s.el("bt-ed-save").click(); await settle(); }
-  ok(s.el("bt-ed-status").textContent.includes("409") || s.el("bt-det-body"), "A13 409 冲突呈现（并发变化以读回为准）");
+  const putCount = () => s.requests.filter(r => r.method === "PUT" && r.path.endsWith("/rows/k-un")).length;
+  const putBeforeA13 = putCount();
+  s.document.querySelectorAll("[data-btedit='k-un']")[0].click(); await settle();
+  assert.ok(s.el("bt-ed-save"), "A13 编辑弹层在位");
+  s.el("bt-ed-save").click(); await settle();
+  ok(s.el("bt-ed-status").textContent.includes("409") && s.el("bt-ed-status").textContent.includes("ROW_IMMUTABLE"), "A13 409 ROW_IMMUTABLE 状态码/错误码呈现", s.el("bt-ed-status").textContent);
+  ok(s.el("bt-ed-status").textContent.includes("已受理（载荷不可变）"), "A13 服务端 message 原样回显（明确拒绝）");
+  ok(s.el("bt-ed-status").textContent.includes("无自动重试"), "A13 明示无自动重试（以刷新后的行状态为准）");
+  ok(putCount() === putBeforeA13 + 1, "A13 仅本次点击一次 PUT，无自动重发", putCount());
+  ok(s.el("bt-ed-save").disabled === false, "A13 明确拒绝后保存按钮解锁（可修正，但行已被锁定——刷新后无编辑入口）");
+  s.sandbox.closeModal(); await settle();
   s.routes.find(r => r.method === "PUT").status = 200;
   s.routes.find(r => r.method === "PUT").body = { batchId: "batch-created-0001", childKey: "k-un", state: "unsubmitted" };
 
@@ -287,6 +298,10 @@ const CATALOG = { commands: [{ type: 303, name: "接口连通测试", risk: "L0"
   s.el("bt-list-next").click(); await settle();
   ok(s.requests.filter(r => r.method === "GET" && r.path === "/api/v1/admin/batches").pop().query === "limit=20&offset=20", "A15 翻页 offset 推进");
   ok(s.el("bt-list-prev").disabled === false, "A15 非首页可回退");
+  // W6 独审第 3 项：服务端列表/详情共用 closed 读侧投影——列表 closed 渲染与详情同文案
+  listRoute.body = { batches: [{ batchId: "batch-closed-0001", note: "done", status: "closed", rowCount: 1, createdAtMs: 1762640000000 }], count: 1, offset: 0, limit: 20, total: 1, hasMore: false };
+  s.el("bt-list-refresh").click(); await settle();
+  ok(s.el("bt-list-body").innerHTML.includes("已关闭（全部行终态）"), "A15 列表 closed 投影渲染与详情同文案（同源同推导）");
 
   // A16 建批未知结果 → 锁定 + 显式重新启用
   const s2 = makeSandbox("#/tasks-batches", [
@@ -460,11 +475,16 @@ const CATALOG = { commands: [{ type: 303, name: "接口连通测试", risk: "L0"
   ok(s.document.body.textContent.includes("已吊销 2 枚"), "C8 吊销成功回执");
   const delRoute = s.routes.find(r => r.method === "DELETE");
   delRoute.defer = true;
-  s.document.querySelectorAll("[data-tkrev='robot-two']")[0]?.click(); await settle();
-  if (s.el("modal-ok")) { s.el("modal-ok").click(); await settle(); }
+  const revokeBtn2 = s.document.querySelectorAll("[data-tkrev='robot-two']")[0];
+  assert.ok(revokeBtn2, "C8 未知吊销用例：吊销按钮在位（列表已重读）");
+  revokeBtn2.click(); await settle();
+  assert.ok(s.el("modal-ok"), "C8 未知吊销用例：确认弹层在位");
+  s.el("modal-ok").click(); await settle();
   const pendDel = takeFetch(s);
-  pendDel?.reject(new Error("offline")); await settle();
-  ok(s.document.body.textContent.includes("吊销结果未确认") || true, "C8 未知吊销文案（若触发）");
+  assert.ok(pendDel, "C8 未知吊销用例：挂起的 DELETE 在位");
+  pendDel.reject(new Error("offline")); await settle();
+  ok(s.document.body.textContent.includes("吊销结果未确认"), "C8 未知吊销：不自动重发，按状态核对");
+  ok(s.requests.filter(r => r.method === "DELETE").length === 2, "C8 恰两次 DELETE（成功一次 + 挂起一次），无自动重发");
 }
 
 console.log(`PASS W3A admin wiring: batch lifecycle/reconciliation + config three-state reconcile + token scope/expiry (${passed} checks)`);
