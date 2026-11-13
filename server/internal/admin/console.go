@@ -1940,7 +1940,7 @@ func (s *Server) handleTokensList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := s.db.QueryDump(r.Context(), `
-SELECT substr(token_hash,1,8), robot_id, tenant, status, created_ms, COALESCE(last_used_ms,0)
+SELECT substr(token_hash,1,8), robot_id, tenant, status, created_ms, COALESCE(last_used_ms,0), COALESCE(scope,'robot'), COALESCE(expires_ms,0)
 FROM api_tokens ORDER BY created_ms DESC LIMIT 500`)
 	if err != nil {
 		s.storeError(w, err)
@@ -1958,6 +1958,11 @@ FROM api_tokens ORDER BY created_ms DESC LIMIT 500`)
 		item := map[string]any{
 			"hashPrefix8": row[0], "robotId": row[1], "scope": scope, "tenant": row[2],
 			"status": row[3], "createdMs": atoiDefault(row[4]),
+			// T3.9（additive）：显式 scope 列 + 过期投影（完整投影扩展=M3 卡）。
+			"tokenScope": row[6],
+		}
+		if exp := atoiDefault(row[7]); exp > 0 {
+			item["expiresMs"] = exp
 		}
 		if used := atoiDefault(row[5]); used > 0 {
 			item["lastUsedMs"] = used

@@ -128,6 +128,11 @@ type APIToken struct {
 	Status     string // active | revoked
 	CreatedAt  time.Time
 	LastUsedAt sql.NullTime
+	// T3.9（迁移 v10）：显式 scope（admin|approver|readonly|robot；双读判定见
+	// EffectiveScope）+ 过期时间（NULL=不过期）+ 轮换链前驱（rotate=M3 卡）。
+	Scope       string
+	ExpiresMs   sql.NullInt64
+	RotatedFrom string
 }
 
 // CronJob 为 cron 定时任务行（FR-38；T3.2）。
@@ -396,7 +401,10 @@ CREATE TABLE IF NOT EXISTS api_tokens (
   tenant       TEXT NOT NULL DEFAULT 'default',
   status       TEXT NOT NULL DEFAULT 'active',
   created_ms   INTEGER NOT NULL,
-  last_used_ms INTEGER
+  last_used_ms INTEGER,
+  scope        TEXT NOT NULL DEFAULT 'robot',
+  expires_ms   INTEGER,
+  rotated_from TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_api_tokens_robot ON api_tokens(robot_id);
 
@@ -478,7 +486,7 @@ func (db *DB) migrate() error {
 		if err := db.sql.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&existing); err != nil {
 			return err
 		}
-		if existing > 9 {
+		if existing > 10 {
 			return fmt.Errorf("sqlite: unsupported future schema version %d", existing)
 		}
 		if existing >= 5 {
@@ -557,7 +565,11 @@ func (db *DB) migrate() error {
 		return err
 	}
 	// T3.8 cron 时区（v9）：严格相邻推进（v8 之后即 v9）。
-	return db.migrateCronTimezone()
+	if err := db.migrateCronTimezone(); err != nil {
+		return err
+	}
+	// T3.9 token scope/expiry（v10）：严格相邻推进（v9 之后即 v10）。
+	return db.migrateAPITokenScope()
 }
 
 // migrateWecomVersionReports v7（W2C CAP-VERSION）：device_client_reports 增
@@ -1612,14 +1624,27 @@ func (db *DB) InsertAPIToken(ctx context.Context, tokenHash, robotID, tenant str
 			if e := db.registeredRobotTx(ctx, tx, robotID); e != nil {
 				return e
 			}
-			_, e := tx.ExecContext(ctx, `INSERT INTO api_tokens(token_hash,robot_id,tenant,status,created_ms) VALUES(?,?,?,'active',?)`, tokenHash, robotID, tenant, at.UnixMilli())
+			_, e := tx.ExecContext(ctx, `INSERT INTO api_tokens(token_hash,robot_id,tenant,status,created_ms,scope,expires_ms,rotated_from) VALUES(?,?,?,'active',?,?,NULL,'')`, tokenHash, robotID, tenant, at.UnixMilli(), deriveTokenScope(robotID))
 			return e
 		})
 	}
+	// T3.9：scope 显式落列（派生规则与 v10 回填一致——保留名→对应 scope、
+	// 其余 robot）；显式 scope/有效期签发走 InsertAPITokenScoped。
 	_, err := db.sql.ExecContext(ctx, `
-INSERT INTO api_tokens(token_hash, robot_id, tenant, status, created_ms) VALUES (?,?,?,'active',?)`,
-		tokenHash, robotID, tenant, at.UnixMilli())
+INSERT INTO api_tokens(token_hash, robot_id, tenant, status, created_ms, scope, expires_ms, rotated_from) VALUES (?,?,?,'active',?,?,NULL,'')`,
+		tokenHash, robotID, tenant, at.UnixMilli(), deriveTokenScope(robotID))
 	return err
+}
+
+// deriveTokenScope 保留名派生规则（v10 回填与 InsertAPIToken 共用单一来源）。
+func deriveTokenScope(robotID string) string {
+	switch robotID {
+	case ReservedAdminScopeRobotID:
+		return TokenScopeAdmin
+	case ReservedApproverScopeRobotID:
+		return TokenScopeApprover
+	}
+	return TokenScopeRobot
 }
 
 // AddAllowedFileDomain 登记外链资源域白名单（SR-11；upsert）。
@@ -1652,11 +1677,11 @@ func (db *DB) AllowedFileDomains(ctx context.Context) ([]string, error) {
 // GetAPIToken 按 hash 查询令牌（原始 token 不落库——按 hash 索引查询即比对）。
 func (db *DB) GetAPIToken(ctx context.Context, tokenHash string) (APIToken, bool, error) {
 	row := db.sql.QueryRowContext(ctx, `
-SELECT token_hash, robot_id, tenant, status, created_ms, last_used_ms FROM api_tokens WHERE token_hash=?`, tokenHash)
+SELECT token_hash, robot_id, tenant, status, created_ms, last_used_ms, COALESCE(scope,'robot'), expires_ms, COALESCE(rotated_from,'') FROM api_tokens WHERE token_hash=?`, tokenHash)
 	var t APIToken
 	var created int64
 	var lastUsed sql.NullInt64
-	if err := row.Scan(&t.TokenHash, &t.RobotID, &t.Tenant, &t.Status, &created, &lastUsed); err != nil {
+	if err := row.Scan(&t.TokenHash, &t.RobotID, &t.Tenant, &t.Status, &created, &lastUsed, &t.Scope, &t.ExpiresMs, &t.RotatedFrom); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return APIToken{}, false, nil
 		}

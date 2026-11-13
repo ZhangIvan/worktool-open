@@ -275,13 +275,17 @@ func sha256Hex(s string) string {
 
 // requireScope 统一 Bearer scope 鉴权（requireAdmin/requireApprover/
 // requireAdminSubmit 单一来源，防三处语义漂移）：
-//   - 缺失 / 不存在 / 已吊销 → 401 INVALID_TOKEN（统一不分类，防探测面分类）；
+//   - 缺失 / 不存在 / 已吊销 / 已过期 → 401 INVALID_TOKEN（统一不分类，防探测
+//     面分类；过期仅 message 注明，不新增可探测分类码——T3.9 M2 过期门）；
 //   - 命中且 active 且 scope 匹配 → 放行（TouchAPIToken 留 last_used）；
 //   - 命中且 active 但为他面保留 scope（admin/approver）且 forbiddenCode 非空
 //     → 403 forbiddenCode（越权显式化，P0-3 scope 隔离：决议面拒 admin、
 //     提交面拒 approver）；业务 robot 令牌维持统一 401（CR ADM-1 口径不变）；
 //   - forbiddenCode 为空 = 旧语义（scope 不符并入 401）——既有管理端点不因
 //     本车道改行为，仅决议/提交两处严格化。
+//
+// scope 判定（T3.9 M1）改读 EffectiveScope（scope 列优先、回落 robot_id 保留
+// 值编码——双读），admin/approver/业务 token 全部现状口径不变。
 func (s *Server) requireScope(w http.ResponseWriter, r *http.Request, scope, forbiddenCode, forbiddenMsg string) *sqlite.APIToken {
 	auth := r.Header.Get("Authorization")
 	raw, ok := strings.CutPrefix(auth, "Bearer ")
@@ -298,16 +302,40 @@ func (s *Server) requireScope(w http.ResponseWriter, r *http.Request, scope, for
 		(&adminError{http.StatusUnauthorized, "INVALID_TOKEN", "token 无效或已吊销"}).write(w)
 		return nil
 	}
-	if t.RobotID == scope {
+	if now := s.now().UTC(); t.Expired(now) {
+		// 惰性过期审计（T3.9 §3.4：不加后台 sweeper；每令牌仅首次拒用登记
+		// ——以既有审计行为准去重，防持续探测刷屏）。
+		prefix := t.TokenHash
+		if len(prefix) > 8 {
+			prefix = prefix[:8]
+		}
+		s.insertTokenExpiredAuditOnce(r.Context(), prefix, &t, now)
+		(&adminError{http.StatusUnauthorized, "INVALID_TOKEN", "token 已过期（issue 时设定的有效期已届满；轮换/重签发后使用新令牌）"}).write(w)
+		return nil
+	}
+	if effective := t.EffectiveScope(); effective == scope {
 		_ = s.db.TouchAPIToken(r.Context(), t.TokenHash, s.now().UTC())
 		return &t
 	}
-	if forbiddenCode != "" && (t.RobotID == adminScopeRobotID || t.RobotID == approverScopeRobotID) {
-		(&adminError{http.StatusForbidden, forbiddenCode, forbiddenMsg}).write(w)
-		return nil
+	if forbiddenCode != "" {
+		if eff := t.EffectiveScope(); eff == adminScopeRobotID || eff == approverScopeRobotID {
+			(&adminError{http.StatusForbidden, forbiddenCode, forbiddenMsg}).write(w)
+			return nil
+		}
 	}
 	(&adminError{http.StatusUnauthorized, "INVALID_TOKEN", "token 无效、已吊销或非本面令牌"}).write(w)
 	return nil
+}
+
+// insertTokenExpiredAuditOnce api_token_expired 每令牌仅登记一次（subject=
+// hash 前 8 位；持续过期使用不重复刷屏——审计留痕以存在性去重）。
+func (s *Server) insertTokenExpiredAuditOnce(ctx context.Context, prefix string, t *sqlite.APIToken, now time.Time) {
+	rows, err := s.db.QueryDump(ctx, `SELECT count(*) FROM audit_log WHERE kind='api_token_expired' AND subject=?`, prefix)
+	if err != nil || len(rows) != 1 || rows[0][0] != "0" {
+		return // 已登记（或读失败保守跳过——审计非门禁，不阻断 401 语义）
+	}
+	_ = s.db.InsertAudit(ctx, nil, "api_token_expired", prefix,
+		fmt.Sprintf("scope=%s robot=%s expiredMs=%d（过期拒用，惰性登记）", t.EffectiveScope(), t.RobotID, t.ExpiresMs.Int64), now)
 }
 
 // requireAdmin 校验 Bearer 令牌为 admin scope（既有端点旧语义：scope 不符并入
@@ -457,15 +485,15 @@ type deviceItem struct {
 	WecomVersion             string `json:"wecomVersion"`
 	WecomVersionReportedAtMs int64  `json:"wecomVersionReportedAtMs"`
 	DeviceID                 string `json:"deviceId"`
-	RobotID                   string `json:"robotId"`
-	DeviceName                string `json:"deviceName"`
-	Status                    string `json:"status"`
-	TokenVersion              int64  `json:"tokenVersion"`
-	Epoch                     int64  `json:"epoch"`
-	PairedAtMs                int64  `json:"pairedAtMs"`
-	UpdatedAtMs               int64  `json:"updatedAtMs"`
-	Online                    bool   `json:"online"`
-	LastSessionMs             int64  `json:"lastSessionMs"`
+	RobotID                  string `json:"robotId"`
+	DeviceName               string `json:"deviceName"`
+	Status                   string `json:"status"`
+	TokenVersion             int64  `json:"tokenVersion"`
+	Epoch                    int64  `json:"epoch"`
+	PairedAtMs               int64  `json:"pairedAtMs"`
+	UpdatedAtMs              int64  `json:"updatedAtMs"`
+	Online                   bool   `json:"online"`
+	LastSessionMs            int64  `json:"lastSessionMs"`
 }
 
 // handleDevices 设备列表 + 在线状态（online 经 Deps.Online 探测；nil = 未接线
@@ -837,9 +865,17 @@ type openapiTokenResponse struct {
 	CreatedMs int64  `json:"createdMs"`
 }
 
+// openapiTokenExpiryCapMs 签发有效期上限（T3.9 §3.4 上限建议 180d，开放
+// 问题 3 渐进：缺省不过期=现状兼容，显式设置时封顶）。
+const openapiTokenExpiryCapMs = int64(180 * 24 * time.Hour / time.Millisecond)
+
 // handleOpenAPITokenIssue POST /api/v1/admin/robots/{robotId}/openapi-tokens
-// body 可选 {"tenant":"..."}；空体 / {} / tenant 留空 → 回落 default（CR ADM-1：
-// UI 留空占位符「default」即默认租户，不再 400）。仅体解析失败才 400。
+// body 可选 {"tenant":"...","scope":"robot|readonly","expiresInMs":N}（T3.9 M2
+// 扩展）；空体 / {} / tenant 留空 → 回落 default（CR ADM-1）。scope 缺省
+// robot（现状兼容）；admin/approver 只能走各自专用启动打印通道
+// （IssueAdminToken/IssueApproverToken，P0-3 分持纪律），经本端点互铸 → 403。
+// expiresInMs 缺省=不过期；>180d 拒绝。readonly 面（requireReadonly）=M3 卡，
+// 本期签出的 readonly 令牌两面均拒（fail-closed，无安全面）。
 func (s *Server) handleOpenAPITokenIssue(w http.ResponseWriter, r *http.Request) {
 	if s.requireAdmin(w, r) == nil {
 		return
@@ -851,17 +887,43 @@ func (s *Server) handleOpenAPITokenIssue(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	tenant := "default"
+	scope := sqlite.TokenScopeRobot
+	var expiresInMs int64
 	if body, _ := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10)); len(bytes.TrimSpace(body)) > 0 {
 		var req struct {
-			Tenant string `json:"tenant"`
+			Tenant      string `json:"tenant"`
+			Scope       string `json:"scope"`
+			ExpiresInMs int64  `json:"expiresInMs"`
 		}
 		if err := json.Unmarshal(body, &req); err != nil {
-			(&adminError{http.StatusBadRequest, "INVALID_BODY", "请求体须为 JSON 对象 {tenant}（tenant 留空 = 默认租户 default）"}).write(w)
+			(&adminError{http.StatusBadRequest, "INVALID_BODY",
+				"请求体须为 JSON 对象 {tenant?, scope?, expiresInMs?}（scope 缺省 robot；admin/approver 须走专用启动打印通道）"}).write(w)
 			return
 		}
 		if t := strings.TrimSpace(req.Tenant); t != "" {
 			tenant = t
 		}
+		if sc := strings.TrimSpace(req.Scope); sc != "" {
+			switch sc {
+			case sqlite.TokenScopeRobot, sqlite.TokenScopeReadonly:
+				scope = sc
+			case sqlite.TokenScopeAdmin, sqlite.TokenScopeApprover:
+				// P0-3 分持：admin/approver 令牌只经启动打印通道签发（分持纪律），
+				// 不开放经本端点互铸——沿用保留名硬拒测试口径（403）。
+				(&adminError{http.StatusForbidden, "SCOPE_FORBIDDEN",
+					"scope=admin/approver 不得经本端点签发（P0-3 分持：仅启动打印通道 IssueAdminToken/IssueApproverToken）"}).write(w)
+				return
+			default:
+				(&adminError{http.StatusBadRequest, "INVALID_SCOPE", "scope 须为 robot|readonly"}).write(w)
+				return
+			}
+		}
+		if req.ExpiresInMs < 0 || req.ExpiresInMs > openapiTokenExpiryCapMs {
+			(&adminError{http.StatusBadRequest, "INVALID_EXPIRY",
+				fmt.Sprintf("expiresInMs 须为 0..%d（缺省/0=不过期；上限 180d）", openapiTokenExpiryCapMs)}).write(w)
+			return
+		}
+		expiresInMs = req.ExpiresInMs
 	}
 	raw, err := wire.RandomHex(32)
 	if err != nil {
@@ -881,17 +943,25 @@ func (s *Server) handleOpenAPITokenIssue(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusCreated, openapiTokenResponse{Token: raw, RobotID: robotID, Tenant: tenant, CreatedMs: now.UnixMilli()})
 		return
 	}
-	if err := s.db.InsertAPIToken(r.Context(), sha256Hex(raw), robotID, tenant, now); err != nil {
+	var expiresMs int64
+	if expiresInMs > 0 {
+		expiresMs = now.Add(time.Duration(expiresInMs) * time.Millisecond).UnixMilli()
+	}
+	if err := s.db.InsertAPITokenScoped(r.Context(), sha256Hex(raw), robotID, tenant, scope, expiresMs, now); err != nil {
 		s.storeError(w, err)
 		return
 	}
-	if err := s.db.InsertAudit(r.Context(), nil, "admin_openapi_token_issued", robotID,
-		fmt.Sprintf("兼容面令牌签发 tenant=%s（仅存 hash，原始值一次返回）", tenant), now); err != nil {
+	detail := fmt.Sprintf("令牌签发 tenant=%s scope=%s expiresMs=%d（仅存 hash，原始值一次返回）", tenant, scope, expiresMs)
+	if err := s.db.InsertAudit(r.Context(), nil, "admin_openapi_token_issued", robotID, detail, now); err != nil {
 		s.storeError(w, err)
 		return
 	}
-	s.log.Printf("admin: 签发兼容面令牌 robot=%s tenant=%s（仅存 hash）", robotID, tenant)
-	writeJSON(w, http.StatusCreated, openapiTokenResponse{Token: raw, RobotID: robotID, Tenant: tenant, CreatedMs: now.UnixMilli()})
+	s.log.Printf("admin: 签发令牌 robot=%s tenant=%s scope=%s（仅存 hash）", robotID, tenant, scope)
+	resp := map[string]any{"token": raw, "robotId": robotID, "tenant": tenant, "scope": scope, "createdMs": now.UnixMilli()}
+	if expiresMs > 0 {
+		resp["expiresMs"] = expiresMs
+	}
+	writeJSON(w, http.StatusCreated, resp)
 }
 
 // handleOpenAPITokenList GET /api/v1/admin/robots/{robotId}/openapi-tokens

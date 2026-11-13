@@ -102,7 +102,7 @@ DROP TRIGGER cron_creation_clock_no_delete;
 DROP TRIGGER cron_creation_clock_no_rewind;
 DROP TABLE cron_creation_receipts;
 DROP TABLE cron_creation_clock;
-DELETE FROM schema_migrations WHERE version IN (6,7,8,9);`)
+DELETE FROM schema_migrations WHERE version IN (6,7,8,9,10);`)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -94,9 +94,9 @@ func OpenAPIIntent(commandType int) string { return openapiIntentByType[commandT
 // openapi 错误码（服务端分配段；已知上游值 0/101012/201011/201108/501011/501012/501013
 // 不复用不覆盖，spec §4.3/§9 Q2 完整表留 W-M4 apifox 全量冒烟冻结）。
 const (
-	openapiCodeSuccess          = 0
+	openapiCodeSuccess = 0
 	// S9 设备暂停门兼容码（与管理面 DEVICE_PAUSED 同语义；兼容码族 101001~ 后续顺延）
-	openapiCodeDevicePaused = 101019
+	openapiCodeDevicePaused     = 101019
 	openapiCodeInvalidBody      = 101001
 	openapiCodeUnknownCommand   = 101002
 	openapiCodeIdemKeyRequired  = 101003
@@ -251,6 +251,9 @@ func (s *Server) RevokeOpenAPIToken(ctx context.Context, rawToken string) error 
 
 // authenticate 校验 Bearer token 并核对 robotId 寻址一致（旧面 robotId 即身份
 // 的缺陷在此修复：token 与路径 robotId 须同时匹配）。成功返回令牌行（含租户）。
+// T3.9：scope 双读（EffectiveScope）+ 过期门（401 统一口径注明已过期 +
+// 惰性 api_token_expired 审计）+ 非 robot scope 拒入业务面（同一枚令牌不得
+// 双面行走——admin/approver/readonly 只能走管理/决议面）。
 func (s *Server) authenticate(ctx context.Context, r *http.Request, robotID string) (sqlite.APIToken, *apiError) {
 	// 保留名硬拒（CR ADM-1）：对 robotId=admin 寻址恰好命中 admin 令牌的
 	// t.RobotID == robotID 校验（非「寻址不匹配无意义」）——admin 令牌由此可
@@ -278,8 +281,26 @@ func (s *Server) authenticate(ctx context.Context, r *http.Request, robotID stri
 	if !found || t.Status != "active" {
 		return sqlite.APIToken{}, &apiError{http.StatusUnauthorized, "INVALID_TOKEN", "token 无效或已吊销（对齐上游 501012 robotKey 语义）"}
 	}
+	if now := s.Now().UTC(); t.Expired(now) {
+		// 惰性过期审计（每令牌一次，存在性去重防探测刷屏）。
+		prefix := t.TokenHash
+		if len(prefix) > 8 {
+			prefix = prefix[:8]
+		}
+		if rows, qerr := s.DB.QueryDump(ctx, `SELECT count(*) FROM audit_log WHERE kind='api_token_expired' AND subject=?`, prefix); qerr == nil && len(rows) == 1 && rows[0][0] == "0" {
+			_ = s.DB.InsertAudit(ctx, nil, "api_token_expired", prefix,
+				fmt.Sprintf("scope=%s robot=%s expiredMs=%d（过期拒用，惰性登记）", t.EffectiveScope(), t.RobotID, t.ExpiresMs.Int64), now)
+		}
+		return sqlite.APIToken{}, &apiError{http.StatusUnauthorized, "INVALID_TOKEN", "token 已过期（对齐上游 501012 robotKey 语义；轮换/重签发后使用新令牌）"}
+	}
 	if t.RobotID != robotID {
 		return sqlite.APIToken{}, &apiError{http.StatusForbidden, "ROBOT_MISMATCH", fmt.Sprintf("token 不属于 robot %s（对齐上游 501011 robotId 语义）", robotID)}
+	}
+	if t.EffectiveScope() != sqlite.TokenScopeRobot {
+		// T3.9：寻址一致后仍须 robot scope（列口径独立于保留名路径硬拒——
+		// 防手工落库的 scope 行倒灌业务面；同一枚令牌不得双面行走）。
+		return sqlite.APIToken{}, &apiError{http.StatusUnauthorized, "INVALID_TOKEN",
+			"token 无效或非本面令牌（兼容面仅接受 robot scope 业务令牌；admin/approver/readonly 不得双面行走）"}
 	}
 	_ = s.DB.TouchAPIToken(ctx, t.TokenHash, s.Now().UTC())
 	return t, nil

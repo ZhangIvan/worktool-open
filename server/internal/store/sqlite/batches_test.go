@@ -28,13 +28,14 @@ func TestBatchMigratePreservesLegacyRows(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// 迁移版本登记断言（严格相邻推进：v1..v9 全登记；v9=cron 时区，T3.8）。
+	// 迁移版本登记断言（严格相邻推进：v1..v10 全登记；v9=cron 时区/v10=token
+	// scope，T3.8/T3.9）。
 	rows, err := db.QueryDump(ctx, `SELECT version FROM schema_migrations ORDER BY version`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 9 {
-		t.Fatalf("迁移登记须为 v1..v9 共 9 行，got %d", len(rows))
+	if len(rows) != 10 {
+		t.Fatalf("迁移登记须为 v1..v10 共 10 行，got %d", len(rows))
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
@@ -47,7 +48,7 @@ func TestBatchMigratePreservesLegacyRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{
-		`DELETE FROM schema_migrations WHERE version IN (8,9)`,
+		`DELETE FROM schema_migrations WHERE version IN (8,9,10)`,
 		`DROP INDEX IF EXISTS idx_commands_batch`,
 		`DROP TABLE IF EXISTS batches`,
 		`ALTER TABLE commands DROP COLUMN batch_id`,
@@ -55,6 +56,9 @@ func TestBatchMigratePreservesLegacyRows(t *testing.T) {
 		`ALTER TABLE commands DROP COLUMN revision`,
 		`ALTER TABLE commands DROP COLUMN sort_key`,
 		`ALTER TABLE cron_jobs DROP COLUMN timezone`,
+		`ALTER TABLE api_tokens DROP COLUMN scope`,
+		`ALTER TABLE api_tokens DROP COLUMN expires_ms`,
+		`ALTER TABLE api_tokens DROP COLUMN rotated_from`,
 	} {
 		if _, err := db2.Exec(ctx, stmt); err != nil {
 			t.Fatalf("构造旧形状失败 %q: %v", stmt, err)

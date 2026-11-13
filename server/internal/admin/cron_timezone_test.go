@@ -1,5 +1,5 @@
 // T3.8 管理面透传锁测：创建端点 timezone 字段透传 scheduler 校验门
-//（Local/乱串 400；合法 IANA 接受且投影回显），列表投影带时区与本地墙钟。
+// （Local/乱串 400；合法 IANA 接受且投影回显），列表投影带时区与本地墙钟。
 package admin
 
 import (
