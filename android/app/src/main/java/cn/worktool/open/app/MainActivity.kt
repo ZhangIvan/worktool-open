@@ -54,6 +54,14 @@ import cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore
  * onDestroy 不再停止会话 = 持续在线）**。
  * SR-10：无任何伪装命名；G3：零遥测（所有数据仅本地 + 用户自配 server 会话）。
  */
+/**
+ * DEC-4/E8（2026-11-14）：NodeTreeDebugActivity 已迁 labDebug 源集——release/debug
+ * 变体无入口无活动（设置页按钮默认 gone 且零绑定、清单无声明）；labDebug 变体由
+ * LabApp.onCreate 安装 lab 专属入口绑定器（无反射；产品变体恒 null）。按钮留而
+ * 活动走=release 崩溃的隐患随之清偿：产品变体里按钮不可见也不可点。
+ */
+var labNodeTreeDebugEntryBinder: ((MainActivity) -> Unit)? = null
+
 class MainActivity : Activity() {
 
     private lateinit var settings: AppSettings
@@ -772,8 +780,11 @@ class MainActivity : Activity() {
 
         findViewById<Button>(R.id.main_btn_change_server).setOnClickListener { confirmChangeServer() }
         findViewById<Button>(R.id.main_btn_unpair).setOnClickListener { confirmUnpair() }
-        findViewById<Button>(R.id.main_btn_open_debug).setOnClickListener {
-            startActivity(Intent(this, NodeTreeDebugActivity::class.java))
+        // DEC-4/E8：调试入口按钮默认隐藏；lab 变体经 labNodeTreeDebugEntryBinder
+        // （LabApp 安装）恢复可见并绑定跳转——产品变体 binder 恒 null。
+        findViewById<Button>(R.id.main_btn_open_debug).apply {
+            visibility = View.GONE
+            labNodeTreeDebugEntryBinder?.invoke(this@MainActivity)
         }
 
         logSwitch.isChecked = settings.logEnabled

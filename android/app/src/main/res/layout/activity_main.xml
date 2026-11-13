@@ -486,11 +486,14 @@
                 <Button android:id="@+id/main_btn_recovery" android:layout_width="match_parent"
                     android:layout_height="wrap_content" android:text="@string/settings_recovery_history" />
 
+                <!-- DEC-4/E8：默认 gone（release/debug 无调试活动）；lab 变体由
+                     LabNodeTreeDebugEntry 绑定器恢复可见。 -->
                 <Button
                     android:id="@+id/main_btn_open_debug"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
+                    android:visibility="gone"
                     android:text="@string/guide_open_debug" />
 
                 <!-- 关于 -->

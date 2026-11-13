@@ -27,6 +27,9 @@ class LabApp : Application() {
     override fun onCreate() {
         super.onCreate()
         restoreLabHostException()
+        // DEC-4/E8（2026-11-14）：安装 lab 专属节点树调试入口绑定器（产品变体不装载
+        // 本类——MainActivity 的 labNodeTreeDebugEntryBinder 恒 null，按钮保持 gone）。
+        cn.worktool.open.app.installLabNodeTreeDebugEntry()
     }
 
     private fun restoreLabHostException() {

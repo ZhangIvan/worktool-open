@@ -16,8 +16,9 @@
     无存储/位置/相机等敏感权限；全部服务于「用户自配 server 的会话持续在线」，无遥测。
     labDebug 叠加层另声明 networkSecurityConfig 信任 lab CA。
   - 组件：MainActivity（LAUNCHER 入口，exported=true 仅为启动必需）+ 内部组件
-    （SetupGuideActivity 设置引导 / PairingActivity 配对引导 / NodeTreeDebugActivity 节点树
-    调试 / SessionForegroundService 前台服务 / BootCompletedReceiver 开机自启，均 exported=false）
+    （SetupGuideActivity 设置引导 / PairingActivity 配对引导 / SessionForegroundService
+    前台服务 / BootCompletedReceiver 开机自启，均 exported=false；NodeTreeDebugActivity
+    节点树调试已随 DEC-4/E8 迁 labDebug 叠加层，release/debug 无此组件）
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -58,11 +59,9 @@
             </intent-filter>
         </activity>
 
-        <!-- T2.4 节点树调试页：仅内部入口（MainActivity 按钮），exported=false（SR-10/G10）。 -->
-        <activity
-            android:name=".NodeTreeDebugActivity"
-            android:exported="false"
-            android:label="@string/debug_title" />
+        <!-- DEC-4/E8（2026-11-14）：节点树调试页迁 labDebug 源集（源+清单项+入口
+             按钮一并随迁）——release/debug 变体无此活动无入口；labDebug 清单叠加
+             层重新声明。原 T2.4 注记（仅内部入口/exported=false）语义在 lab 侧维持。 -->
 
         <!-- 产品冲刺 A 车道：配对引导流（未配对/重配对入口，exported=false，SR-10/G10 组件最小化）。 -->
         <activity

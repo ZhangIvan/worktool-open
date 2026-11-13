@@ -20,6 +20,14 @@
 
         <activity android:name="cn.worktool.open.app.lab.LabRecoveryHistoryActivity" android:exported="false" />
 
+        <!-- DEC-4/E8（2026-11-14）：节点树调试页随源迁入 labDebug 源集——release/debug
+             变体无此活动无入口（原 main 清单项已移除）。SR-10/G10 维持：exported=false，
+             仅内部入口（设置页按钮，由 LabApp 安装的 lab 专属绑定器恢复可见与点击）。 -->
+        <activity
+            android:name="cn.worktool.open.app.NodeTreeDebugActivity"
+            android:exported="false"
+            android:label="@string/debug_title" />
+
         <activity
             android:name="cn.worktool.open.app.lab.LabPairingActivity"
             android:exported="true"
