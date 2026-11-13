@@ -73,6 +73,14 @@ modernc.org/{cc/v4, ccgo/v4, fileutil, gc/v2, opt, sortutil}（BSD-3-Clause）�
 
 Go 工具链/标准库：Go 1.23（BSD-3-Clause 风格 Go 许可）。
 
+**标准库嵌入数据——time/tzdata**（T3.8/W6 F-3 登记）：`server/internal/scheduler`
+经 blank import `_ "time/tzdata"` 把 IANA Time Zone Database 副本嵌入服务端单
+二进制（约 +450KB；宿主机无系统 zoneinfo——Windows/精简容器——时 IANA 命名
+时区解析仍可复现）。IANA 声明该数据库为 **public domain**（依据=本仓库构建
+所用 Go 工具链 `$GOROOT/lib/time/README` 原文："The IANA asserts that the
+database is in the public domain."；详见 https://www.iana.org/time-zones 与
+RFC 6557）。数据版本随 Go 工具链发行（不自管快照、不单独更新）。
+
 ## 构建工具链（不随产物分发）
 
 | 工具 | 版本 | License |

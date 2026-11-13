@@ -115,6 +115,14 @@ CREATE INDEX IF NOT EXISTS idx_commands_batch ON commands(batch_id, child_key);
 请求头 `If-Match: <revision>`：携带且不匹配 → 409 `REVISION_CONFLICT`；不携带 = 现状
 语义（管理台 v1 逐步切换，不强制破坏）。
 
+> **v0.2 定稿取代脚注（W6 F-4）**：本节以下条文已由实现批 D-DEL 决策取代——
+> ① 建批行的草稿存储：§1.3「行载荷在 commands」与「rows 草稿登记」的矛盾按
+> D-DEL-1 定稿为 batches.rows_json 存草稿+回执指针（受理后权威载荷在 commands），
+> 上表「建批」行按此读；② 上表「批次取消」行的 `CancelBeforeDelivery`（旧行号）
+> 按 D-DEL-2 定稿为同族回执原子变体 `CancelQueuedWithReceiptIfMatch`（E04 取消 +
+> 101018 回执同事务 + If-Match 条件占用），语义强于草案锚点；③ DELETE 行的取消
+> 实现同②。
+
 ### 1.5 前端合同（交互图05：批量编排行编辑器）
 
 逐条对照 `05-batch-row-validation.png` 与 v3 规格 §13.2：
@@ -150,6 +158,13 @@ CREATE INDEX IF NOT EXISTS idx_commands_batch ON commands(batch_id, child_key);
 4. sort_key 引入后 `handleQueuePriority` 的 created_at 改写路径退役（保留一版双写过渡，
    旧行 sort_key=0 视为「未重排，按 created_at」），两版后删除改写语句；回归测试锁定
    created_at 不可变。
+   > **v0.2 定稿取代脚注（W6 F-4）**：本条「一版双写过渡、两版后删除」已被
+   > D-DEL-3 取代——排序公式 `CASE WHEN sort_key<>0 THEN sort_key ELSE
+   > created_at END` 对零值行天然回落，双写过渡失去必要性，改写语句在实现批
+   > （218083a）即退役；W6 审计修复（F-1）进一步把同一语义推广到兼容面两处
+   > 插队（REST queue/priority 与 sendRawMessage up:true）——三面统一
+   > sort_key+revision 条件门，全仓 created_at 改写路径清零。本条原文保留作
+   > 设计演进记录。
 
 ### 1.7 里程碑（T3.7）
 
