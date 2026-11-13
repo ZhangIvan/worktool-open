@@ -352,6 +352,16 @@ def all_sql_strings(u):
     return vals
 
 
+# Q2 补充交互覆盖（W6 审计补位）：tasks-send 选中设备后渲染
+# 「选中设备卡（pickbox）+ 执行设备条」两个 ID 呈现位
+def _ts_select_device(pg):
+    pg.select_option("#send-device", index=1)
+    pg.wait_for_timeout(400)
+
+
+Q2_EXTRA_INTERACT = {"tasks-send": _ts_select_device}
+
+
 class Collector:
     def __init__(self, binary, run_dir, tz_id, width=1440):
         self.binary = binary
@@ -481,14 +491,17 @@ class Collector:
         self.capture["stname"] = stname
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
+            # Q2 补充交互（W6 审计补位）：w2h 无 interact 的页面中，tasks-send 的
+            # 设备选中上下文（pickbox/执行设备条）是 ID 呈现位——选中首台设备覆盖
             for spec in PAGES:
                 inst = spec.get("base", "A")
                 empty = spec.get("empty_route")
                 entries = {}
+                interact = spec.get("interact") or Q2_EXTRA_INTERACT.get(spec["key"])
                 # normal 态（A/B 实例合成数据）
                 got = self.open_page(
                     browser, self.bases[inst], self.tokens[inst], spec["route"],
-                    spec["main"], spec["normal"], spec.get("interact"))
+                    spec["main"], spec["normal"], interact)
                 got["inst"] = inst
                 entries["normal"] = got
                 # empty 态：D2 页（base B）用自身空查询（interact_empty）；

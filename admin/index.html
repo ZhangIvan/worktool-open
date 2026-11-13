@@ -2511,7 +2511,7 @@ function onDeviceChange() {
     "<div class='row' style='margin:0'><b>" + esc(d.deviceName || "未命名设备") + "</b>" +
     "<span class='pill " + (d.online ? "on' title='网关探测到活跃连接" : "off' title='网关无活跃连接") + "'>" + (d.online ? "在线" : "离线") + "</span>" +
     (d.status === "paused" ? "<span class='pill st-paused'>已暂停</span>" : "") +
-    "<span class='dim mono'>" + esc(d.deviceId) + "</span></div>" +
+    "<span class='dim'>" + shortId(d.deviceId) + "</span></div>" +
     "<div class='dim' style='margin-top:4px'>robot 绑定：" + (d.robotId ? "<span class='mono'>" + esc(d.robotId) + "</span>" : "未绑定") +
     " · 最近会话：" + fmtMs(d.lastSessionMs) + " · epoch " + esc(String(d.epoch)) + "</div>" +
     "<div class='dim' style='margin-top:4px'>就绪状态：" + esc(g.reason) + "</div>";
@@ -2529,7 +2529,7 @@ function onDeviceChange() {
   }
   if (ctx) {
     ctx.style.display = "flex";
-    ctx.innerHTML = "<b>执行设备：</b> " + esc(d.deviceName || "未命名设备") + " · target: <span class='mono'>" + esc(d.deviceId) + "</span>" +
+    ctx.innerHTML = "<b>执行设备：</b> " + esc(d.deviceName || "未命名设备") + " · target: " + shortId(d.deviceId) +
       (d.status === "paused" ? "<span class='pill st-paused'>已暂停（草稿可填，提交将被拒收 409）</span>" : "") +
       (!d.online ? "<span class='pill off'>离线（可排队，提交前需勾选确认）</span>" : "");
   }
