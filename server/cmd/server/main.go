@@ -116,6 +116,13 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 			return fmt.Errorf("boot: D2 recovery: %w", err)
 		}
 	}
+	// X11（PROVISIONAL 组合模式启动审计）：D2 runtime 与 ImmutableRobotOwnership
+	// 同时激活时显式留痕组合态与运行时降级清单（降级=组合面明确不可用，非放宽）：
+	// 普通 511/512/513/515 查询推送、普通被动事件 101-105、会话事件 type 5/6、
+	// 管理台指令提交（无 owner scope）与 token scope/expiresInMs 定制。
+	if cfg.EnableCombinedD2Registry {
+		logger.Printf("boot: PROVISIONAL X11 combined mode active (D2 query retention + immutable robot registry): retained 503/505/506/507 and 239-attached-504 admission enabled via the unchanged D2 owner chain; ordinary 511/512/513/515 pushes, ordinary passive events 101-105, session events and admin-console command submission remain registry-rejected (audited degradation)")
+	}
 	machine := statemachine.Default()
 	pipeline := scheduler.New(db, machine)
 	pipeline.QueryRetention = runtimeRetention
