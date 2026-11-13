@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"cn.worktool.open/server/internal/scheduler"
 	sqlitestore "cn.worktool.open/server/internal/store/sqlite"
@@ -159,6 +160,82 @@ func batchRowState(row batchRowDraft, cmd *sqlitestore.Command) string {
 	return cmd.State
 }
 
+// batchListDefaultLimit / batchListMaxLimit 列表分页尺度（管理台列表页；
+// 根投影不含行级回执——行级现行态以 GET /batches/{batchId} 聚合读为准）。
+const (
+	batchListDefaultLimit = 50
+	batchListMaxLimit     = 200
+)
+
+// handleBatchesList GET /api/v1/admin/batches?limit=&offset=：批次根列表
+// （管理台批次列表页数据面；W3A 接线补缺）。投影批次根字段 + 分页游标；
+// status 与详情共用同一读侧推导（batchProjectedStatus：全部行终态 → closed，
+// 根行持久值仅 open|submitted）——同源同推导，行级明细以聚合读为准。
+func (s *Server) handleBatchesList(w http.ResponseWriter, r *http.Request) {
+	if s.requireAdmin(w, r) == nil {
+		return
+	}
+	limit := batchListDefaultLimit
+	if v := strings.TrimSpace(r.URL.Query().Get("limit")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > batchListMaxLimit {
+			(&adminError{http.StatusBadRequest, "INVALID_LIMIT",
+				"limit 须为 1.." + strconv.Itoa(batchListMaxLimit) + " 的整数"}).write(w)
+			return
+		}
+		limit = n
+	}
+	offset := 0
+	if v := strings.TrimSpace(r.URL.Query().Get("offset")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			(&adminError{http.StatusBadRequest, "INVALID_OFFSET", "offset 须为 >=0 的整数"}).write(w)
+			return
+		}
+		offset = n
+	}
+	ctx := r.Context()
+	rows, err := s.db.QueryDump(ctx, `
+SELECT batch_id, COALESCE(note,''), status, row_count, created_ms, rows_json
+FROM batches ORDER BY created_ms DESC, rowid DESC LIMIT ? OFFSET ?`, strconv.Itoa(limit), strconv.Itoa(offset))
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	total := -1
+	if trows, terr := s.db.QueryDump(ctx, `SELECT COUNT(*) FROM batches`); terr == nil && len(trows) == 1 {
+		if n, perr := strconv.ParseInt(strings.TrimSpace(trows[0][0]), 10, 64); perr == nil {
+			total = int(n)
+		}
+	}
+	// 状态与详情同源同推导（batchProjectedStatus）：全部行终态的批次在列表
+	// 同样投影 closed——同一实现，杜绝列表/详情口径漂移（W6 独审第 3 项）。
+	// rows_json 损坏 → 整表 500（宁停不错，与详情同口径）。
+	items := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		count, _ := strconv.Atoi(strings.TrimSpace(row[3]))
+		created, _ := strconv.ParseInt(strings.TrimSpace(row[4]), 10, 64)
+		batch := sqlitestore.Batch{
+			BatchID: row[0], Note: row[1], Status: row[2], RowsJSON: row[5],
+			RowCount: count, CreatedAt: time.UnixMilli(created),
+		}
+		projected, perr := s.batchProjectedStatus(ctx, batch)
+		if perr != nil {
+			s.storeError(w, perr)
+			return
+		}
+		items = append(items, map[string]any{
+			"batchId": row[0], "note": row[1], "status": projected,
+			"rowCount": count, "createdAtMs": created,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"batches": items, "count": len(items), "offset": offset, "limit": limit,
+		"total": total, "hasMore": offset+len(items) < total,
+		"noteSemantics": "列表 status 与详情共用同一行级终态推导（全部行终态即 closed；根行持久值仅 open|submitted）；行级现行态/摘要以 GET /api/v1/admin/batches/{batchId} 聚合读为准（未知不并入失败）",
+	})
+}
+
 // handleBatchGet GET /api/v1/admin/batches/{batchId}：批次聚合读（行清单 +
 // 各行现行态 + 摘要计数）。未知项保持未知，不并入失败（v3 规格 §13.1）。
 func (s *Server) handleBatchGet(w http.ResponseWriter, r *http.Request) {
@@ -198,6 +275,22 @@ func (s *Server) handleBatchGet(w http.ResponseWriter, r *http.Request) {
 	allTerminal := len(rows) > 0
 	for _, row := range rows {
 		item := map[string]any{"childKey": row.ChildKey, "target": row.Target, "type": row.Type, "dryRun": row.DryRun}
+		// W3A 管理台行编辑回显：草稿字段（params/payload/approvalId）原样投影——
+		// PUT 是整行覆写语义，无回显则编辑面只能盲写（静默清空行参数）。
+		// rows_json 由 json.Marshal 产生，payload 内嵌 JSON 必然可解。
+		if row.Params != nil {
+			item["params"] = row.Params
+		}
+		if len(row.Payload) > 0 {
+			item["payload"] = row.Payload
+		}
+		if row.ApprovalID != "" {
+			item["draftApprovalId"] = row.ApprovalID
+		}
+		if row.Receipt != nil && row.Receipt.SubmittedMs > 0 {
+			// 对账证据：最近一次提交尝试时刻（受理门崩溃窗口定位）。
+			item["submittedMs"] = row.Receipt.SubmittedMs
+		}
 		var live *sqlitestore.Command
 		if c, ok := byChild[row.ChildKey]; ok {
 			live = &c
@@ -224,9 +317,7 @@ func (s *Server) handleBatchGet(w http.ResponseWriter, r *http.Request) {
 			summary["inFlight"]++
 		}
 		if st, ok := item["state"].(string); ok {
-			switch st {
-			case "succeeded", "failed", "expired", "rejected", "cancelled", "execution_unknown":
-			default:
+			if !batchStateIsTerminal(st) {
 				allTerminal = false
 			}
 		}
@@ -269,6 +360,48 @@ func (s *Server) handleBatchGet(w http.ResponseWriter, r *http.Request) {
 		"rows": items, "summary": summary,
 		"noteSemantics": "逐行独立受理，不承诺整批全成或全败（v3 规格 §13.1）",
 	})
+}
+
+// batchStateIsTerminal 行状态终态判定（详情/列表共用——单一实现，杜绝两处
+// 口径漂移）。execution_unknown 计终态：外部副作用结果未知不再迁移（§六
+// 防倒退——未知不自动重试也不阻塞批次收敛视图）。
+func batchStateIsTerminal(state string) bool {
+	switch state {
+	case "succeeded", "failed", "expired", "rejected", "cancelled", "execution_unknown":
+		return true
+	}
+	return false
+}
+
+// batchProjectedStatus 批次状态读侧投影（列表与详情同源同推导）：根行持久
+// 值仅 open|submitted（终态由设备事件驱动，无写侧回填 closed）；全部行终态
+// 时两处一致投影 closed。rows_json 损坏 → 错误（宁停不错，与详情同口径）。
+func (s *Server) batchProjectedStatus(ctx context.Context, batch sqlitestore.Batch) (string, error) {
+	rows, err := parseBatchRows(batch.RowsJSON)
+	if err != nil {
+		return "", err
+	}
+	if len(rows) == 0 {
+		return batch.Status, nil
+	}
+	cmds, err := s.db.BatchCommands(ctx, batch.BatchID)
+	if err != nil {
+		return "", err
+	}
+	byChild := make(map[string]sqlitestore.Command, len(cmds))
+	for _, c := range cmds {
+		byChild[c.ChildKey] = c
+	}
+	for _, row := range rows {
+		var live *sqlitestore.Command
+		if c, ok := byChild[row.ChildKey]; ok {
+			live = &c
+		}
+		if !batchStateIsTerminal(batchRowState(row, live)) {
+			return batch.Status, nil
+		}
+	}
+	return "closed", nil
 }
 
 // handleBatchRowPut PUT /api/v1/admin/batches/{batchId}/rows/{childKey}：改行

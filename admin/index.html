@@ -1381,6 +1381,7 @@ var ROUTES = {
   "tasks-queue":     { ws: "tasks",   title: "指令队列",     render: renderQueue },
   "tasks-approvals": { ws: "tasks",   title: "审批",         render: renderApprovals },
   "tasks-cron":      { ws: "tasks",   title: "定时任务",     render: renderCronJobs },
+  "tasks-batches":   { ws: "tasks",   title: "批量执行",     render: renderBatches },
   "obs-execlogs":    { ws: "obs",     title: "执行日志",     render: renderObsExecLogs },
   "obs-messages":    { ws: "obs",     title: "消息观察",     render: renderMessageObservations },
   "int-deliveries":  { ws: "obs",     title: "回调记录",     render: renderCallbackLogs },
@@ -1446,7 +1447,7 @@ window.addEventListener("hashchange", route);
 // 工作区子页签（任务/观测/设置 内二级导航；工作台与设备用面包屑）
 function wsTabs(ws, active) {
   var TABS = {
-    tasks: [["tasks-history", "任务中心"], ["tasks-send", "新建任务"], ["tasks-current", "任务轨迹"], ["tasks-queue", "指令队列"], ["tasks-approvals", "审批"], ["tasks-cron", "定时任务"]],
+    tasks: [["tasks-history", "任务中心"], ["tasks-send", "新建任务"], ["tasks-current", "任务轨迹"], ["tasks-queue", "指令队列"], ["tasks-approvals", "审批"], ["tasks-cron", "定时任务"], ["tasks-batches", "批量执行"]],
     obs: [["obs-execlogs", "执行日志"], ["obs-messages", "消息观察"], ["int-deliveries", "回调记录"], ["audit", "审计日志"]],
     config: [["int-callbacks", "回调配置"], ["capture-approvals", "采集范围审批"], ["int-api", "OpenAPI 接入"], ["settings", "安全设置"]]
   };
@@ -5516,6 +5517,7 @@ var TOKEN_ISSUE_ATTEMPTS = Object.create(null);
 var TOKEN_ISSUE_LOCK_KEY = "wt.admin.token-issue.locks.v1";
 function installTokenIssueAction(reload) {
   var button = $("tk-issue"), robotInput = $("tk-robot"), tenantInput = $("tk-tenant"), issued = $("tk-issued");
+  var scopeSel = $("tk-scope"), expiryInput = $("tk-expiry"); // W3A：scope/expiry 字段管理（缺省不发送 = 现状兼容）
   var auth = AUTH_REVISION, route = location.hash, edit = 0, completed = false, storageReady = true;
   function current() { return AUTH_REVISION === auth && location.hash === route && $("tk-issue") === button && $("tk-issued") === issued; }
   function persist() {
@@ -5529,17 +5531,40 @@ function installTokenIssueAction(reload) {
   } catch (_) { storageReady = false; }
   robotInput.addEventListener("input", function () { edit++; });
   tenantInput.addEventListener("input", function () { edit++; });
+  if (scopeSel) scopeSel.addEventListener("change", function () { edit++; });
+  if (expiryInput) expiryInput.addEventListener("input", function () { edit++; });
   button.onclick = function () {
     if (!current() || completed) return;
     var robot = robotInput.value.trim(), tenant = tenantInput.value.trim(), revision = edit;
+    var scope = scopeSel ? String(scopeSel.value || "").trim() : "";
+    var expiryDaysRaw = expiryInput ? String(expiryInput.value || "").trim() : "";
+    var expiryMs = 0;
+    if (expiryDaysRaw) {
+      var days = Number(expiryDaysRaw);
+      if (!isFinite(days) || days < 0 || days > 180 || !Number.isInteger(days)) {
+        banner("有效期须为 0..180 的整数天数（留空/0 = 不过期）。");
+        return;
+      }
+      if (days > 0) expiryMs = days * 86400000;
+    }
     if (!robot) { banner("robotId 必填。"); return; }
     if (!storageReady) { banner("无法可靠保存签发状态，已停止签发；请先恢复浏览器会话存储。"); return; }
     if (TOKEN_ISSUE_ATTEMPTS[robot]) { banner("该 robot 的令牌签发结果待核；请只读检查令牌列表和审计，不要重复签发。原始值不能通过列表恢复。"); return; }
     TOKEN_ISSUE_ATTEMPTS[robot] = "pending";
     if (!persist()) { delete TOKEN_ISSUE_ATTEMPTS[robot]; banner("无法保存签发状态，未发送请求。"); return; }
     button.disabled = true;
-    function sameIntent() { return current() && revision === edit && robotInput.value.trim() === robot && tenantInput.value.trim() === tenant; }
-    api("POST", "/api/v1/admin/robots/" + encodeURIComponent(robot) + "/openapi-tokens", tenant ? { tenant: tenant } : undefined, undefined, sameIntent)
+    function sameIntent() {
+      return current() && revision === edit && robotInput.value.trim() === robot && tenantInput.value.trim() === tenant &&
+        (scopeSel ? String(scopeSel.value || "").trim() === scope : true) &&
+        (expiryInput ? String(expiryInput.value || "").trim() === expiryDaysRaw : true);
+    }
+    // 缺省不发送 scope/expiresInMs = 现状兼容（普通装配缺省 robot/不过期；
+    // ImmutableRobotOwnership 候选装配下显式定制会被 400 明示拒绝，不静默丢弃）。
+    var body = {};
+    if (tenant) body.tenant = tenant;
+    if (scope) body.scope = scope;
+    if (expiryMs > 0) body.expiresInMs = expiryMs;
+    api("POST", "/api/v1/admin/robots/" + encodeURIComponent(robot) + "/openapi-tokens", Object.keys(body).length ? body : undefined, undefined, sameIntent)
       .then(function (j) {
         if (!sameIntent() || !j || j.robotId !== robot || typeof j.token !== "string" || !j.token.trim()) {
           TOKEN_ISSUE_ATTEMPTS[robot] = "unknown"; persist();
@@ -5550,10 +5575,13 @@ function installTokenIssueAction(reload) {
         delete TOKEN_ISSUE_ATTEMPTS[robot]; persist();
         $("tk-state").className = "headlink pill on"; $("tk-state").textContent = "凭证已签发";
         $("tk-state2").textContent = "已签发（原始值见下方，仅此一次）";
-        issued.innerHTML = "<div class='warnbox'>robot " + esc(robot) + " 令牌（<b>仅此一次显示，仅存 hash</b>；关闭后不可恢复，请立即保存到受控凭据库）：<div class='mono' style='word-break:break-all'>" + esc(j.token) + "</div></div>";
+        issued.innerHTML = "<div class='warnbox'>robot " + esc(robot) + " 令牌（<b>仅此一次显示，仅存 hash</b>；关闭后不可恢复，请立即保存到受控凭据库）：<div class='mono' style='word-break:break-all'>" + esc(j.token) + "</div></div>" +
+          "<p class='dim'>签发参数：scope " + esc(j.scope || "robot") + (j.expiresMs ? " · 有效期至 " + fmtMs(j.expiresMs) : " · 不过期") + "</p>";
         okmsg("令牌已签发；本页已完成本次签发，不会重复提交"); reload();
       }).catch(function (e) {
-        if (e && (e.status === 401 || e.status === 403)) { delete TOKEN_ISSUE_ATTEMPTS[robot]; persist(); if (current()) button.disabled = false; }
+        // 明确 4xx（校验/保留名/装配不支持/鉴权）= 服务端确定未签发，解除锁可修正重试；
+        // 5xx/超时/网络 = 结果未知，锁存 unknown 只读核对。
+        if (e && e.status >= 400 && e.status < 500) { delete TOKEN_ISSUE_ATTEMPTS[robot]; persist(); if (current()) button.disabled = false; }
         else { TOKEN_ISSUE_ATTEMPTS[robot] = "unknown"; persist(); if (current()) banner("令牌签发结果未知；请只读核对列表和审计，不要重复签发。"); }
       });
   };
@@ -5572,9 +5600,11 @@ function renderApi() {
     "<section class='card'><div class='sect'><div class='no'>" + ico("key", 20) + "</div><div class='bd'>" +
     "<h3>凭证草稿 <span class='hint'>签发 robot 令牌（原始值一次显示）</span><span class='headlink pill unk' id='tk-state'>尚未创建访问凭证</span></h3>" +
     "<div class='kvrow'><span class='k'>名称</span><span class='v'>robot 访问令牌（作用域随 robot）</span></div>" +
-    "<div class='kvrow'><span class='k'>权限草稿</span><span class='v'>scope robot:{robotId}（跨 robot 访问被拒绝）</span></div>" +
+    "<div class='kvrow'><span class='k'>权限草稿</span><span class='v'>scope robot:{robotId}（跨 robot 访问被拒绝）；可选 readonly（只读面当前 fail-closed：两面均拒，无安全面）</span></div>" +
     "<div class='kvrow'><span class='k'>访问范围 robotId</span><span class='v'><input id='tk-robot' size='14' placeholder='robotId'></span></div>" +
     "<div class='kvrow'><span class='k'>tenant</span><span class='v'><input id='tk-tenant' placeholder='留空 = default' size='12'></span></div>" +
+    "<div class='kvrow'><span class='k'>scope（可选）</span><span class='v'><select id='tk-scope'><option value='' selected>缺省 robot（不发送该字段）</option><option value='robot'>robot（业务面）</option><option value='readonly'>readonly（只读面，当前两面均拒）</option></select></span></div>" +
+    "<div class='kvrow'><span class='k'>有效期（可选）</span><span class='v'><input id='tk-expiry' size='6' placeholder='天'> 天（留空/0 = 不过期；上限 180 天；ImmutableRobotOwnership 候选装配下定制会被 400 拒绝）</span></div>" +
     "<div class='kvrow'><span class='k'>token</span><span class='v dim' id='tk-state2'>未生成（签发后仅此一次显示）</span></div>" +
     "<div id='tk-issued'></div>" +
     "</div></div></section>" +
@@ -5594,31 +5624,39 @@ function renderApi() {
     "<li><b>API base</b>：本服务同源（示例占位 <span class='mono'>https://example.invalid</span>；以实际部署域名为准）。</li>" +
     "<li><b>认证</b>：<span class='mono'>Authorization: Bearer &lt;robot token&gt;</span>；令牌仅存 SHA-256 hash，原始值签发时一次返回。</li>" +
     "<li><b>作用域</b>：令牌按 robot 绑定（跨 robot 访问被拒绝）；管理面令牌（scope=admin）与审批决议令牌（scope=approver）经服务器启动参数 <span class='mono'>-issue-admin-token</span> / <span class='mono'>-issue-approver-token</span> 签发，不在本页管理——双向 scope 隔离（P0-3）：决议令牌不能提交指令（403 ADMIN_SCOPE_REQUIRED），管理令牌不能决议（403 APPROVER_SCOPE_REQUIRED）。</li>" +
-    "<li><b>能力边界（如实标注）</b>：细粒度 scope、令牌过期时间、单令牌吊销/轮换、调用诊断记录——服务端<b>未提供</b>，本页不虚构开关或字段。</li>" +
+    "<li><b>能力边界（如实标注）</b>：签发可选 scope（robot|readonly）与有效期（≤180 天，缺省不过期），列表展示 tokenScope 与到期时刻；细粒度 scope（按指令/资源）、单令牌吊销/轮换、调用诊断记录——服务端<b>未提供</b>，本页不虚构开关或字段。readonly 面（requireReadonly）当前 fail-closed：签出的 readonly 令牌两面均拒。</li>" +
     "<li><b>待定义、不可调用</b>：215–217 防骚扰规则（具体契约待确认）；231／232 语音／视频通话（方向与参数待确认）；241／242 业务未知。七项未实现，是否纳入首发待确认。</li>" +
     "<li><b>文档</b>：协议契约与指令状态机见仓库 <span class='mono'>docs/</span>、<span class='mono'>protocol/</span>（本页不引外部资源）。</li>" +
     "</ul></section>" +
     "<section class='card'><h3>令牌凭据 <span class='hint'>列表仅显示 hash 前 8 位；原始值签发时一次显示，关闭后不可恢复</span></h3>" +
     "<div class='row'><button id='tk-refresh' class='mini'>刷新列表</button></div>" +
-    "<table><thead><tr><th>hash 标识</th><th>scope</th><th>tenant</th><th>状态</th><th>签发时间</th><th>最近使用</th><th>操作</th></tr></thead>" +
-    "<tbody id='tk-body'><tr><td colspan='7' class='empty'>加载中…</td></tr></tbody></table>" +
-    "<p class='note'>吊销范围（如实）：当前后端仅支持按 robot <b>全量吊销</b>——按钮即「吊销该 robot 的全部有效令牌」，受影响集成需换用新令牌；不存在单令牌吊销。保留名 admin/approver 的 scope 令牌不适用兼容面吊销；过期时间服务端未提供（状态列无 expiry 语义）。</p></section>";
+    "<table><thead><tr><th>hash 标识</th><th>scope</th><th>tokenScope</th><th>tenant</th><th>状态</th><th>签发时间</th><th>有效期至</th><th>最近使用</th><th>操作</th></tr></thead>" +
+    "<tbody id='tk-body'><tr><td colspan='9' class='empty'>加载中…</td></tr></tbody></table>" +
+    "<p class='note'>吊销范围（如实）：当前后端仅支持按 robot <b>全量吊销</b>——按钮即「吊销该 robot 的全部有效令牌」，受影响集成需换用新令牌；不存在单令牌吊销。保留名 admin/approver 的 scope 令牌不适用兼容面吊销。有效期列 = 服务端 expiresMs 投影（未设置 = 不过期）；到期判定在鉴权时按当前时刻重检（等号拒绝）。</p></section>";
   var tokenViewAuth = AUTH_REVISION, tokenViewRoute = location.hash, tokenViewBody = $("tk-body");
   function tokenViewCurrent() { return AUTH_REVISION === tokenViewAuth && location.hash === tokenViewRoute && $("tk-body") === tokenViewBody; }
+  var tkListGen = 0;
   function tkLoad() {
     if (!tokenViewCurrent()) return;
-    setState($("tk-body"), "loading", 7);
-    api("GET", "/api/v1/admin/tokens", undefined, undefined, tokenViewCurrent).then(function (j) {
-      if (!tokenViewCurrent()) return;
+    var read = ++tkListGen;
+    function currentRead() { return tokenViewCurrent() && read === tkListGen; }
+    setState($("tk-body"), "loading", 9);
+    api("GET", "/api/v1/admin/tokens", undefined, undefined, currentRead).then(function (j) {
+      if (!currentRead()) return;
       var rows = (j.tokens || []).map(function (t) {
         var isScope = t.scope.indexOf("admin") === 0 || t.scope.indexOf("approver") === 0;
         var revoke = isScope ? "<span class='dim'>scope 令牌（服务器签发，不在本页操作）</span>"
           : "<button class='no mini' data-tkrev='" + esc(t.robotId) + "'>吊销该 robot 全部有效令牌</button>";
-        return "<tr><td class='mono'>" + esc(t.hashPrefix8) + "…</td><td>" + esc(t.scope) + "</td><td>" + esc(t.tenant) + "</td>" +
+        var exp = t.expiresMs ? fmtMs(t.expiresMs) : "不过期";
+        var expired = t.expiresMs && Number(t.expiresMs) <= Date.now();
+        return "<tr><td class='mono'>" + esc(t.hashPrefix8) + "…</td><td>" + esc(t.scope) + "</td>" +
+          "<td class='mono'>" + esc(t.tokenScope || "robot") + "</td><td>" + esc(t.tenant) + "</td>" +
           "<td><span class='pill st-" + esc(t.status) + "'>" + esc(t.status) + "</span></td>" +
-          "<td class='mono'>" + fmtMs(t.createdMs) + "</td><td class='mono'>" + fmtMs(t.lastUsedMs) + "</td><td>" + revoke + "</td></tr>";
+          "<td class='mono'>" + fmtMs(t.createdMs) + "</td>" +
+          "<td class='mono'>" + (expired ? "<span class='pill st-expired'>已到期</span> " : "") + exp + "</td>" +
+          "<td class='mono'>" + fmtMs(t.lastUsedMs) + "</td><td>" + revoke + "</td></tr>";
       });
-      $("tk-body").innerHTML = rows.join("") || "<tr><td colspan='7' class='empty'>暂无令牌</td></tr>";
+      $("tk-body").innerHTML = rows.join("") || "<tr><td colspan='9' class='empty'>暂无令牌</td></tr>";
       forEach("[data-tkrev]", function (b) {
         b.onclick = function () {
           var rid = b.getAttribute("data-tkrev");
@@ -5626,20 +5664,462 @@ function renderApi() {
             "<p>确认吊销 robot <span class='mono'>" + esc(rid) + "</span> 名下<b>全部 active</b> 令牌？</p>" +
             "<p class='dim'>该 robot 的所有在用集成将立即 401，须换用新签发令牌；这是当前后端唯一的吊销粒度（无单令牌吊销）。操作落审计。</p>",
             "确认吊销", function () {
-              if (!tokenViewCurrent()) return;
+              if (!currentRead()) return;
               api("DELETE", "/api/v1/admin/robots/" + encodeURIComponent(rid) + "/openapi-tokens")
-                .then(function (j2) { if (!tokenViewCurrent()) return; okmsg("已吊销 " + j2.revoked + " 枚"); tkLoad(); }).catch(function () {});
+                .then(function (j2) { if (!currentRead()) return; okmsg("已吊销 " + j2.revoked + " 枚"); tkLoad(); })
+                .catch(function () { if (currentRead()) banner("吊销结果未确认——不自动重发；刷新列表按状态核对（active 仍在 = 未吊销）。"); });
             });
         };
       });
     }).catch(function (e) {
-      if (!tokenViewCurrent()) return;
-      setState($("tk-body"), (e && e.timeout) ? "timeout" : "error", 7, "", errName(e));
+      if (!currentRead()) return;
+      setState($("tk-body"), (e && e.timeout) ? "timeout" : "error", 9, "", errName(e));
     });
   }
   $("tk-refresh").onclick = tkLoad;
   installTokenIssueAction(tkLoad);
   tkLoad();
+}
+
+/* ============ 任务 · 批量执行（T3.7 合同管理面，W3A 接线：列表/建批/详情/行编辑/逐行提交/取消 + claim 人工对账） ============ */
+// 逐行独立受理，不承诺整批全成/全败（v3 规格 §13.1）。未知（受理门崩溃窗口/
+// 执行结果未知）保持未知：不自动重发、不把取消未确认显示为未提交（§六 防倒退）。
+var BATCH_STNAME = { unsubmitted: "未提交（草稿）", submitting: "提交中（门内）", submission_unknown: "提交结果未知", created: "已受理" };
+function batchStLabel(st) { return (CAT.statusLegend && CAT.statusLegend[st]) || STNAME[st] || BATCH_STNAME[st] || st; }
+function batchStatePill(st) {
+  var cls = { unsubmitted: "pill dry", submitting: "pill unk", submission_unknown: "pill unk", created: "pill st-queued" }[st];
+  return "<span class='" + (cls || ("pill st-" + esc(st))) + "'>" + esc(batchStLabel(st)) + "</span>";
+}
+// 受理门未知（claim 先持久、未确认准入——崩溃窗口）：行不可编辑、不可再提交，
+// 只读对账。执行结果未知（execution_unknown，指令已存在）走任务轨迹核对回执。
+var BT_ADMISSION_UNKNOWN = { submitting: true, submission_unknown: true };
+// 批次根状态（列表/详情同源同值：同读 batches 根行）
+function batchRootStatusPill(status) {
+  var m = { open: ["pill warn", "开放（行可编辑/提交）"], submitted: ["pill st-queued", "已提交（含行受理）"], closed: ["pill st-succeeded", "已关闭（全部行终态）"] }[status];
+  return m ? "<span class='" + m[0] + "'>" + esc(m[1]) + "</span>" : "<span class='pill unk'>" + esc(status || "未知") + "</span>";
+}
+// 建批草稿行校验（与服务端同尺：childKey 1..128 不含 | 与空白、target 必填、
+// params 须 JSON 对象；返回错误文案或 null）
+function batchDraftError(rows) {
+  if (!rows.length) return "至少一行";
+  if (rows.length > 100) return "单批至多 100 行";
+  var seen = {};
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    if (!r.childKey || r.childKey.length > 128 || /\||\s/.test(r.childKey)) return "第 " + (i + 1) + " 行 childKey 必填且 ≤128 字符（字母数字._-，不含 | 与空白）";
+    if (seen[r.childKey]) return "重复 childKey: " + r.childKey + "（行键批次内唯一）";
+    seen[r.childKey] = true;
+    if (!r.target) return "第 " + (i + 1) + " 行 target 必填";
+    if (!isFinite(Number(r.type)) || Number(r.type) <= 0) return "第 " + (i + 1) + " 行 type 须为正整数";
+    if (r.paramsStr && r.paramsStr.trim()) {
+      try {
+        var p = JSON.parse(r.paramsStr);
+        if (!p || typeof p !== "object" || Array.isArray(p)) throw new Error("not object");
+      } catch (e) { return "第 " + (i + 1) + " 行 params 须为 JSON 对象"; }
+    }
+  }
+  return null;
+}
+function renderBatches() {
+  var id = ROUTE_Q.id || "";
+  $("view").innerHTML = wsTabs("tasks", "tasks-batches") +
+    pageHead({ eyebrow: "BATCH EXECUTION", title: "批量执行", sub: "一批聚合多行（childKey），每行独立指令、独立受理、独立回执——不承诺整批全成/全败（v3 规格 §13.1）· 行幂等 = tenant|batch 行为者|batch.row|batchId:childKey", actions: id ? "<a class='ghost' href='#/tasks-batches' style='margin-right:8px'>← 返回批次列表</a>" + btnPrimary("bt-det-refresh", "刷新（只读对账）", "refresh") : btnPrimary("bt-create-go", "创建批次", "plus") }) +
+    "<p class='note'>受理后行载荷不可变（改参须换新 childKey 新行）；受理门崩溃窗口（提交中/提交结果未知）的行只读对账，本页不自动重新 Submit（§六 防倒退）。行级现行态以批次详情聚合读为准。</p>" +
+    "<div id='bt-box'>" + (id ? "" : "<div class='grid2'>" +
+    "<section class='card'><h3>新建批次 <span class='hint'>POST /api/v1/admin/batches</span></h3>" +
+    "<div class='row'><label>备注 <input id='bt-note' size='24' placeholder='任务名/备注（≤128 字符，不存正文）'></label></div>" +
+    "<table><thead><tr><th>childKey</th><th>目标</th><th>动作类型</th><th>params（JSON 对象）</th><th>干跑</th><th></th></tr></thead><tbody id='bt-draft-body'></tbody></table>" +
+    "<div class='row'><button id='bt-draft-add' class='mini'>+ 加一行</button><span id='bt-create-status' class='dim'>字段校验按目录 required 在提交门链统一执行；建批只登记草稿。</span></div>" +
+    "</section>" +
+    "<section class='card'><h3>批次直达 <span class='hint'>崩溃/断网后对账入口</span></h3>" +
+    "<div class='row'><label>batchId <input id='bt-goto' size='40' placeholder='从审计日志/回执复制的批次 ID'></label><button id='bt-goto-go' class='mini'>打开批次</button></div>" +
+    "<p class='note'>建批/提交结果未确认时，先只读打开批次核对各行现行态，不要重复建批或重发。</p>" +
+    "</section></div>" +
+    "<section class='card' style='margin-top:16px'><h3>批次列表 <span class='hint'>GET /api/v1/admin/batches · 根投影；行级状态以详情为准</span></h3>" +
+    "<div class='row'><button id='bt-list-refresh' class='mini'>刷新列表</button><span id='bt-list-page' class='dim'></span></div>" +
+    "<table><thead><tr><th>批次</th><th>备注</th><th>状态</th><th>行数</th><th>创建时间</th><th>操作</th></tr></thead>" +
+    "<tbody id='bt-list-body'><tr><td colspan='6' class='empty'>加载中…</td></tr></tbody></table>" +
+    "<div class='row'><button id='bt-list-prev' class='mini'>上一页</button><button id='bt-list-next' class='mini'>下一页</button></div>" +
+    "</section>") + "</div>";
+  var btAuth = AUTH_REVISION, btHash = location.hash, btBox = $("bt-box");
+  function current() { return AUTH_REVISION === btAuth && location.hash === btHash && $("bt-box") === btBox; }
+
+  if (!id) {
+    /* ---- 列表 + 建批模式 ---- */
+    var draft = [{ childKey: "row-1", target: "", type: "303", paramsStr: "", dryRun: false }];
+    var createBusy = false, createUnknown = false;
+    function typeInputHtml(val, idx) {
+      if (CAT.ok && CAT.commands.length) {
+        var opts = CAT.commands.map(function (c) { return "<option value='" + c.type + "'" + (String(c.type) === String(val) ? " selected" : "") + ">" + esc(c.name + " (" + c.type + ")") + "</option>"; }).join("");
+        return "<select data-bttype='" + idx + "'>" + opts + "</select>";
+      }
+      return "<input data-bttype='" + idx + "' size='6' value='" + esc(val) + "' placeholder='如 303'>";
+    }
+    function paintDraft() {
+      if (!current()) return;
+      $("bt-draft-body").innerHTML = draft.map(function (r, i) {
+        return "<tr>" +
+          "<td><input data-btck='" + i + "' size='10' value='" + esc(r.childKey) + "'></td>" +
+          "<td><input data-bttg='" + i + "' size='16' value='" + esc(r.target) + "' placeholder='deviceId 或 v1:robotId'></td>" +
+          "<td>" + typeInputHtml(r.type, i) + "</td>" +
+          "<td><input data-btpa='" + i + "' size='24' value='" + esc(r.paramsStr) + "' placeholder='{} 或留空'></td>" +
+          "<td style='text-align:center'><input type='checkbox' data-btdr='" + i + "'" + (r.dryRun ? " checked" : "") + "></td>" +
+          "<td><button class='mini no' data-btdel='" + i + "'>删</button></td></tr>";
+      }).join("");
+      forEach("[data-btck]", function (el) { el.oninput = function () { draft[Number(el.getAttribute("data-btck"))].childKey = el.value; }; });
+      forEach("[data-bttg]", function (el) { el.oninput = function () { draft[Number(el.getAttribute("data-bttg"))].target = el.value; }; });
+      forEach("[data-btpa]", function (el) { el.oninput = function () { draft[Number(el.getAttribute("data-btpa"))].paramsStr = el.value; }; });
+      forEach("[data-bttype]", function (el) { el.onchange = el.oninput = function () { draft[Number(el.getAttribute("data-bttype"))].type = el.value; }; });
+      forEach("[data-btdr]", function (el) { el.onchange = function () { draft[Number(el.getAttribute("data-btdr"))].dryRun = el.checked; }; });
+      forEach("[data-btdel]", function (el) { el.onclick = function () { if (draft.length > 1) { draft.splice(Number(el.getAttribute("data-btdel")), 1); paintDraft(); } }; });
+    }
+    $("bt-draft-add").onclick = function () { if (!current()) return; draft.push({ childKey: "row-" + (draft.length + 1), target: "", type: draft.length ? draft[draft.length - 1].type : "303", paramsStr: "", dryRun: false }); paintDraft(); };
+    $("bt-create-go").onclick = function () {
+      if (!current() || createBusy || createUnknown) return;
+      var rows = draft.map(function (r) {
+        var row = { childKey: r.childKey.trim(), target: r.target.trim(), type: Number(r.type), dryRun: !!r.dryRun };
+        if (r.paramsStr && r.paramsStr.trim()) { try { row.params = JSON.parse(r.paramsStr); } catch (e) { row.params = "INVALID"; } }
+        return row;
+      });
+      var err = batchDraftError(rows);
+      if (err || rows.some(function (r) { return r.params === "INVALID"; })) { banner(err || "params 须为 JSON 对象"); return; }
+      createBusy = true; $("bt-create-go").disabled = true;
+      $("bt-create-status").textContent = "建批中…";
+      api("POST", "/api/v1/admin/batches", { note: $("bt-note").value.trim(), rows: rows }, undefined, current).then(function (j) {
+        if (!current()) return;
+        if (!j || !j.batchId || !Array.isArray(j.rows)) throw new Error("unconfirmed");
+        okmsg("批次已创建（" + j.rowCount + " 行）——打开详情核对草稿");
+        location.hash = "#/tasks-batches?id=" + encodeURIComponent(j.batchId);
+      }).catch(function (e) {
+        if (!current()) return;
+        createBusy = false;
+        if (e && (e.status === 400 || e.status === 409 || e.status === 401 || e.status === 403)) {
+          // 明确拒绝（校验/重复键/鉴权）：未建成任何批次，可修正后重试
+          $("bt-create-go").disabled = false;
+          $("bt-create-status").textContent = (e.status === 401 || e.status === 403 ? "鉴权失败/无权限（" + e.status + "），建批未执行" : "建批被拒绝（" + e.status + " " + (e.serverCode || "") + "）：" + (e.serverMessage || errName(e)));
+        } else {
+          // 超时/网络/5xx：结果未知——批次可能已建成。不自动重试，不盲目重建。
+          createUnknown = true;
+          $("bt-create-status").textContent = "建批结果未确认（可能已建成）——不要重复建批；先在下方列表/直达框只读核对，确认未建成后再启用重试。";
+          var rearm = document.createElement("button");
+          rearm.className = "mini"; rearm.id = "bt-create-rearm"; rearm.textContent = "已只读核对未建成，重新启用建批";
+          rearm.onclick = function () { if (!current()) return; createUnknown = false; createBusy = false; $("bt-create-go").disabled = false; $("bt-create-status").textContent = "已重新启用（此前结果按未建成处理）。"; rearm.remove(); };
+          var slot = $("bt-create-status").parentNode;
+          if (slot && !$("bt-create-rearm")) slot.appendChild(rearm);
+        }
+      });
+    };
+    $("bt-goto-go").onclick = function () {
+      if (!current()) return;
+      var v = ($("bt-goto").value || "").trim();
+      if (!v) { banner("先填写 batchId。"); return; }
+      location.hash = "#/tasks-batches?id=" + encodeURIComponent(v);
+    };
+    var listGen = 0, listOffset = 0, listHasMore = false;
+    function paintListPage() {
+      if (!current()) return;
+      $("bt-list-page").textContent = listOffset ? "第 " + (listOffset + 1) + " 条起" : "最新一批在前";
+      $("bt-list-prev").disabled = listOffset <= 0;
+      $("bt-list-next").disabled = !listHasMore;
+    }
+    function loadList() {
+      if (!current()) return;
+      var read = ++listGen;
+      listHasMore = false; paintListPage();
+      setState($("bt-list-body"), "loading", 6);
+      api("GET", "/api/v1/admin/batches?limit=20&offset=" + listOffset, undefined, undefined, current).then(function (j) {
+        if (!current() || read !== listGen) return;
+        if (!j || !Array.isArray(j.batches)) throw new Error("Invalid batch list");
+        listHasMore = !!j.hasMore;
+        paintListPage();
+        $("bt-list-body").innerHTML = j.batches.map(function (b) {
+          return "<tr><td class='mono' title='" + esc(b.batchId) + "'>" + esc(shortIdPlain(b.batchId)) + "</td><td>" + esc(b.note || "—") + "</td>" +
+            "<td>" + batchRootStatusPill(b.status) + "</td><td class='mono'>" + esc(String(b.rowCount)) + "</td>" +
+            "<td class='mono'>" + fmtMs(b.createdAtMs) + "</td>" +
+            "<td><a href='#/tasks-batches?id=" + encodeURIComponent(b.batchId) + "'>详情</a></td></tr>";
+        }).join("") || "<tr><td colspan='6' class='empty'>尚无批次——用上方「新建批次」创建；崩溃对账用 batchId 直达框。</td></tr>";
+      }).catch(function (e) {
+        if (!current() || read !== listGen) return;
+        setState($("bt-list-body"), (e && e.timeout) ? "timeout" : "error", 6, "", errName(e));
+      });
+    }
+    $("bt-list-refresh").onclick = loadList;
+    $("bt-list-prev").onclick = function () { if (!current() || listOffset <= 0) return; listOffset = Math.max(0, listOffset - 20); loadList(); };
+    $("bt-list-next").onclick = function () { if (!current() || !listHasMore) return; listOffset += 20; loadList(); };
+    paintDraft();
+    loadCatalog().then(function () { if (current()) paintDraft(); });
+    loadList();
+    return;
+  }
+
+  /* ---- 详情模式（含 claim 人工对账操作面） ---- */
+  $("bt-box").innerHTML =
+    "<div class='grid-main-side'><div>" +
+    "<section class='card'><h3>批次根 <span class='headlink' id='bt-det-status'>读取中</span></h3>" +
+    "<div class='kvrow'><span class='k'>batchId</span><span class='v mono' id='bt-det-id'>" + esc(id) + "</span></div>" +
+    "<div class='kvrow'><span class='k'>备注</span><span class='v' id='bt-det-note'>—</span></div>" +
+    "<div class='kvrow'><span class='k'>行数</span><span class='v' id='bt-det-rows'>—</span></div>" +
+    "<div class='kvrow'><span class='k'>创建时间</span><span class='v mono' id='bt-det-created'>—</span></div>" +
+    "<div class='row' style='margin-top:8px'><button id='bt-det-submit-all' class='primary mini' disabled>提交未受理行</button>" +
+    "<button id='bt-det-submit-sel' class='mini' disabled>提交所选行</button>" +
+    "<button id='bt-det-cancel' class='no mini' disabled>取消批次（仅排队行可取消）</button>" +
+    "<span id='bt-det-op-status' role='status'></span></div>" +
+    "<p class='note'>逐行独立受理；「提交未受理行」对提交中/结果未知行不重新 Submit（服务端如实返回未知并要求对账）。部分失败不回滚已受理行。</p>" +
+    "</section>" +
+    "<section class='card' id='bt-recon-card'><h3>受理对账（claim 先持久未准入即崩溃的人工操作面）<span class='headlink pill unk' id='bt-recon-badge'>读取中</span></h3>" +
+    "<div id='bt-recon-body' class='dim'>读取中…</div>" +
+    "<p class='note'>提交门崩溃窗口 = 行回执已登记「提交中/结果未知」但未确认准入。处置纪律：只读查回（本页刷新/轨迹/审批），<b>不自动重新 Submit</b>；确认该行最终未受理且需重发时，用<b>新 childKey</b> 新建行（原行不可编辑、不可删除）；执行结果未知（execution_unknown）以设备回执为准。</p>" +
+    "</section>" +
+    "<section class='card'><h3>行清单 <span class='hint'>行级现行态以本聚合读为准；受理后载荷不可变</span></h3>" +
+    "<table><thead><tr><th></th><th>childKey</th><th>目标</th><th>类型</th><th>状态</th><th>指令</th><th>审批</th><th>失败证据</th><th>操作</th></tr></thead>" +
+    "<tbody id='bt-det-body'><tr><td colspan='9' class='empty'>加载中…</td></tr></tbody></table>" +
+    "</section>" +
+    "<section class='card' id='bt-results-card' hidden><h3>操作结果 <span class='hint' id='bt-results-title'></span></h3><div id='bt-results-body'></div></section>" +
+    "</div>" +
+    "<div class='wizside'><section class='card'><h3>摘要 <span class='hint' id='bt-sum-source'>聚合读</span></h3><div id='bt-det-summary' class='dim'>读取中…</div>" +
+    "<p class='note'>未知不并入失败（v3 规格 §13.1 摘要口径）；取消未确认 ≠ 未提交。</p></section></div></div>";
+
+  var detGen = 0, detBusy = false, detRows = [];
+  function canMutate() { return current() && !detBusy; }
+  function opStatus(t) { var el = $("bt-det-op-status"); if (el) el.textContent = t || ""; }
+  function showResults(title, rowsHtml, tail) {
+    var card = $("bt-results-card"), body = $("bt-results-body");
+    if (!card || !body || !current()) return;
+    card.hidden = false; $("bt-results-title").textContent = title;
+    body.innerHTML = rowsHtml + (tail || "");
+  }
+  function submitResults(j) {
+    var lines = (j.results || []).map(function (r) {
+      return "<tr><td class='mono'>" + esc(r.childKey) + "</td><td>" + batchStatePill(r.state) + "</td>" +
+        "<td class='mono'>" + (r.commandId ? "<a href='#/tasks-current?id=" + encodeURIComponent(r.commandId) + "'>" + esc(shortIdPlain(r.commandId)) + "</a>" : "—") + "</td>" +
+        "<td>" + (r.approvalId ? "<a href='#/tasks-approvals'>" + esc(shortIdPlain(r.approvalId)) + "</a>" : "—") + "</td>" +
+        "<td>" + esc(r.message || (r.replay ? "幂等重放（原 commandId）" : "")) + "</td></tr>";
+    }).join("");
+    var head = "<p><b>尝试 " + (j.attempted != null ? j.attempted : "?") + " 行 · 受理 " + (j.accepted != null ? j.accepted : "?") +
+      " · 拒收 " + (j.rejected != null ? j.rejected : "?") + " · 未知 " + (j.unknown != null ? j.unknown : "?") + "</b>" +
+      (j.partialAcceptance ? " · <b>部分受理（不回滚已受理行）</b>" : "") + "</p>" +
+      "<table><thead><tr><th>childKey</th><th>结果状态</th><th>指令</th><th>审批</th><th>说明</th></tr></thead><tbody>" + lines + "</tbody></table>";
+    showResults("提交回执", head, "<p class='note'>拒收行（管线门明确拒绝）可修复后编辑重试；未知行进入上方「受理对账」。幂等重放 = 原 commandId 返回，不换新键。</p>");
+  }
+  function cancelResults(j) {
+    var lines = (j.results || []).map(function (r) {
+      return "<tr><td class='mono'>" + esc(r.childKey) + "</td><td>" + (r.cancelled ? "<span class='pill st-cancelled'>已取消</span>" : "<span class='pill warn'>未取消</span>") + "</td>" +
+        "<td>" + batchStatePill(r.state) + "</td><td>" + esc(r.reason || (r.cancelled ? "排队行已取消" : "行不在排队态，如实报告未取消")) + "</td></tr>";
+    }).join("");
+    var head = "<p><b>已取消 " + (j.cancelled != null ? j.cancelled : "?") + " 行 · 未取消 " + (j.notCancelled != null ? j.notCancelled : "?") + " 行</b>——仅排队（queued）行可取消；运行中/未知/终态行如实报告未取消，<b>不把取消未确认显示为未提交</b>。</p>" +
+      "<table><thead><tr><th>childKey</th><th>取消</th><th>现行态</th><th>说明</th></tr></thead><tbody>" + lines + "</tbody></table>";
+    showResults("取消回执", head);
+  }
+  function rowOps(row) {
+    var st = row.state, ops = [];
+    if (st === "unsubmitted" || (st === "rejected" && !row.commandId)) {
+      ops.push("<button class='mini' data-btedit='" + esc(row.childKey) + "'>" + (st === "rejected" ? "编辑（修复后重试）" : "编辑") + "</button>");
+      ops.push("<button class='mini' data-btsubmit1='" + esc(row.childKey) + "'>提交该行</button>");
+    } else if (st === "awaiting_approval") {
+      ops.push("<a href='#/tasks-approvals'>去审批</a>");
+      ops.push("<button class='mini' data-btsubmit1='" + esc(row.childKey) + "' title='审批通过后续接原审批载荷准入；未批准则重放待审批'>续接审批提交</button>");
+    }
+    if (BT_ADMISSION_UNKNOWN[st]) ops.push("<span class='dim'>只读对账（见上）</span>");
+    if (row.commandId) ops.push("<a href='#/tasks-current?id=" + encodeURIComponent(row.commandId) + "'>" + (st === "execution_unknown" ? "核对回执" : "轨迹") + "</a>");
+    return ops.join(" ");
+  }
+  function paintRecon(rows) {
+    var unknowns = rows.filter(function (r) { return BT_ADMISSION_UNKNOWN[r.state]; });
+    var badge = $("bt-recon-badge"), body = $("bt-recon-body");
+    if (!badge || !body || !current()) return;
+    if (!rows.length) { badge.className = "headlink pill"; badge.textContent = "无行"; body.textContent = "—"; return; }
+    if (!unknowns.length) {
+      badge.className = "headlink pill st-succeeded"; badge.textContent = "无受理未知行";
+      body.innerHTML = "<span class='dim'>当前批次没有「提交中/提交结果未知」行。</span>";
+      return;
+    }
+    badge.className = "headlink pill unk"; badge.textContent = "需人工对账 " + unknowns.length + " 行";
+    body.innerHTML = unknowns.map(function (r) {
+      return "<div class='warnbox' style='margin-bottom:6px'><b class='mono'>" + esc(r.childKey) + "</b> · " + batchStatePill(r.state) +
+        " · 提交时刻 " + fmtMs(r.submittedMs) +
+        (r.approvalId ? " · 原审批 <a href='#/tasks-approvals'>" + esc(shortIdPlain(r.approvalId)) + "</a>" : "") +
+        "<div class='dim'>处置：点「刷新（只读对账）」查回——若指令已受理会出现 commandId 并可开轨迹；确认最终未受理需重发时，用新 childKey 新建行。<b>本页不会自动重新 Submit。</b></div></div>";
+    }).join("");
+  }
+  function paintDetail(j) {
+    detRows = Array.isArray(j.rows) ? j.rows : [];
+    $("bt-det-status").innerHTML = batchRootStatusPill(j.status);
+    $("bt-det-id").textContent = j.batchId || id;
+    $("bt-det-note").textContent = j.note || "—";
+    $("bt-det-rows").textContent = String(j.rowCount != null ? j.rowCount : "—");
+    $("bt-det-created").textContent = fmtMs(j.createdAtMs);
+    var s = j.summary || {};
+    $("bt-det-summary").innerHTML =
+      "<div class='kvrow'><span class='k'>成功</span><span class='v mono'>" + (s.succeeded != null ? s.succeeded : "—") + "</span></div>" +
+      "<div class='kvrow'><span class='k'>失败（含拒收/超期/取消）</span><span class='v mono'>" + (s.failed != null ? s.failed : "—") + "</span></div>" +
+      "<div class='kvrow'><span class='k'>未知（受理/执行）</span><span class='v mono'>" + (s.unknown != null ? s.unknown : "—") + "</span></div>" +
+      "<div class='kvrow'><span class='k'>待审批</span><span class='v mono'>" + (s.awaitingApproval != null ? s.awaitingApproval : "—") + "</span></div>" +
+      "<div class='kvrow'><span class='k'>排队/受理中</span><span class='v mono'>" + (s.queued != null ? s.queued : "—") + "</span></div>" +
+      "<div class='kvrow'><span class='k'>在途（已下发/确认/执行）</span><span class='v mono'>" + (s.inFlight != null ? s.inFlight : "—") + "</span></div>" +
+      "<div class='kvrow'><span class='k'>未提交</span><span class='v mono'>" + (s.unsubmitted != null ? s.unsubmitted : "—") + "</span></div>";
+    $("bt-det-body").innerHTML = detRows.map(function (r) {
+      var ev = "";
+      if (r.errorCode != null) ev = "errorCode " + esc(String(r.errorCode));
+      else if (r.lastError) ev = esc(r.lastError);
+      return "<tr>" +
+        "<td style='text-align:center'><input type='checkbox' data-btsel='" + esc(r.childKey) + "'></td>" +
+        "<td class='mono'>" + esc(r.childKey) + (r.dryRun ? " <span class='pill dry'>干跑</span>" : "") + "</td>" +
+        "<td class='mono' title='" + esc(r.target) + "'>" + esc(shortIdPlain(r.target)) + "</td>" +
+        "<td class='mono'>" + esc(String(r.type)) + (CAT.byType[r.type] ? " <span class='dim'>" + esc(CAT.byType[r.type].name) + "</span>" : "") + "</td>" +
+        "<td>" + batchStatePill(r.state) + "</td>" +
+        "<td class='mono'>" + (r.commandId ? "<a href='#/tasks-current?id=" + encodeURIComponent(r.commandId) + "' title='" + esc(r.commandId) + "'>" + esc(shortIdPlain(r.commandId)) + "</a>" : "—") + "</td>" +
+        "<td>" + (r.approvalId ? "<a href='#/tasks-approvals'>" + esc(shortIdPlain(r.approvalId)) + "</a>" : "—") + "</td>" +
+        "<td class='dim'>" + (ev || "—") + "</td>" +
+        "<td>" + rowOps(r) + "</td></tr>";
+    }).join("") || "<tr><td colspan='9' class='empty'>无行（数据异常——建批至少一行）</td></tr>";
+    paintRecon(detRows);
+    var closed = j.status === "closed";
+    ["bt-det-submit-all", "bt-det-submit-sel", "bt-det-cancel"].forEach(function (b) { $(b).disabled = closed || detBusy; });
+    bindDetailOps();
+  }
+  function loadDetail() {
+    if (!current()) return;
+    var read = ++detGen;
+    setState($("bt-det-body"), "loading", 9);
+    loadCatalog().then(function () {
+      if (!current() || read !== detGen) return;
+      api("GET", "/api/v1/admin/batches/" + encodeURIComponent(id), undefined, undefined, current).then(function (j) {
+        if (!current() || read !== detGen) return;
+        if (!j || !Array.isArray(j.rows) || !j.summary) throw new Error("Invalid batch detail");
+        paintDetail(j);
+      }).catch(function (e) {
+        if (!current() || read !== detGen) return;
+        ["bt-det-submit-all", "bt-det-submit-sel", "bt-det-cancel"].forEach(function (b) { $(b).disabled = true; });
+        if (e && e.status === 404) {
+          $("bt-det-status").outerHTML = "<span class='headlink pill st-failed' id='bt-det-status'>批次不存在</span>";
+          setState($("bt-det-body"), "error", 9, "", "404");
+          $("bt-recon-badge").className = "headlink pill"; $("bt-recon-badge").textContent = "不可用";
+          $("bt-recon-body").textContent = "批次不存在——核对 batchId（审计日志有 admin_batch_created 记录）。";
+        } else {
+          setState($("bt-det-body"), (e && e.timeout) ? "timeout" : "error", 9, "", errName(e));
+          $("bt-recon-badge").className = "headlink pill unk"; $("bt-recon-badge").textContent = "状态未知";
+          $("bt-recon-body").textContent = "批次读取失败——行状态未知，不执行任何写操作；点「刷新（只读对账）」重试。";
+        }
+      });
+    });
+  }
+  function afterMutation(e, what) {
+    // 统一后置：明确拒绝/鉴权失败提示原文；未知结果不自动重发，只读读回。
+    if (!current()) return;
+    detBusy = false;
+    ["bt-det-submit-all", "bt-det-submit-sel", "bt-det-cancel"].forEach(function (b) { var el = $(b); if (el) el.disabled = false; });
+    if (e && (e.status === 400 || e.status === 401 || e.status === 403)) {
+      opStatus(what + "被拒绝（" + e.status + " " + (e.serverCode || "") + "）：" + (e.serverMessage || errName(e)));
+    } else if (e && e.status === 409) {
+      opStatus(what + "冲突（409 " + (e.serverCode || "") + "）：" + (e.serverMessage || "并发变化或批次已关闭") + "——已重新读取当前状态");
+    } else if (e) {
+      opStatus(what + "结果未确认（超时/网络）——不自动重发；下方为只读读回的现行态，先核对再决定");
+    }
+    loadDetail();
+  }
+  function submitRows(only) {
+    if (!canMutate()) return;
+    detBusy = true;
+    ["bt-det-submit-all", "bt-det-submit-sel", "bt-det-cancel"].forEach(function (b) { $(b).disabled = true; });
+    opStatus("提交中…");
+    var path = "/api/v1/admin/batches/" + encodeURIComponent(id) + "/submit" + (only && only.length ? "?only=" + encodeURIComponent(only.join(",")) : "");
+    api("POST", path, undefined, undefined, current).then(function (j) {
+      if (!current()) return;
+      detBusy = false;
+      if (!j || !Array.isArray(j.results)) throw new Error("unconfirmed");
+      submitResults(j); opStatus("提交完成——逐行回执见「操作结果」");
+      loadDetail();
+    }).catch(function (e) { afterMutation(e, "提交"); });
+  }
+  $("bt-det-refresh").onclick = function () { if (current()) { opStatus(""); loadDetail(); } };
+  $("bt-det-submit-all").onclick = function () { submitRows(null); };
+  $("bt-det-submit-sel").onclick = function () {
+    if (!canMutate()) return;
+    var sel = [];
+    forEach("[data-btsel]", function (c) { if (c.checked) sel.push(c.getAttribute("data-btsel")); });
+    if (!sel.length) { banner("先勾选要提交的行。"); return; }
+    submitRows(sel);
+  };
+  $("bt-det-cancel").onclick = function () {
+    if (!canMutate()) return;
+    confirmBox("取消批次（仅排队行可取消）",
+      "<p>对批次 <span class='mono'>" + esc(id) + "</span> 逐行执行取消：仅排队（queued）行可取消；运行中/未知/终态行将<b>如实报告未取消</b>。</p>" +
+      "<p class='dim'>取消未确认 ≠ 未提交——行状态以只读读回为准。此操作落审计。</p>",
+      "确认取消", function () {
+        if (!canMutate()) return;
+        detBusy = true;
+        ["bt-det-submit-all", "bt-det-submit-sel", "bt-det-cancel"].forEach(function (b) { $(b).disabled = true; });
+        opStatus("取消中…");
+        api("POST", "/api/v1/admin/batches/" + encodeURIComponent(id) + "/cancel", undefined, undefined, current).then(function (j) {
+          if (!current()) return;
+          detBusy = false;
+          if (!j || !Array.isArray(j.results)) throw new Error("unconfirmed");
+          cancelResults(j); opStatus("取消完成——逐行回执见「操作结果」");
+          loadDetail();
+        }).catch(function (e) { afterMutation(e, "取消"); });
+      });
+  };
+  function bindDetailOps() {
+    forEach("[data-btsubmit1]", function (b) {
+      b.onclick = function () {
+        if (!canMutate()) return;
+        submitRows([b.getAttribute("data-btsubmit1")]);
+      };
+    });
+    forEach("[data-btedit]", function (b) {
+      b.onclick = function () { editRow(b.getAttribute("data-btedit")); };
+    });
+  }
+  function editRow(childKey) {
+    if (!current() || detBusy) return;
+    var row = detRows.filter(function (r) { return r.childKey === childKey; })[0];
+    if (!row) return;
+    if (!(row.state === "unsubmitted" || (row.state === "rejected" && !row.commandId))) { banner("该行状态（" + batchStLabel(row.state) + "）不可编辑——受理后载荷不可变。"); return; }
+    var usePayload = !!row.payload;
+    var initial = usePayload ? row.payload : (row.params != null ? row.params : {});
+    openModal("<h3>编辑行 " + esc(childKey) + "<button class='mini' onclick='closeModal()'>关闭</button></h3>" +
+      "<p class='note'>PUT 为整行覆写（target/type/params|payload/审批引用/干跑）；原草稿已回显。childKey 不可改（改参须新行新键）。</p>" +
+      "<div class='row'><label>目标 <input id='bt-ed-target' size='18' value='" + esc(row.target) + "'></label>" +
+      "<label>干跑 <input type='checkbox' id='bt-ed-dry'" + (row.dryRun ? " checked" : "") + "></label></div>" +
+      "<div class='row'><label>类型 <input id='bt-ed-type' size='6' value='" + esc(String(row.type)) + "'></label>" +
+      "<span class='dim'>" + (CAT.byType[row.type] ? esc(CAT.byType[row.type].name) : "目录未载，填数字") + "</span></div>" +
+      "<div class='row'><label>" + (usePayload ? "payload（JSON 对象）" : "params（JSON 对象）") + " <input id='bt-ed-params' size='36' value='" + esc(JSON.stringify(initial)) + "'></label></div>" +
+      "<div class='row'><button id='bt-ed-save' class='primary mini'>保存（覆写整行）</button><span id='bt-ed-status' class='dim'></span></div>", true);
+    $("bt-ed-save").onclick = function () {
+      var target = $("bt-ed-target").value.trim(), typ = Number($("bt-ed-type").value), paramsStr = $("bt-ed-params").value.trim();
+      if (!target) { $("bt-ed-status").textContent = "target 必填"; return; }
+      if (!isFinite(typ) || typ <= 0) { $("bt-ed-status").textContent = "type 须为正整数"; return; }
+      var body = { target: target, type: typ, approvalId: row.draftApprovalId || "", dryRun: $("bt-ed-dry").checked };
+      if (paramsStr) {
+        try {
+          var parsed = JSON.parse(paramsStr);
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not object");
+          if (usePayload) body.payload = parsed; else body.params = parsed;
+        } catch (e) { $("bt-ed-status").textContent = "须为 JSON 对象"; return; }
+      } else if (usePayload) body.payload = {}; else body.params = {};
+      $("bt-ed-save").disabled = true; $("bt-ed-status").textContent = "保存中…";
+      api("PUT", "/api/v1/admin/batches/" + encodeURIComponent(id) + "/rows/" + encodeURIComponent(childKey), body, undefined, current).then(function (j) {
+        if (!current()) return;
+        if (!j || j.batchId !== id || j.childKey !== childKey || j.state !== "unsubmitted") throw new Error("unconfirmed");
+        closeModal(); okmsg("行 " + childKey + " 已保存（草稿，未受理）");
+        loadDetail();
+      }).catch(function (e) {
+        if (!current()) return;
+        $("bt-ed-save").disabled = false;
+        if (e && e.status === 409) {
+          // 明确并发拒绝：另一操作者已受理该行（ROW_IMMUTABLE）或批次已关闭。
+          // 不自动重试/不自动关闭弹层——单次只读读回刷新行状态后再由人决定。
+          $("bt-ed-status").textContent = "行已被提交锁定（409 " + (e.serverCode || "") + "）：" +
+            (e.serverMessage || "并发变化或已受理") + "——受理后载荷不可变；点「刷新（只读对账）」以最新行状态为准，无自动重试";
+        } else if (e && (e.status === 400 || e.status === 401 || e.status === 403)) {
+          $("bt-ed-status").textContent = "保存被拒绝（" + e.status + " " + (e.serverCode || "") + "）：" + (e.serverMessage || errName(e));
+        } else {
+          $("bt-ed-status").textContent = "保存结果未确认——不自动重发；关闭后刷新批次只读核对现行草稿";
+        }
+      });
+    };
+  }
+  loadDetail();
 }
 
 /* ============ 设置 · 安全设置（S16：实际生效范围如实标注） ============ */
@@ -5697,6 +6177,12 @@ function renderSettings() {
     "<h3>风险分级查询 <span class='hint'>GET /api/v1/admin/risk/{type} · 单一事实源 scheduler.ClassifyRisk</span></h3>" +
     "<div class='row'><label>动作类型 <input id='rk-type' size='6' placeholder='如 219'></label><button id='rk-go' class='mini'>查询</button><span id='rk-out'></span></div>" +
     "<p class='note'>提交门以本查询口径为准；目录与管线分级漂移（规格 §12.1）修复前，发送页对已知漂移动作会额外警示。</p>" +
+    "</div></div></section>" +
+    "<section class='card'><div class='sect'><div class='no'>06</div><div class='bd'>" +
+    "<h3>配置三态与收敛 <span class='hint'>desired/persisted/runtime 版本块 · POST /api/v1/admin/settings/{domain}/reconcile</span></h3>" +
+    "<p class='sd'>desired=已保存意图版本；persisted=已持久化版本；runtime=已应用至进程版本。desired&gt;persisted 即 pending（持久化待收敛）；收敛 = 按当前 desired 重放应用（幂等键 config-&lt;域&gt;-&lt;desiredVersion&gt;，与普通设置发布/启动恢复共用锁；配置状态待核对（uncertain）时服务端拒绝收敛）。本地域：guard（限流/白名单）、encryption（通讯加密）、event_callbacks（事件回调开关）。</p>" +
+    "<div id='cfg-states' class='dim'>读取中…</div>" +
+    "<p class='note'>版本相等不无条件显示已生效：runtimeStatus（applied/pending/degraded/failed/unreportable）与 lastAppliedMs 一并核对；影子行缺失如实显示 unreportable（可由重放重建），不显示为已生效。收敛失败保持 pending 由人再次触发，不自动重试。</p>" +
     "</div></div></section>" +
     "</div>" +
     "<div class='wizside'>" +
@@ -5818,6 +6304,64 @@ function renderSettings() {
   };
   loadRetention();
   var settingsRead = 0, guardReady = false, eventReady = false, settingsBusy = false;
+  // —— 配置三态与收敛（W3A）：desired/persisted/runtime 版本块 + 显式 reconcile ——
+  var CFG_DOMAINS = [["guard", "guard（限流/白名单）"], ["encryption", "encryption（通讯加密）"], ["event_callbacks", "event_callbacks（事件回调开关）"]];
+  var cfgBusy = {};
+  function cfgRuntimePill(status) {
+    var m = { applied: "pill st-succeeded", pending: "pill warn", degraded: "pill st-failed", failed: "pill st-failed", unreportable: "pill unk" };
+    return "<span class='" + (m[status] || "pill unk") + "'>" + esc(status || "未上报") + "</span>";
+  }
+  function paintConfigStates(j) {
+    var box = $("cfg-states");
+    if (!box || !breakerCurrent()) return;
+    var src = { guard: j.guard && j.guard.configState, encryption: j.encryption && j.encryption.configState, event_callbacks: j.eventCallbacks && j.eventCallbacks.configState };
+    box.className = "";
+    box.innerHTML = "<table><thead><tr><th>配置域</th><th>desired</th><th>persisted</th><th>runtime</th><th>runtimeStatus</th><th>最近应用</th><th>重启恢复</th><th></th></tr></thead><tbody>" +
+      CFG_DOMAINS.map(function (d) {
+        var cs = src[d[0]] || {}, v = cs.versions || {};
+        var pending = Number(v.desired) > Number(v.persisted);
+        return "<tr><td>" + esc(d[1]) + (pending ? " <span class='pill warn'>pending</span>" : "") + (cs.note ? " <span class='pill unk' title='" + esc(cs.note) + "'>unreportable</span>" : "") + "</td>" +
+          "<td class='mono'>" + esc(String(v.desired != null ? v.desired : "—")) + "</td>" +
+          "<td class='mono'>" + esc(String(v.persisted != null ? v.persisted : "—")) + "</td>" +
+          "<td class='mono'>" + esc(String(v.runtime != null ? v.runtime : "—")) + "</td>" +
+          "<td>" + cfgRuntimePill(cs.runtimeStatus) + "</td>" +
+          "<td class='mono'>" + fmtMs(cs.lastAppliedMs) + "</td>" +
+          "<td>" + (cs.restartRestored ? "是（启动已重放）" : "否（本进程内应用）") + "</td>" +
+          "<td><button class='mini' data-cfgr='" + d[0] + "'" + (cfgBusy[d[0]] ? " disabled" : "") + ">收敛（按 desired 重放）</button></td></tr>";
+      }).join("") + "</tbody></table>" +
+      (src.guard && src.encryption && src.event_callbacks ? "" : "<p class='dim'>部分配置域未上报三态版本——不显示假版本；可重新读取。</p>");
+    forEach("[data-cfgr]", function (b) {
+      b.onclick = function () { reconcileDomain(b.getAttribute("data-cfgr")); };
+    });
+  }
+  function reconcileDomain(domain) {
+    if (!breakerCurrent() || cfgBusy[domain]) return;
+    var label = (CFG_DOMAINS.filter(function (d) { return d[0] === domain; })[0] || [domain, domain])[1];
+    confirmBox("收敛配置域 " + label,
+      "<p>按<b>当前 desired 版本</b>重放应用配置（幂等键 config-" + esc(domain) + "-&lt;desiredVersion&gt;；与设置发布/启动恢复共用锁）。</p>" +
+      "<p class='dim'>收敛成功将 persisted/runtime 对齐 desired；失败保持 pending 由人再次触发（不自动重试）。此操作落审计。</p>",
+      "确认收敛", function () {
+        if (!breakerCurrent() || cfgBusy[domain]) return;
+        cfgBusy[domain] = true;
+        var btns = document.querySelectorAll("[data-cfgr='" + domain + "']");
+        Array.prototype.forEach.call(btns, function (b) { b.disabled = true; });
+        api("POST", "/api/v1/admin/settings/" + encodeURIComponent(domain) + "/reconcile", undefined, undefined, breakerCurrent).then(function (j) {
+          if (!breakerCurrent()) return;
+          cfgBusy[domain] = false;
+          if (!j || j.domain !== domain || !j.versions) throw new Error("unconfirmed");
+          var v = j.versions;
+          okmsg("配置域 " + label + " 已收敛" + (j.replay ? "（幂等重放，原收敛结果）" : "") + "：desired/persisted/runtime = " + v.desired + "/" + v.persisted + "/" + v.runtime + " · runtimeStatus " + (j.runtimeStatus || "—"));
+          loadSettings();
+        }).catch(function (e) {
+          if (!breakerCurrent()) return;
+          cfgBusy[domain] = false;
+          if (e && e.status === 409) banner("收敛失败（" + (e.serverCode || "") + "）：" + (e.serverMessage || "") + "——保持 pending，由人再次触发，不自动重试");
+          else if (e && (e.status === 503 || e.status === 400 || e.status === 401 || e.status === 403)) banner("收敛未执行（" + e.status + " " + (e.serverCode || "") + "）：" + (e.serverMessage || errName(e)));
+          else banner("收敛结果未确认（超时/网络）——不自动重试；点「重新读取设置」核对三态版本后决定");
+          loadSettings();
+        });
+      });
+  }
   function validGuard(g) {
     return !!g && Number.isInteger(g.l1WindowSeconds) && g.l1WindowSeconds >= 1 && g.l1WindowSeconds <= 3600 &&
       Number.isInteger(g.l1MaxPerTx) && g.l1MaxPerTx >= 1 && g.l1MaxPerTx <= 1000 && typeof g.whitelistDefaultDeny === "boolean";
@@ -5861,6 +6405,7 @@ function renderSettings() {
       $("st-counts").textContent = "活跃令牌 " + (c.activeTokens != null ? c.activeTokens : "—") +
         " 枚 · 白名单条目 " + (c.whitelistEntries != null ? c.whitelistEntries : "—") + " 条";
       settingsControls(); setAuthPill();
+      paintConfigStates(j);
     }).catch(function () {
       if (!breakerCurrent() || read !== settingsRead) return;
       guardReady = eventReady = encReady = false; settingsControls();
@@ -5868,6 +6413,8 @@ function renderSettings() {
       $("enc-state").textContent = "状态未知，请重新读取";
       $("bk-info").textContent = "设置加载失败（含熔断状态）";
       $("st-counts").textContent = "设置加载失败（不显示伪零值）";
+      var cfgBox = $("cfg-states");
+      if (cfgBox) { cfgBox.className = "dim"; cfgBox.textContent = "三态读取失败——版本未知，不显示假版本；点「重新读取设置」重试（收敛按钮未渲染，不误触发）。"; }
     });
   }
   function saveSettings(scope) {
