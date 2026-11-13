@@ -1,5 +1,5 @@
 // T3.7 批量合同迁移锁测（docs/17 §1.7 M1）：旧行零值语义保持——v8 加列/建表
-// 后既有指令行 batch_id=''/child_key=''/revision/sort_key 零值，队列排序与
+// 后既有指令行 batch_id=”/child_key=”/revision/sort_key 零值，队列排序与
 // FIFO 语义不因迁移改变；半迁移（缺列）库重启收敛。
 package sqlite
 
@@ -28,31 +28,33 @@ func TestBatchMigratePreservesLegacyRows(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// 迁移版本登记断言（严格相邻推进：v1..v8 全登记）。
+	// 迁移版本登记断言（严格相邻推进：v1..v9 全登记；v9=cron 时区，T3.8）。
 	rows, err := db.QueryDump(ctx, `SELECT version FROM schema_migrations ORDER BY version`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 8 {
-		t.Fatalf("迁移登记须为 v1..v8 共 8 行，got %d", len(rows))
+	if len(rows) != 9 {
+		t.Fatalf("迁移登记须为 v1..v9 共 9 行，got %d", len(rows))
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	// 回退到 v7 旧形状：撤登记 + 撤列/撤表（DROP COLUMN 模拟迁移前库）。
+	// 回退到 v7 旧形状（v8 批次列/表 + v9 cron 时区列一并撤）：撤登记 +
+	// 撤列/撤表（DROP COLUMN 模拟迁移前库）。
 	db2, err := Open(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{
-		`DELETE FROM schema_migrations WHERE version=8`,
+		`DELETE FROM schema_migrations WHERE version IN (8,9)`,
 		`DROP INDEX IF EXISTS idx_commands_batch`,
 		`DROP TABLE IF EXISTS batches`,
 		`ALTER TABLE commands DROP COLUMN batch_id`,
 		`ALTER TABLE commands DROP COLUMN child_key`,
 		`ALTER TABLE commands DROP COLUMN revision`,
 		`ALTER TABLE commands DROP COLUMN sort_key`,
+		`ALTER TABLE cron_jobs DROP COLUMN timezone`,
 	} {
 		if _, err := db2.Exec(ctx, stmt); err != nil {
 			t.Fatalf("构造旧形状失败 %q: %v", stmt, err)

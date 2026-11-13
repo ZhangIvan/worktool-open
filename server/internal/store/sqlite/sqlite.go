@@ -147,6 +147,9 @@ type CronJob struct {
 	NextFireAt    time.Time
 	LastCommandID string // 最近一次触发产生的 commandId（堆积保护判定）
 	CreatedAt     time.Time
+	// Timezone 为任务声明的 IANA 命名时区（T3.8，迁移 v9；存量行 'UTC' = 行为
+	// 零变化）。next_fire 按该区本地墙钟计算，落库仍为绝对纪元毫秒。
+	Timezone string
 }
 
 // CommandEvent 为 command_events 行（每条边触发必须留痕，不变量①）。
@@ -412,7 +415,8 @@ CREATE TABLE IF NOT EXISTS cron_jobs (
   last_fire_ms     INTEGER,
   next_fire_ms     INTEGER NOT NULL,
   last_command_id  TEXT NOT NULL DEFAULT '',
-  created_ms       INTEGER NOT NULL
+  created_ms       INTEGER NOT NULL,
+  timezone        TEXT NOT NULL DEFAULT 'UTC'
 );
 CREATE INDEX IF NOT EXISTS idx_cron_jobs_due ON cron_jobs(enabled, next_fire_ms);
 `
@@ -474,7 +478,7 @@ func (db *DB) migrate() error {
 		if err := db.sql.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&existing); err != nil {
 			return err
 		}
-		if existing > 8 {
+		if existing > 9 {
 			return fmt.Errorf("sqlite: unsupported future schema version %d", existing)
 		}
 		if existing >= 5 {
@@ -549,7 +553,11 @@ func (db *DB) migrate() error {
 		return err
 	}
 	// T3.7 批量合同（v8）：登记序保持严格相邻推进（v7 之后即 v8）。
-	return db.migrateBatches()
+	if err := db.migrateBatches(); err != nil {
+		return err
+	}
+	// T3.8 cron 时区（v9）：严格相邻推进（v8 之后即 v9）。
+	return db.migrateCronTimezone()
 }
 
 // migrateWecomVersionReports v7（W2C CAP-VERSION）：device_client_reports 增
@@ -1672,17 +1680,18 @@ func (db *DB) InsertCronJob(ctx context.Context, j CronJob) error {
 
 func (db *DB) InsertCronJobTx(ctx context.Context, tx *sql.Tx, j CronJob) error {
 	_, err := db.exec(ctx, tx)(`
-INSERT INTO cron_jobs(job_id, name, tenant, actor, target, command_type, payload, cron_expr, risk_class, approval_id, enabled, last_fire_ms, next_fire_ms, last_command_id, created_ms)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+INSERT INTO cron_jobs(job_id, name, tenant, actor, target, command_type, payload, cron_expr, risk_class, approval_id, enabled, last_fire_ms, next_fire_ms, last_command_id, created_ms, timezone)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		j.JobID, j.Name, j.Tenant, j.Actor, j.Target, j.CommandType, j.Payload, j.CronExpr, j.RiskClass, j.ApprovalID,
-		boolInt(j.Enabled), nullMilli(j.LastFireAt), j.NextFireAt.UnixMilli(), j.LastCommandID, j.CreatedAt.UnixMilli())
+		boolInt(j.Enabled), nullMilli(j.LastFireAt), j.NextFireAt.UnixMilli(), j.LastCommandID, j.CreatedAt.UnixMilli(),
+		cronTimezoneOrDefault(j.Timezone))
 	return err
 }
 
 // DueCronJobs 返回到期任务（enabled 且 next_fire <= now）。
 func (db *DB) DueCronJobs(ctx context.Context, now time.Time, limit int) ([]CronJob, error) {
 	rows, err := db.sql.QueryContext(ctx, `
-SELECT job_id, name, tenant, actor, target, command_type, payload, cron_expr, risk_class, approval_id, enabled, last_fire_ms, next_fire_ms, last_command_id, created_ms
+SELECT job_id, name, tenant, actor, target, command_type, payload, cron_expr, risk_class, approval_id, enabled, last_fire_ms, next_fire_ms, last_command_id, created_ms, COALESCE(timezone,'UTC')
 FROM cron_jobs j WHERE enabled=1 AND next_fire_ms <= ? AND NOT EXISTS (
  SELECT 1 FROM cron_occurrences o WHERE o.job_id=j.job_id AND (
  o.state='manual_review' OR (o.state='retry_wait' AND o.next_attempt_ms>?) OR (o.state='claimed' AND o.lease_ms>?)))
@@ -1743,7 +1752,7 @@ func (db *DB) SetCronJobEnabledTx(ctx context.Context, tx *sql.Tx, jobID string,
 // CronJobs 列出全部任务（测试/运维面）。
 func (db *DB) CronJobs(ctx context.Context) ([]CronJob, error) {
 	rows, err := db.sql.QueryContext(ctx, `
-SELECT job_id, name, tenant, actor, target, command_type, payload, cron_expr, risk_class, approval_id, enabled, last_fire_ms, next_fire_ms, last_command_id, created_ms
+SELECT job_id, name, tenant, actor, target, command_type, payload, cron_expr, risk_class, approval_id, enabled, last_fire_ms, next_fire_ms, last_command_id, created_ms, COALESCE(timezone,'UTC')
 FROM cron_jobs ORDER BY created_ms`)
 	if err != nil {
 		return nil, err
@@ -1755,7 +1764,7 @@ FROM cron_jobs ORDER BY created_ms`)
 // GetCronJob 取单条任务（管理面启停/删除前置校验）。
 func (db *DB) GetCronJob(ctx context.Context, jobID string) (CronJob, bool, error) {
 	rows, err := db.sql.QueryContext(ctx, `
-SELECT job_id, name, tenant, actor, target, command_type, payload, cron_expr, risk_class, approval_id, enabled, last_fire_ms, next_fire_ms, last_command_id, created_ms
+SELECT job_id, name, tenant, actor, target, command_type, payload, cron_expr, risk_class, approval_id, enabled, last_fire_ms, next_fire_ms, last_command_id, created_ms, COALESCE(timezone,'UTC')
 FROM cron_jobs WHERE job_id = ?`, jobID)
 	if err != nil {
 		return CronJob{}, false, err
@@ -1796,6 +1805,15 @@ func (db *DB) DeleteCronJobTx(ctx context.Context, tx *sql.Tx, jobID string) (bo
 	return n > 0, nil
 }
 
+// cronTimezoneOrDefault 归一 timezone 列读值（空/NULL——含 v9 前半迁移窗口——
+// 一律回落 'UTC'，存量任务行为零变化；写侧校验拒 Local/乱串）。
+func cronTimezoneOrDefault(tz string) string {
+	if tz == "" {
+		return "UTC"
+	}
+	return tz
+}
+
 func collectCronJobs(rows *sql.Rows) ([]CronJob, error) {
 	var out []CronJob
 	for rows.Next() {
@@ -1803,14 +1821,16 @@ func collectCronJobs(rows *sql.Rows) ([]CronJob, error) {
 		var enabled int
 		var lastFire sql.NullInt64
 		var nextFire, created int64
+		var timezone string
 		if err := rows.Scan(&j.JobID, &j.Name, &j.Tenant, &j.Actor, &j.Target, &j.CommandType, &j.Payload, &j.CronExpr,
-			&j.RiskClass, &j.ApprovalID, &enabled, &lastFire, &nextFire, &j.LastCommandID, &created); err != nil {
+			&j.RiskClass, &j.ApprovalID, &enabled, &lastFire, &nextFire, &j.LastCommandID, &created, &timezone); err != nil {
 			return nil, err
 		}
 		j.Enabled = enabled != 0
 		j.LastFireAt = milliTime(lastFire)
 		j.NextFireAt = time.UnixMilli(nextFire)
 		j.CreatedAt = time.UnixMilli(created)
+		j.Timezone = cronTimezoneOrDefault(timezone)
 		out = append(out, j)
 	}
 	return out, rows.Err()

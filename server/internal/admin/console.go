@@ -751,7 +751,7 @@ FROM commands WHERE state = 'queued' AND dry_run = 0`
 		item := map[string]any{
 			"commandId": row[0], "target": row[1], "type": atoiDefault(row[2]),
 			"riskClass": row[3], "position": position[row[1]], "createdAtMs": atoiDefault(row[5]),
-			"revision":  atoiDefault(row[8]), "sortKey": atoiDefault(row[9]),
+			"revision": atoiDefault(row[8]), "sortKey": atoiDefault(row[9]),
 		}
 		if row[6] != "" { // 非批量指令零值不投影（现状消费者零破坏）
 			item["batchId"] = row[6]

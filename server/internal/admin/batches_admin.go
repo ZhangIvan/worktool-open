@@ -62,7 +62,7 @@ func (s *Server) handleBatches(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Note string           `json:"note"`
+		Note string          `json:"note"`
 		Rows []batchRowDraft `json:"rows"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
