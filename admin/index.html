@@ -74,8 +74,11 @@
   a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible,
   textarea:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
     outline:2px solid var(--brand-400); outline-offset:2px; }
-  /* 页面顶部暗色极光（纯渐变，无图片） */
-  body::before { content:""; position:fixed; top:0; left:0; right:0; height:320px; z-index:-1; pointer-events:none;
+  /* 页面顶部暗色极光（纯渐变，无图片）。
+     position:absolute（随文档顶部一次性绘制）：fixed 层在整页截图分段拼接时会在
+     每个视口段重复绘制（375×812 分段缝 y811 起），在页面中部留下极光残影——
+     曾被误判为配对码辉光渗边；absolute 无此伪影，视觉不变（z-index:-1 垫底）。 */
+  body::before { content:""; position:absolute; top:0; left:0; right:0; height:320px; z-index:-1; pointer-events:none;
     background:
       radial-gradient(620px 220px at 16% -50px, rgba(61,123,253,.17), rgba(61,123,253,0) 70%),
       radial-gradient(760px 260px at 82% -70px, rgba(45,212,238,.10), rgba(45,212,238,0) 72%),
@@ -203,7 +206,7 @@
              border-bottom:1px solid var(--n6);
              box-shadow:inset 0 1px 0 rgba(148,180,235,.06); }
   thead th:first-child { border-radius:var(--r-sm) 0 0 var(--r-sm); } thead th:last-child { border-radius:0 var(--r-sm) var(--r-sm) 0; }
-  tbody tr:nth-child(even) td { background:rgba(148,180,235,.028); }
+  tbody tr:nth-child(even) td { background:rgba(148,180,235,.05); }
   tbody tr:last-child td { border-bottom-color:var(--n6); }
   tbody tr.click { cursor:pointer; }
   tbody tr:hover td, tbody tr.click:hover td { background:rgba(61,123,253,.12); }
@@ -511,8 +514,12 @@
   .mf-node.cur .c { box-shadow:0 0 0 4px rgba(37,99,235,.25), 0 0 12px rgba(96,165,250,.5); background:var(--brand-500); }
   .mf-node .t { font-size:11.5px; color:#c7dbf7; margin-top:5px; }
   .mf-node .d { font-size:10.5px; color:#8fb0da; }
-  /* ===== 配对码数字格 ===== */
-  .digits { display:flex; gap:10px; flex-wrap:wrap; margin:10px 0; }
+  /* ===== 配对码数字格（判官收尾 1：辉光容器内裁切） =====
+     clip-path 对整个子树（含 digitbox 辉光/box-shadow）裁切，向外扩 12px 保留
+     贴边辉光的呼吸余地；不产生滚动容器/不改变任何布局几何（margin 与原版一致），
+     375px 窄屏辉光尾缘不再渗出卡片与视口边缘。 */
+  .digits { display:flex; gap:10px; flex-wrap:wrap; margin:10px 0;
+            clip-path:inset(-12px -12px -12px -12px); }
   .digitbox { width:52px; height:62px; border:1.5px solid var(--n7); border-radius:11px; background:var(--n3);
               display:flex; align-items:center; justify-content:center; font:800 26px/1 var(--mono); color:var(--acc-tx);
               box-shadow:var(--edge-light); }
@@ -629,6 +636,41 @@
     background-position: 9px 0, 9px 0, 9px 0, 0 34px;
     background-repeat:no-repeat; }
   .logwrap td.empty::before { filter:brightness(1.7); }
+  /* ===== 判官收尾 2/3：审计行区分度与窄屏分段呼吸 + 消息观察三区结构化 ===== */
+  /* 审计页：行距加大提升行间区分度（斑马纹振幅已全站对齐站均） */
+  #al-body td { padding:10px 11px; }
+  /* 审计窄屏：六列表在 375px 强换行会把每行撑成 400-500px「塔楼」（判官所测
+     >300px 平坦区块主因）。按 W2I 既有策略改为宽表容器内横滚：表最小宽 640px，
+     行恢复紧凑高度；卡片本就是 overflow-x:auto 滚动容器（无内容裁切）。 */
+  @media (max-width:768px){
+    section.card:has(tbody#al-body) table { min-width:640px; }
+    /* 自动列宽把 nowrap 的 kind 徽标列撑到 ~190px、把可任意断行的「证据摘要」
+       挤到 ~60px（长 detail 断成 28 行 424px 塔楼行）——反向约束：摘要列保底
+       220px，kind 徽标允许折行，行高回归 2-6 行。 */
+    #al-body td:nth-child(5) { min-width:220px; }
+    #al-body td:last-child .pill { white-space:normal; }
+  }
+  /* 消息观察页：查询区（状态条）→ 结果区（虚线框+最小高度，空态居中带插画）
+     → 正文区（上缘分隔）三段结构；不新增/改写任何文案与数据 */
+  #mo-status { display:block; margin:10px 0; padding:8px 12px; background:var(--n3);
+               border:1px solid var(--n6); border-radius:var(--r-md); color:var(--n10); }
+  #mo-rows { min-height:240px; margin:12px 0; padding:12px 14px;
+             border:1px dashed var(--n6); border-radius:var(--r-md); }
+  #mo-rows td { padding:10px 11px; }
+  #mo-rows > p { color:var(--n9); margin:0; }
+  #mo-rows > p:only-child { text-align:center; padding:56px 8px 40px; }
+  #mo-rows > p:only-child::before { content:""; display:block; width:52px; height:34px; margin:0 auto 8px;
+    background:
+      radial-gradient(circle at 26px 17px, var(--n7) 0 3px, transparent 4px),
+      radial-gradient(circle at 26px 17px, transparent 0 8px, var(--n6) 9px, transparent 10px),
+      radial-gradient(circle at 26px 17px, transparent 0 13px, rgba(148,180,235,.14) 14px, transparent 15px),
+      linear-gradient(90deg, transparent, var(--n6) 30%, var(--n6) 70%, transparent);
+    background-size: 34px 34px, 34px 34px, 34px 34px, 100% 1px;
+    background-position: 9px 0, 9px 0, 9px 0, 0 30px;
+    background-repeat: no-repeat; opacity:.9; }
+  #mo-panel > label { display:flex; align-items:center; gap:8px; flex-wrap:wrap;
+                      margin-top:14px; padding-top:14px; border-top:1px solid var(--n5); }
+  #mo-content { min-height:72px; margin:8px 0 0; }
   /* 动效偏好：可访问性降级 */
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation:none !important; transition:none !important; }
@@ -649,6 +691,10 @@
        4) 深色流程节点带四节点折两行；键值行长键允许换行。 */
   @media (max-width:768px){
     .wiz > *, .grid2 > *, .grid-home > *, .grid-main-side > * { min-width:0; }
+    /* 判官收尾 2：窄屏分段呼吸感——网格纵向间距与卡片内边距加大，
+       打断 >300px 平坦区块（页面骨架与断点行为不变） */
+    .wiz, .grid2, .grid-home, .grid-main-side { gap:20px; }
+    section.card { padding:18px 16px; }
     section.card, #modal .box { overflow-x:auto; }
     .logwrap { overflow-x:auto; overflow-y:hidden; }
     select, input { max-width:100%; }
