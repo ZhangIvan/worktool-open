@@ -152,3 +152,58 @@ func TestIssueTokenWithScopeAndExpiry(t *testing.T) {
 		t.Fatal("tokens 列表缺新签发行")
 	}
 }
+
+// TestIssueTokenImmutableModeRejectsCustomization W6 F-2：ImmutableRobot
+// Ownership 候选装配下签发不支持 scope/expiresInMs 定制——显式 400 拒绝
+//（不再静默丢弃致「请求 readonly 得全功能/请求有效期得永不过期」的静默
+// 提权）；无定制签发成功且响应回显实际参数（robot scope、不过期）。
+func TestIssueTokenImmutableModeRejectsCustomization(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	if err := f.db.EnableImmutableRobotOwnershipCandidate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// 候选装配下注册 robot（注册表面按 POST /api/v1/admin/robots 建档）。
+	if st, out := f.call(t, http.MethodPost, "/api/v1/admin/robots", `{"robotId":"robot-imm-1"}`, true); st != http.StatusCreated {
+		t.Fatalf("注册 robot 失败: %d %v", st, out)
+	}
+	const path = "/api/v1/admin/robots/robot-imm-1/openapi-tokens"
+	// 负例①：scope=readonly → 400 显式拒绝（旧行为=静默丢弃发全功能令牌）。
+	st, out := f.call(t, http.MethodPost, path, `{"scope":"readonly"}`, true)
+	if st != http.StatusBadRequest || !strings.Contains(fmt.Sprint(out), "ISSUE_PARAMS_UNSUPPORTED") {
+		t.Fatalf("候选装配下 scope 定制须 400 显式拒绝: %d %v", st, out)
+	}
+	// 负例②：expiresInMs → 400 显式拒绝（旧行为=静默丢弃发永不过期令牌）。
+	st, out = f.call(t, http.MethodPost, path, `{"expiresInMs":3600000}`, true)
+	if st != http.StatusBadRequest || !strings.Contains(fmt.Sprint(out), "ISSUE_PARAMS_UNSUPPORTED") {
+		t.Fatalf("候选装配下 expiresInMs 定制须 400 显式拒绝: %d %v", st, out)
+	}
+	// 双字段同拒；无行数残留（定制请求不产生令牌）。
+	st, _ = f.call(t, http.MethodPost, path, `{"scope":"robot","expiresInMs":1000}`, true)
+	if st != http.StatusBadRequest {
+		t.Fatal(st)
+	}
+	rows, err := f.db.QueryDump(ctx, `SELECT count(*) FROM api_tokens WHERE robot_id='robot-imm-1'`)
+	if err != nil || rows[0][0] != "0" {
+		t.Fatalf("被拒请求不得落令牌: %v %v", rows, err)
+	}
+	// 正例：无定制签发成功，响应回显实际参数（robot scope、不过期）。
+	st, out = f.call(t, http.MethodPost, path, `{"tenant":"t-imm"}`, true)
+	if st != http.StatusCreated {
+		t.Fatalf("无定制签发失败: %d %v", st, out)
+	}
+	if out["scope"] != "robot" || out["expiresMs"] != nil {
+		t.Fatalf("响应须回显实际签发参数（robot/不过期）: %v", out)
+	}
+	if note, _ := out["note"].(string); note == "" {
+		t.Fatalf("响应须注明候选装配定制限制: %v", out)
+	}
+	raw, _ := out["token"].(string)
+	tok, ok, err := f.db.GetAPIToken(ctx, sha256HexForTest(raw))
+	if err != nil || !ok {
+		t.Fatalf("落库缺失: %v %v", ok, err)
+	}
+	if tok.EffectiveScope() != "robot" || tok.ExpiresMs.Valid {
+		t.Fatalf("候选装配签发须 robot+不过期: %+v", tok)
+	}
+}

@@ -891,6 +891,7 @@ func (s *Server) handleOpenAPITokenIssue(w http.ResponseWriter, r *http.Request)
 	tenant := "default"
 	scope := sqlite.TokenScopeRobot
 	var expiresInMs int64
+	scopeSet, expirySet := false, false // W6 F-2：候选装配下显式拒绝定制（防静默提权）
 	if body, _ := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10)); len(bytes.TrimSpace(body)) > 0 {
 		var req struct {
 			Tenant      string `json:"tenant"`
@@ -906,6 +907,7 @@ func (s *Server) handleOpenAPITokenIssue(w http.ResponseWriter, r *http.Request)
 			tenant = t
 		}
 		if sc := strings.TrimSpace(req.Scope); sc != "" {
+			scopeSet = true
 			switch sc {
 			case sqlite.TokenScopeRobot, sqlite.TokenScopeReadonly:
 				scope = sc
@@ -926,6 +928,18 @@ func (s *Server) handleOpenAPITokenIssue(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		expiresInMs = req.ExpiresInMs
+		if req.ExpiresInMs != 0 {
+			expirySet = true
+		}
+	}
+	// W6 F-2：ImmutableRobotOwnership 候选装配下签发走
+	// IssueAuthorizedAdminRobotToken（绑定校验链），不支持 scope/expiresInMs
+	// 定制——显式拒绝（400 明示），绝不静默丢弃（否则请求 readonly 得全功能、
+	// 请求有效期得永不过期 = 静默提权）。
+	if s.db.ImmutableRobotOwnershipEnabled() && (scopeSet || expirySet) {
+		(&adminError{http.StatusBadRequest, "ISSUE_PARAMS_UNSUPPORTED",
+			"ImmutableRobotOwnership 候选装配下本端点不支持 scope/expiresInMs 定制（签发恒为 robot scope、不过期）；请去除该字段重试或退出候选装配"}).write(w)
+		return
 	}
 	raw, err := wire.RandomHex(32)
 	if err != nil {
@@ -942,7 +956,12 @@ func (s *Server) handleOpenAPITokenIssue(w http.ResponseWriter, r *http.Request)
 			s.registryError(w, e)
 			return
 		}
-		writeJSON(w, http.StatusCreated, openapiTokenResponse{Token: raw, RobotID: robotID, Tenant: tenant, CreatedMs: now.UnixMilli()})
+		// W6 F-2：响应回显实际签发参数（robot scope、不过期），不与请求意图混淆。
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"token": raw, "robotId": robotID, "tenant": tenant,
+			"scope": sqlite.TokenScopeRobot, "createdMs": now.UnixMilli(),
+			"note": "ImmutableRobotOwnership 候选装配：签发恒 robot scope 且不过期（不支持定制）",
+		})
 		return
 	}
 	var expiresMs int64
