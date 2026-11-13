@@ -20,7 +20,7 @@ func bindingFixture(t *testing.T, typ int) (*sql.DB, ReceiptContext, []byte) {
 	}
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { db.Close() })
-	_, err = db.Exec(`CREATE TABLE commands(command_id TEXT PRIMARY KEY,target TEXT,command_type INTEGER,payload TEXT,state TEXT,epoch INTEGER,seq INTEGER,event_id TEXT,risk_class TEXT,dry_run INTEGER,created_at INTEGER,dispatched_at INTEGER,ack_deadline INTEGER,terminal_at INTEGER,terminal_state TEXT)`)
+	_, err = db.Exec(`CREATE TABLE commands(command_id TEXT PRIMARY KEY,target TEXT,command_type INTEGER,payload TEXT,state TEXT,epoch INTEGER,seq INTEGER,event_id TEXT,risk_class TEXT,dry_run INTEGER,created_at INTEGER,dispatched_at INTEGER,ack_deadline INTEGER,terminal_at INTEGER,terminal_state TEXT,batch_id TEXT NOT NULL DEFAULT '',child_key TEXT NOT NULL DEFAULT '',revision INTEGER NOT NULL DEFAULT 0,sort_key INTEGER NOT NULL DEFAULT 0)`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func bindingFixture(t *testing.T, typ int) (*sql.DB, ReceiptContext, []byte) {
 	if typ == 238 {
 		payload = `{"type":238,"titleList":["",7," ",null],"receivedContent":"[\"unit-a\",null,7,\" \",\"unit-b\"]"}`
 	}
-	_, err = db.Exec(`INSERT INTO commands VALUES ('cmd-a','device-a',?,?,'running',1,1,'event-a','L1',0,1,2,3,NULL,NULL)`, typ, payload)
+	_, err = db.Exec(`INSERT INTO commands(command_id,target,command_type,payload,state,epoch,seq,event_id,risk_class,dry_run,created_at,dispatched_at,ack_deadline,terminal_at,terminal_state) VALUES ('cmd-a','device-a',?,?,'running',1,1,'event-a','L1',0,1,2,3,NULL,NULL)`, typ, payload)
 	if err != nil {
 		t.Fatal(err)
 	}
