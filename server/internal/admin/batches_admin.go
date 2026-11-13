@@ -1,0 +1,622 @@
+// 批量执行合同管理面（T3.7，docs/17-ITERATION-DESIGN.md §1；M1+M2）：
+// 建批/行编辑/批次聚合读/逐行提交/批次取消。语义边界（v3 规格 §13.1）：
+// 一批（batchId）聚合多行（childKey），每行一条独立指令、独立受理、独立回执；
+// **不做**跨设备原子串行、不承诺整批全成/全败——部分失败不回滚已受理行。
+// 行幂等：每行经统一管线 Submit，幂等四元组 = tenant|actor|batch.row|childKey
+// ——同一行携原 childKey 重试 = 幂等重放返回原 commandId，变参 409；
+// 受理后行载荷不可变（改参须删旧增新换 childKey，防审批后偷换参数）。
+package admin
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"cn.worktool.open/server/internal/scheduler"
+	sqlitestore "cn.worktool.open/server/internal/store/sqlite"
+	"cn.worktool.open/server/internal/wire"
+)
+
+// batchRowsCap 单批行数上限（与兼容面 compatMaxList=100 同尺；防单请求爆库）。
+const batchRowsCap = 100
+
+// batchChildKeyPattern 行键格式（客户端生成：字母数字._- 1..128——足够承载
+// UUID/自增行号，拒空白与分隔符注入幂等键段）。
+var batchChildKeyMax = 128
+
+// batchRowDraft 为 rows_json 草稿行（提交方原样登记；行可含待补字段——字段
+// 校验按 catalog required 在提交门链统一执行，建批不预判）。
+type batchRowDraft struct {
+	ChildKey   string          `json:"childKey"`
+	Target     string          `json:"target"`
+	Type       int             `json:"type"`
+	Params     map[string]any  `json:"params,omitempty"`
+	Payload    json.RawMessage `json:"payload,omitempty"`
+	ApprovalID string          `json:"approvalId,omitempty"`
+	DryRun     bool            `json:"dryRun,omitempty"`
+	// Receipt 为受理回执指针（提交后追加；权威载荷/状态在 commands 行，
+	// 此处只留 commandId/approvalId 指针 + 提交时刻证据，不复制正文）。
+	Receipt *batchRowReceipt `json:"receipt,omitempty"`
+}
+
+// batchRowReceipt 为行受理回执指针（断网/刷新后凭 batchId+childKey 找回同批次
+// 与子任务；state 为提交时口径，现行态以 GET 批次聚合读为准）。
+type batchRowReceipt struct {
+	CommandID   string `json:"commandId,omitempty"`
+	State       string `json:"state"`
+	ApprovalID  string `json:"approvalId,omitempty"`
+	Replay      bool   `json:"replay,omitempty"`
+	SubmittedMs int64  `json:"submittedMs"`
+}
+
+// handleBatches POST /api/v1/admin/batches：建批（rows 草稿登记）。重复
+// childKey 建批即 409（CHILD_KEY_DUPLICATE）；行数 1..100；note 只存任务名/
+// 备注（脱敏纪律，不存正文）。
+func (s *Server) handleBatches(w http.ResponseWriter, r *http.Request) {
+	tok := s.requireAdminSubmit(w, r)
+	if tok == nil {
+		return
+	}
+	var req struct {
+		Note string          `json:"note"`
+		Rows []batchRowDraft `json:"rows"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		(&adminError{http.StatusBadRequest, "INVALID_BODY",
+			"请求体解析失败/含未定义字段（须为 {note?, rows:[{childKey,target,type,params|payload,approvalId?,dryRun?}]}）"}).write(w)
+		return
+	}
+	if len(req.Rows) == 0 || len(req.Rows) > batchRowsCap {
+		(&adminError{http.StatusBadRequest, "INVALID_ROWS", "rows 必填且 1.." + strconv.Itoa(batchRowsCap) + " 行"}).write(w)
+		return
+	}
+	if len(req.Note) > 128 {
+		(&adminError{http.StatusBadRequest, "INVALID_NOTE", "note ≤128 字符（任务名/备注，不存正文）"}).write(w)
+		return
+	}
+	seen := make(map[string]bool, len(req.Rows))
+	for i := range req.Rows {
+		row := &req.Rows[i]
+		row.ChildKey = strings.TrimSpace(row.ChildKey)
+		row.Target = strings.TrimSpace(row.Target)
+		row.ApprovalID = strings.TrimSpace(row.ApprovalID)
+		if row.ChildKey == "" || len(row.ChildKey) > batchChildKeyMax ||
+			strings.ContainsAny(row.ChildKey, "|\x00") {
+			(&adminError{http.StatusBadRequest, "INVALID_CHILD_KEY",
+				fmt.Sprintf("rows[%d].childKey 必填且 ≤%d 字符（字母数字._-，不含 | 与空白）", i, batchChildKeyMax)}).write(w)
+			return
+		}
+		if seen[row.ChildKey] {
+			(&adminError{http.StatusConflict, "CHILD_KEY_DUPLICATE",
+				"重复 childKey: " + row.ChildKey + "（行键批次内唯一；重复行由提交方显式合并或保留两行）"}).write(w)
+			return
+		}
+		seen[row.ChildKey] = true
+		if row.Target == "" {
+			(&adminError{http.StatusBadRequest, "INVALID_TARGET",
+				fmt.Sprintf("rows[%d].target 必填（deviceId 或 v1:robotId；行可含待补字段在提交前经 PUT 补齐）", i)}).write(w)
+			return
+		}
+	}
+	now := s.now().UTC()
+	actor := scopedIdentity("admin-token:", tok.TokenHash, "")
+	batchID := wire.NewUUID()
+	raw, err := json.Marshal(req.Rows)
+	if err != nil {
+		(&adminError{http.StatusBadRequest, "INVALID_ROWS", "rows 序列化失败: " + err.Error()}).write(w)
+		return
+	}
+	if err := s.db.InsertBatch(r.Context(), sqlitestore.Batch{
+		BatchID: batchID, Tenant: "default", Actor: actor, Note: strings.TrimSpace(req.Note),
+		RowsJSON: string(raw), RowCount: len(req.Rows), Status: "open", CreatedAt: now,
+	}); err != nil {
+		s.storeError(w, err)
+		return
+	}
+	_ = s.db.InsertAudit(r.Context(), nil, "admin_batch_created", batchID,
+		fmt.Sprintf("rows=%d note=%q actor=%s", len(req.Rows), req.Note, actor), now)
+	rows := make([]map[string]any, 0, len(req.Rows))
+	for _, row := range req.Rows {
+		rows = append(rows, map[string]any{"childKey": row.ChildKey, "state": "unsubmitted"})
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"batchId": batchID, "status": "open", "rowCount": len(req.Rows), "rows": rows,
+	})
+}
+
+// parseBatchRows 解码 rows_json（损坏 → 500：影子丢失可由重放重建，但绝不
+// 静默忽略行——对账口径宁停不错）。
+func parseBatchRows(raw string) ([]batchRowDraft, error) {
+	var rows []batchRowDraft
+	if err := json.Unmarshal([]byte(raw), &rows); err != nil {
+		return nil, fmt.Errorf("batches: rows_json 损坏: %w", err)
+	}
+	return rows, nil
+}
+
+// batchRowState 行现行态投影（终态名优先；awaiting_approval 无 commands 行，
+// 以回执指针为准；unsubmitted = 草稿未提交）。
+func batchRowState(row batchRowDraft, cmd *sqlitestore.Command) string {
+	if row.Receipt == nil {
+		return "unsubmitted"
+	}
+	if cmd == nil {
+		return row.Receipt.State
+	}
+	if cmd.TerminalState.Valid && cmd.TerminalState.String != "" {
+		return cmd.TerminalState.String
+	}
+	return cmd.State
+}
+
+// handleBatchGet GET /api/v1/admin/batches/{batchId}：批次聚合读（行清单 +
+// 各行现行态 + 摘要计数）。未知项保持未知，不并入失败（v3 规格 §13.1）。
+func (s *Server) handleBatchGet(w http.ResponseWriter, r *http.Request) {
+	if s.requireAdmin(w, r) == nil {
+		return
+	}
+	batchID := r.PathValue("batchId")
+	ctx := r.Context()
+	batch, ok, err := s.db.GetBatch(ctx, batchID)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	if !ok {
+		(&adminError{http.StatusNotFound, "BATCH_NOT_FOUND", "批次 " + batchID + " 不存在"}).write(w)
+		return
+	}
+	rows, err := parseBatchRows(batch.RowsJSON)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	byChild := map[string]sqlitestore.Command{}
+	cmds, err := s.db.BatchCommands(ctx, batchID)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	for _, c := range cmds {
+		byChild[c.ChildKey] = c
+	}
+	summary := map[string]int{
+		"succeeded": 0, "failed": 0, "unknown": 0, "queued": 0,
+		"awaitingApproval": 0, "unsubmitted": 0, "inFlight": 0,
+	}
+	items := make([]map[string]any, 0, len(rows))
+	allTerminal := len(rows) > 0
+	for _, row := range rows {
+		item := map[string]any{"childKey": row.ChildKey, "target": row.Target, "type": row.Type, "dryRun": row.DryRun}
+		var live *sqlitestore.Command
+		if c, ok := byChild[row.ChildKey]; ok && row.Receipt != nil && row.Receipt.CommandID != "" {
+			live = &c
+			item["commandId"] = c.CommandID
+			item["revision"] = c.Revision
+			item["sortKey"] = c.SortKey
+		}
+		state := batchRowState(row, live)
+		item["state"] = state
+		switch state {
+		case "succeeded":
+			summary["succeeded"]++
+		case "failed", "expired", "rejected", "cancelled":
+			summary["failed"]++
+		case "execution_unknown":
+			summary["unknown"]++ // 未知不并入失败（v3 规格 §13.1 摘要口径）
+		case "queued", "created":
+			summary["queued"]++
+		case "awaiting_approval":
+			summary["awaitingApproval"]++
+		case "unsubmitted":
+			summary["unsubmitted"]++
+		case "dispatched", "acked", "running":
+			summary["inFlight"]++
+		}
+		if st, ok := item["state"].(string); ok {
+			switch st {
+			case "succeeded", "failed", "expired", "rejected", "cancelled", "execution_unknown":
+			default:
+				allTerminal = false
+			}
+		}
+		if live != nil {
+			// 逐格回执接线（M2）：最新 exec_result 的设备执行码原值口径（与
+			// 指令列表 writeCommandPage 同型，仅本行单条）。
+			if orows, oerr := s.db.QueryDump(ctx,
+				`SELECT kind, COALESCE(last_error,''), payload FROM outbox WHERE command_id=? ORDER BY id ASC`, live.CommandID); oerr == nil {
+				for _, orow := range orows {
+					if orow[1] != "" {
+						item["lastError"] = orow[1]
+					}
+					if orow[0] == "exec_result" {
+						var payload struct {
+							ErrorCode *int `json:"errorCode"`
+						}
+						if json.Unmarshal([]byte(orow[2]), &payload) == nil && payload.ErrorCode != nil {
+							item["errorCode"] = nil
+							if *payload.ErrorCode != 0 {
+								code := *payload.ErrorCode
+								item["errorCode"] = code
+							}
+						}
+					}
+				}
+			}
+		}
+		if row.Receipt != nil && row.Receipt.ApprovalID != "" {
+			item["approvalId"] = row.Receipt.ApprovalID
+		}
+		items = append(items, item)
+	}
+	status := batch.Status
+	if status != "closed" && allTerminal {
+		status = "closed"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"batchId": batch.BatchID, "note": batch.Note, "status": status,
+		"rowCount": len(rows), "createdAtMs": batch.CreatedAt.UnixMilli(),
+		"rows": items, "summary": summary,
+		"noteSemantics": "逐行独立受理，不承诺整批全成或全败（v3 规格 §13.1）",
+	})
+}
+
+// handleBatchRowPut PUT /api/v1/admin/batches/{batchId}/rows/{childKey}：改行
+// （仅 open 批、仅未受理草稿行——受理后载荷不可变，改参须删旧增新换 childKey，
+// 防审批后偷换参数）。
+func (s *Server) handleBatchRowPut(w http.ResponseWriter, r *http.Request) {
+	if s.requireAdminSubmit(w, r) == nil {
+		return
+	}
+	batchID := r.PathValue("batchId")
+	childKey := r.PathValue("childKey")
+	var req struct {
+		Target     string          `json:"target"`
+		Type       int             `json:"type"`
+		Params     map[string]any  `json:"params"`
+		Payload    json.RawMessage `json:"payload"`
+		ApprovalID string          `json:"approvalId"`
+		DryRun     bool            `json:"dryRun"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		(&adminError{http.StatusBadRequest, "INVALID_BODY",
+			"请求体解析失败/含未定义字段（须为 {target,type,params|payload,approvalId?,dryRun}）"}).write(w)
+		return
+	}
+	ctx := r.Context()
+	batch, ok, err := s.db.GetBatch(ctx, batchID)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	if !ok {
+		(&adminError{http.StatusNotFound, "BATCH_NOT_FOUND", "批次 " + batchID + " 不存在"}).write(w)
+		return
+	}
+	if batch.Status == "closed" {
+		(&adminError{http.StatusConflict, "BATCH_CLOSED", "批次已关闭（全部行终态），不可编辑"}).write(w)
+		return
+	}
+	rows, err := parseBatchRows(batch.RowsJSON)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	idx := -1
+	for i := range rows {
+		if rows[i].ChildKey == childKey {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		(&adminError{http.StatusNotFound, "ROW_NOT_FOUND", "行 " + childKey + " 不在批次中"}).write(w)
+		return
+	}
+	if rec := rows[idx].Receipt; rec != nil && (rec.CommandID != "" || rec.State == "awaiting_approval") {
+		(&adminError{http.StatusConflict, "ROW_IMMUTABLE",
+			"行 " + childKey + " 已受理（载荷不可变）——改参须删除旧行并新增行（新 childKey），防审批后偷换参数；门拒绝行（rejected）可修复后编辑重试"}).write(w)
+		return
+	}
+	rows[idx].Target = strings.TrimSpace(req.Target)
+	rows[idx].Type = req.Type
+	rows[idx].Params = req.Params
+	rows[idx].Payload = req.Payload
+	rows[idx].ApprovalID = strings.TrimSpace(req.ApprovalID)
+	rows[idx].DryRun = req.DryRun
+	if rows[idx].Target == "" {
+		(&adminError{http.StatusBadRequest, "INVALID_TARGET", "target 必填（deviceId 或 v1:robotId）"}).write(w)
+		return
+	}
+	if err := s.updateBatchRows(ctx, batchID, rows, batch.Status); err != nil {
+		s.storeError(w, err)
+		return
+	}
+	_ = s.db.InsertAudit(ctx, nil, "admin_batch_row_edited", batchID,
+		"childKey="+childKey+"（草稿行编辑，未受理）", s.now().UTC())
+	writeJSON(w, http.StatusOK, map[string]any{"batchId": batchID, "childKey": childKey, "state": "unsubmitted"})
+}
+
+// updateBatchRows 同事务重读合并后覆写 rows_json（并发提交回执按 childKey
+// 归并收敛，防读改写丢失）。
+func (s *Server) updateBatchRows(ctx context.Context, batchID string, rows []batchRowDraft, status string) error {
+	tx, err := s.db.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	latest, ok, err := s.db.GetBatchTx(ctx, tx, batchID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return sqlitestore.ErrBatchNotFound
+	}
+	// 以调用方 rows 为基线，重放 latest 中已有回执（childKey 归并）。
+	var latestRows []batchRowDraft
+	if err := json.Unmarshal([]byte(latest.RowsJSON), &latestRows); err != nil {
+		return err
+	}
+	receipts := make(map[string]*batchRowReceipt, len(latestRows))
+	for i := range latestRows {
+		if latestRows[i].Receipt != nil {
+			receipts[latestRows[i].ChildKey] = latestRows[i].Receipt
+		}
+	}
+	for i := range rows {
+		if rec, ok := receipts[rows[i].ChildKey]; ok && rows[i].Receipt == nil {
+			cp := *rec
+			rows[i].Receipt = &cp
+		}
+	}
+	raw, err := json.Marshal(rows)
+	if err != nil {
+		return err
+	}
+	if status == "" {
+		status = latest.Status
+	}
+	if err := s.db.UpdateBatchRowsTx(ctx, tx, batchID, string(raw), len(rows), status); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// handleBatchSubmit POST /api/v1/admin/batches/{batchId}/submit[?only=k1,k2]：
+// 逐行走既有 Submit 门链（幂等/熔断/审批/白名单/限速/风险冻结全链复用，非旁路）。
+// 每行独立受理；响应逐行 {childKey, commandId, state, replay, approvalId?,
+// errorCode?, message?}；部分失败不回滚已受理行。?only= 显式「仅提交已选行」
+// （未选行保留草稿并显示未提交）。
+func (s *Server) handleBatchSubmit(w http.ResponseWriter, r *http.Request) {
+	tok := s.requireAdminSubmit(w, r)
+	if tok == nil {
+		return
+	}
+	batchID := r.PathValue("batchId")
+	ctx := r.Context()
+	batch, ok, err := s.db.GetBatch(ctx, batchID)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	if !ok {
+		(&adminError{http.StatusNotFound, "BATCH_NOT_FOUND", "批次 " + batchID + " 不存在"}).write(w)
+		return
+	}
+	if batch.Status == "closed" {
+		(&adminError{http.StatusConflict, "BATCH_CLOSED", "批次已关闭（全部行终态），无需再提交"}).write(w)
+		return
+	}
+	rows, err := parseBatchRows(batch.RowsJSON)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	only := map[string]bool{}
+	if v := strings.TrimSpace(r.URL.Query().Get("only")); v != "" {
+		for _, k := range strings.Split(v, ",") {
+			k = strings.TrimSpace(k)
+			if k != "" {
+				only[k] = true
+			}
+		}
+	}
+	actor := scopedIdentity("admin-token:", tok.TokenHash, "")
+	results := make([]map[string]any, 0, len(rows))
+	anyAccepted := false
+	for i := range rows {
+		row := &rows[i]
+		if len(only) > 0 && !only[row.ChildKey] {
+			continue
+		}
+		res := map[string]any{"childKey": row.ChildKey}
+		// 已受理行重提交 = 幂等重放（同 childKey 返回原 commandId，不换新键）。
+		if row.Receipt != nil && row.Receipt.CommandID != "" {
+			if cmd, ok, cerr := s.db.CommandByChildKey(ctx, batchID, row.ChildKey); cerr == nil && ok {
+				res["commandId"] = cmd.CommandID
+				res["state"] = batchRowState(*row, &cmd)
+				res["replay"] = true
+				results = append(results, res)
+				anyAccepted = true
+				continue
+			}
+		}
+		if row.Receipt != nil && row.Receipt.State == "awaiting_approval" {
+			// 待审批行重提交仍登记待审批（审批对象已存在；approver 决议后携
+			// approvalId 重新提交该行）。
+			res["state"] = "awaiting_approval"
+			res["approvalId"] = row.Receipt.ApprovalID
+			res["replay"] = true
+			results = append(results, res)
+			continue
+		}
+		payload, perr := batchRowPayload(row)
+		if perr != nil {
+			res["state"], res["errorCode"], res["message"] = "rejected", "INVALID_PAYLOAD", perr.Error()
+			results = append(results, res)
+			continue
+		}
+		// 目标归一 + 设备暂停门（与单发提交门同尺）。
+		resolvedTarget := row.Target
+		if dev, dok, derr := s.resolveDeviceForTarget(ctx, row.Target); derr == nil && dok {
+			if dev.Status == "paused" {
+				res["state"], res["errorCode"] = "rejected", "DEVICE_PAUSED"
+				res["message"] = "设备 " + dev.DeviceID + " 已被管理面暂停（恢复后再提交）"
+				results = append(results, res)
+				continue
+			}
+			resolvedTarget = dev.DeviceID
+		} else if derr != nil {
+			s.storeError(w, derr)
+			return
+		}
+		submitted, serr := s.pipeline.Submit(ctx, scheduler.SubmitRequest{
+			Tenant: "default", Actor: actor, Operation: "batch.row", Key: row.ChildKey,
+			Target: resolvedTarget, CommandType: row.Type, Payload: payload,
+			ApprovalID: row.ApprovalID, DryRun: row.DryRun,
+			BatchID: batchID, ChildKey: row.ChildKey,
+		})
+		now := s.now().UTC()
+		if serr != nil {
+			var ge *scheduler.GuardError
+			if errors.As(serr, &ge) && ge.Code == scheduler.ErrCodeApprovalNeeded {
+				row.Receipt = &batchRowReceipt{
+					State: "awaiting_approval", ApprovalID: submitted.ApprovalID, SubmittedMs: now.UnixMilli(),
+				}
+				res["state"], res["approvalId"] = "awaiting_approval", submitted.ApprovalID
+				results = append(results, res)
+				continue
+			}
+			// 管线门拒绝（E02/风控/幂等冲突等）：受理失败回执留痕（摘要计失败、
+			// 可修复后重试；行仍可编辑——未受理载荷未冻结）。
+			row.Receipt = &batchRowReceipt{State: "rejected", SubmittedMs: now.UnixMilli()}
+			res["state"], res["message"] = "rejected", serr.Error()
+			results = append(results, res)
+			continue
+		}
+		row.Receipt = &batchRowReceipt{
+			CommandID: submitted.CommandID, State: submitted.State,
+			Replay: submitted.Replay, SubmittedMs: now.UnixMilli(),
+		}
+		res["commandId"], res["state"], res["replay"] = submitted.CommandID, submitted.State, submitted.Replay
+		results = append(results, res)
+		anyAccepted = true
+	}
+	status := batch.Status
+	if anyAccepted && status == "open" {
+		status = "submitted"
+	}
+	if err := s.updateBatchRows(ctx, batchID, rows, status); err != nil {
+		s.storeError(w, err)
+		return
+	}
+	accepted, rejected := 0, 0
+	for _, res := range results {
+		if res["state"] == "rejected" {
+			rejected++
+		} else {
+			accepted++
+		}
+	}
+	_ = s.db.InsertAudit(ctx, nil, "admin_batch_submitted", batchID,
+		fmt.Sprintf("attempted=%d accepted=%d rejected=%d actor=%s（逐行独立受理，部分失败不回滚）", len(results), accepted, rejected, actor), s.now().UTC())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"batchId": batchID, "status": status, "results": results,
+		"attempted": len(results), "accepted": accepted, "rejected": rejected,
+		"partialAcceptance": rejected > 0 && accepted > 0,
+	})
+}
+
+// batchRowPayload 行载荷合成（payload 优先；缺 type 注入行 type——与单发提交
+// 同式 CR ADM-2）。
+func batchRowPayload(row *batchRowDraft) (string, error) {
+	if len(row.Payload) > 0 {
+		var probe map[string]json.RawMessage
+		if err := json.Unmarshal(row.Payload, &probe); err != nil {
+			return "", fmt.Errorf("payload 须为 JSON 对象: %w", err)
+		}
+		if _, hasType := probe["type"]; !hasType {
+			probe["type"], _ = json.Marshal(row.Type)
+			raw, err := json.Marshal(probe)
+			if err != nil {
+				return "", err
+			}
+			return string(raw), nil
+		}
+		return string(row.Payload), nil
+	}
+	obj := map[string]any{"type": row.Type}
+	for k, v := range row.Params {
+		obj[k] = v
+	}
+	raw, err := json.Marshal(obj)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// handleBatchCancel POST /api/v1/admin/batches/{batchId}/cancel：批次取消
+// （逐行可取消性探测）。仅 queued 行可 E04 取消（101018 回执同事务）；运行中/
+// 未知/终态行如实报告「未取消」，不宣称全部停止（v3 规格 §13.1）。
+func (s *Server) handleBatchCancel(w http.ResponseWriter, r *http.Request) {
+	if s.requireAdmin(w, r) == nil {
+		return
+	}
+	batchID := r.PathValue("batchId")
+	ctx := r.Context()
+	batch, ok, err := s.db.GetBatch(ctx, batchID)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	if !ok {
+		(&adminError{http.StatusNotFound, "BATCH_NOT_FOUND", "批次 " + batchID + " 不存在"}).write(w)
+		return
+	}
+	rows, err := parseBatchRows(batch.RowsJSON)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	results := make([]map[string]any, 0, len(rows))
+	cancelled := 0
+	for _, row := range rows {
+		res := map[string]any{"childKey": row.ChildKey}
+		if row.Receipt == nil || row.Receipt.CommandID == "" {
+			res["cancelled"], res["state"] = false, "unsubmitted"
+			results = append(results, res)
+			continue
+		}
+		out := s.cancelQueuedOne(ctx, row.Receipt.CommandID)
+		switch out.Status {
+		case "cancelled":
+			cancelled++
+			res["cancelled"], res["state"], res["commandId"] = true, "cancelled", row.Receipt.CommandID
+		case "not_queued", "not_found":
+			res["cancelled"], res["commandId"] = false, row.Receipt.CommandID
+			if out.State != "" {
+				res["state"] = out.State
+			} else {
+				res["state"] = "unknown"
+			}
+			res["reason"] = "行不在排队态（运行中/未知/终态不可取消，如实报告未取消）"
+		default:
+			res["cancelled"], res["state"], res["reason"] = false, "failed", out.Error
+		}
+		results = append(results, res)
+	}
+	_ = s.db.InsertAudit(ctx, nil, "admin_batch_cancelled", batchID,
+		fmt.Sprintf("rows=%d cancelled=%d（仅 queued 可取消；未取消行如实报告）", len(results), cancelled), s.now().UTC())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"batchId": batchID, "results": results, "cancelled": cancelled, "notCancelled": len(results) - cancelled,
+	})
+}

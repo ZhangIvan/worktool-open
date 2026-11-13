@@ -1305,9 +1305,10 @@ func (s *Server) HandleOpenAPIQueuePriority(w http.ResponseWriter, r *http.Reque
 	prev := 0
 	found := false
 	origMS := int64(0)
+	rev := int64(0)
 	for i, c := range queued {
 		if c.CommandID == body.CommandID {
-			prev, found, origMS = i+1, true, c.CreatedAt.UnixMilli()
+			prev, found, origMS, rev = i+1, true, c.CreatedAt.UnixMilli(), c.Revision
 			break
 		}
 	}
@@ -1317,16 +1318,24 @@ func (s *Server) HandleOpenAPIQueuePriority(w http.ResponseWriter, r *http.Reque
 	}
 	adjusted := false
 	if prev > 1 {
-		head := queued[0].CreatedAt.UnixMilli()
+		// T3.7 语义对齐（W6 F-1）：created_at 改写退役——插队改写独立排序键
+		// sort_key（队首-1），排序公式（CASE WHEN sort_key<>0 THEN sort_key
+		// ELSE created_at END）对全部队列视图/派发生效，插队可观察行为不变；
+		// 快照 revision 条件门防并发编辑丢更（0 行生效 → 409，不静默覆盖）。
 		tx, txErr := s.DB.Tx(ctx)
 		if txErr != nil {
 			writeOpenAPIErr(w, http.StatusInternalServerError, 101001, txErr.Error())
 			return
 		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE commands SET created_at = ? WHERE command_id = ? AND state = 'queued'`, head-1, body.CommandID); err != nil {
+		sortKey, skErr := s.DB.SetQueueSortKeyFrontTx(ctx, tx, body.CommandID, target, rev)
+		if skErr != nil {
 			_ = tx.Rollback()
-			writeOpenAPIErr(w, http.StatusInternalServerError, 101001, err.Error())
+			if errors.Is(skErr, sqlite.ErrRevisionConflict) {
+				writeOpenAPIErr(w, http.StatusConflict, openapiUpstreamIllegalOp,
+					"指令已被并发操作变更（REVISION_CONFLICT）；请刷新队列后重试，原操作未被覆盖")
+				return
+			}
+			writeOpenAPIErr(w, http.StatusInternalServerError, 101001, skErr.Error())
 			return
 		}
 		if err := tx.Commit(); err != nil {
@@ -1335,7 +1344,7 @@ func (s *Server) HandleOpenAPIQueuePriority(w http.ResponseWriter, r *http.Reque
 		}
 		adjusted = true
 		_ = s.DB.InsertAudit(ctx, nil, auditKindOpenAPI+"_queue_priority", robotID,
-			fmt.Sprintf("commandId=%s position %d→1（队列序键抬至队首前，原序键 %d 留痕于此）", body.CommandID, prev, origMS), s.Now().UTC())
+			fmt.Sprintf("commandId=%s position %d→1（sort_key=%d 抬至队首前，created_at %d 未改写——T3.7 排序键独立）", body.CommandID, prev, sortKey, origMS), s.Now().UTC())
 	}
 	writeOpenAPIData(w, http.StatusOK, openapiCodeSuccess, map[string]any{
 		"commandId": body.CommandID, "previousPosition": prev, "position": 1, "adjusted": adjusted,

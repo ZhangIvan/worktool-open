@@ -419,19 +419,19 @@ LIMIT 1`, target, commandType, payload)
 	return "", nil
 }
 
-// bumpQueuePriority 把 queued 指令的队列序键（commands.created_at）抬到队首
-// 之前（up:true；docs/15 缺失清单第 9 条）。SQL 语义与 REST 面
-// HandleOpenAPIQueuePriority 同型（抬序键 + 审计留痕原序键值；本包不重复
-// 实现门/校验——目标指令为本请求刚提交的 commandId，存在性由提交保证）。
+// bumpQueuePriority 把 queued 指令抬到队首之前（up:true；docs/15 缺失清单
+// 第 9 条）。T3.7 语义对齐（W6 F-1）：created_at 改写退役——改写独立排序键
+// sort_key（队首-1），排序公式对全部队列视图/派发生效，插队可观察行为不变；
+// 快照 revision 条件门防并发编辑丢更（冲突返回错误，不静默覆盖）。
 func (rt *router) bumpQueuePriority(ctx context.Context, robotID, target, commandID string) error {
 	queued, err := rt.deps.Pipeline.QueuedForTarget(ctx, target, compatQueueSnapshot)
 	if err != nil {
 		return err
 	}
-	prev, origMS := 0, int64(0)
+	prev, origMS, rev := 0, int64(0), int64(0)
 	for i, c := range queued {
 		if c.CommandID == commandID {
-			prev, origMS = i+1, c.CreatedAt.UnixMilli()
+			prev, origMS, rev = i+1, c.CreatedAt.UnixMilli(), c.Revision
 			break
 		}
 	}
@@ -441,14 +441,24 @@ func (rt *router) bumpQueuePriority(ctx context.Context, robotID, target, comman
 	if prev == 1 {
 		return nil // 已在队首
 	}
-	head := queued[0].CreatedAt.UnixMilli()
-	if _, err := rt.deps.DB.Exec(ctx,
-		`UPDATE commands SET created_at = ? WHERE command_id = ? AND state = 'queued'`, head-1, commandID); err != nil {
+	tx, err := rt.deps.DB.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	sortKey, err := rt.deps.DB.SetQueueSortKeyFrontTx(ctx, tx, commandID, target, rev)
+	if err != nil {
+		if errors.Is(err, sqlite.ErrRevisionConflict) {
+			return fmt.Errorf("指令已被并发操作变更（REVISION_CONFLICT，原操作未被覆盖）: %w", err)
+		}
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	_ = rt.deps.DB.InsertAudit(ctx, nil, auditKindPriority, robotID,
-		fmt.Sprintf("commandId=%s position %d→1（up:true 队列序键抬至队首前，原序键 %d 留痕于此）",
-			commandID, prev, origMS), rt.deps.Now().UTC())
+		fmt.Sprintf("commandId=%s position %d→1（up:true sort_key=%d 抬至队首前，created_at %d 未改写——T3.7 排序键独立）",
+			commandID, prev, sortKey, origMS), rt.deps.Now().UTC())
 	return nil
 }
 

@@ -83,6 +83,15 @@ type Command struct {
 	AckDeadline   sql.NullTime // dispatched_at + ack_ttl_seconds
 	TerminalAt    sql.NullTime
 	TerminalState sql.NullString
+	// 批量合同列（T3.7，迁移 v8；旧行/非批量指令零值 = 现状语义不变）：
+	BatchID  string // 所属批次根（''=非批量指令）
+	ChildKey string // 提交方行键（客户端生成，批次内唯一；幂等键段之一）
+	// Revision 为队列行乐观锁（docs/17 §1.3）：状态迁移单调 +1；管理面行操作可携
+	// If-Match 条件更新（0 行生效 → 409 REVISION_CONFLICT）。
+	Revision int64
+	// SortKey 为队列独立排序键（docs/17 §1.3）：0=未参与重排（按 created_at 回落）；
+	// 插队取当前队首 sort_key-1（负值恒排 created_at 回落行之前）。created_at 不再改写。
+	SortKey int64
 }
 
 // Approval 为 L2 审批记录（FR-53：L2 需独立 approver 确认；T3.2）。
@@ -119,6 +128,11 @@ type APIToken struct {
 	Status     string // active | revoked
 	CreatedAt  time.Time
 	LastUsedAt sql.NullTime
+	// T3.9（迁移 v10）：显式 scope（admin|approver|readonly|robot；双读判定见
+	// EffectiveScope）+ 过期时间（NULL=不过期）+ 轮换链前驱（rotate=M3 卡）。
+	Scope       string
+	ExpiresMs   sql.NullInt64
+	RotatedFrom string
 }
 
 // CronJob 为 cron 定时任务行（FR-38；T3.2）。
@@ -138,6 +152,9 @@ type CronJob struct {
 	NextFireAt    time.Time
 	LastCommandID string // 最近一次触发产生的 commandId（堆积保护判定）
 	CreatedAt     time.Time
+	// Timezone 为任务声明的 IANA 命名时区（T3.8，迁移 v9；存量行 'UTC' = 行为
+	// 零变化）。next_fire 按该区本地墙钟计算，落库仍为绝对纪元毫秒。
+	Timezone string
 }
 
 // CommandEvent 为 command_events 行（每条边触发必须留痕，不变量①）。
@@ -258,12 +275,32 @@ CREATE TABLE IF NOT EXISTS commands (
   dispatched_at  INTEGER,
   ack_deadline   INTEGER,
   terminal_at    INTEGER,
-  terminal_state TEXT
+  terminal_state TEXT,
+  batch_id       TEXT NOT NULL DEFAULT '',
+  child_key      TEXT NOT NULL DEFAULT '',
+  revision       INTEGER NOT NULL DEFAULT 0,
+  sort_key       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_commands_state ON commands(state);
 CREATE INDEX IF NOT EXISTS idx_commands_target ON commands(target);
 CREATE INDEX IF NOT EXISTS idx_commands_target_state ON commands(target, state, created_at);
 CREATE INDEX IF NOT EXISTS idx_commands_created ON commands(created_at);
+-- idx_commands_batch 不在 base schema 建（legacy 库此处 commands 尚无批量列）：
+-- 由 migrateBatches 在补齐列后统一幂等创建。
+
+-- T3.7（迁移 v8）：批次根（管理台一组独立指令的一等合同，docs/17 §1）。
+-- 行载荷：草稿行存 rows_json（提交方原样）；受理后权威载荷在 commands 行
+-- （batch_id+child_key 关联），不双写正文防双源漂移。note 只存任务名/备注（脱敏纪律）。
+CREATE TABLE IF NOT EXISTS batches (
+  batch_id   TEXT PRIMARY KEY,          -- 服务端 UUID
+  tenant     TEXT NOT NULL DEFAULT '',
+  actor      TEXT NOT NULL DEFAULT '',
+  note       TEXT NOT NULL DEFAULT '',
+  rows_json  TEXT NOT NULL DEFAULT '[]', -- 草稿行 + 受理回执指针（commandId/approvalId）
+  row_count  INTEGER NOT NULL DEFAULT 0,
+  status     TEXT NOT NULL DEFAULT 'open', -- open|submitted|closed（closed=全部行终态）
+  created_ms INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_device_sessions_device ON device_sessions(device_id, opened_at);
 
 CREATE TABLE IF NOT EXISTS command_events (
@@ -364,7 +401,10 @@ CREATE TABLE IF NOT EXISTS api_tokens (
   tenant       TEXT NOT NULL DEFAULT 'default',
   status       TEXT NOT NULL DEFAULT 'active',
   created_ms   INTEGER NOT NULL,
-  last_used_ms INTEGER
+  last_used_ms INTEGER,
+  scope        TEXT NOT NULL DEFAULT 'robot',
+  expires_ms   INTEGER,
+  rotated_from TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_api_tokens_robot ON api_tokens(robot_id);
 
@@ -383,7 +423,8 @@ CREATE TABLE IF NOT EXISTS cron_jobs (
   last_fire_ms     INTEGER,
   next_fire_ms     INTEGER NOT NULL,
   last_command_id  TEXT NOT NULL DEFAULT '',
-  created_ms       INTEGER NOT NULL
+  created_ms       INTEGER NOT NULL,
+  timezone        TEXT NOT NULL DEFAULT 'UTC'
 );
 CREATE INDEX IF NOT EXISTS idx_cron_jobs_due ON cron_jobs(enabled, next_fire_ms);
 `
@@ -445,7 +486,7 @@ func (db *DB) migrate() error {
 		if err := db.sql.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&existing); err != nil {
 			return err
 		}
-		if existing > 7 {
+		if existing > 11 {
 			return fmt.Errorf("sqlite: unsupported future schema version %d", existing)
 		}
 		if existing >= 5 {
@@ -516,7 +557,23 @@ func (db *DB) migrate() error {
 		return err
 	}
 	// v7 必须排在 cron 迁移状态机（5→6 严格相邻版本门）之后登记。
-	return db.migrateWecomVersionReports()
+	if err := db.migrateWecomVersionReports(); err != nil {
+		return err
+	}
+	// T3.7 批量合同（v8）：登记序保持严格相邻推进（v7 之后即 v8）。
+	if err := db.migrateBatches(); err != nil {
+		return err
+	}
+	// T3.8 cron 时区（v9）：严格相邻推进（v8 之后即 v9）。
+	if err := db.migrateCronTimezone(); err != nil {
+		return err
+	}
+	// T3.9 token scope/expiry（v10）：严格相邻推进（v9 之后即 v10）。
+	if err := db.migrateAPITokenScope(); err != nil {
+		return err
+	}
+	// T3.10 配置三态（v11）：严格相邻推进（v10 之后即 v11）。
+	return db.migrateConfigState()
 }
 
 // migrateWecomVersionReports v7（W2C CAP-VERSION）：device_client_reports 增
@@ -999,9 +1056,9 @@ func (db *DB) InsertCommand(ctx context.Context, tx *sql.Tx, c Command) error {
 	}
 	exec := db.exec(ctx, tx)
 	_, err := exec(`
-INSERT INTO commands(command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-		c.CommandID, c.Target, c.CommandType, c.Payload, c.State, c.Epoch, c.Seq, c.EventID, c.RiskClass, boolInt(c.DryRun), c.CreatedAt.UnixMilli())
+INSERT INTO commands(command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, batch_id, child_key)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		c.CommandID, c.Target, c.CommandType, c.Payload, c.State, c.Epoch, c.Seq, c.EventID, c.RiskClass, boolInt(c.DryRun), c.CreatedAt.UnixMilli(), c.BatchID, c.ChildKey)
 	if err != nil {
 		return err
 	}
@@ -1022,7 +1079,8 @@ func (db *DB) UpdateCommandState(ctx context.Context, tx *sql.Tx, c Command) err
 		}
 	}
 	exec := db.exec(ctx, tx)
-	res, err := exec(`UPDATE commands SET state=?, epoch=?, seq=?, event_id=?, dry_run=?, dispatched_at=?, ack_deadline=?, terminal_at=?, terminal_state=? WHERE command_id=?`,
+	// T3.7 队列行乐观锁：状态迁移同语句 revision+1（单调递增；docs/17 §1.3）。
+	res, err := exec(`UPDATE commands SET state=?, epoch=?, seq=?, event_id=?, dry_run=?, dispatched_at=?, ack_deadline=?, terminal_at=?, terminal_state=?, revision=revision+1 WHERE command_id=?`,
 		c.State, c.Epoch, c.Seq, c.EventID, boolInt(c.DryRun),
 		nullMilli(c.DispatchedAt), nullMilli(c.AckDeadline), nullMilli(c.TerminalAt), nullStrPtr(c.TerminalState),
 		c.CommandID)
@@ -1032,7 +1090,7 @@ func (db *DB) UpdateCommandState(ctx context.Context, tx *sql.Tx, c Command) err
 // GetCommand 按 commandID 查询。
 func (db *DB) GetCommand(ctx context.Context, commandID string) (Command, bool, error) {
 	row := db.sql.QueryRowContext(ctx, `
-SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state
+SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state, batch_id, child_key, revision, sort_key
 FROM commands WHERE command_id = ?`, commandID)
 	return scanCommand(row)
 }
@@ -1040,7 +1098,7 @@ FROM commands WHERE command_id = ?`, commandID)
 // GetCommandForUpdate 在事务内取指令行（SQLite 整库锁下仍按约定加 IMMEDIATE 语义由调用方保证）。
 func (db *DB) GetCommandForUpdate(ctx context.Context, tx *sql.Tx, commandID string) (Command, bool, error) {
 	row := tx.QueryRowContext(ctx, `
-SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state
+SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state, batch_id, child_key, revision, sort_key
 FROM commands WHERE command_id = ?`, commandID)
 	return scanCommand(row)
 }
@@ -1051,7 +1109,8 @@ func scanCommand(row interface{ Scan(...any) error }) (Command, bool, error) {
 	var dispatched, deadline, terminal sql.NullInt64
 	var terminalState sql.NullString
 	if err := row.Scan(&c.CommandID, &c.Target, &c.CommandType, &c.Payload, &c.State, &c.Epoch, &c.Seq, &c.EventID,
-		&c.RiskClass, &dryRun, &created, &dispatched, &deadline, &terminal, &terminalState); err != nil {
+		&c.RiskClass, &dryRun, &created, &dispatched, &deadline, &terminal, &terminalState,
+		&c.BatchID, &c.ChildKey, &c.Revision, &c.SortKey); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Command{}, false, nil
 		}
@@ -1098,8 +1157,8 @@ func (db *DB) QueuedForTargetSince(ctx context.Context, target string, limit int
 	}
 	eligibility += extended
 	rows, err := db.sql.QueryContext(ctx, `
-SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state
-FROM commands WHERE target = ? AND state = 'queued' AND dry_run = 0 AND command_type NOT IN (215,216,217,231,232,241,242) AND created_at >= ? `+eligibility+` ORDER BY created_at, rowid LIMIT ?`, target, oldest.UnixMilli(), limit)
+SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state, batch_id, child_key, revision, sort_key
+FROM commands WHERE target = ? AND state = 'queued' AND dry_run = 0 AND command_type NOT IN (215,216,217,231,232,241,242) AND created_at >= ? `+eligibility+` ORDER BY CASE WHEN sort_key<>0 THEN sort_key ELSE created_at END, created_at, rowid LIMIT ?`, target, oldest.UnixMilli(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1110,7 +1169,7 @@ FROM commands WHERE target = ? AND state = 'queued' AND dry_run = 0 AND command_
 // InflightStates 返回处于执行链路上的指令（dispatched/acked/running）。
 func (db *DB) InflightStates(ctx context.Context) (map[string][]Command, error) {
 	rows, err := db.sql.QueryContext(ctx, `
-SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state
+SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state, batch_id, child_key, revision, sort_key
 FROM commands WHERE state IN ('dispatched','acked','running')`)
 	if err != nil {
 		return nil, err
@@ -1130,7 +1189,7 @@ FROM commands WHERE state IN ('dispatched','acked','running')`)
 // DueAckTTL 返回 ACK TTL 到期的 dispatched/acked 指令（E17/E18 扫描输入）。
 func (db *DB) DueAckTTL(ctx context.Context, now time.Time) ([]Command, error) {
 	rows, err := db.sql.QueryContext(ctx, `
-SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state
+SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state, batch_id, child_key, revision, sort_key
 FROM commands WHERE state IN ('dispatched','acked') AND ack_deadline IS NOT NULL AND ack_deadline < ?`, now.UnixMilli())
 	if err != nil {
 		return nil, err
@@ -1161,7 +1220,7 @@ func (db *DB) PendingUnknownRisk(ctx context.Context) (map[string]int, error) {
 // CommandsByState 返回指定状态的指令（测试/对账）。
 func (db *DB) CommandsByState(ctx context.Context, state string) ([]Command, error) {
 	rows, err := db.sql.QueryContext(ctx, `
-SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state
+SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state, batch_id, child_key, revision, sort_key
 FROM commands WHERE state = ? ORDER BY created_at`, state)
 	if err != nil {
 		return nil, err
@@ -1569,14 +1628,27 @@ func (db *DB) InsertAPIToken(ctx context.Context, tokenHash, robotID, tenant str
 			if e := db.registeredRobotTx(ctx, tx, robotID); e != nil {
 				return e
 			}
-			_, e := tx.ExecContext(ctx, `INSERT INTO api_tokens(token_hash,robot_id,tenant,status,created_ms) VALUES(?,?,?,'active',?)`, tokenHash, robotID, tenant, at.UnixMilli())
+			_, e := tx.ExecContext(ctx, `INSERT INTO api_tokens(token_hash,robot_id,tenant,status,created_ms,scope,expires_ms,rotated_from) VALUES(?,?,?,'active',?,?,NULL,'')`, tokenHash, robotID, tenant, at.UnixMilli(), deriveTokenScope(robotID))
 			return e
 		})
 	}
+	// T3.9：scope 显式落列（派生规则与 v10 回填一致——保留名→对应 scope、
+	// 其余 robot）；显式 scope/有效期签发走 InsertAPITokenScoped。
 	_, err := db.sql.ExecContext(ctx, `
-INSERT INTO api_tokens(token_hash, robot_id, tenant, status, created_ms) VALUES (?,?,?,'active',?)`,
-		tokenHash, robotID, tenant, at.UnixMilli())
+INSERT INTO api_tokens(token_hash, robot_id, tenant, status, created_ms, scope, expires_ms, rotated_from) VALUES (?,?,?,'active',?,?,NULL,'')`,
+		tokenHash, robotID, tenant, at.UnixMilli(), deriveTokenScope(robotID))
 	return err
+}
+
+// deriveTokenScope 保留名派生规则（v10 回填与 InsertAPIToken 共用单一来源）。
+func deriveTokenScope(robotID string) string {
+	switch robotID {
+	case ReservedAdminScopeRobotID:
+		return TokenScopeAdmin
+	case ReservedApproverScopeRobotID:
+		return TokenScopeApprover
+	}
+	return TokenScopeRobot
 }
 
 // AddAllowedFileDomain 登记外链资源域白名单（SR-11；upsert）。
@@ -1609,11 +1681,11 @@ func (db *DB) AllowedFileDomains(ctx context.Context) ([]string, error) {
 // GetAPIToken 按 hash 查询令牌（原始 token 不落库——按 hash 索引查询即比对）。
 func (db *DB) GetAPIToken(ctx context.Context, tokenHash string) (APIToken, bool, error) {
 	row := db.sql.QueryRowContext(ctx, `
-SELECT token_hash, robot_id, tenant, status, created_ms, last_used_ms FROM api_tokens WHERE token_hash=?`, tokenHash)
+SELECT token_hash, robot_id, tenant, status, created_ms, last_used_ms, COALESCE(scope,'robot'), expires_ms, COALESCE(rotated_from,'') FROM api_tokens WHERE token_hash=?`, tokenHash)
 	var t APIToken
 	var created int64
 	var lastUsed sql.NullInt64
-	if err := row.Scan(&t.TokenHash, &t.RobotID, &t.Tenant, &t.Status, &created, &lastUsed); err != nil {
+	if err := row.Scan(&t.TokenHash, &t.RobotID, &t.Tenant, &t.Status, &created, &lastUsed, &t.Scope, &t.ExpiresMs, &t.RotatedFrom); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return APIToken{}, false, nil
 		}
@@ -1637,17 +1709,18 @@ func (db *DB) InsertCronJob(ctx context.Context, j CronJob) error {
 
 func (db *DB) InsertCronJobTx(ctx context.Context, tx *sql.Tx, j CronJob) error {
 	_, err := db.exec(ctx, tx)(`
-INSERT INTO cron_jobs(job_id, name, tenant, actor, target, command_type, payload, cron_expr, risk_class, approval_id, enabled, last_fire_ms, next_fire_ms, last_command_id, created_ms)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+INSERT INTO cron_jobs(job_id, name, tenant, actor, target, command_type, payload, cron_expr, risk_class, approval_id, enabled, last_fire_ms, next_fire_ms, last_command_id, created_ms, timezone)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		j.JobID, j.Name, j.Tenant, j.Actor, j.Target, j.CommandType, j.Payload, j.CronExpr, j.RiskClass, j.ApprovalID,
-		boolInt(j.Enabled), nullMilli(j.LastFireAt), j.NextFireAt.UnixMilli(), j.LastCommandID, j.CreatedAt.UnixMilli())
+		boolInt(j.Enabled), nullMilli(j.LastFireAt), j.NextFireAt.UnixMilli(), j.LastCommandID, j.CreatedAt.UnixMilli(),
+		cronTimezoneOrDefault(j.Timezone))
 	return err
 }
 
 // DueCronJobs 返回到期任务（enabled 且 next_fire <= now）。
 func (db *DB) DueCronJobs(ctx context.Context, now time.Time, limit int) ([]CronJob, error) {
 	rows, err := db.sql.QueryContext(ctx, `
-SELECT job_id, name, tenant, actor, target, command_type, payload, cron_expr, risk_class, approval_id, enabled, last_fire_ms, next_fire_ms, last_command_id, created_ms
+SELECT job_id, name, tenant, actor, target, command_type, payload, cron_expr, risk_class, approval_id, enabled, last_fire_ms, next_fire_ms, last_command_id, created_ms, COALESCE(timezone,'UTC')
 FROM cron_jobs j WHERE enabled=1 AND next_fire_ms <= ? AND NOT EXISTS (
  SELECT 1 FROM cron_occurrences o WHERE o.job_id=j.job_id AND (
  o.state='manual_review' OR (o.state='retry_wait' AND o.next_attempt_ms>?) OR (o.state='claimed' AND o.lease_ms>?)))
@@ -1708,7 +1781,7 @@ func (db *DB) SetCronJobEnabledTx(ctx context.Context, tx *sql.Tx, jobID string,
 // CronJobs 列出全部任务（测试/运维面）。
 func (db *DB) CronJobs(ctx context.Context) ([]CronJob, error) {
 	rows, err := db.sql.QueryContext(ctx, `
-SELECT job_id, name, tenant, actor, target, command_type, payload, cron_expr, risk_class, approval_id, enabled, last_fire_ms, next_fire_ms, last_command_id, created_ms
+SELECT job_id, name, tenant, actor, target, command_type, payload, cron_expr, risk_class, approval_id, enabled, last_fire_ms, next_fire_ms, last_command_id, created_ms, COALESCE(timezone,'UTC')
 FROM cron_jobs ORDER BY created_ms`)
 	if err != nil {
 		return nil, err
@@ -1720,7 +1793,7 @@ FROM cron_jobs ORDER BY created_ms`)
 // GetCronJob 取单条任务（管理面启停/删除前置校验）。
 func (db *DB) GetCronJob(ctx context.Context, jobID string) (CronJob, bool, error) {
 	rows, err := db.sql.QueryContext(ctx, `
-SELECT job_id, name, tenant, actor, target, command_type, payload, cron_expr, risk_class, approval_id, enabled, last_fire_ms, next_fire_ms, last_command_id, created_ms
+SELECT job_id, name, tenant, actor, target, command_type, payload, cron_expr, risk_class, approval_id, enabled, last_fire_ms, next_fire_ms, last_command_id, created_ms, COALESCE(timezone,'UTC')
 FROM cron_jobs WHERE job_id = ?`, jobID)
 	if err != nil {
 		return CronJob{}, false, err
@@ -1761,6 +1834,15 @@ func (db *DB) DeleteCronJobTx(ctx context.Context, tx *sql.Tx, jobID string) (bo
 	return n > 0, nil
 }
 
+// cronTimezoneOrDefault 归一 timezone 列读值（空/NULL——含 v9 前半迁移窗口——
+// 一律回落 'UTC'，存量任务行为零变化；写侧校验拒 Local/乱串）。
+func cronTimezoneOrDefault(tz string) string {
+	if tz == "" {
+		return "UTC"
+	}
+	return tz
+}
+
 func collectCronJobs(rows *sql.Rows) ([]CronJob, error) {
 	var out []CronJob
 	for rows.Next() {
@@ -1768,14 +1850,16 @@ func collectCronJobs(rows *sql.Rows) ([]CronJob, error) {
 		var enabled int
 		var lastFire sql.NullInt64
 		var nextFire, created int64
+		var timezone string
 		if err := rows.Scan(&j.JobID, &j.Name, &j.Tenant, &j.Actor, &j.Target, &j.CommandType, &j.Payload, &j.CronExpr,
-			&j.RiskClass, &j.ApprovalID, &enabled, &lastFire, &nextFire, &j.LastCommandID, &created); err != nil {
+			&j.RiskClass, &j.ApprovalID, &enabled, &lastFire, &nextFire, &j.LastCommandID, &created, &timezone); err != nil {
 			return nil, err
 		}
 		j.Enabled = enabled != 0
 		j.LastFireAt = milliTime(lastFire)
 		j.NextFireAt = time.UnixMilli(nextFire)
 		j.CreatedAt = time.UnixMilli(created)
+		j.Timezone = cronTimezoneOrDefault(timezone)
 		out = append(out, j)
 	}
 	return out, rows.Err()

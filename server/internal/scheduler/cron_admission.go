@@ -211,12 +211,25 @@ func (s *Service) fenceCronTx(ctx context.Context, tx *sql.Tx, a *cronAdmission,
 	return true, nil
 }
 func (s *Service) finishCronTx(ctx context.Context, tx *sql.Tx, a *cronAdmission, state, id, reason string, now time.Time) error {
-	next, ok := a.expr.Next(now)
+	// T3.8 时区归一：next_fire 按任务声明区的本地墙钟计算（DST 缺口顺延/
+	// 重复取首次，NextWithDST 两规则）；UTC（存量）路径逐字节等价。落库
+	// AdvanceCronJobFireTx 恒绝对纪元毫秒。存储值损坏（不可加载区）fail-safe
+	// 回落 UTC（写侧校验拒收，此路径仅防御手工改库）。
+	loc, lerr := time.LoadLocation(a.job.Timezone)
+	if lerr != nil {
+		loc = time.UTC
+	}
+	next, dstNote, ok := a.expr.NextWithDST(now.In(loc))
 	if !ok {
 		return fmt.Errorf("scheduler/cron: no next time")
 	}
 	if _, e := tx.ExecContext(ctx, `UPDATE cron_occurrences SET state=?,command_id=?,reason=?,updated_ms=? WHERE job_id=? AND scheduled_ms=? AND fence=?`, state, id, reason, now.UnixMilli(), a.job.JobID, a.occurrence.ScheduledMS, a.occurrence.Fence); e != nil {
 		return e
+	}
+	if dstNote != "" {
+		if e := s.insertDSTAudit(ctx, tx, a.job.JobID, dstNote, now); e != nil {
+			return e
+		}
 	}
 	lastFire := now
 	if state == "skipped_inflight" && a.job.LastFireAt.Valid {

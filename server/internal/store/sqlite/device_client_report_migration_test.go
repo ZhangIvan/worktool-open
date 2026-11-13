@@ -29,7 +29,7 @@ func halfMigratedWecomDB(t *testing.T, dropColumn string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := raw.Exec(`DELETE FROM schema_migrations WHERE version=7; ALTER TABLE device_client_reports DROP COLUMN ` + dropColumn); err != nil {
+	if _, err := raw.Exec(`DELETE FROM schema_migrations WHERE version IN (7,8,9,10,11); ALTER TABLE device_client_reports DROP COLUMN ` + dropColumn); err != nil {
 		t.Fatalf("构造半迁移库（DROP %s）: %v", dropColumn, err)
 	}
 	if err := raw.Close(); err != nil {
@@ -76,8 +76,8 @@ func TestWecomVersionMigrationConvergesFromHalfMigration(t *testing.T) {
 				t.Fatalf("重启后缺列未补齐: wecom_version=%v wecom_reported_at=%v", hasVersion, hasReportedAt)
 			}
 			rows, err := db.QueryDump(context.Background(), `SELECT MAX(version) FROM schema_migrations`)
-			if err != nil || len(rows) != 1 || rows[0][0] != "7" {
-				t.Fatalf("收敛后迁移版本应为 7: %v %v", rows, err)
+			if err != nil || len(rows) != 1 || rows[0][0] != "11" {
+				t.Fatalf("收敛后迁移版本应为 11（v7 收敛 + v8 批次 + v9 时区 + v10 token scope + v11 config 三态）: %v %v", rows, err)
 			}
 			// 收敛后 301 落库功能可用（不再是静默失败）。
 			ctx := context.Background()

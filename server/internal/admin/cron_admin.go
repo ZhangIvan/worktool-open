@@ -44,6 +44,10 @@ type adminCronJobRow struct {
 	Enabled     bool                       `json:"enabled"`
 	LastFireMs  int64                      `json:"lastFireMs"` // 0 = 从未触发
 	LastCommand string                     `json:"lastCommandId"`
+	// Timezone 为任务声明时区（T3.8；存量任务 'UTC' = 行为零变化）+ 该区本地
+	// 墙钟投影（next_fire 存储恒绝对纪元毫秒，本地墙钟仅展示态）。
+	Timezone      string `json:"timezone"`
+	NextFireLocal string `json:"nextFireLocal"`
 	// LastResult 为最近触发指令状态（终态名优先，未终态=state 原值；空=从未触发）。
 	LastResult  string `json:"lastResult"`
 	NextFireMs  int64  `json:"nextFireMs"`
@@ -57,7 +61,15 @@ func (s *Server) cronJobRow(ctx context.Context, job sqlite.CronJob) adminCronJo
 		JobID: job.JobID, Name: job.Name, Target: job.Target, Type: job.CommandType,
 		CronExpr: job.CronExpr, RiskClass: job.RiskClass, ApprovalID: job.ApprovalID,
 		Enabled: job.Enabled, LastCommand: job.LastCommandID,
-		NextFireMs: job.NextFireAt.UnixMilli(), CreatedAtMs: job.CreatedAt.UnixMilli(),
+		Timezone: job.Timezone, NextFireMs: job.NextFireAt.UnixMilli(), CreatedAtMs: job.CreatedAt.UnixMilli(),
+	}
+	if row.Timezone == "" {
+		row.Timezone = "UTC"
+	}
+	if loc, err := time.LoadLocation(row.Timezone); err == nil {
+		row.NextFireLocal = job.NextFireAt.In(loc).Format(time.RFC3339)
+	} else {
+		row.NextFireLocal = job.NextFireAt.UTC().Format(time.RFC3339)
 	}
 	if job.LastFireAt.Valid {
 		row.LastFireMs = job.LastFireAt.Time.UnixMilli()
@@ -103,7 +115,8 @@ func (s *Server) handleCronJobList(w http.ResponseWriter, r *http.Request) {
 }
 
 // adminCronJobCreateRequest 创建请求（payload 优先；否则 {type, ...params} 合成，
-// 与 handleCommandSubmit 同式；无 riskClass——见包注释纪律）。
+// 与 handleCommandSubmit 同式；无 riskClass——见包注释纪律）。Timezone 可选
+// （T3.8：空 = UTC 现状兼容；仅命名 IANA 时区，Local/乱串 400）。
 type adminCronJobCreateRequest struct {
 	Name       string          `json:"name"`
 	Target     string          `json:"target"`
@@ -113,6 +126,7 @@ type adminCronJobCreateRequest struct {
 	CronExpr   string          `json:"cronExpr"`
 	ApprovalID string          `json:"approvalId"`
 	Actor      string          `json:"actor"`
+	Timezone   string          `json:"timezone"`
 	// RawMessage distinguishes ABSENT (legacy) from null/empty/invalid (reject).
 	IdempotencyKey json.RawMessage `json:"idempotencyKey"`
 }
@@ -131,7 +145,7 @@ func (s *Server) handleCronJobCreate(w http.ResponseWriter, r *http.Request) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		(&adminError{http.StatusBadRequest, "INVALID_BODY",
-			"请求体解析失败/含未定义字段（须为 {name,target,type,params|payload,cronExpr,approvalId,actor,idempotencyKey?}；不支持 riskClass——恒按类型分级）"}).write(w)
+			"请求体解析失败/含未定义字段（须为 {name,target,type,params|payload,cronExpr,approvalId,actor,timezone?,idempotencyKey?}；不支持 riskClass——恒按类型分级）"}).write(w)
 		return
 	}
 	keyed := len(req.IdempotencyKey) != 0
@@ -191,7 +205,7 @@ func (s *Server) handleCronJobCreate(w http.ResponseWriter, r *http.Request) {
 	in := scheduler.CronJobInput{
 		Name: req.Name, Tenant: "default", Actor: req.Actor, Target: req.Target,
 		CommandType: req.Type, Payload: payload, CronExpr: req.CronExpr,
-		ApprovalID: req.ApprovalID,
+		ApprovalID: req.ApprovalID, Timezone: strings.TrimSpace(req.Timezone),
 	}
 	var job sqlite.CronJob
 	var creation sqlite.CronCreationResult

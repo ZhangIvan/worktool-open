@@ -52,13 +52,18 @@ CREATE TABLE IF NOT EXISTS openapi_callbacks (
   UNIQUE(robot_id, type)
 );`
 
-// ensureSchema 幂等建表（New 时调用一次）。
+// ensureSchema 幂等建表（New 时调用一次）。T3.10：建表后兜底回填 config_state
+// 本地域行（fresh DB 上 sqlite 迁移先于 admin_settings 建表跑过、彼时无 KV 可
+// 读——此处补 0/0/0 applied 默认态行；幂等 INSERT OR IGNORE 不动既有行）。
 func (s *Server) ensureSchema() error {
 	if _, err := s.db.Exec(context.Background(), adminSettingsSchema); err != nil {
 		return fmt.Errorf("admin: 建设置表失败: %w", err)
 	}
 	if _, err := s.db.Exec(context.Background(), openapiCallbacksSchema); err != nil {
 		return fmt.Errorf("admin: 建回调绑定表失败: %w", err)
+	}
+	if err := s.db.EnsureLocalConfigStateTx(context.Background(), nil); err != nil {
+		return fmt.Errorf("admin: 配置三态回填失败: %w", err)
 	}
 	return nil
 }
@@ -95,6 +100,9 @@ ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_ms=excluded.updated
 }
 
 // Caller holds breakerSettingsMu: settings publication and startup replay share one order.
+// T3.10：三态域键（guard/encryption/event_callbacks）保存时同事务推进
+// desired/persisted/runtime 版本（本地域写 KV 成功即三版同进；breaker 为进程
+// 内参数不在三态域集，恒跳过）。
 func (s *Server) persistSettingWithAudit(ctx context.Context, key, value, kind, detail string) error {
 	tx, err := s.db.Tx(ctx)
 	if err != nil {
@@ -108,11 +116,29 @@ func (s *Server) persistSettingWithAudit(ctx context.Context, key, value, kind, 
 	if err = s.db.InsertAudit(ctx, tx, kind, "", detail, now); err != nil {
 		return err
 	}
+	if domain := configDomainForSettingsKey(key); domain != "" {
+		if err = s.db.AdvanceConfigDesiredTx(ctx, tx, domain, now); err != nil {
+			return err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		s.breakerSettingsUncertain = true
 		return err
 	}
 	return nil
+}
+
+// configDomainForSettingsKey 设置 KV 键 → 三态域映射（T3.10 本地域集）。
+func configDomainForSettingsKey(key string) string {
+	switch key {
+	case settingsKeyGuard:
+		return "guard"
+	case settingsKeyEncryption:
+		return "encryption"
+	case settingsKeyEventCallbacks:
+		return "event_callbacks"
+	}
+	return ""
 }
 
 // ApplyPersistedSettings 把持久化设置重放至进程内服务（启动装配时调用一次；
@@ -156,6 +182,12 @@ func (s *Server) ApplyPersistedSettings(ctx context.Context) error {
 			return fmt.Errorf("admin: breaker 配置持久化值越界: %s", raw)
 		}
 		s.pipeline.Breaker().SetConfig(b)
+	}
+	// T3.10：启动重放成功 → 三态 restart_restored=1、runtime 对齐 persisted
+	//（无持久值域保持 0——无恢复即无恢复证据；恢复失败 fail-fast 不进此处）。
+	now := s.now().UTC()
+	for _, domain := range []string{"guard", "encryption", "event_callbacks"} {
+		_ = s.db.MarkConfigRestartRestored(ctx, domain, now)
 	}
 	s.breakerSettingsUncertain = false
 	return nil
@@ -717,22 +749,28 @@ SELECT id, kind, status, attempts, COALESCE(last_error,''), payload, created_at 
 
 // ---- ③c 队列视图：GET/DELETE /api/v1/admin/queue(+/{commandId}/priority) ----
 
-// handleQueueList 当前排队指令（queued 且非干跑；FIFO 序 = created_at）。
-// ?target= 过滤；默认全部目标（每目标内按提交序）。
+// handleQueueList 当前排队指令（queued 且非干跑；排序 = sort_key 优先，
+// 未重排行按 created_at FIFO——T3.7 起 created_at 不再被插队改写）。
+// ?target= 过滤；?batchId= 批次过滤（T3.7 additive）；默认全部目标。
+// 行投影带 revision/sortKey（管理台行操作可携 If-Match 乐观锁）。
 func (s *Server) handleQueueList(w http.ResponseWriter, r *http.Request) {
 	if s.requireAdmin(w, r) == nil {
 		return
 	}
 	ctx := r.Context()
 	query := `
-SELECT command_id, target, command_type, risk_class, dry_run, created_at
+SELECT command_id, target, command_type, risk_class, dry_run, created_at, batch_id, child_key, revision, sort_key
 FROM commands WHERE state = 'queued' AND dry_run = 0`
 	var args []any
 	if tg := strings.TrimSpace(r.URL.Query().Get("target")); tg != "" {
 		query += ` AND target = ?`
 		args = append(args, tg)
 	}
-	query += ` ORDER BY target, created_at`
+	if bid := strings.TrimSpace(r.URL.Query().Get("batchId")); bid != "" {
+		query += ` AND batch_id = ?`
+		args = append(args, bid)
+	}
+	query += ` ORDER BY target, CASE WHEN sort_key<>0 THEN sort_key ELSE created_at END, created_at, rowid`
 	rows, err := s.db.QueryDump(ctx, query, args...)
 	if err != nil {
 		s.storeError(w, err)
@@ -742,10 +780,16 @@ FROM commands WHERE state = 'queued' AND dry_run = 0`
 	items := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
 		position[row[1]]++
-		items = append(items, map[string]any{
+		item := map[string]any{
 			"commandId": row[0], "target": row[1], "type": atoiDefault(row[2]),
 			"riskClass": row[3], "position": position[row[1]], "createdAtMs": atoiDefault(row[5]),
-		})
+			"revision": atoiDefault(row[8]), "sortKey": atoiDefault(row[9]),
+		}
+		if row[6] != "" { // 非批量指令零值不投影（现状消费者零破坏）
+			item["batchId"] = row[6]
+			item["childKey"] = row[7]
+		}
+		items = append(items, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"queue": items, "count": len(items)})
 }
@@ -802,12 +846,42 @@ type queueClearAuditDetail struct {
 // 响应明示再清一次，不以静默截断冒充全部完成）。
 const adminQueueClearSnapshotCap = 500
 
+// ifMatchRevision 解析可选请求头 If-Match: <revision>（T3.7 队列行乐观锁）。
+// 携带且与当前行 revision 不匹配 → 调用方回 409 REVISION_CONFLICT + 当前行
+// 快照；未携带（ok=false）= 现状语义（管理台 v1 逐步切换，不强制破坏）。
+func ifMatchRevision(r *http.Request) (int64, bool) {
+	v := strings.TrimSpace(r.Header.Get("If-Match"))
+	if v == "" {
+		return -1, false
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 0 {
+		return -1, false // 形态不符按未携带处理（additive：不新增拒绝面）
+	}
+	return n, true
+}
+
+// writeRevisionConflict 409 REVISION_CONFLICT + 当前行快照（docs/17 §1.3：
+// 管理台按「保留本地编辑，展示最新服务端差异」处理，不静默覆盖）。
+func (s *Server) writeRevisionConflict(w http.ResponseWriter, cmd sqlite.Command) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusConflict)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"error": "REVISION_CONFLICT",
+		"message": fmt.Sprintf("该行已被其他操作变更（revision=%d；请刷新后重试，本地编辑已保留）",
+			cmd.Revision),
+		"commandId": cmd.CommandID, "state": cmd.State,
+		"revision": cmd.Revision, "sortKey": cmd.SortKey,
+	})
+}
+
 // handleQueueRemove DELETE /api/v1/admin/queue/{commandId}（移除单条 = 上游 305
 // 指定清除语义：仅 queued 可清；取消+101018 回执同事务原子——失败整条回滚，
-// 不再存在「已取消无回执」中间态）。L2 审批豁免登记（REV-SRV-05）：admin scope
-// 即授权决议面（requireAdmin）且操作落审计——兼容面同语义操作须走 L2 审批门
-// （api requireQueueOpApproval），本面豁免已在 docs/05 矩阵登记（两面差异显式
-// 化，不静默）。
+// 不再存在「已取消无回执」中间态）。T3.7：可携 If-Match: <revision> 乐观锁
+// （不匹配 → 409 REVISION_CONFLICT + 当前行快照；不携带 = 现状语义）。
+// L2 审批豁免登记（REV-SRV-05）：admin scope 即授权决议面（requireAdmin）且
+// 操作落审计——兼容面同语义操作须走 L2 审批门（api requireQueueOpApproval），
+// 本面豁免已在 docs/05 矩阵登记（两面差异显式化，不静默）。
 func (s *Server) handleQueueRemove(w http.ResponseWriter, r *http.Request) {
 	if s.requireAdmin(w, r) == nil {
 		return
@@ -826,6 +900,24 @@ func (s *Server) handleQueueRemove(w http.ResponseWriter, r *http.Request) {
 	if cmd.State != "queued" {
 		(&adminError{http.StatusConflict, "NOT_QUEUED",
 			fmt.Sprintf("指令不在队列中（state=%s；仅 queued 待执行指令可移除）", cmd.State)}).write(w)
+		return
+	}
+	if expect, has := ifMatchRevision(r); has {
+		snap, cerr := s.pipeline.CancelQueuedWithReceiptIfMatch(ctx, commandID, "admin", adminQueueCancelReason, expect)
+		if cerr != nil {
+			if errors.Is(cerr, sqlite.ErrRevisionConflict) {
+				s.writeRevisionConflict(w, snap)
+				return
+			}
+			(&adminError{http.StatusInternalServerError, "CANCEL", cerr.Error()}).write(w)
+			return
+		}
+		if raw, jerr := json.Marshal(queueClearAuditDetail{
+			Attempted: 1, Cancelled: []string{commandID},
+		}); jerr == nil {
+			_ = s.db.InsertAudit(ctx, nil, "admin_queue_removed", commandID, string(raw), s.now().UTC())
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"commandId": commandID, "status": "cancelled"})
 		return
 	}
 	out := s.cancelQueuedOne(ctx, commandID)
@@ -947,7 +1039,10 @@ func (s *Server) handleQueueClearsList(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleQueuePriority POST /api/v1/admin/queue/{commandId}/priority（插队：把
-// queued 指令的队列序键抬到队首之前——与兼容面 queue/priority 同实现口径）。
+// queued 指令的独立排序键 sort_key 抬到当前队首之前）。T3.7 起 created_at
+// **不再改写**（v3 规格 §13.4 点名缺陷退役：耗时统计恢复真实）；排序改用
+// sort_key（插队=队首 sort_key-1，未重排行 sort_key=0 按 created_at 回落）。
+// 可携 If-Match: <revision> 乐观锁（不匹配 → 409 REVISION_CONFLICT + 快照）。
 func (s *Server) handleQueuePriority(w http.ResponseWriter, r *http.Request) {
 	if s.requireAdmin(w, r) == nil {
 		return
@@ -968,7 +1063,7 @@ func (s *Server) handleQueuePriority(w http.ResponseWriter, r *http.Request) {
 		s.storeError(w, err)
 		return
 	}
-	prev, origMS := 0, cmd.CreatedAt.UnixMilli()
+	prev := 0
 	for i, c := range queued {
 		if c.CommandID == commandID {
 			prev = i + 1
@@ -980,20 +1075,34 @@ func (s *Server) handleQueuePriority(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	adjusted := false
+	sortKey := cmd.SortKey
 	if prev > 1 {
-		head := queued[0].CreatedAt.UnixMilli()
-		if _, err := s.db.Exec(ctx,
-			`UPDATE commands SET created_at = ? WHERE command_id = ? AND state = 'queued'`, head-1, commandID); err != nil {
-			s.storeError(w, err)
+		expect, has := ifMatchRevision(r)
+		if !has {
+			expect = -1 // 未携带 = 现状语义直通
+		}
+		key, snap, perr := s.pipeline.SetQueuePriorityIfMatch(ctx, commandID, expect)
+		if perr != nil {
+			if errors.Is(perr, sqlite.ErrRevisionConflict) {
+				s.writeRevisionConflict(w, snap)
+				return
+			}
+			if errors.Is(perr, sqlite.ErrNotFound) {
+				(&adminError{http.StatusNotFound, "NOT_QUEUED", "指令不在待执行队列中"}).write(w)
+				return
+			}
+			s.storeError(w, perr)
 			return
 		}
+		sortKey = key
 		adjusted = true
 		now := s.now().UTC()
 		_ = s.db.InsertAudit(ctx, nil, "admin_queue_priority", commandID,
-			fmt.Sprintf("position %d→1（队列序键抬至队首前，原序键 %d 留痕于此）", prev, origMS), now)
+			fmt.Sprintf("position %d→1（sort_key=%d 抬至队首前，created_at %d 未改写——T3.7 排序键独立）", prev, sortKey, cmd.CreatedAt.UnixMilli()), now)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"commandId": commandID, "previousPosition": prev, "position": 1, "adjusted": adjusted,
+		"sortKey": sortKey, "revision": cmd.Revision + map[bool]int64{true: 1, false: 0}[adjusted],
 	})
 }
 
@@ -1494,6 +1603,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		guard = map[string]any{"l1WindowSeconds": int(g.L1Window.Seconds()), "l1MaxPerTx": g.L1MaxPerTx, "whitelistDefaultDeny": g.WhitelistDefaultDeny, "source": "persisted"}
 	}
+	guard["configState"] = s.configStateBlock(ctx, "guard")
 
 	// S5：参数为实时值读回（进程内持久经 admin_settings 重放，重启后恢复调整值）。
 	live := s.pipeline.Breaker().Config()
@@ -1518,12 +1628,14 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		"enforced": encEnabled,
 		"note":     "开启后网关要求 v2 AES-GCM 能力并拒绝明文业务帧；v1 与低能力会话不得继续业务。关闭保留能力协商；不关闭 TLS/HMAC。已在途帧不可撤回。",
 	}
+	encryption["configState"] = s.configStateBlock(ctx, "encryption")
 	// 事件回调开关（T3.5）：api/events.go 分发内核逐事件只读同源 KV，改即生效。
 	pushEvent, pushImage, evSource := s.eventCallbackSwitches(ctx)
 	eventCallbacks := map[string]any{
 		"pushEventCallback": pushEvent, "pushImage": pushImage, "source": evSource,
 		"note": "事件类回调开关（T3.5）：pushEventCallback 总门（101 被拉群/102 群名更新/103 群解散/104 被踢/105 好友通过 + 511/512/513/515 查询推送，默认开）；pushImage 图片 fileBase64 回调独立门（默认关）。改即生效（分发内核逐事件读 KV）",
 	}
+	eventCallbacks["configState"] = s.configStateBlock(ctx, "event_callbacks")
 	tokens := map[string]any{}
 	if rows, err := s.db.QueryDump(ctx, `SELECT COUNT(*) FROM api_tokens WHERE status='active'`); err == nil && len(rows) == 1 {
 		tokens["activeTokens"] = atoiDefault(rows[0][0])
@@ -1577,7 +1689,7 @@ func (s *Server) handleGuardSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"applied": true, "guard": map[string]any{
 		"l1WindowSeconds": req.L1WindowSeconds, "l1MaxPerTx": req.L1MaxPerTx,
 		"whitelistDefaultDeny": req.WhitelistDefaultDeny, "source": "persisted",
-	}})
+	}, "configState": s.configStateBlock(ctx, "guard")})
 }
 
 // handleBreakerSettings PUT /api/v1/admin/settings/breaker（S5：熔断参数调整——
@@ -1681,7 +1793,8 @@ func (s *Server) handleEncryptionSettings(w http.ResponseWriter, r *http.Request
 		s.storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"enabled": *req.Enabled, "enforced": *req.Enabled})
+	writeJSON(w, http.StatusOK, map[string]any{"enabled": *req.Enabled, "enforced": *req.Enabled,
+		"configState": s.configStateBlock(ctx, "encryption")})
 }
 
 // ---- ⑦ 事件回调开关（T3.5，W-M6；契约 local-private/parity/b3/events.md） ----
@@ -1761,7 +1874,8 @@ func (s *Server) handleEventCallbackSettings(w http.ResponseWriter, r *http.Requ
 		s.storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"pushEventCallback": pushEvent, "pushImage": pushImage, "source": "persisted"})
+	writeJSON(w, http.StatusOK, map[string]any{"pushEventCallback": pushEvent, "pushImage": pushImage, "source": "persisted",
+		"configState": s.configStateBlock(ctx, "event_callbacks")})
 }
 
 // handleBreakerReset POST /api/v1/admin/breaker/reset（人工复位熔断为 closed；
@@ -1863,7 +1977,7 @@ func (s *Server) handleTokensList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := s.db.QueryDump(r.Context(), `
-SELECT substr(token_hash,1,8), robot_id, tenant, status, created_ms, COALESCE(last_used_ms,0)
+SELECT substr(token_hash,1,8), robot_id, tenant, status, created_ms, COALESCE(last_used_ms,0), COALESCE(scope,'robot'), COALESCE(expires_ms,0)
 FROM api_tokens ORDER BY created_ms DESC LIMIT 500`)
 	if err != nil {
 		s.storeError(w, err)
@@ -1881,6 +1995,11 @@ FROM api_tokens ORDER BY created_ms DESC LIMIT 500`)
 		item := map[string]any{
 			"hashPrefix8": row[0], "robotId": row[1], "scope": scope, "tenant": row[2],
 			"status": row[3], "createdMs": atoiDefault(row[4]),
+			// T3.9（additive）：显式 scope 列 + 过期投影（完整投影扩展=M3 卡）。
+			"tokenScope": row[6],
+		}
+		if exp := atoiDefault(row[7]); exp > 0 {
+			item["expiresMs"] = exp
 		}
 		if used := atoiDefault(row[5]); used > 0 {
 			item["lastUsedMs"] = used

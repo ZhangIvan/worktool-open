@@ -61,7 +61,7 @@ func (db *DB) migrateCronOccurrences() error {
 }
 
 func (db *DB) GetCronJobTx(ctx context.Context, tx *sql.Tx, id string) (CronJob, bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT job_id,name,tenant,actor,target,command_type,payload,cron_expr,risk_class,approval_id,enabled,last_fire_ms,next_fire_ms,last_command_id,created_ms FROM cron_jobs WHERE job_id=?`, id)
+	rows, err := tx.QueryContext(ctx, `SELECT job_id,name,tenant,actor,target,command_type,payload,cron_expr,risk_class,approval_id,enabled,last_fire_ms,next_fire_ms,last_command_id,created_ms,COALESCE(timezone,'UTC') FROM cron_jobs WHERE job_id=?`, id)
 	if err != nil {
 		return CronJob{}, false, err
 	}

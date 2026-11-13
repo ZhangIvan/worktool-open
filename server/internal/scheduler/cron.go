@@ -17,6 +17,10 @@ import (
 	"errors"
 	"fmt"
 	"time"
+	// 嵌入 tzdata 数据库（T3.8）：IANA 命名时区解析不依赖宿主机 zoneinfo
+	// （Windows/精简容器无系统 tz 数据时 LoadLocation 仍可复现），任务时区
+	// 语义跨部署一致。约 +450KB 二进制（ADR-02 单二进制可接受）。
+	_ "time/tzdata"
 
 	"cn.worktool.open/server/internal/store/sqlite"
 	"cn.worktool.open/server/internal/wire"
@@ -33,6 +37,25 @@ type CronJobInput struct {
 	CronExpr    string // 5 字段
 	RiskClass   string // 空 = 按类型分级
 	ApprovalID  string // L2 任务必填（常设审批）
+	// Timezone 为任务声明的时区（T3.8，docs/17 §2）：仅命名 IANA 时区 + "UTC"；
+	// 空 = UTC（现状兼容）。拒 "Local"（随宿主机漂移，不可复现）。触发按该区
+	// 本地墙钟计算（DST 缺口顺延/重复取首次），落库恒绝对纪元毫秒。
+	Timezone string
+}
+
+// ValidateCronTimezone 校验并归一时区取值（创建/更新侧统一门）：空 → "UTC"；
+// "Local" / 不可加载乱串 → 输入错误（400 口径，不落库不重算）。
+func ValidateCronTimezone(tz string) (string, error) {
+	if tz == "" {
+		return "UTC", nil
+	}
+	if tz == "Local" {
+		return "", fmt.Errorf("scheduler/cron: timezone %q 拒收（Local 随宿主机漂移不可复现；仅命名 IANA 时区 + UTC）", tz)
+	}
+	if _, err := time.LoadLocation(tz); err != nil {
+		return "", fmt.Errorf("scheduler/cron: timezone %q 非法（须为可加载的 IANA 命名时区，如 Asia/Shanghai）: %w", tz, err)
+	}
+	return tz, nil
 }
 
 // CronInputError distinguishes caller input rejection from storage failure.
@@ -68,12 +91,12 @@ func (s *Service) withCronMutation(ctx context.Context, adminHash *string, fn fu
 }
 
 func (s *Service) createCronJob(ctx context.Context, in CronJobInput, adminHash *string) (sqlite.CronJob, error) {
-	job, err := s.prepareCronJob(in, s.Now)
+	job, dstNote, err := s.prepareCronJob(in, s.Now)
 	if err != nil {
 		return sqlite.CronJob{}, err
 	}
 	err = s.withCronMutation(ctx, adminHash, func(tx *sql.Tx) error {
-		return s.insertCronJob(ctx, tx, in, job, adminHash != nil)
+		return s.insertCronJob(ctx, tx, in, job, adminHash != nil, dstNote)
 	})
 	if err != nil {
 		return sqlite.CronJob{}, err
@@ -88,35 +111,43 @@ func (s *Service) createCronJob(ctx context.Context, in CronJobInput, adminHash 
 // Payload bytes are intentionally exact; callers must retain their original
 // request for a same-intent retry. No request body is copied into the receipt.
 func (s *Service) CreateIdempotentAuthorizedAdminCronJob(ctx context.Context, in CronJobInput, adminHash, key string) (sqlite.CronCreationResult, error) {
-	raw, err := json.Marshal([]any{in.Name, in.Tenant, in.Actor, in.Target, in.CommandType, in.Payload, in.CronExpr, in.RiskClass, in.ApprovalID})
+	// Timezone 参与意图摘要（T3.8）：时区改变 next_fire 语义，同一意图键下
+	// 换时区 = 变参（摘要不符 → 冲突拒绝）。
+	raw, err := json.Marshal([]any{in.Name, in.Tenant, in.Actor, in.Target, in.CommandType, in.Payload, in.CronExpr, in.RiskClass, in.ApprovalID, in.Timezone})
 	if err != nil {
 		return sqlite.CronCreationResult{}, err
 	}
 	return s.db.CreateAuthorizedCronCreation(ctx, adminHash, key, hashHex(string(raw)), s.Now, func(tx *sql.Tx, now time.Time) (sqlite.CronJob, error) {
-		job, err := s.prepareCronJob(in, func() time.Time { return now })
+		job, dstNote, err := s.prepareCronJob(in, func() time.Time { return now })
 		if err != nil {
 			return sqlite.CronJob{}, err
 		}
-		if err := s.insertCronJob(ctx, tx, in, job, true); err != nil {
+		if err := s.insertCronJob(ctx, tx, in, job, true, dstNote); err != nil {
 			return sqlite.CronJob{}, err
 		}
 		return job, nil
 	})
 }
 
-func (s *Service) prepareCronJob(in CronJobInput, clock func() time.Time) (sqlite.CronJob, error) {
+// prepareCronJob 校验并组装任务行；返回任务 + 首次 next_fire 的 DST 归一注记
+// （空 = 无调整；creation 审计随 insertCronJob 落库）。
+func (s *Service) prepareCronJob(in CronJobInput, clock func() time.Time) (sqlite.CronJob, string, error) {
 	expr, err := ParseCron(in.CronExpr)
 	if err != nil {
-		return sqlite.CronJob{}, &CronInputError{Err: err}
+		return sqlite.CronJob{}, "", &CronInputError{Err: err}
+	}
+	timezone, err := ValidateCronTimezone(in.Timezone)
+	if err != nil {
+		return sqlite.CronJob{}, "", &CronInputError{Err: err}
 	}
 	if (in.CommandType == 508 || in.CommandType == 514) && !s.db.ExtendedQueryEnabled(in.CommandType) {
-		return sqlite.CronJob{}, &CronInputError{Err: fmt.Errorf("QUERY_RESULTS_UNAVAILABLE")}
+		return sqlite.CronJob{}, "", &CronInputError{Err: fmt.Errorf("QUERY_RESULTS_UNAVAILABLE")}
 	}
 	if in.CommandType == 239 && !s.db.Query239Enabled() {
-		return sqlite.CronJob{}, &CronInputError{Err: fmt.Errorf("QUERY239_UNAVAILABLE: attached QR retention must be explicitly enabled")}
+		return sqlite.CronJob{}, "", &CronInputError{Err: fmt.Errorf("QUERY239_UNAVAILABLE: attached QR retention must be explicitly enabled")}
 	}
 	if err := validatePayload(in.CommandType, in.Payload); err != nil {
-		return sqlite.CronJob{}, &CronInputError{Err: err}
+		return sqlite.CronJob{}, "", &CronInputError{Err: err}
 	}
 	risk := in.RiskClass
 	if risk == "" {
@@ -125,9 +156,15 @@ func (s *Service) prepareCronJob(in CronJobInput, clock func() time.Time) (sqlit
 	// Preserve the legacy clock sampling point after validation/classification.
 	// The keyed path supplies the timestamp already observed under its writer lock.
 	now := clock().UTC()
-	next, ok := expr.Next(now)
+	// 时区归一（T3.8）：next 按任务声明区的本地墙钟计算；UTC（空值/存量）路径
+	// 逐字节等价。落库转绝对时刻（UnixMilli），永不存本地墙钟。
+	loc, lerr := time.LoadLocation(timezone)
+	if lerr != nil {
+		return sqlite.CronJob{}, "", &CronInputError{Err: fmt.Errorf("scheduler/cron: timezone %q 加载失败: %w", timezone, lerr)}
+	}
+	next, dstNote, ok := expr.NextWithDST(now.In(loc))
 	if !ok {
-		return sqlite.CronJob{}, &CronInputError{Err: fmt.Errorf("scheduler/cron: 表达式 %q 在 8 个日历年内无可触发时刻", in.CronExpr)}
+		return sqlite.CronJob{}, "", &CronInputError{Err: fmt.Errorf("scheduler/cron: 表达式 %q 在 8 个日历年内无可触发时刻", in.CronExpr)}
 	}
 	job := sqlite.CronJob{
 		JobID:       s.newID(),
@@ -143,11 +180,15 @@ func (s *Service) prepareCronJob(in CronJobInput, clock func() time.Time) (sqlit
 		Enabled:     true,
 		NextFireAt:  next,
 		CreatedAt:   now,
+		Timezone:    timezone,
 	}
-	return job, nil
+	return job, dstNote, nil
 }
 
-func (s *Service) insertCronJob(ctx context.Context, tx *sql.Tx, in CronJobInput, job sqlite.CronJob, admin bool) error {
+// insertCronJob 落任务行 + 审计（cron_job_created 记 tz=<zone>，T3.8）；
+// dstNote 非空时另落 cron_dst_skipped/cron_dst_ambiguous（首次 next_fire 的
+// DST 归一证据——该次归一发生在创建时，审计随创建同事务）。
+func (s *Service) insertCronJob(ctx context.Context, tx *sql.Tx, in CronJobInput, job sqlite.CronJob, admin bool, dstNote string) error {
 	if job.RiskClass == RiskL2 {
 		if in.ApprovalID == "" {
 			return &GuardError{Code: ErrCodeApprovalNeeded,
@@ -170,13 +211,27 @@ func (s *Service) insertCronJob(ctx context.Context, tx *sql.Tx, in CronJobInput
 		return err
 	}
 	if err := s.db.InsertAudit(ctx, tx, "cron_job_created", job.JobID,
-		fmt.Sprintf("name=%s target=%s type=%d expr=%s risk=%s next=%s", in.Name, in.Target, in.CommandType, in.CronExpr, job.RiskClass, job.NextFireAt.UTC().Format(time.RFC3339)), job.CreatedAt); err != nil {
+		fmt.Sprintf("name=%s target=%s type=%d expr=%s risk=%s tz=%s next=%s", in.Name, in.Target, in.CommandType, in.CronExpr, job.RiskClass, job.Timezone, job.NextFireAt.UTC().Format(time.RFC3339)), job.CreatedAt); err != nil {
 		return err
 	}
+	if dstNote != "" {
+		if err := s.insertDSTAudit(ctx, tx, job.JobID, dstNote, job.CreatedAt); err != nil {
+			return err
+		}
+	}
 	if admin {
-		return s.db.InsertAudit(ctx, tx, "admin_cron_job_created", job.JobID, "管理面创建定时任务 name="+in.Name+" expr="+in.CronExpr, job.CreatedAt)
+		return s.db.InsertAudit(ctx, tx, "admin_cron_job_created", job.JobID, "管理面创建定时任务 name="+in.Name+" expr="+in.CronExpr+" tz="+job.Timezone, job.CreatedAt)
 	}
 	return nil
+}
+
+// insertDSTAudit 按 NextWithDST 注解落 DST 归一审计（skipped/ambiguous 两类）。
+func (s *Service) insertDSTAudit(ctx context.Context, tx *sql.Tx, jobID, note string, at time.Time) error {
+	kind := "cron_dst_skipped"
+	if len(note) >= 9 && note[:9] == "ambiguous" {
+		kind = "cron_dst_ambiguous"
+	}
+	return s.db.InsertAudit(ctx, tx, kind, jobID, note, at)
 }
 
 // CronJobs 列出全部任务（运维/测试）。
