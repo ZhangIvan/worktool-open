@@ -167,4 +167,70 @@ class TrustedSendV2AssemblyTest {
         assertNotNull(armedProvision)
         assertNull(armedProvision!!.ui.snapshot()) // fail-closed: watch unobservable off-device
     }
+
+    // ---- W6 LOW-1: window-watch mount survives a service that connects AFTER assembly ----
+
+    /** Observes the event facet without touching the (unavailable off-device) counter accessor. */
+    private class RecordingWatch(targetPackage: String) : AccessibilityForeignWindowWatch(targetPackage) {
+        val dispatched = mutableListOf<String?>()
+        override fun onEvent(event: cn.worktool.open.core.accessibility.event.AccessibilityEventSnapshot) {
+            dispatched += event.packageName
+            super.onEvent(event)
+        }
+    }
+
+    private fun windowEvent(packageName: String) = cn.worktool.open.core.accessibility.event.AccessibilityEventSnapshot(
+        eventType = 0x00000020, // TYPE_WINDOW_STATE_CHANGED
+        packageName = packageName, className = null, texts = emptyList(), eventTimeMillis = 1L, windowId = 1,
+    )
+
+    @Test
+    fun `mount registers lifecycle listener at assembly and attaches when the service connects later`() {
+        val watch = RecordingWatch("com.example.synth")
+        val listeners = mutableListOf<(cn.worktool.open.core.accessibility.WorkToolAccessibilityService?) -> Unit>()
+        val attached = mutableListOf<Pair<cn.worktool.open.core.accessibility.WorkToolAccessibilityService,
+            cn.worktool.open.core.accessibility.event.AccessibilityEventSink>>()
+        val addListener: (((cn.worktool.open.core.accessibility.WorkToolAccessibilityService?) -> Unit) -> Unit) =
+            { listener -> listeners += listener }
+        val registerSink: ((cn.worktool.open.core.accessibility.WorkToolAccessibilityService,
+            cn.worktool.open.core.accessibility.event.AccessibilityEventSink) -> Unit) =
+            { service, sink -> attached += service to sink }
+        fun mountOnce() = AccessibilityForeignWindowWatchMount.mount(watch, addListener, registerSink)
+
+        // assembly frame: NO service yet — a listener is registered (not a silent no-op),
+        // nothing attaches, nothing throws.
+        mountOnce()
+        assertEquals(1, listeners.size)
+        listeners.single().invoke(null)
+        assertTrue(attached.isEmpty())
+
+        // repeated mount of the same watch registers no second listener
+        mountOnce()
+        assertEquals(1, listeners.size)
+
+        // the service connects LATER: the watch attaches and takes effect on events
+        val serviceA = cn.worktool.open.core.accessibility.WorkToolAccessibilityService()
+        listeners.single().invoke(serviceA)
+        assertEquals(1, attached.size)
+        assertEquals(serviceA, attached.single().first)
+        val sink = attached.single().second
+        sink.onAccessibilityEvent(windowEvent("com.other.foreign.app"))
+        sink.onAccessibilityEvent(windowEvent("com.example.synth"))
+        assertEquals(listOf("com.other.foreign.app", "com.example.synth"), watch.dispatched)
+
+        // duplicate connect frames for the same instance never double-attach
+        listeners.single().invoke(serviceA)
+        assertEquals(1, attached.size)
+
+        // disconnect destroys the registration; a NEW service instance remounts once
+        listeners.single().invoke(null)
+        val serviceB = cn.worktool.open.core.accessibility.WorkToolAccessibilityService()
+        listeners.single().invoke(serviceB)
+        assertEquals(2, attached.size)
+        listeners.single().invoke(serviceB)
+        assertEquals(2, attached.size)
+        // the fresh mount also dispatches (late reconnect keeps the watch effective)
+        attached.last().second.onAccessibilityEvent(windowEvent("com.other.foreign.app"))
+        assertEquals(3, watch.dispatched.size)
+    }
 }

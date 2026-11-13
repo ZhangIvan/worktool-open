@@ -245,9 +245,20 @@ internal object CaptureProfileRegistryHolder {
         registry = CaptureProfileRegistry()
     }
 
-    /** Review-record resolver composed with the existing assets path. */
-    fun reviewResolver(context: Context): (CaptureScope) -> String? {
-        val assets = MessageCollectionProfiles.productionReviewResolver(context)
+    /**
+     * Review-record resolver composed with the existing assets path (W6 LOW-3a: the
+     * registry-first order lives in exactly one place — [composedReviewResolver]).
+     */
+    fun reviewResolver(context: Context): (CaptureScope) -> String? =
+        composedReviewResolver(MessageCollectionProfiles.productionReviewResolver(context))
+
+    /**
+     * The single composition point for the resolver order: registry ACTIVE profile first,
+     * assets fallback only on a registry miss. The [assetsFallback] seam exists so the
+     * order itself is regression-tested against a controlled fallback (the production
+     * entry always passes the real assets resolver).
+     */
+    fun composedReviewResolver(assetsFallback: (CaptureScope) -> String?): (CaptureScope) -> String? {
         return { scope ->
             val active = registry.activeProfile()?.profile
             val fromRegistry = active?.takeIf { p ->
@@ -258,7 +269,7 @@ internal object CaptureProfileRegistryHolder {
                     p.approval.validFrom <= System.currentTimeMillis() &&
                     System.currentTimeMillis() < p.approval.expiresAt
             }?.approval?.reviewRecordSha256
-            fromRegistry ?: assets(scope)
+            fromRegistry ?: assetsFallback(scope)
         }
     }
 

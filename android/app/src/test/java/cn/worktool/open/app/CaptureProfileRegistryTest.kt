@@ -3,6 +3,7 @@
  */
 package cn.worktool.open.app
 
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -165,5 +166,87 @@ class CaptureProfileRegistryTest {
         assertNull(CaptureProfileRegistryHolder.get().activeProfile())
         assertTrue(CaptureProfileRegistryHolder.get().snapshotStates().isEmpty())
         assertTrue(CaptureProfileRegistryHolder.get().auditLog().isEmpty())
+    }
+
+    // ---- W6 LOW-3a: the composed resolver consults the registry BEFORE the assets fallback ----
+
+    private fun scopeJson(
+        profileId: String = "registry-p1",
+        profileHash: String = descriptorHash,
+        title: String = "synthetic-room",
+        roomType: Int = 1,
+    ): kotlinx.serialization.json.JsonObject {
+        val now = 1_793_664_000_000L
+        return kotlinx.serialization.json.buildJsonObject {
+            put("grantId", "b".repeat(32)); put("profileId", profileId)
+            put("profileHash", profileHash); put("appVersion", "5.0.13(84802)")
+            put("title", title); put("roomType", roomType)
+            put("scopeKind", "display_title_class")
+            put("allowVisibleSnapshots", true); put("allowSameTitleRooms", true)
+            put("approvedAt", now - 1_000); put("expiresAt", now + 9_000)
+        }
+    }
+
+    private fun scopeOf(element: kotlinx.serialization.json.JsonObject): CaptureScope =
+        CaptureScope.parse(element, 1_793_664_000_000L)
+
+    @Test
+    fun `resolver order registry hit never consults assets fallback and miss falls back`() {
+        val registry = activeRegistryLike()
+        CaptureProfileRegistryHolder.replaceForIsolatedHarness(registry)
+        try {
+            var assetsCalls = 0
+            val resolver = CaptureProfileRegistryHolder.composedReviewResolver { scope ->
+                assetsCalls += 1; "assets-fallback-hash-${scope.id}"
+            }
+            // registry HIT (all five identity fields match the ACTIVE profile):
+            // the registry hash wins and the assets fallback is never consulted.
+            val matching = scopeOf(scopeJson())
+            assertEquals(registry.activeProfile()!!.profile.approval.reviewRecordSha256, resolver(matching))
+            assertEquals(0, assetsCalls)
+            // registry MISS on each identity dimension falls back to assets exactly once
+            for (mismatched in listOf(
+                scopeJson(profileId = "other-profile"),
+                scopeJson(profileHash = "ab".repeat(32)),
+                scopeJson(title = "another-room"),
+                scopeJson(roomType = 2),
+            )) {
+                val scope = scopeOf(mismatched)
+                assertEquals("assets-fallback-hash-${scope.id}", resolver(scope))
+            }
+            assertEquals(4, assetsCalls)
+        } finally {
+            CaptureProfileRegistryHolder.restoreDefault()
+        }
+    }
+
+    @Test
+    fun `resolver falls back on every scope while the registry holds no active profile`() {
+        CaptureProfileRegistryHolder.restoreDefault()
+        var assetsCalls = 0
+        val resolver = CaptureProfileRegistryHolder.composedReviewResolver { assetsCalls += 1; "assets-fallback-hash" }
+        assertEquals("assets-fallback-hash", resolver(scopeOf(scopeJson())))
+        assertEquals(1, assetsCalls)
+        // an installed-but-not-ACTIVE registry profile still defers to assets
+        val registry = CaptureProfileRegistry()
+        registry.install(material()) // INSTALLED only: review/select not performed
+        CaptureProfileRegistryHolder.replaceForIsolatedHarness(registry)
+        try {
+            assertEquals("assets-fallback-hash", resolver(scopeOf(scopeJson())))
+            assertEquals(2, assetsCalls)
+        } finally {
+            CaptureProfileRegistryHolder.restoreDefault()
+        }
+    }
+
+    /** Controlled fake registry: the REAL lifecycle driven to ACTIVE with synthetic material. */
+    private fun activeRegistryLike(): CaptureProfileRegistry {
+        val now = System.currentTimeMillis()
+        val registry = CaptureProfileRegistry { now }
+        val result = registry.install(material())
+        assertTrue(result is CaptureProfileRegistry.InstallResult.Accepted)
+        assertTrue(registry.review("registry-p1", "synthetic-reviewer"))
+        assertTrue(registry.select("registry-p1"))
+        return registry
     }
 }

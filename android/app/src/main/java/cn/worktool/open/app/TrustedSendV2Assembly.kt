@@ -115,15 +115,15 @@ class TrustedSendV2Assembly(
  *
  * 只读哨兵：本类不执行任何动作、不上报任何窗口文本/标题——仅包名/计数。
  */
-internal class AccessibilityForeignWindowWatch(
+internal open class AccessibilityForeignWindowWatch(
     private val targetPackage: String = WETARGET_PACKAGE,
     private val selfPackage: String? = null,
 ) : SendWindowWatch {
 
     private val intrusions = java.util.concurrent.atomic.AtomicLong(0L)
 
-    /** Event sink facet: call from the accessibility service event dispatch. */
-    fun onEvent(event: cn.worktool.open.core.accessibility.event.AccessibilityEventSnapshot) {
+    /** Event sink facet: call from the accessibility service event dispatch (open for test observation). */
+    open fun onEvent(event: cn.worktool.open.core.accessibility.event.AccessibilityEventSnapshot) {
         if (event.eventType != WINDOW_STATE_CHANGED) return
         val pkg = event.packageName ?: return
         if (pkg == targetPackage || pkg == selfPackage) return
@@ -165,22 +165,67 @@ internal class AccessibilityForeignWindowWatch(
 }
 
 /**
- * 事件哨兵注册面：把 watch 挂到当前无障碍服务实例（服务重连由下一次调用重挂）。
- * 幂等性由挂接侧登记保证（同一 watch 实例对同一服务实例只挂一次）。
+ * 事件哨兵注册面（W6 LOW-1 修复：服务就绪回调挂接）。
+ *
+ * [mount] 经 [WorkToolAccessibilityService.addConnectionListener] 订阅服务生命周期：
+ * - 装配时服务未连接 → **不再静默 no-op**：监听器立即登记，`addConnectionListener`
+ *   会以当前（null）实例先行回调一次（无服务=零挂接，无副作用）；
+ * - 服务**后连接**（onServiceConnected）→ 监听器收到非空实例 → 挂接事件 sink（watch 生效）；
+ * - 服务断开/销毁（onDestroy，instance=null）→ 清除该 watch 的挂接登记；同一 watch
+ *   在下一次连接的新服务实例上自动重挂（旧服务的 sink 列表随实例销毁废弃，无需摘除）。
+ *
+ * 幂等：同一 watch 只登记一个连接监听器；对同一服务实例只挂一次 sink；重复 mount
+ * 同一 watch 无叠加计数。核心后动作门（[SendWindowWatch] 消费侧）保持不动。
  */
 internal object AccessibilityForeignWindowWatchMount {
-    private val mounted = java.util.Collections.synchronizedSet(HashSet<Pair<AccessibilityForeignWindowWatch, Any>>())
+    /** Watches with a connection listener already registered (mount idempotence). */
+    private val listenerRegistered = java.util.Collections.synchronizedSet(HashSet<AccessibilityForeignWindowWatch>())
 
-    fun mount(watch: AccessibilityForeignWindowWatch) {
-        val service = cn.worktool.open.core.accessibility.WorkToolAccessibilityService.instance ?: return
-        if (!mounted.add(watch to service)) return
-        runCatching {
-            service.addEventSink(object : cn.worktool.open.core.accessibility.event.AccessibilityEventSink {
-                override fun onAccessibilityEvent(event: cn.worktool.open.core.accessibility.event.AccessibilityEventSnapshot) {
-                    watch.onEvent(event)
-                }
-            })
+    /** (watch, service-instance) pairs whose event sink is attached. */
+    private val mounted = java.util.Collections.synchronizedSet(
+        HashSet<Pair<AccessibilityForeignWindowWatch, cn.worktool.open.core.accessibility.WorkToolAccessibilityService>>(),
+    )
+
+    fun mount(watch: AccessibilityForeignWindowWatch) = mount(
+        watch,
+        addListener = { listener -> cn.worktool.open.core.accessibility.WorkToolAccessibilityService.addConnectionListener(listener) },
+        registerSink = { service, sink -> service.addEventSink(sink) },
+    )
+
+    /**
+     * Lifecycle mount with injectable edges (JVM test seam for the connect/disconnect
+     * frames). The listener body and attach/detach bookkeeping below are the production
+     * logic; only the two service touchpoints are injected.
+     */
+    internal fun mount(
+        watch: AccessibilityForeignWindowWatch,
+        addListener: (((cn.worktool.open.core.accessibility.WorkToolAccessibilityService?) -> Unit) -> Unit),
+        registerSink: (cn.worktool.open.core.accessibility.WorkToolAccessibilityService,
+            cn.worktool.open.core.accessibility.event.AccessibilityEventSink) -> Unit,
+    ) {
+        if (!listenerRegistered.add(watch)) return
+        addListener { service -> onServiceChanged(watch, service, registerSink) }
+    }
+
+    /** Connection frame: attach on a (new) non-null instance; clear pairs on disconnect. */
+    internal fun onServiceChanged(
+        watch: AccessibilityForeignWindowWatch,
+        service: cn.worktool.open.core.accessibility.WorkToolAccessibilityService?,
+        registerSink: (cn.worktool.open.core.accessibility.WorkToolAccessibilityService,
+            cn.worktool.open.core.accessibility.event.AccessibilityEventSink) -> Unit,
+    ) {
+        if (service == null) {
+            mounted.removeAll { it.first === watch }
+            return
         }
+        if (!mounted.add(watch to service)) return
+        val sink = object : cn.worktool.open.core.accessibility.event.AccessibilityEventSink {
+            override fun onAccessibilityEvent(event: cn.worktool.open.core.accessibility.event.AccessibilityEventSnapshot) {
+                watch.onEvent(event)
+            }
+        }
+        runCatching { registerSink(service, sink) }
+            .onFailure { mounted.remove(watch to service) }
     }
 }
 
