@@ -960,6 +960,10 @@ function setState(el, kind, span, msg, errNameArg) {
 }
 function setStale(id, why) { var el = $(id); if (el) el.innerHTML = "<div class='stalebox'>数据可能已过期" + (why ? "（" + esc(why) + "）" : "") + "——已保留最近一次成功数据；依赖新鲜状态的操作已禁用，请刷新成功后再操作。</div>"; }
 function clearStale(id) { var el = $(id); if (el) el.innerHTML = ""; }
+// U02 补齐（V2-U02-STATES 车道）：只读呈现面的过期响应保留箱。与 setStale（操作面
+// 口径，声明操作已禁用）并列；本helper 用于不拦截操作/链接的列表与总览——保留最近
+// 一次成功渲染并如实说明「未禁用、刷新成功后更新」，不虚称操作已被禁用。
+function setStaleKeep(id, why) { var el = $(id); if (el) el.innerHTML = "<div class='stalebox'>数据可能已过期" + (why ? "（" + esc(why) + "）" : "") + "——已保留最近一次成功数据；当前展示/筛选基于保留数据，请刷新成功后再依赖或执行操作。</div>"; }
 function errName(e) { return e && e.timeout ? "timeout" : ((e && e.message) || "error"); }
 // 空态文案二分（规格 §2.3：筛选无结果与首次无数据是两回事——文案必须不同）
 function emptyListText(hasFilter, filteredText, emptyText) { return hasFilter ? filteredText : emptyText; }
@@ -1462,6 +1466,11 @@ function wsTabs(ws, active) {
 var CURRENT_CMD_ID = ""; // 任务轨迹视图打开的任务（提交成功后自动设置）
 var TOPO_SLOTS = [[15, 24], [50, 10], [85, 24], [15, 72], [50, 86], [85, 72]];
 var HOME_RENDER = 0;
+// U02 过期响应（V2-U02-STATES 车道）：工作台各面板最近一次成功数据（跨 renderHome
+// 重渲染保留；本页唯一刷新路径 hm-retry→renderHome 会整体重建 DOM，若不用缓存，
+// 刷新失败会把旧数据清成错误行/「—」）。令牌代次变更即作废，不跨凭据展示。
+var HOME_LAST = { authRevision: -1, overview: null, devs: null, aps: null, unks: null, unkTotal: null, unkCount: null, recent: null };
+var HOME_STALE_PANELS = { overview: "设备统计", devices: "设备状态/离线拓扑", approvals: "待决议审批", unknowns: "结果未知任务", count: "未知任务数量", recent: "近期任务" };
 function topoSvg(items) {
   var lines = items.map(function (d, i) {
     var s = TOPO_SLOTS[i % TOPO_SLOTS.length];
@@ -1506,7 +1515,7 @@ function homeFailureReasonText(command, results) {
 }
 function renderHome() {
   var homeRender = ++HOME_RENDER;
-  var HM = { devs: null, todoAps: null, todoUnks: null, todoUnknownN: null, todoUnkTotal: null, todoTimedOut: {}, todoStates: { devices: "loading", approvals: "loading", unknowns: "loading", count: "loading" } };
+  var HM = { devs: null, todoAps: null, todoUnks: null, todoUnknownN: null, todoUnkTotal: null, todoTimedOut: {}, todoStates: { devices: "loading", approvals: "loading", unknowns: "loading", count: "loading" }, stale: {} };
   function activeHome() { return homeRender === HOME_RENDER && !!$("hm-recent"); }
   $("view").innerHTML =
     pageHead({ eyebrow: "OPERATIONS OVERVIEW", title: "工作台", sub: "先处理需要关注的设备与任务 · 统计口径：服务端 UTC 当天；错误率仅计真实执行终态（干跑/取消/未知不计入）",
@@ -1518,6 +1527,7 @@ function renderHome() {
     "<div class='sb-item'><span class='k'>管理</span><span class='k'>已暂停</span><span class='v' id='hm-paused'>—</span></div>" +
     "<div class='sb-item'><span class='sb-tag'>待关注任务</span><span class='v' id='hm-todo-n'>—</span></div>" +
     "</div>" +
+    "<div id='hm-stale'></div>" +
     "<div class='grid-home'>" +
     "<div class='darkpanel'><div class='dp-head'><h3>设备会话概览</h3><span class='dp-pill'>" + ico("link", 12) + " 实时拓扑（点击设备查看详情）</span></div>" +
     "<div class='topo-stage' id='hm-topo'><div class='topo-empty'>加载中…</div></div>" +
@@ -1530,26 +1540,55 @@ function renderHome() {
     "<table><thead><tr><th>任务</th><th>目标设备</th><th>当前状态</th><th>下一步</th></tr></thead>" +
     "<tbody id='hm-recent'><tr><td colspan='4' class='empty'>加载中…</td></tr></tbody></table></section>";
   $("home-new").onclick = function () { location.hash = "#/tasks-send"; };
+  // U02 过期响应：刷新失败→回放 HOME_LAST 缓存 + 保留箱（hm-stale）；首次（无缓存）
+  // 保持既有错误呈现（— / 错误行），不得把未确认数据当新数据。缓存仅同令牌代次有效。
+  function homeCacheOk() { return HOME_LAST.authRevision === AUTH_REVISION; }
+  function hmMarkStale(panel) { HM.stale[panel] = true; hmStalePaint(); }
+  function hmClearStale(panel) { if (HM.stale[panel]) { delete HM.stale[panel]; hmStalePaint(); } }
+  function hmStalePaint() {
+    if (!activeHome()) return;
+    var box = $("hm-stale");
+    if (!box) return;
+    var names = Object.keys(HM.stale).filter(function (k) { return HM.stale[k]; });
+    if (names.length) setStaleKeep("hm-stale", names.map(function (n) { return HOME_STALE_PANELS[n] || n; }).join("、") + "刷新失败");
+    else clearStale("hm-stale");
+  }
   // 各面板独立加载：部分失败不影响其余（规格 S01 异常）；失败不归零（保持 —）
   api("GET", "/api/v1/admin/overview").then(function (j) {
     if (!activeHome()) return;
+    HOME_LAST.authRevision = AUTH_REVISION; HOME_LAST.overview = j;
+    hmClearStale("overview");
     $("hm-dev").innerHTML = esc(String(j.devicesOnline));
     $("hm-devtotal").innerHTML = esc(String(j.devicesTotal));
-  }).catch(function () {
+  }).catch(function (e) {
     if (!activeHome()) return;
-    $("hm-dev").textContent = "—"; $("hm-devtotal").textContent = "—";
+    if (homeCacheOk() && HOME_LAST.overview) {
+      $("hm-dev").innerHTML = esc(String(HOME_LAST.overview.devicesOnline));
+      $("hm-devtotal").innerHTML = esc(String(HOME_LAST.overview.devicesTotal));
+      hmMarkStale("overview");
+    } else {
+      $("hm-dev").textContent = "—"; $("hm-devtotal").textContent = "—";
+    }
   });
   api("GET", "/api/v1/admin/commands?state=execution_unknown&limit=1").then(function (j) {
     if (!activeHome()) return;
     HM.todoUnknownN = homeTotal(j); HM.todoStates.count = "success"; HM.todoTimedOut.count = false;
+    HOME_LAST.authRevision = AUTH_REVISION; HOME_LAST.unkCount = HM.todoUnknownN;
+    hmClearStale("count");
     hmPaintTodo();
   }).catch(function (e) {
     if (!activeHome()) return;
-    HM.todoUnknownN = null; HM.todoStates.count = "error"; HM.todoTimedOut.count = !!(e && e.timeout); hmPaintTodo();
+    // 计数未确认时徽标仍显「—」（未确认不冒充新数）；缓存值仅作保留箱口径的一部分
+    HM.todoUnknownN = (homeCacheOk() && typeof HOME_LAST.unkCount === "number") ? HOME_LAST.unkCount : null;
+    HM.todoStates.count = "error"; HM.todoTimedOut.count = !!(e && e.timeout);
+    if (HM.todoUnknownN !== null) hmMarkStale("count"); else hmClearStale("count");
+    hmPaintTodo();
   });
   api("GET", "/api/v1/admin/devices").then(function (j) {
     if (!activeHome()) return;
     var ds = homeRows(j, "devices", function (d) { return typeof d.deviceId === "string" && d.deviceId && typeof d.online === "boolean" && typeof d.status === "string"; });
+    HOME_LAST.authRevision = AUTH_REVISION; HOME_LAST.devs = ds;
+    hmClearStale("devices");
     var online = ds.filter(function (d) { return d.online; }).length;
     var paused = ds.filter(function (d) { return d.status === "paused"; }).length;
     $("hm-off").textContent = String(Math.max(0, ds.length - online));
@@ -1558,35 +1597,56 @@ function renderHome() {
     hmPaintTodo(); renderTopo(ds);
   }).catch(function (e) {
     if (!activeHome()) return;
-    $("hm-off").textContent = "—"; $("hm-paused").textContent = "—";
-    var t = $("hm-topo");
-    if (t) t.innerHTML = "<div class='topo-empty'>设备拓扑加载失败（不影响其他面板）——可刷新重试</div>";
-    HM.devs = null; HM.todoStates.devices = "error"; HM.todoTimedOut.devices = !!(e && e.timeout); hmPaintTodo();
+    if (homeCacheOk() && Array.isArray(HOME_LAST.devs)) {
+      var ds = HOME_LAST.devs;
+      var online = ds.filter(function (d) { return d.online; }).length;
+      var paused = ds.filter(function (d) { return d.status === "paused"; }).length;
+      $("hm-off").textContent = String(Math.max(0, ds.length - online));
+      $("hm-paused").textContent = String(paused);
+      HM.devs = ds; renderTopo(ds); hmMarkStale("devices");
+    } else {
+      $("hm-off").textContent = "—"; $("hm-paused").textContent = "—";
+      HM.devs = null;
+      var t = $("hm-topo");
+      if (t) t.innerHTML = "<div class='topo-empty'>设备拓扑加载失败（不影响其他面板）——可刷新重试</div>";
+      hmClearStale("devices");
+    }
+    HM.todoStates.devices = "error"; HM.todoTimedOut.devices = !!(e && e.timeout); hmPaintTodo();
   });
   // 待处理清单：待决议审批 + 结果未知任务 + 离线设备提示，仅显示前 5 条
   Promise.all([loadCatalog(activeHome), api("GET", "/api/v1/admin/approvals?status=pending")]).then(function (r) {
     var a = r[1];
     if (!activeHome()) return;
     HM.todoAps = homeRows(a, "approvals", function (x) { return typeof x.approvalId === "string" && x.approvalId && x.status === "pending" && homeType(x.type) && typeof x.target === "string"; });
+    HOME_LAST.authRevision = AUTH_REVISION; HOME_LAST.aps = HM.todoAps;
+    hmClearStale("approvals");
     HM.todoStates.approvals = "success"; HM.todoTimedOut.approvals = false; hmPaintTodo();
   }).catch(function (e) {
     if (!activeHome()) return;
-    HM.todoAps = null; HM.todoStates.approvals = "error"; HM.todoTimedOut.approvals = !!(e && e.timeout); hmPaintTodo();
+    if (homeCacheOk() && Array.isArray(HOME_LAST.aps)) { HM.todoAps = HOME_LAST.aps; hmMarkStale("approvals"); }
+    else { HM.todoAps = null; hmClearStale("approvals"); }
+    HM.todoStates.approvals = "error"; HM.todoTimedOut.approvals = !!(e && e.timeout); hmPaintTodo();
   });
   Promise.all([loadCatalog(activeHome), api("GET", "/api/v1/admin/commands?state=execution_unknown&limit=5")]).then(function (r) {
     var u = r[1];
     if (!activeHome()) return;
     var total = homeTotal(u);
     HM.todoUnks = homeRows(u, "commands", function (c) { return typeof c.commandId === "string" && c.commandId && c.state === "execution_unknown" && homeType(c.type) && typeof c.target === "string"; });
-    HM.todoUnkTotal = total; HM.todoStates.unknowns = "success"; HM.todoTimedOut.unknowns = false; hmPaintTodo();
+    HM.todoUnkTotal = total; HM.todoStates.unknowns = "success"; HM.todoTimedOut.unknowns = false;
+    HOME_LAST.authRevision = AUTH_REVISION; HOME_LAST.unks = HM.todoUnks; HOME_LAST.unkTotal = total;
+    hmClearStale("unknowns");
+    hmPaintTodo();
   }).catch(function (e) {
     if (!activeHome()) return;
-    HM.todoUnks = null; HM.todoUnkTotal = null; HM.todoStates.unknowns = "error"; HM.todoTimedOut.unknowns = !!(e && e.timeout); hmPaintTodo();
+    if (homeCacheOk() && Array.isArray(HOME_LAST.unks)) {
+      HM.todoUnks = HOME_LAST.unks; HM.todoUnkTotal = HOME_LAST.unkTotal; hmMarkStale("unknowns");
+    } else {
+      HM.todoUnks = null; HM.todoUnkTotal = null; hmClearStale("unknowns");
+    }
+    HM.todoStates.unknowns = "error"; HM.todoTimedOut.unknowns = !!(e && e.timeout); hmPaintTodo();
   });
-  Promise.all([loadCatalog(activeHome), api("GET", "/api/v1/admin/commands?limit=6")]).then(function (r) {
-    var j = r[1];
-    if (!activeHome()) return;
-    var rows = (j.commands || []).map(function (c) {
+  function paintRecent(cmds) {
+    var rows = (cmds || []).map(function (c) {
       var next;
       if (c.state === "execution_unknown") next = "<a href='#/tasks-current?id=" + encodeURIComponent(c.commandId) + "'>核对回执</a>";
       else if (c.state === "queued") next = "<a href='#/tasks-current?id=" + encodeURIComponent(c.commandId) + "'>查看轨迹</a>";
@@ -1621,9 +1681,17 @@ function renderHome() {
         cell.textContent = "失败原因未取得（读取失败或超时）——打开任务轨迹核对，不据此重发";
       });
     });
+  }
+  Promise.all([loadCatalog(activeHome), api("GET", "/api/v1/admin/commands?limit=6")]).then(function (r) {
+    var j = r[1];
+    if (!activeHome()) return;
+    HOME_LAST.authRevision = AUTH_REVISION; HOME_LAST.recent = j.commands || [];
+    hmClearStale("recent");
+    paintRecent(HOME_LAST.recent);
   }).catch(function (e) {
     if (!activeHome()) return;
-    setState($("hm-recent"), e && e.timeout ? "timeout" : "error", 4, "", errName(e));
+    if (homeCacheOk() && Array.isArray(HOME_LAST.recent)) { paintRecent(HOME_LAST.recent); hmMarkStale("recent"); }
+    else setState($("hm-recent"), e && e.timeout ? "timeout" : "error", 4, "", errName(e));
   });
   // Validate only fields used by this panel. Missing sources are not empty lists.
   function homeRows(raw, key, valid) {
@@ -2080,6 +2148,11 @@ function renderRobotRegistry() {
 }
 
 /* ============ 设备详情（S03：安全操作与诊断在一个地方） ============ */
+// U02 过期响应（V2-U02-STATES 车道）：设备详情主信息最近一次成功读取。主信息唯一
+// 刷新路径是操作成功后的 renderDeviceDetail(operations) 重渲染（整页重建 DOM），
+// 无缓存时刷新失败会把旧详情整页换成重试盒；有缓存则回放 + 保留箱 + 重试入口。
+// 令牌代次变更即作废；「设备不存在（成功读取确认）」记录 device:null，不得用旧缓存冒充。
+var DD_LAST = { authRevision: -1, deviceId: "", device: null };
 function renderDeviceDetail(continuedOperations) {
   var id = ROUTE_Q.id || "";
   if (continuedOperations !== undefined) {
@@ -2111,6 +2184,7 @@ function renderDeviceDetail(continuedOperations) {
   api("GET", "/api/v1/admin/devices", undefined, undefined, currentDetail).then(function (j) {
     if (!currentDetail()) return;
     var d = detailRows(j, "devices", function (x) { return typeof x.deviceId === "string" && x.deviceId && typeof x.online === "boolean" && typeof x.status === "string"; }).filter(function (x) { return x.deviceId === id; })[0];
+    DD_LAST = { authRevision: AUTH_REVISION, deviceId: id, device: d || null };
     if (!d) {
       $("dd-body").innerHTML = "<section class='card'><div class='bigempty'>" +
         "<p><b>设备不存在或已删除。</b></p><p class='dim'>可能已被清理或尚未配对完成；历史指令仍可在任务中心检索。</p>" +
@@ -2120,6 +2194,20 @@ function renderDeviceDetail(continuedOperations) {
     paint(d);
   }).catch(function (e) {
     if (!currentDetail()) return;
+    // U02 过期响应：刷新失败且存在同令牌同设备的最近成功读取 → 回放旧详情 + 保留箱
+    // （危险操作仍可用但基于旧状态，保留箱明示先刷新）；无缓存保持原重试盒。
+    if (DD_LAST.authRevision === AUTH_REVISION && DD_LAST.deviceId === id && DD_LAST.device) {
+      paint(DD_LAST.device);
+      setStaleKeep("dd-stale", ((e && e.timeout) ? "刷新超时" : "刷新失败") + "——暂停/恢复/解绑/删除等操作请基于刷新成功后的状态进行");
+      var sb = $("dd-stale");
+      if (sb) {
+        var rb = document.createElement("button");
+        rb.className = "mini"; rb.id = "dd-stale-retry"; rb.textContent = "刷新重试";
+        sb.appendChild(rb);
+        rb.onclick = function () { renderDeviceDetail(operations); };
+      }
+      return;
+    }
     $("dd-body").innerHTML = "<section class='card'><div class='warnbox'>设备信息加载失败（" + esc(errName(e)) + "）——<button class='mini' id='dd-retry'>重试</button></div></section>";
     var r = $("dd-retry");
     if (r) r.onclick = function () { renderDeviceDetail(); };
@@ -2129,6 +2217,7 @@ function renderDeviceDetail(continuedOperations) {
     var gate = deviceGate(d);
     $("view").innerHTML =
       "<div class='crumb'><a href='#/devices'>设备</a> / " + esc(d.deviceName || shortIdPlain(d.deviceId)) + "</div>" +
+      "<div id='dd-stale'></div>" +
       "<div class='pagehead'><div><h1>" + esc(d.deviceName || "未命名设备") + "</h1>" +
       "<p class='pagesub'><span class='pill " + (d.online ? "on" : "off") + " big' style='margin-right:6px'>连接: " + (d.online ? "在线" : "离线") + "</span>" +
       "<span class='pill " + (d.status === "paused" ? "st-paused" : "") + " big'>管理: " + (d.status === "paused" ? "已暂停" : "正常") + "</span>" +
@@ -4328,11 +4417,16 @@ function renderApprovals() {
     "<label>状态 <select id='ap-status'><option value='pending'>待决议 pending</option><option value='approved'>已批准 approved</option><option value='rejected'>已拒绝 rejected</option><option value='consumed'>已消费 consumed</option></select></label>" +
     "<span class='dim' id='ap-cat-note'></span></div>" +
     "<p class='note'>决议令牌记住在本浏览器（localStorage，仅本机便利性——不作为身份凭证；与管理令牌同口径：服务端仅存 SHA-256 hash）；拒绝时请在详情卡填写原因（≤512 字符，必填）。</p></section>" +
+    "<div id='ap-stale'></div>" +
     "<section class='card'><h3>审批列表 <span class='hint'>GET /api/v1/admin/approvals · 点行查看详情</span></h3>" +
     "<table><thead><tr><th>审批号</th><th>申请人</th><th>目标</th><th>动作</th><th>风险</th><th>状态</th><th>决议理由</th><th>登记时间</th><th></th></tr></thead>" +
     "<tbody id='approvals-body'><tr><td colspan='9' class='empty'>加载中…</td></tr></tbody></table></section>" +
     "<div id='ap-detail'><div class='empty'>选择一条审批后，此处显示「审批前核对 → 决议」详情卡。</div></div>";
   var pageNode = $("approvals-body"), pageAuth = AUTH_REVISION, readGeneration = 0;
+  // U02 过期响应：列表已有成功数据行时，刷新失败保留旧表 + 保留箱（ap-stale），
+  // 不再整表换成错误行；首次（无数据行）失败仍走错误行。数据行判定用闭包标记，
+  // 与 DOM 探测等价且不依赖 querySelector 可用性。
+  var apHaveRows = false;
   function pageCurrent() { return AUTH_REVISION === pageAuth && $("approvals-body") === pageNode; }
   $("approver-token").value = approverToken;
   $("approver").value = localStorage.getItem(APPROVER_KEY) || "";
@@ -4490,13 +4584,16 @@ function renderApprovals() {
     if (!pageCurrent()) return;
     var ticket = ++readGeneration, status = $("ap-status").value;
     function currentRead() { return pageCurrent() && ticket === readGeneration; }
-    setState($("approvals-body"), "loading", 9);
+    // 已有数据行时不打断旧表（加载态只覆盖首载/错误行之后的无数据状态）
+    if (!apHaveRows) setState($("approvals-body"), "loading", 9);
     loadCatalog().then(function () {
       if (!currentRead()) return;
       fillExpl();
       api("GET", "/api/v1/admin/approvals?status=" + status, undefined, undefined, currentRead).then(function (j) {
         if (!currentRead()) return;
+        clearStale("ap-stale");
         AP_CACHE = j.approvals || [];
+        apHaveRows = AP_CACHE.length > 0;
         AP_CACHE.forEach(function (a) {
           if (["approved", "rejected", "consumed"].indexOf(a.status) >= 0) delete AP_DECISIONS[a.approvalId];
         });
@@ -4528,7 +4625,15 @@ function renderApprovals() {
         if (AP_CACHE.length) renderApDetail(AP_CACHE[0]);
         else $("ap-detail").innerHTML = "<div class='empty'>无该状态审批——切换状态筛选查看其他记录。</div>";
       }).catch(function (e) {
-        if (currentRead()) setState($("approvals-body"), (e && e.timeout) ? "timeout" : "error", 9, "", errName(e));
+        if (!currentRead()) return;
+        // U02 过期响应：保留最近成功列表 + 保留箱（对齐 devices/history/queue 语义，
+        // 且此处真实生效——旧表在加载期不被清空）；注意保留行属于上次成功筛选，
+        // 状态筛选切换后的失败同样只保留不冒充新筛选结果。
+        if (apHaveRows) {
+          setStaleKeep("ap-stale", ((e && e.timeout) ? "刷新超时" : "刷新失败") + "——已保留最近一次成功列表（其状态列以行内徽标为准）");
+        } else {
+          setState($("approvals-body"), (e && e.timeout) ? "timeout" : "error", 9, "", errName(e));
+        }
       });
     });
   }
@@ -4755,6 +4860,28 @@ function renderCronJobs() {
         if (d.robotId && !seen[d.robotId]) { seen[d.robotId] = 1; robots.push(d.robotId); }
       });
       $("cjr-robots").innerHTML = robots.sort().map(function (rb) { return "<option value='" + esc(rb) + "'>"; }).join("");
+      // U02 离线未知（V2-U02-STATES 车道）：把本页已读到的设备在线态如实呈现到计划行
+      // （此前 devices 读取只喂 datalist，页面上无从看到离线堆积风险）。离线目标 =
+      // 到期触发按堆积保护跳过并推进时刻、不自动补投；设备列表读取失败 = 「未确认」，
+      // 不猜在线也不猜离线。只做呈现，不改任何触发/准入语义。
+      var devOnline = null;
+      if (r[1] && Array.isArray(r[1].devices)) {
+        devOnline = {};
+        r[1].devices.forEach(function (d) {
+          if (d && typeof d === "object" && !Array.isArray(d)) {
+            if (typeof d.deviceId === "string" && d.deviceId) devOnline[d.deviceId] = !!d.online;
+            if (typeof d.robotId === "string" && d.robotId) devOnline[d.robotId] = !!d.online;
+          }
+        });
+      }
+      function cronTargetNote(j) {
+        if (!j.enabled) return "";
+        if (devOnline === null) return "<div class='cell-sub'>设备在线状态未确认（设备列表读取失败）</div>";
+        var onl = devOnline[String(j.target || "")];
+        if (onl === false) return "<div class='cell-sub'>目标设备当前离线：到期触发按堆积保护跳过并推进时刻，不自动补投</div>";
+        if (onl !== true) return "<div class='cell-sub'>目标未见于当前设备列表（未配对/已删除/绑定未上报）——触发准入以服务端为准</div>";
+        return "";
+      }
       // 今日计划预览：启用中计划按 nextFireMs 升序取 3
       var upcoming = jobs.filter(function (j) { return j.enabled && j.nextFireMs && !j.admission; })
         .sort(function (a, b) { return a.nextFireMs - b.nextFireMs; }).slice(0, 3);
@@ -4775,12 +4902,16 @@ function renderCronJobs() {
         return "<tr>" +
           "<td><div class='cell-main'>" + esc(j.name) + "</div></td>" +
           "<td class='mono'>" + esc(j.cronExpr) + "</td>" +
-          "<td class='mono'>" + esc(shortIdPlain(j.target)) + "</td>" +
+          "<td class='mono'>" + esc(shortIdPlain(j.target)) + cronTargetNote(j) + "</td>" +
           "<td>" + typePill(j.type, j.riskClass) + "</td>" +
           "<td>" + riskPill(j.riskClass) + "</td>" +
           "<td><span class='pill " + (j.enabled ? "st-succeeded" : "st-dead") + "'>" + (j.enabled ? "启用中" : "已停用") + "</span></td>" +
           "<td class='mono'>" + fmtMs(j.lastFireMs) + "</td>" +
-          "<td>" + (j.lastResult ? stPill(j.lastResult) : "<span class='dim'>未触发</span>") + admissionText(j.admission) + "</td>" +
+          "<td>" + (j.lastResult
+            ? stPill(j.lastResult) + (j.lastResult === "execution_unknown"
+              ? "<div class='cell-sub'>结果未知（等待回执超时）：先到任务轨迹核对回执，确认结果前不重建相同计划；后续触发按堆积保护跳过</div>"
+              : "")
+            : "<span class='dim'>未触发</span>") + admissionText(j.admission) + "</td>" +
           "<td class='mono'>" + fmtMs(j.nextFireMs) + "</td>" +
           "<td><button class='mini' data-cjtoggle='" + esc(j.jobId) + "|" + (j.enabled ? "0" : "1") + "'>" + (j.enabled ? "停用" : "启用") + "</button> " +
           "<button class='no mini' data-cjdel='" + esc(j.jobId) + "|" + esc(j.name) + "'>删除</button></td>" +
@@ -5223,6 +5354,7 @@ function renderCallbackLogs() {
     "<div class='row'><label>状态 <select id='cl-status'><option value=''>全部</option><option>pending</option><option>delivered</option><option>dead</option></select></label>" +
     "<label>" + ico("search") + " <input id='cl-q' placeholder='事件 / 关联指令' size='18'></label>" +
     "<span class='dim'>按状态过滤仅支持 pending/delivered/dead（服务端枚举）；skipped 行只在「全部」分页中出现。</span></div>" +
+    "<div id='cl-stale'></div>" +
     "<table><thead><tr><th>事件 ID</th><th>业务事件</th><th>关联任务</th><th>投递状态</th><th>尝试</th><th>下次尝试</th><th>最近错误</th><th>更新时间</th></tr></thead>" +
     "<tbody id='cl-body'><tr><td colspan='8' class='empty'>加载中…</td></tr></tbody></table>" +
     "<div class='infoband' style='margin-top:10px'>" + ico("info") + "<span>状态说明 · 等待响应: 接收端尚未返回 · 待重试: 投递未完成 · skipped: 未配置接收器（不会自动重试）。</span></div></section>" +
@@ -5230,6 +5362,11 @@ function renderCallbackLogs() {
     "</div>" +
     "<div class='warnband'>" + ico("warn") + "<span><b>回调失败不等于指令失败</b> · 重投前核对接收端状态与重复处理风险。手动重投合同未确认存在——当前版本只读（不提供重投按钮）。</span></div>";
   var CBKIND = { exec_result: "指令结果回调", qrcode: "群二维码", robot_online: "机器人上线", robot_offline: "机器人下线", event_push: "消息与查询推送" };
+  // U02 过期响应/并发变化 + 局部失败（V2-U02-STATES 车道）：视图所有权 + 请求代次；
+  // 事件流刷新失败保留旧表（hero/详情面板继续可用，页不整体塌成错误行），5s 自动/
+  // 手动/关键词输入并发时晚响应不得覆盖新数据。
+  var clNode = $("cl-body"), clAuth = AUTH_REVISION, clHash = location.hash, clRequest = 0, clHaveRows = false;
+  function clCurrent() { return AUTH_REVISION === clAuth && location.hash === clHash && $("cl-body") === clNode; }
   function kindName(k) { return CBKIND[k] || k; }
   function paintHero(l) {
     var stMap = { pending: ["等待响应", "active"], delivered: ["已送达", "ok"], dead: ["永久失败", "err"], skipped: ["未投递", "unk"] };
@@ -5257,10 +5394,16 @@ function renderCallbackLogs() {
       "<p class='note'>投递结论与指令结论相互独立：任务成功但投递失败时，任务仍为成功（T09）；skipped 行主动作是「配置接收器」，不会自动排队重试。</p>";
   }
   function load() {
-    setState($("cl-body"), "loading", 8);
+    if (!clCurrent()) return;
+    // U02 过期响应/并发变化：请求代次守卫；已有数据行时刷新失败保留旧表 + 保留箱。
+    var request = ++clRequest;
+    function current() { return clCurrent() && request === clRequest; }
+    if (!clHaveRows) setState($("cl-body"), "loading", 8);
     var q = "?limit=" + $("cl-limit").value;
     if ($("cl-status").value) q += "&status=" + $("cl-status").value;
-    api("GET", "/api/v1/admin/callbacks/logs" + q).then(function (j) {
+    api("GET", "/api/v1/admin/callbacks/logs" + q, undefined, undefined, current).then(function (j) {
+      if (!current()) return;
+      clearStale("cl-stale");
       var kw = ($("cl-q").value || "").trim().toLowerCase();
       var logs = (j.logs || []).filter(function (l) {
         if (!kw) return true;
@@ -5281,6 +5424,7 @@ function renderCallbackLogs() {
         esc(emptyListText(clFiltered,
           "筛选无结果：当前状态下没有投递记录——可切回「全部」或清空搜索查看",
           "暂无投递记录（从未产生回调事件，或均已按保留期清理）")) + "</td></tr>";
+      clHaveRows = logs.length > 0;
       forEach("[data-clrow]", function (tr) {
         tr.onclick = function (ev) {
           if (ev.target && ev.target.tagName && String(ev.target.tagName).toLowerCase() === "a") return;
@@ -5297,7 +5441,14 @@ function renderCallbackLogs() {
         renderDetail(logs[0]);
       }
     }).catch(function (e) {
-      setState($("cl-body"), (e && e.timeout) ? "timeout" : "error", 8, "", errName(e));
+      if (!current()) return;
+      // U02 局部失败/过期响应：列表刷新失败保留旧表，投递链路 hero 与详情面板不受
+      // 影响（局部降级不整页塌陷）；关键词（cl-q）为客户端过滤，保留数据仍可筛。
+      if (clHaveRows) {
+        setStaleKeep("cl-stale", ((e && e.timeout) ? "刷新超时" : "刷新失败") + "——已保留最近一次成功列表；投递链路与详情面板基于保留数据");
+      } else {
+        setState($("cl-body"), (e && e.timeout) ? "timeout" : "error", 8, "", errName(e));
+      }
     });
   }
   $("cl-refresh").onclick = load;
@@ -5322,6 +5473,7 @@ function renderObsExecLogs() {
     "<label><input type='checkbox' id='el-auto'> 5s 自动</label>" +
     "<span class='dim' id='el-count'></span></div>" +
     "<div class='tabs2'><button class='tab2 active' data-elt='1'>结构化事件</button><button class='tab2' data-elt='2'>原始记录</button></div>" +
+    "<div id='el-stale'></div>" +
     "<div id='el-tab1' class='logwrap'><table><thead><tr><th>时间</th><th>边类型</th><th>事件</th><th>结果</th></tr></thead>" +
     "<tbody id='el-body'><tr><td colspan='4' class='empty'>加载中…</td></tr></tbody></table></div>" +
     "<div id='el-tab2' class='hiddenbox'><pre class='json' id='el-raw'>—</pre></div>" +
@@ -5333,6 +5485,10 @@ function renderObsExecLogs() {
     "<div class='infoband'>" + ico("info") + "<span><b>下一步：查询回执与设备状态，保留现有日志。</b> 当前证据不足以确定失败原因时，先核对设备会话与审计证据，不盲目重试。</span></div>";
   if (ROUTE_Q.commandId) $("el-cmd").value = String(ROUTE_Q.commandId);
   var EL_CACHE = [];
+  // U02 过期响应/并发变化：视图所有权（令牌代次+hash+节点三重）+ 数据行标记；
+  // 请求代次（elRequest）在 load() 内递增，晚响应不得覆盖新数据或写共享 EL_CACHE。
+  var elNode = $("el-body"), elAuth = AUTH_REVISION, elHash = location.hash, elRequest = 0, elHaveRows = false;
+  function elCurrent() { return AUTH_REVISION === elAuth && location.hash === elHash && $("el-body") === elNode; }
   function advice(e) {
     if (EDGE_UNK[e.edge]) return ["进入结果未知核对流程：查询是否出现迟到回执 → 核对设备端实际执行情况 → 确认结果后再决定是否重试（禁止无证重试）。", "unk"];
     if (EDGE_TERM[e.edge]) return ["该事件为终态边：任务已有确定结论；如需重做请用「复制为新任务」重走预检/审批。", "ok"];
@@ -5369,13 +5525,22 @@ function renderObsExecLogs() {
     }).join("");
   }
   function load() {
-    setState($("el-body"), "loading", 4);
+    if (!elCurrent()) return;
+    // U02 过期响应/并发变化（V2-U02-STATES 车道）：请求代次守卫（5s 自动+手动+筛选
+    // 并发时晚响应不得覆盖新数据，也不得写入共享 EL_CACHE）；已有数据行时刷新失败
+    // 保留旧表 + 保留箱（el-stale），不再整表换错误行。
+    var request = ++elRequest;
+    function current() { return elCurrent() && request === elRequest; }
+    if (!elHaveRows) setState($("el-body"), "loading", 4);
     var q = "?limit=" + $("el-limit").value;
     var cid = $("el-cmd").value.trim();
     if (cid) q += "&commandId=" + encodeURIComponent(cid);
-    Promise.all([loadCatalog(), api("GET", "/api/v1/admin/logs/executions" + q)]).then(function (r) {
+    Promise.all([loadCatalog(), api("GET", "/api/v1/admin/logs/executions" + q, undefined, undefined, current)]).then(function (r) {
+      if (!current()) return;
       var j = r[1];
+      clearStale("el-stale");
       EL_CACHE = j.events || [];
+      elHaveRows = EL_CACHE.length > 0;
       var rows = EL_CACHE.map(function (e, i) {
         var lvl = edgeLevel(e.edge);
         return "<tr class='click' data-elrow='" + i + "'><td class='mono'>" + fmtMs(e.atMs) + "</td>" +
@@ -5403,7 +5568,12 @@ function renderObsExecLogs() {
         renderDetail(EL_CACHE[0]);
       }
     }).catch(function (e) {
-      setState($("el-body"), (e && e.timeout) ? "timeout" : "error", 4, "", errName(e));
+      if (!current()) return;
+      if (elHaveRows) {
+        setStaleKeep("el-stale", ((e && e.timeout) ? "刷新超时" : "刷新失败") + "——已保留最近一次成功列表（含原始 JSON/详情面板）");
+      } else {
+        setState($("el-body"), (e && e.timeout) ? "timeout" : "error", 4, "", errName(e));
+      }
     });
   }
   forEach(".tab2[data-elt]", function (b) {
@@ -5449,6 +5619,12 @@ function renderAuditLogs() {
     "<div class='infoband' style='margin-top:10px'>" + ico("info") + "<span>清晰可追溯 · 点行查看「变更详情」；导出能力服务端未提供（如实标注，不虚构导出按钮）。</span></div></section>" +
     "<div><section class='card' id='al-detail'><h3>变更详情 <span class='hint'>不可编辑</span></h3><div class='empty'>点左侧审计行查看对象、操作者与证据。</div></section></div>" +
     "</div>";
+  // U02 过期响应/局部失败（V2-U02-STATES 车道）：视图所有权 + 请求代次 + 数据行标记。
+  // al-stale 槽位此前仅有 clearStale 从未置入（PAGE-SPECS audit 局部失败✖）——本车道
+  // 补齐：刷新失败保留旧表（关键词为客户端过滤，保留数据仍可筛、详情面板不受影响）；
+  // 晚响应不得覆盖新数据或改写共享 AUDIT_CACHE/AL_SEL。
+  var alNode = $("al-body"), alAuth = AUTH_REVISION, alHash = location.hash, alRequest = 0, alHaveRows = false;
+  function alCurrent() { return AUTH_REVISION === alAuth && location.hash === alHash && $("al-body") === alNode; }
   function renderDetail(e) {
     var n = auditNarrative(e);
     $("al-detail").innerHTML =
@@ -5493,15 +5669,25 @@ function renderAuditLogs() {
     if (AL_SEL >= 0 && AUDIT_CACHE[AL_SEL]) renderDetail(AUDIT_CACHE[AL_SEL]);
   }
   function load() {
-    setState($("al-body"), "loading", 6);
+    if (!alCurrent()) return;
+    var request = ++alRequest;
+    function current() { return alCurrent() && request === alRequest; }
+    if (!alHaveRows) setState($("al-body"), "loading", 6);
     var q = "?limit=" + $("al-limit").value;
     if ($("al-kind").value.trim()) q += "&kind=" + encodeURIComponent($("al-kind").value.trim());
-    api("GET", "/api/v1/admin/logs/audit" + q).then(function (j) {
+    api("GET", "/api/v1/admin/logs/audit" + q, undefined, undefined, current).then(function (j) {
+      if (!current()) return;
       clearStale("al-stale");
       AUDIT_CACHE = j.entries || [];
+      alHaveRows = AUDIT_CACHE.length > 0;
       paint();
     }).catch(function (e) {
-      setState($("al-body"), (e && e.timeout) ? "timeout" : "error", 6, "", errName(e));
+      if (!current()) return;
+      if (alHaveRows) {
+        setStaleKeep("al-stale", ((e && e.timeout) ? "刷新超时" : "刷新失败") + "——已保留最近一次成功列表；关键词筛选与详情面板基于保留数据");
+      } else {
+        setState($("al-body"), (e && e.timeout) ? "timeout" : "error", 6, "", errName(e));
+      }
     });
   }
   $("al-refresh").onclick = load;

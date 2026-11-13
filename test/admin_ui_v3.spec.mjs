@@ -293,8 +293,13 @@ await settle();
 ok(els["commands-body"].innerHTML.includes("加载失败"), "任务中心失败后落错误行");
 sandbox.renderHome();
 await settle();
-ok(els["hm-recent"].innerHTML.includes("加载失败"), "工作台近期任务面板独立失败（其余面板继续）");
-ok((els["hm-dev"].textContent + els["hm-dev"].innerHTML).includes("—"), "工作台指标失败不归零（保持 —）", els["hm-dev"].innerHTML);
+// U02 过期响应（V2-U02-STATES 车道）：本沙箱中工作台在 D 段已有成功读取——刷新全失败时
+// 现在保留最近一次成功数据 + hm-stale 保留箱（不再落错误行/归「—」）；无缓存首载失败
+// 仍落错误行的口径由 test/admin_u02_states_completion.spec.mjs 与 admin_home_pending.spec.mjs 锁定。
+ok(els["hm-recent"].innerHTML.includes(CMD_ID), "工作台近期任务失败后保留最近成功行（其余面板继续，不悬挂）", els["hm-recent"].innerHTML.slice(0, 120));
+ok(!els["hm-recent"].innerHTML.includes("加载中"), "工作台近期任务失败后不卡「加载中」");
+ok((els["hm-dev"].textContent + els["hm-dev"].innerHTML).includes("1"), "工作台指标失败不归零（保留最近成功值）", els["hm-dev"].innerHTML);
+ok(String(els["hm-stale"].innerHTML).includes("已保留最近一次成功数据"), "工作台过期响应保留箱在位（U02）", els["hm-stale"].innerHTML.slice(0, 120));
 sandbox.renderObsExecLogs();
 await settle();
 ok(els["el-body"].innerHTML.includes("加载失败"), "执行日志失败后落错误行（观测不吞异常）");

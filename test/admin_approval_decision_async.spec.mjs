@@ -8,7 +8,7 @@ const settle=async()=>{for(let i=0;i<6;i++)await new Promise(r=>setImmediate(r))
 function harness(){
  const nodes=new Map(),requests=[],messages=[];
  const $=id=>{if(!nodes.has(id))nodes.set(id,{value:id==='ap-status'?'pending':'',checked:true,innerHTML:'',textContent:'',addEventListener(){}});return nodes.get(id);};
- const c={$ ,AUTH_REVISION:0,APPROVER_REVISION:0,AP_DECISIONS:Object.create(null),AP_CACHE:[],AP_SEL:'',approverToken:'synthetic',APPROVER_KEY:'a',APPROVER_TOKEN_KEY:'b',CAT:{ok:false,riskLegend:{}},localStorage:{getItem:()=>'',setItem(){},removeItem(){}},loadCatalog:()=>Promise.resolve(),setState(){},forEach(){},banner:m=>messages.push(m),okmsg:m=>messages.push(m),errName:()=>'',api:(method,path,body,tok,current)=>new Promise((resolve,reject)=>requests.push({method,path,body,resolve,reject,current}))};
+ const c={$ ,AUTH_REVISION:0,APPROVER_REVISION:0,AP_DECISIONS:Object.create(null),AP_CACHE:[],AP_SEL:'',approverToken:'synthetic',APPROVER_KEY:'a',APPROVER_TOKEN_KEY:'b',CAT:{ok:false,riskLegend:{}},localStorage:{getItem:()=>'',setItem(){},removeItem(){}},loadCatalog:()=>Promise.resolve(),setState(){},clearStale(id){$(id).innerHTML='';},setStaleKeep(id,why){$(id).innerHTML=String(why||'stale');},forEach(){},banner:m=>messages.push(m),okmsg:m=>messages.push(m),errName:()=>'',api:(method,path,body,tok,current)=>new Promise((resolve,reject)=>requests.push({method,path,body,resolve,reject,current}))};
  for(const n of ['wsTabs','pageHead','esc','vsteps','fmtMs','shortId','shortIdPlain','typeCell','riskPill','ico'])c[n]=v=>String(v??'');
  vm.createContext(c);vm.runInContext(source,c);c.renderApprovals();return {c,$,nodes,requests,messages};
 }
