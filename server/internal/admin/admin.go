@@ -179,7 +179,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	amux.HandleFunc("GET /api/v1/admin/risk/{type}", s.handleRiskQuery)
 	amux.HandleFunc("/api/v1/admin/whitelist", s.handleWhitelist)
 	amux.HandleFunc("GET /api/v1/admin/tokens", s.handleTokensList)
-	// —— T3.7 批量执行合同（batches_admin.go：建批/聚合读/行编辑/逐行提交/取消）——
+	// —— T3.7 批量执行合同（batches_admin.go：建批/列表/聚合读/行编辑/逐行提交/取消）——
+	amux.HandleFunc("GET /api/v1/admin/batches", s.handleBatchesList)
 	amux.HandleFunc("POST /api/v1/admin/batches", s.handleBatches)
 	amux.HandleFunc("GET /api/v1/admin/batches/{batchId}", s.handleBatchGet)
 	amux.HandleFunc("PUT /api/v1/admin/batches/{batchId}/rows/{childKey}", s.handleBatchRowPut)

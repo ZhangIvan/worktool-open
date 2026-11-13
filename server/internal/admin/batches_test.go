@@ -305,3 +305,140 @@ func TestQueueSortKeyPreservesCreatedAt(t *testing.T) {
 		t.Fatal("队列视图缺插队行")
 	}
 }
+
+// TestBatchesListProjection W3A：批次列表根投影（分页/排序/鉴权；根 status
+// 与详情同源；行级状态不在列表重复计算）。
+func TestBatchesListProjection(t *testing.T) {
+	f := newFixture(t)
+	// 未鉴权 → 401。
+	st, out := f.call(t, http.MethodGet, "/api/v1/admin/batches", "", false)
+	if st != http.StatusUnauthorized {
+		t.Fatalf("未鉴权须 401: %d %v", st, out)
+	}
+	// 空库 → 空列表（不是错误、不是 nil）。
+	st, out = f.call(t, http.MethodGet, "/api/v1/admin/batches", "", true)
+	if st != http.StatusOK {
+		t.Fatalf("空列表须 200: %d %v", st, out)
+	}
+	if len(out["batches"].([]any)) != 0 || out["total"].(float64) != 0 || out["hasMore"] != false {
+		t.Fatalf("空列表投影: %v", out)
+	}
+	// 建两批（不同 note/行数）。
+	ids := make([]string, 0, 2)
+	for _, note := range []string{"list-a", "list-b"} {
+		st, out = batchCreate(f, t, `{"note":"`+note+`","rows":[
+			{"childKey":"k1","target":"dev-list-0001","type":303,"params":{}}]}`)
+		if st != http.StatusCreated {
+			t.Fatalf("建批失败: %d %v", st, out)
+		}
+		id, _ := out["batchId"].(string)
+		if id == "" {
+			t.Fatal("无 batchId")
+		}
+		ids = append(ids, id)
+	}
+	// 列表：total=2、字段齐、created_ms 倒序（后建在前）。
+	st, out = f.call(t, http.MethodGet, "/api/v1/admin/batches", "", true)
+	if st != http.StatusOK {
+		t.Fatal(st)
+	}
+	items := out["batches"].([]any)
+	if len(items) != 2 || out["total"].(float64) != 2 || out["hasMore"] != false {
+		t.Fatalf("列表投影: %v", out)
+	}
+	first := items[0].(map[string]any)
+	if first["batchId"] != ids[1] || first["note"] != "list-b" || first["status"] != "open" ||
+		first["rowCount"].(float64) != 1 || first["createdAtMs"].(float64) <= 0 {
+		t.Fatalf("列表行字段: %v", first)
+	}
+	// 分页：limit=1 → 首页 1 条 hasMore；offset=1 → 次页 1 条。
+	st, out = f.call(t, http.MethodGet, "/api/v1/admin/batches?limit=1", "", true)
+	if st != http.StatusOK || len(out["batches"].([]any)) != 1 || out["hasMore"] != true {
+		t.Fatalf("limit=1 投影: %d %v", st, out)
+	}
+	st, out = f.call(t, http.MethodGet, "/api/v1/admin/batches?limit=1&offset=1", "", true)
+	if st != http.StatusOK || len(out["batches"].([]any)) != 1 || out["hasMore"] != false ||
+		out["batches"].([]any)[0].(map[string]any)["batchId"] != ids[0] {
+		t.Fatalf("offset=1 投影: %d %v", st, out)
+	}
+	// 越界参数拒绝。
+	for _, q := range []string{"?limit=0", "?limit=201", "?limit=abc", "?offset=-1", "?offset=x"} {
+		st, out = f.call(t, http.MethodGet, "/api/v1/admin/batches"+q, "", true)
+		if st != http.StatusBadRequest {
+			t.Fatalf("非法参数须 400 %s: %d %v", q, st, out)
+		}
+	}
+	// 提交后列表 status 推进（与详情同源同值）。
+	st, out = f.call(t, http.MethodPost, "/api/v1/admin/batches/"+ids[0]+"/submit", "", true)
+	if st != http.StatusOK {
+		t.Fatalf("提交失败: %d %v", st, out)
+	}
+	st, out = f.call(t, http.MethodGet, "/api/v1/admin/batches", "", true)
+	if st != http.StatusOK {
+		t.Fatal(st)
+	}
+	statuses := map[string]string{}
+	for _, raw := range out["batches"].([]any) {
+		item := raw.(map[string]any)
+		statuses[item["batchId"].(string)] = item["status"].(string)
+	}
+	if statuses[ids[0]] != "submitted" || statuses[ids[1]] != "open" {
+		t.Fatalf("列表 status 与根行不同步: %v", statuses)
+	}
+	st, out = f.call(t, http.MethodGet, "/api/v1/admin/batches/"+ids[0], "", true)
+	if st != http.StatusOK || out["status"] != "submitted" {
+		t.Fatalf("详情 status 须与列表同源: %d %v", st, out["status"])
+	}
+}
+
+// TestBatchGetDraftEchoAndSubmitMs W3A：聚合读回显草稿字段（params/payload/
+// draftApprovalId）与最近提交尝试时刻（submittedMs）——行编辑整行覆写须有回显，
+// 对账面板须有提交时刻证据。
+func TestBatchGetDraftEchoAndSubmitMs(t *testing.T) {
+	f := newFixture(t)
+	st, out := batchCreate(f, t, `{"note":"echo","rows":[
+		{"childKey":"k1","target":"dev-echo-0001","type":303,"params":{"text":"hi"},"approvalId":"ap-draft-1"},
+		{"childKey":"k2","target":"dev-echo-0002","type":303,"payload":{"type":303,"custom":true}}]}`)
+	if st != http.StatusCreated {
+		t.Fatalf("建批失败: %d %v", st, out)
+	}
+	batchID, _ := out["batchId"].(string)
+	st, out = f.call(t, http.MethodGet, "/api/v1/admin/batches/"+batchID, "", true)
+	if st != http.StatusOK {
+		t.Fatalf("聚合读失败: %d %v", st, out)
+	}
+	rows := out["rows"].([]any)
+	byKey := map[string]map[string]any{}
+	for _, raw := range rows {
+		item := raw.(map[string]any)
+		byKey[item["childKey"].(string)] = item
+	}
+	if p, ok := byKey["k1"]["params"].(map[string]any); !ok || p["text"] != "hi" {
+		t.Fatalf("k1 params 须回显: %v", byKey["k1"])
+	}
+	if byKey["k1"]["draftApprovalId"] != "ap-draft-1" {
+		t.Fatalf("k1 draftApprovalId 须回显: %v", byKey["k1"])
+	}
+	if p, ok := byKey["k2"]["payload"].(map[string]any); !ok || p["custom"] != true {
+		t.Fatalf("k2 payload 须回显: %v", byKey["k2"])
+	}
+	if _, has := byKey["k1"]["submittedMs"]; has {
+		t.Fatalf("未提交行不应有 submittedMs: %v", byKey["k1"])
+	}
+	// 提交（目标不存在/管线门拒绝或受理皆可能）后须出现 submittedMs 证据。
+	st, out = f.call(t, http.MethodPost, "/api/v1/admin/batches/"+batchID+"/submit", "", true)
+	if st != http.StatusOK {
+		t.Fatalf("提交失败: %d %v", st, out)
+	}
+	st, out = f.call(t, http.MethodGet, "/api/v1/admin/batches/"+batchID, "", true)
+	if st != http.StatusOK {
+		t.Fatal(st)
+	}
+	rows = out["rows"].([]any)
+	for _, raw := range rows {
+		item := raw.(map[string]any)
+		if ms, ok := item["submittedMs"].(float64); !ok || ms <= 0 {
+			t.Fatalf("提交后行须回显 submittedMs: %v", item)
+		}
+	}
+}

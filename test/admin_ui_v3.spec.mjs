@@ -203,12 +203,12 @@ ok(!!WORKSPACES && Object.keys(WORKSPACES).length === 5 &&
    Object.values(WORKSPACES).join(",") === "工作台,设备,任务,观测,设置", "WORKSPACES 恰为五个工作区（工作台/设备/任务/观测/设置）", WORKSPACES);
 const navWs = [...html.matchAll(/data-ws="([a-z]+)"/g)].map(m => m[1]);
 ok(navWs.length === 5 && Object.keys(WORKSPACES).every(w => navWs.includes(w)), "nav 恰有 5 个工作区链接且与 WORKSPACES 对齐", navWs);
-ok(!!ROUTES && Object.keys(ROUTES).length === 19, "路由表 19 条（工作台1 + 设备4 + 任务6 + 观测4 + 设置4）", Object.keys(ROUTES || {}));
+ok(!!ROUTES && Object.keys(ROUTES).length === 20, "路由表 20 条（工作台1 + 设备4 + 任务7[+批量执行] + 观测4 + 设置4；W3A 新增 tasks-batches）", Object.keys(ROUTES || {}));
 ok(Object.keys(ROUTES).every(k => ROUTES[k].ws in WORKSPACES), "每条路由都归属一个工作区");
 const needLegacy = ["dashboard", "send", "commands", "queue", "approvals", "cron-jobs", "callbacks", "callback-logs", "logs-exec", "logs-audit"];
 ok(!!LEGACY && needLegacy.every(k => k in LEGACY && LEGACY[k] in ROUTES), "旧 URL 全部重定向到有效路由（history/executions/callbacks/logs 等）", LEGACY);
-const tasksKids = ["tasks-send", "tasks-current", "tasks-history", "tasks-queue", "tasks-approvals", "tasks-cron"];
-ok(tasksKids.every(k => ROUTES[k].ws === "tasks"), "任务工作区含发送/当前任务/任务中心/队列/审批/定时六子页");
+const tasksKids = ["tasks-send", "tasks-current", "tasks-history", "tasks-queue", "tasks-approvals", "tasks-cron", "tasks-batches"];
+ok(tasksKids.every(k => ROUTES[k].ws === "tasks"), "任务工作区含发送/当前任务/任务中心/队列/审批/定时/批量执行七子页");
 const obsKids = ["obs-execlogs", "obs-messages", "int-deliveries", "audit"];
 ok(obsKids.every(k => ROUTES[k].ws === "obs"), "观测工作区含执行日志/回调记录/审计日志三子页");
 const configKids = ["int-callbacks", "capture-approvals", "int-api", "settings"];
@@ -247,6 +247,7 @@ const renderCases = [
   ["renderQueue", ["指令队列", "移到队首", "取消待执行", "清空该目标队列", "最长等待"]],
   ["renderApprovals", ["审批", "决议令牌", "通过审批", "审批前核对", "去处理"]],
   ["renderCronJobs", ["定时任务", "cron", "预览触发时刻", "启用中", "今日计划预览"]],
+  ["renderBatches", ["批量执行", "新建批次", "批次直达", "批次列表", "childKey"]],
   ["renderObsExecLogs", ["执行日志", "结构化事件", "原始记录", "打开任务轨迹", "结果未知"]],
   ["renderCallbackLogs", ["回调记录", "下次尝试", "不会自动重试", "未投递", "接收器"]],
   ["renderAuditLogs", ["系统审计日志", "主体（谁）", "动作（做了什么）", "对象（对什么）", "提交了指令任务"]],
