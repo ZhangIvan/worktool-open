@@ -200,7 +200,13 @@ var adminCommandCatalog = []adminCommandEntry{
 	// 主读，upstream updateGroup「groupName 待修改的群」）；公告字段 catalog 原
 	// groupAnnouncement 为 upstream 206 的字段名（207 upstream=newGroupAnnouncement，
 	// catalog 与 upstream 亦不符）→ example 从执行器自拟名 announcement。
-	{207, "修改群配置（含拉人/踢人）", "L1", []string{"groupName", "announcement"}, `{"type":207,"groupName":"交付群","announcement":"新公告"}`, "群·写操作", StatusImplemented},
+	// W4 N6 补齐（2026-11-14）：example 补踢人名单 removeMembers（Wave3 R4 端侧
+	// 补全的自拟字段名，对齐 addMembers 命名族，IntentNormalizer.normalizeUpdateGroup
+	// 消费；服务端 L1 白名单守护面 guard.payloadRecipients 已收编——207 含拉人/
+	// 踢人语义而示例缺踢人字段=文档面漂移）。Required 面核对维持 {groupName,
+	// announcement}：removeMembers 为可选变更字段（执行器至少一项变更语义
+	// announcement|groupRemark|addMembers|removeMembers 无法入 Required 表达）。
+	{207, "修改群配置（含拉人/踢人）", "L1", []string{"groupName", "announcement"}, `{"type":207,"groupName":"交付群","announcement":"新公告","removeMembers":["成员丙"]}`, "群·写操作", StatusImplemented},
 	// 208 冻结决策（2026-11-05）：fileUrl 为幻影字段（微盘推送不下载——
 	// upstream api-23520748=type,titleList,objectName(微盘里存在)；执行器读
 	// objectName）→ 修 example。

@@ -96,6 +96,56 @@ func TestCatalogExamplesFixtureInSync(t *testing.T) {
 	}
 }
 
+// TestCatalogExample207RemoveMembersFace（W4 N6，2026-11-14）：207 修改群配置
+// example 须携带踢人名单 removeMembers（端侧 IntentNormalizer.normalizeUpdateGroup
+// 消费面：groupName + announcement|groupRemark|addMembers|removeMembers 至少一项
+// 变更——removeMembers 为 Wave3 R4 补全的自拟字段名，对齐 addMembers 命名族）。
+// 服务端 L1 白名单守护面已由 guard.go payloadRecipients 收编 removeMembers
+// （guard_test TestL1WhitelistRemoveMembers）；本测试锁目录示例不再缺该字段
+// （目录含拉人/踢人语义而示例只有公告 = 文档面漂移，N6）。Required 面核对：
+// removeMembers 为可选变更字段（至少一项语义无法入 Required 表达），维持
+// {groupName, announcement} 冻结口径不变。
+func TestCatalogExample207RemoveMembersFace(t *testing.T) {
+	var entry *adminCommandEntry
+	for i := range adminCommandCatalog {
+		if adminCommandCatalog[i].Type == 207 {
+			entry = &adminCommandCatalog[i]
+			break
+		}
+	}
+	if entry == nil {
+		t.Fatalf("目录缺 207 条目")
+	}
+	var ex map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(entry.Example), &ex); err != nil {
+		t.Fatalf("207 example 非法 JSON: %v", err)
+	}
+	raw, ok := ex["removeMembers"]
+	if !ok {
+		t.Fatalf("207 example 缺 removeMembers（N6：踢人名单示例面须与 IntentNormalizer 对齐）：%s", entry.Example)
+	}
+	var members []string
+	if err := json.Unmarshal(raw, &members); err != nil || len(members) == 0 {
+		t.Fatalf("207 removeMembers 须为非空字符串数组（端侧 stringListExtra 消费形态）：%s", string(raw))
+	}
+	for _, m := range members {
+		if strings.TrimSpace(m) == "" {
+			t.Fatalf("207 removeMembers 元素须为非空合成值：%v", members)
+		}
+	}
+	// Required 面核对：维持 {groupName, announcement}（removeMembers 可选不入表）。
+	if strings.Join(entry.Required, ",") != "groupName,announcement" {
+		t.Fatalf("207 Required 维持冻结口径（groupName, announcement），got %v", entry.Required)
+	}
+	// 冻结字段不回退：groupName（canonical 目标字段）与 announcement 仍在示例。
+	if _, ok := ex["groupName"]; !ok {
+		t.Fatalf("207 example 缺 groupName（canonical 目标字段）")
+	}
+	if _, ok := ex["announcement"]; !ok {
+		t.Fatalf("207 example 缺 announcement（Required 代表变更字段）")
+	}
+}
+
 // TestSpecSection42RequiredInSync（2026-11-12 W2-1 协议车道登记补行，P4 C-8 收口
 // 配套；同日 W6 独审 F-2 注释对齐；2026-11-13 W4Q6 增 244 扩为九型）：spec.md
 // §4.2 为 W-M5/W-M6 扩展段九型（236/237/238/239/240/244/512/514/515）补行后，

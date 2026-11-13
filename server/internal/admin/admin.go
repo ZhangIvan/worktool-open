@@ -188,13 +188,18 @@ func (s *Server) Register(mux *http.ServeMux) {
 	amux.HandleFunc("POST /api/v1/admin/batches/{batchId}/cancel", s.handleBatchCancel)
 	// —— T3.10 配置三态收敛（config_state_admin.go：POST settings/{domain}/reconcile）——
 	amux.HandleFunc("POST /api/v1/admin/settings/{domain}/reconcile", s.handleConfigReconcile)
-	// —— W-ops cron 定时任务管理面（cron_admin.go：列表/创建/预览/启停/删除）——
+	// —— W-ops cron 定时任务管理面（cron_admin.go：列表/创建/更新/预览/启停/删除）——
 	amux.HandleFunc("GET /api/v1/admin/cron-jobs", s.handleCronJobList)
 	amux.HandleFunc("POST /api/v1/admin/cron-jobs", s.handleCronJobCreate)
 	amux.HandleFunc("GET /api/v1/admin/cron-jobs/creation", s.handleCronCreation)
 	amux.HandleFunc("GET /api/v1/admin/cron-jobs/preview", s.handleCronJobPreview)
+	// PUT 更新（W4 L5a，I-11 硬前置：部分更新 + timezone + 乐观锁并发防护）。
+	amux.HandleFunc("PUT /api/v1/admin/cron-jobs/{jobId}", s.handleCronJobUpdate)
 	amux.HandleFunc("POST /api/v1/admin/cron-jobs/{jobId}/enabled", s.handleCronJobEnabled)
 	amux.HandleFunc("DELETE /api/v1/admin/cron-jobs/{jobId}", s.handleCronJobDelete)
+	// M3-3（W4 L5a）：token 轮换端点（token_rotate.go；只读投影 = 既有 GET
+	// /api/v1/admin/tokens，readonly 面经 requireReadonly 放行）。
+	amux.HandleFunc("POST /api/v1/admin/tokens/{tokenHashPrefix}/rotate", s.handleTokenRotate)
 	if s.uiDir != "" {
 		// GET /admin → /admin/（相对解析）；/admin/ 下静态文件（index.html 等）。
 		amux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) {
@@ -206,7 +211,9 @@ func (s *Server) Register(mux *http.ServeMux) {
 	// X-Request-Id、访问日志行携带 rid；与 CSP 中间件串联（requestId 在外——
 	// CSP 语义不变）。嵌套安全：生产装配 api.NewServeMux 全局面已包一层，此处
 	// 内层复用外层 rid 且不重复记访问日志（独立挂载 admin 时本层兜底）。
-	amuxWrapped := httpx.RequestID(s.log, withCSP(amux))
+	// readonlyWriteGate（M3-3）在最内层：非 GET 携 active readonly 令牌 →
+	// 403 READONLY_SCOPE 平级面统一写拒（CSP/rid 照常出）。
+	amuxWrapped := httpx.RequestID(s.log, withCSP(s.readonlyWriteGate(amux)))
 	mux.Handle("/api/v1/admin/", amuxWrapped)
 	mux.Handle("/admin", amuxWrapped)
 	mux.Handle("/admin/", amuxWrapped)
@@ -276,20 +283,10 @@ func sha256Hex(s string) string {
 
 // ---- 鉴权（Bearer token，api_tokens 表 + scope=robot_id 保留值，仅存 hash） ----
 
-// requireScope 统一 Bearer scope 鉴权（requireAdmin/requireApprover/
-// requireAdminSubmit 单一来源，防三处语义漂移）：
-//   - 缺失 / 不存在 / 已吊销 / 已过期 → 401 INVALID_TOKEN（统一不分类，防探测
-//     面分类；过期仅 message 注明，不新增可探测分类码——T3.9 M2 过期门）；
-//   - 命中且 active 且 scope 匹配 → 放行（TouchAPIToken 留 last_used）；
-//   - 命中且 active 但为他面保留 scope（admin/approver）且 forbiddenCode 非空
-//     → 403 forbiddenCode（越权显式化，P0-3 scope 隔离：决议面拒 admin、
-//     提交面拒 approver）；业务 robot 令牌维持统一 401（CR ADM-1 口径不变）；
-//   - forbiddenCode 为空 = 旧语义（scope 不符并入 401）——既有管理端点不因
-//     本车道改行为，仅决议/提交两处严格化。
-//
-// scope 判定（T3.9 M1）改读 EffectiveScope（scope 列优先、回落 robot_id 保留
-// 值编码——双读），admin/approver/业务 token 全部现状口径不变。
-func (s *Server) requireScope(w http.ResponseWriter, r *http.Request, scope, forbiddenCode, forbiddenMsg string) *sqlite.APIToken {
+// authenticateBearer 为 Bearer 公共前置（缺失/不存在/已吊销/已过期 → 401
+// INVALID_TOKEN 统一口径，写响应即返回 nil；过期惰性审计同 T3.9 §3.4）。
+// requireScope/requireReadonly 共用，语义拆分自原 requireScope（行为不变）。
+func (s *Server) authenticateBearer(w http.ResponseWriter, r *http.Request) *sqlite.APIToken {
 	auth := r.Header.Get("Authorization")
 	raw, ok := strings.CutPrefix(auth, "Bearer ")
 	if !ok || strings.TrimSpace(raw) == "" {
@@ -316,9 +313,30 @@ func (s *Server) requireScope(w http.ResponseWriter, r *http.Request, scope, for
 		(&adminError{http.StatusUnauthorized, "INVALID_TOKEN", "token 已过期（issue 时设定的有效期已届满；轮换/重签发后使用新令牌）"}).write(w)
 		return nil
 	}
+	return &t
+}
+
+// requireScope 统一 Bearer scope 鉴权（requireAdmin/requireApprover/
+// requireAdminSubmit 单一来源，防三处语义漂移）：
+//   - 缺失 / 不存在 / 已吊销 / 已过期 → 401 INVALID_TOKEN（统一不分类，防探测
+//     面分类；过期仅 message 注明，不新增可探测分类码——T3.9 M2 过期门）；
+//   - 命中且 active 且 scope 匹配 → 放行（TouchAPIToken 留 last_used）；
+//   - 命中且 active 但为他面保留 scope（admin/approver）且 forbiddenCode 非空
+//     → 403 forbiddenCode（越权显式化，P0-3 scope 隔离：决议面拒 admin、
+//     提交面拒 approver）；业务 robot 令牌维持统一 401（CR ADM-1 口径不变）；
+//   - forbiddenCode 为空 = 旧语义（scope 不符并入 401）——既有管理端点不因
+//     本车道改行为，仅决议/提交两处严格化。
+//
+// scope 判定（T3.9 M1）改读 EffectiveScope（scope 列优先、回落 robot_id 保留
+// 值编码——双读），admin/approver/业务 token 全部现状口径不变。
+func (s *Server) requireScope(w http.ResponseWriter, r *http.Request, scope, forbiddenCode, forbiddenMsg string) *sqlite.APIToken {
+	t := s.authenticateBearer(w, r)
+	if t == nil {
+		return nil
+	}
 	if effective := t.EffectiveScope(); effective == scope {
 		_ = s.db.TouchAPIToken(r.Context(), t.TokenHash, s.now().UTC())
-		return &t
+		return t
 	}
 	if forbiddenCode != "" {
 		if eff := t.EffectiveScope(); eff == adminScopeRobotID || eff == approverScopeRobotID {

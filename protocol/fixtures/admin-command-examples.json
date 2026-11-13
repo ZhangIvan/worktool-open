@@ -7,7 +7,7 @@
     { "type": 204, "name": "引用回复消息", "example": "{\"type\":204,\"titleList\":[\"成员甲\"],\"receivedName\":\"发送人昵称\",\"originalContent\":\"被引用消息原文\",\"receivedContent\":\"收到\"}" },
     { "type": 205, "name": "转发消息", "example": "{\"type\":205,\"titleList\":[\"来源会话\"],\"receivedName\":\"发送人昵称\",\"originalContent\":\"消息原文\",\"nameList\":[\"成员乙\"]}" },
     { "type": 206, "name": "创建群（拉人/公告/备注）", "example": "{\"type\":206,\"groupName\":\"交付群\",\"selectList\":[\"成员甲\"]}" },
-    { "type": 207, "name": "修改群配置（含拉人/踢人）", "example": "{\"type\":207,\"groupName\":\"交付群\",\"announcement\":\"新公告\"}" },
+    { "type": 207, "name": "修改群配置（含拉人/踢人）", "example": "{\"type\":207,\"groupName\":\"交付群\",\"announcement\":\"新公告\",\"removeMembers\":[\"成员丙\"]}" },
     { "type": 208, "name": "推送微盘图片", "example": "{\"type\":208,\"titleList\":[\"成员甲\"],\"objectName\":\"微盘图片.png\"}" },
     { "type": 209, "name": "推送微盘文件", "example": "{\"type\":209,\"titleList\":[\"成员甲\"],\"objectName\":\"微盘文件.pdf\"}" },
     { "type": 210, "name": "推送小程序", "example": "{\"type\":210,\"titleList\":[\"成员甲\"],\"objectName\":\"小程序名\",\"fileUrl\":\"https://example.com/mp\"}" },
