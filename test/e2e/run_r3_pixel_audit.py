@@ -389,12 +389,25 @@ def main():
     edge_lo, edge_hi = bstat(lambda m: m["W"] == 375, lambda m: max(m["edge_touch"]["l_pct"], m["edge_touch"]["r_pct"]))
 
     contrast_gate_failures = []
-    for key in metrics:  # 硬门=全站（含 B* 基线），0 例外
+    for key in metrics:  # 硬门=全站（含 B* 基线），0 例外；fail-closed（W6 审计 LOW-2）：
+        # ①样本不足（cells<20）不豁免——sampling_insufficient 即该页 FAIL；
+        # ②textRects 6000 行盒封顶触发（cap_exceeded）即该页 FAIL——不得静默少计量。
         c = metrics[key]["contrast"]
         if key in CONTRAST_EXEMPT_KEYS:
             continue
-        if c["cells"] >= 20 and c["p99_glyph_core"] is not None \
-                and c["p99_glyph_core"] < CONTRAST_P99_MIN:
+        dom = metrics[key].get("dom") or {}
+        tr = dom.get("textRects")
+        if dom.get("textRectsCapped") or (tr is not None and len(tr) >= 6000):
+            contrast_gate_failures.append(
+                f"{key}: textRects 6000 行盒封顶触发（cap_exceeded）——计量不完整，fail-closed 拒判")
+            issues.setdefault(metrics[key]["seg"], []).append(contrast_gate_failures[-1])
+            continue
+        if c["cells"] < 20:
+            contrast_gate_failures.append(
+                f"{key}: 字芯样本不足 cells={c['cells']}<20（sampling_insufficient）——fail-closed 不豁免")
+            issues.setdefault(metrics[key]["seg"], []).append(contrast_gate_failures[-1])
+            continue
+        if c["p99_glyph_core"] is not None and c["p99_glyph_core"] < CONTRAST_P99_MIN:
             contrast_gate_failures.append(
                 f"{key}: P99 字芯 {c['p99_glyph_core']} < {CONTRAST_P99_MIN}（AA 硬门；"
                 f"豁免遮罩单元 {c['masked_disabled_cells']}）")
@@ -461,8 +474,14 @@ def main():
             fail(f"DOM 横向溢出 {ovx}px")
 
         # —— ③ 字芯对比度（回归带判据；绝对 AA 硬门已前置全站生效）——
+        # fail-closed（W6 LOW-2）：样本不足/行盒封顶同样即 FAIL，不再以 cells>=20 静默豁免
         c = m["contrast"]
-        if c["cells"] >= 20:
+        _tr = (m["dom"].get("textRects") or [])
+        if dom_top.get("textRectsCapped") or len(_tr) >= 6000:
+            fail("textRects 6000 行盒封顶触发（cap_exceeded）——计量不完整，fail-closed 拒判")
+        if c["cells"] < 20:
+            fail(f"字芯样本不足 cells={c['cells']}<20（sampling_insufficient）——fail-closed 不豁免")
+        else:
             if c["min"] is not None and c["min"] < 1.0:
                 fail(f"最小字芯对比度 {c['min']} < 1.0（存在近不可见前景）")
             # 基线带漂移容差 0.50（W4L1 重锚校准）：AA 达标的绝对权威=上方硬门

@@ -118,10 +118,10 @@ DOMAUDIT_JS = """
   // 由 cr_calc 实心对计算覆盖）。占位符与 input value 非文本节点，不入像素门
   //（占位/输入值前景由实心对计算覆盖：n8@n4=5.87 等）。
   out.textRects = [];
+  out.textRectsCapped = false;  // 6000 行盒封顶即 flag——判官 fail-closed 拒判，不静默截断
   try {
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    let n = 0;
-    while (walker.nextNode() && n < 6000) {
+    while (walker.nextNode()) {
       const t = walker.currentNode;
       if (!t.textContent.trim()) continue;
       const el = t.parentElement;
@@ -132,10 +132,10 @@ DOMAUDIT_JS = """
       range.selectNodeContents(t);
       for (const r of range.getClientRects()) {
         if (r.width < 2 || r.height < 2) continue;
+        if (out.textRects.length >= 6000) { out.textRectsCapped = true; break; }
         out.textRects.push([r.x + window.scrollX, r.y + window.scrollY, r.width, r.height]);
-        n++;
-        if (n >= 6000) break;
       }
+      if (out.textRectsCapped) break;
     }
   } catch (e) { out.textRects = null; }
   return out;
