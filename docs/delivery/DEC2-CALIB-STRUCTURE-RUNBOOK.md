@@ -65,7 +65,11 @@ DEC-2 获批后的接线（**届时另批执行，本 runbook 不预置**）：�
 5. 登记：`CALIB-FINDINGS-W4L3.md` 记录结构结论/漂移/失败事实；哈希（SHA-256）回填
    交付件；若材料将进入校准 profile 流程，须按 `CaptureProfileRegistry` W4-L3 签署面
    （signed-by/at/version 绑定 profileId+descriptorSha256）铸造人工签署——无签署的
-   DEVICE_CALIBRATED 出身在机制上不可 ACTIVE。
+   DEVICE_CALIBRATED 出身在机制上不可 ACTIVE。**强制前置（W6-L3 F1，DEC-2 裁决包
+   生效条件）**：DEC-2 落真实签署时，签署绑定面必须纳入 reviewRecordBytes——当前
+   结构标记期绑定仅 profileId+descriptorSha256，不含 review record（同 profileId+
+   同 descriptor 换装 review record 可通过绑定校验）；结构标记期无权威损失、代码
+   不改，真实签署实现时一并纳入绑定面并补定向测试，裁决包闭合前必须完成此项。
 
 ## 4. 额度与停止条件（读取次数上限）
 
