@@ -141,6 +141,35 @@ class SendTargetEvidenceAndFaultChainTest {
             AccessibilitySendTargetEvidenceCollector(d5, profile(), PKG).collect(intent.targetRoom).verdict)
     }
 
+    /**
+     * W1-LOW-2（W6 审计登记：仅 title 锚有零/多命中测试锚）补齐——messageList
+     * 锚的零命中（ANCHOR_MISSING）/多命中（ANCHOR_AMBIGUOUS）分支直接测试锚：
+     * title 锚唯一且文本匹配，仅 list 容器缺位/重复，各自拒绝且不产出 binding。
+     */
+    @Test
+    fun `messageList anchor zero-hit and multi-hit refuse with verdicts and no binding`() {
+        // 零命中：唯一 title 且文本匹配，但全树无 list 容器
+        val noList = fakeNode(cls = VIEW_GROUP) {
+            add(fakeNode(text = intent.targetRoom, resId = res("title"), cls = TEXT_VIEW))
+        }
+        val (d1, _) = driverOf(WindowedRoot(noList, PKG, 1))
+        val missing = AccessibilitySendTargetEvidenceCollector(d1, profile(), PKG).collect(intent.targetRoom)
+        assertEquals(TargetIdentityVerdict.ANCHOR_MISSING, missing.verdict)
+        assertNull(missing.binding)
+
+        // 多命中：两个不同 list 容器（identityKey=class|id|text|desc|bounds 值语义，
+        // 需 bounds 各异才是两个不同节点）同时存在
+        val twoLists = fakeNode(cls = VIEW_GROUP) {
+            add(fakeNode(text = intent.targetRoom, resId = res("title"), cls = TEXT_VIEW))
+            add(fakeNode(resId = res("list"), cls = VIEW_GROUP, scrollable = true, bounds = NodeRect(0, 96, 1080, 1000)))
+            add(fakeNode(resId = res("list"), cls = VIEW_GROUP, scrollable = true, bounds = NodeRect(0, 1000, 1080, 1900)))
+        }
+        val (d2, _) = driverOf(WindowedRoot(twoLists, PKG, 1))
+        val ambiguous = AccessibilitySendTargetEvidenceCollector(d2, profile(), PKG).collect(intent.targetRoom)
+        assertEquals(TargetIdentityVerdict.ANCHOR_AMBIGUOUS, ambiguous.verdict)
+        assertNull(ambiguous.binding)
+    }
+
     @Test
     fun `scope provisioning only from bound evidence and unbound template`() {
         val chat = SynthChat()

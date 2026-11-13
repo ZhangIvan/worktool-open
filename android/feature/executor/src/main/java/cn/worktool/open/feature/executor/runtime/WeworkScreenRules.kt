@@ -78,6 +78,20 @@ object WeworkSelectorIds {
     /** 添加成员（拉人）：确定按钮。 */
     const val SETTINGS_ADD_MEMBER_CONFIRM = "wework.group.settings.add_member_confirm"
 
+    /**
+     * 成员详情页「移出群聊」入口（207 踢人步，Wave3 R4 补全）。
+     * **NOT_CALIBRATED**：占位默认 text=「移出群聊」（企微群主/管理员成员详情族
+     * 语义），未经真机 dump 校准——**live 复验待校准**，真机未命中=如实
+     * NODE_NOT_FOUND，不猜坐标；漂移时优先外置规则配置覆盖。
+     */
+    const val MEMBER_REMOVE_ENTRY = "wework.group.member.remove_entry"
+
+    /**
+     * 移出成员确认弹窗「移出」按钮（207 踢人步）。
+     * **NOT_CALIBRATED**：占位默认 text=「移出」，**live 复验待校准**（同上）。
+     */
+    const val MEMBER_REMOVE_CONFIRM = "wework.group.member.remove_confirm"
+
     /** 成员详情：备注输入框。 */
     const val MEMBER_MARK_INPUT = "wework.group.member.mark_input"
 
@@ -588,6 +602,10 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
                 resourceId = "com.tencent.wework:id/member_add_confirm",
                 className = TEXT_VIEW,
             ),
+            // 207 踢人族（Wave3 R4 占位默认，NOT_CALIBRATED——live 复验待校准；
+            // 与 fixtures 假节点树对齐，真机校准后由外置规则配置覆盖）。
+            WeworkSelectorIds.MEMBER_REMOVE_ENTRY to sel(text = "移出群聊", className = TEXT_VIEW),
+            WeworkSelectorIds.MEMBER_REMOVE_CONFIRM to sel(text = "移出", className = TEXT_VIEW),
             WeworkSelectorIds.MEMBER_MARK_INPUT to sel(
                 resourceId = "com.tencent.wework:id/member_mark_input",
                 className = EDIT_TEXT,

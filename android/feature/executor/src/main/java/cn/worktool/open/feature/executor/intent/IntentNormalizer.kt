@@ -696,8 +696,11 @@ class IntentNormalizer(
         val announcement = bean.extraString(PayloadFields.ANNOUNCEMENT)?.takeIf { it.isNotBlank() }
         val remark = bean.extraString(PayloadFields.GROUP_REMARK)?.takeIf { it.isNotBlank() }
         val addMembers = bean.stringListExtra(PayloadFields.ADD_MEMBERS).filter { it.isNotBlank() }
-        if (announcement == null && remark == null && addMembers.isEmpty()) {
-            return invalid(bean.type, "announcement|groupRemark|addMembers", "至少一项变更")
+        // 踢人名单（Wave3 R4 补全，C-9 原登记「无契约无实现」的待实现项）：
+        // 自拟字段名 removeMembers 对齐 addMembers 命名族；spec 冻结归 R5。
+        val removeMembers = bean.stringListExtra(PayloadFields.REMOVE_MEMBERS).filter { it.isNotBlank() }
+        if (announcement == null && remark == null && addMembers.isEmpty() && removeMembers.isEmpty()) {
+            return invalid(bean.type, "announcement|groupRemark|addMembers|removeMembers", "至少一项变更")
         }
         return NormalizedIntent.Valid(
             CommandIntent.UpdateGroup(
@@ -705,6 +708,7 @@ class IntentNormalizer(
                 announcement = announcement,
                 groupRemark = remark,
                 addMembers = addMembers,
+                removeMembers = removeMembers,
             ),
         )
     }

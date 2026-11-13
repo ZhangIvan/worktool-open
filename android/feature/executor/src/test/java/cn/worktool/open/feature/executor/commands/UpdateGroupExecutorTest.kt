@@ -220,4 +220,177 @@ class UpdateGroupExecutorTest {
         assertTrue(dry.plannedSteps.none { it.startsWith("edit-announcement:") })
         assertTrue(dry.plannedSteps.none { it.startsWith("add-members:") })
     }
+
+    // ---- 踢人（Wave3 R4 补全；选择器占位 NOT_CALIBRATED，live 复验待校准） ----
+
+    private fun removeIntent(world: UpdateGroupWorld, vararg members: String) = CommandIntent.UpdateGroup(
+        targetGroup = world.targetGroup,
+        removeMembers = members.toList(),
+    )
+
+    @Test
+    fun `踢人成功-仅踢人为L1走通且成员从成员区消失`() {
+        val world = UpdateGroupWorld(addMembers = emptyList(), removeMembers = listOf("王五"))
+        val report = runner(world).execute(removeIntent(world, "王五"), registry)
+
+        assertEquals(
+            "errorStep=${report.errorStepId} reason=${report.errorReason}",
+            ExecutionStatus.SUCCEEDED,
+            report.status,
+        )
+        assertEquals("含踢人应为 L1（FR-53 群写操作对成员有副作用）", RiskLevel.L1, report.riskLevel)
+        assertEquals(
+            listOf(
+                "open-conversation", "await-chat-ready", "open-group-settings",
+                "open-remove-target:王五", "open-remove-entry:王五", "confirm-remove:王五",
+                "verify-members-removed", "back-to-chat",
+            ),
+            report.executedSteps.map { it.id },
+        )
+        assertTrue(
+            "被移除成员已从成员区消失",
+            WeworkScreenRules().findByText(world.settings.screen.root, "王五") == null,
+        )
+        assertTrue(
+            "无关成员不受影响",
+            WeworkScreenRules().findByText(world.settings.screen.root, "赵六") != null,
+        )
+    }
+
+    @Test
+    fun `踢人成功-拉人后踢人按序执行`() {
+        val world = UpdateGroupWorld(addMembers = listOf("张三"), removeMembers = listOf("王五"))
+        val report = runner(world).execute(
+            CommandIntent.UpdateGroup(
+                targetGroup = world.targetGroup,
+                addMembers = listOf("张三"),
+                removeMembers = listOf("王五"),
+            ),
+            registry,
+        )
+
+        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        val stepIds = report.executedSteps.map { it.id }
+        assertTrue("移除步在拉人后验之后", stepIds.indexOf("verify-members-added") < stepIds.indexOf("open-remove-target:王五"))
+        assertTrue(
+            "拉入成员在场、被移除成员不在场",
+            WeworkScreenRules().findByText(world.settings.screen.root, "张三") != null &&
+                WeworkScreenRules().findByText(world.settings.screen.root, "王五") == null,
+        )
+    }
+
+    @Test
+    fun `踢人节点缺失-成员区无目标成员则中断未确认`() {
+        val world = UpdateGroupWorld(addMembers = emptyList())
+        val report = runner(world).execute(removeIntent(world, "钱八"), registry)
+
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
+        assertEquals("open-remove-target:钱八", report.errorStepId)
+        assertTrue(
+            "失败原因应说明未移出",
+            report.errorReason?.contains("未移出") == true,
+        )
+        assertTrue(
+            "既有成员零副作用（仍在成员区）",
+            WeworkScreenRules().findByText(world.settings.screen.root, "王五") != null &&
+                WeworkScreenRules().findByText(world.settings.screen.root, "赵六") != null,
+        )
+    }
+
+    /** 非群主/管理员族：成员详情无「移出群聊」入口 = 如实失败，不猜路径。 */
+    @Test
+    fun `踢人节点缺失-成员详情缺移出入口则失败`() {
+        val world = UpdateGroupWorld(
+            addMembers = emptyList(),
+            removeMembers = listOf("王五"),
+            withRemoveEntry = false,
+        )
+        val report = runner(world).execute(removeIntent(world, "王五"), registry)
+
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
+        assertEquals("open-remove-entry:王五", report.errorStepId)
+        assertTrue(
+            "入口缺失不应移出成员",
+            WeworkScreenRules().findByText(world.settings.screen.root, "王五") != null,
+        )
+    }
+
+    /** 界面拒绝移出：确认弹窗未出现 = 移出未确认，无移出副作用。 */
+    @Test
+    fun `踢人节点缺失-移出确认弹窗缺失则无移出副作用`() {
+        val world = UpdateGroupWorld(
+            addMembers = emptyList(),
+            removeMembers = listOf("王五"),
+            withRemoveConfirm = false,
+        )
+        val report = runner(world).execute(removeIntent(world, "王五"), registry)
+
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
+        assertEquals("confirm-remove:王五", report.errorStepId)
+        assertTrue(
+            "确认缺失不应移出成员",
+            WeworkScreenRules().findByText(world.settings.screen.root, "王五") != null,
+        )
+    }
+
+    /** 确认点击后界面未真正移除（改版/降级）→ 后验如实 VERIFY_FAILED，不冒充成功。 */
+    @Test
+    fun `踢人验证失败-确认后成员仍可见则VERIFY_FAILED`() {
+        val world = UpdateGroupWorld(
+            addMembers = emptyList(),
+            removeMembers = listOf("王五"),
+            removeEffective = false,
+        )
+        val report = runner(world).execute(removeIntent(world, "王五"), registry)
+
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
+        assertEquals("verify-members-removed", report.errorStepId)
+        assertTrue(
+            "失败原因应指出移出可能未生效",
+            report.errorReason?.contains("移出可能未生效") == true,
+        )
+    }
+
+    /** FR-52：首名成员「移出群聊」入口点击后接管翻转，确认（不可逆）前安全断点停止。 */
+    @Test
+    fun `踢人暂停-入口点击后接管翻转则确认前安全断点停止`() {
+        val world = UpdateGroupWorld(
+            addMembers = emptyList(),
+            removeMembers = listOf("王五", "赵六"),
+        )
+        world.driver.onAfterAction = {
+            if (world.driver.actionLog.lastOrNull()?.contains("移出群聊") == true) {
+                world.gate.paused = true // 首名成员入口点击生效后立即接管
+            }
+        }
+        val report = runner(world).execute(removeIntent(world, "王五", "赵六"), registry)
+
+        assertEquals(ExecutionStatus.PAUSED, report.status)
+        assertEquals(ExecutorErrorCodes.PAUSED_BY_USER_TAKEOVER, report.errorCode)
+        assertEquals("已走到入口步留痕", "open-remove-entry:王五", report.executedSteps.last().id)
+        assertEquals("断点定位在确认前", "confirm-remove:王五", report.skippedStepIds.first())
+        assertTrue(
+            "确认（不可逆）未发生——两名成员均未被移出",
+            WeworkScreenRules().findByText(world.settings.screen.root, "王五") != null &&
+                WeworkScreenRules().findByText(world.settings.screen.root, "赵六") != null,
+        )
+    }
+
+    @Test
+    fun `踢人干跑-逐成员三步呈现且零界面动作`() {
+        val world = UpdateGroupWorld(addMembers = emptyList(), removeMembers = listOf("王五"))
+        val dry = runner(world).dryRun(removeIntent(world, "王五"), registry)
+
+        assertEquals("含踢人应为 L1", RiskLevel.L1, dry.riskLevel)
+        assertTrue(dry.paramsSummary.contains("removeMembers=1"))
+        assertTrue(dry.plannedSteps.any { it.startsWith("open-remove-target:王五:") })
+        assertTrue(dry.plannedSteps.any { it.startsWith("open-remove-entry:王五:") })
+        assertTrue(dry.plannedSteps.any { it.startsWith("confirm-remove:王五:") })
+        assertTrue(dry.plannedSteps.any { it.startsWith("verify-members-removed:") })
+        assertEquals("干跑零界面动作", 0, world.driver.actionLog.size)
+    }
 }
