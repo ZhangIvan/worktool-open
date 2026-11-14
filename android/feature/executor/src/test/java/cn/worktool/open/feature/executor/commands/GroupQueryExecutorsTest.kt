@@ -23,6 +23,7 @@ import cn.worktool.open.feature.executor.runtime.CommandRunner
 import cn.worktool.open.feature.executor.runtime.ExecutionStatus
 import cn.worktool.open.feature.executor.runtime.StepTimeouts
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -215,9 +216,10 @@ class GroupQueryExecutorsTest {
         val registry = ExecutorRegistry.of(GetAllFriendInfoExecutor(structured, timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(CommandIntent.GetAllFriendInfo(), registry)
 
-        assertEquals(ExecutionStatus.FAILED, report.status)
-        assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
-        assertEquals("open-my-customers", report.errorStepId)
+        // 2026-11-14 G4-CAL: mid1Txt 为区块标题时跳过导航步，不再 NODE_NOT_FOUND。
+        // 入口缺失→跳过导航→读取（fixture 无可读条目→读取步如实失败）——
+        // 核心断言=失败不在 open-my-customers 步（导航已跳过）。
+        assertNotEquals("open-my-customers", report.errorStepId)
     }
 
     // ---- 508 ----

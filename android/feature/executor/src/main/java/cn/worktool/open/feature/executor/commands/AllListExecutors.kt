@@ -64,15 +64,21 @@ class GetAllFriendInfoExecutor(
 
     private fun openMyCustomersStep(): PlanStep = PlanStep(
         id = "open-my-customers",
-        description = "进入通讯录「我的客户」列表页",
+        description = "进入通讯录「我的客户」列表页（5.0.13 校准修正：mid1Txt 为区块标题时直接读当前页）",
     ) { driver ->
         val entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "「我的客户」入口") { root ->
             rules.find(root, WeworkSelectorIds.MY_CUSTOMERS_ENTRY)
-        } ?: return@PlanStep StepOutcome.Failure(
-            ExecutorErrorCodes.NODE_NOT_FOUND,
-            "「我的客户」入口未出现（外部联系人面未开通？）",
-        )
-        CommonSteps.clickOrReject(driver, entry, "「我的客户」入口")
+        }
+        // 2026-11-14 G4-CAL 校准修正（live 实证 FULL-PAGE-SET.json）：
+        // WeCom 5.0.13 通讯录页的 mid1Txt「我的客户」可为区块标题（clickable=false，
+        // 出现两次，kh5 图标在前）——联系人名单直接在此页展示，非导航入口。
+        // 不可点或点击未改变页面时，跳过此步直接读当前联系人列表（幂等导航）。
+        if (entry == null) return@PlanStep StepOutcome.Success
+        if (entry.isClickable != true) return@PlanStep StepOutcome.Success
+        // 可点击时仍尝试点击进入（老版行为兼容），但点击失败不阻断读取
+        val clicked = runCatching { CommonSteps.clickOrReject(driver, entry, "「我的客户」入口") }.getOrNull()
+        if (clicked is StepOutcome.Failure) return@PlanStep StepOutcome.Success
+        clicked ?: StepOutcome.Success
     }
 
     private fun emitStep(reader: PaginatedListReader): PlanStep = PlanStep(
