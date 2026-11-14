@@ -1158,6 +1158,10 @@ class DeviceSessionLoop(
                 onEvent?.invoke("commandId=$commandId 暂停拦截（${report.pausedBySource}）→ 不发终态回执（201内部中断不自动入队）")
             }
             ExecutionStatus.SUCCEEDED -> {
+                // 601 落盘成功才确认：configAck 仅在真实执行成功（非干跑——干跑
+                // 零副作用，isDryRun 分支已提前 return 不达此处）时随终态回执携带。
+                val deviceConfigAck = (normalized.intent as? cn.worktool.open.feature.executor.intent.CommandIntent.DeviceRuntimeWindow)
+                    ?.let { buildJsonObject { put("domain", it.domain); put("version", it.version) } }
                 val rawPending = synchronized(capturedQueryResults) { capturedQueryResults.containsKey(commandId) }
                 // 904 can reconcile a terminal server result. A captured raw query is only
                 // started until its data-bearing result is admitted locally, not merely read.
@@ -1181,7 +1185,8 @@ class DeviceSessionLoop(
                             put("stopReason", d.reason.name)
                             put("observedPages", d.observedPages)
                         }
-                    } else null)
+                    } else null,
+                    configAck = deviceConfigAck)
             }
             ExecutionStatus.FAILED -> {
                 ledger(commandId, epoch, started = true, outcome = "failure")
@@ -1364,6 +1369,10 @@ class DeviceSessionLoop(
         // 仅在成功回执携带 partial 名单时附加（502/507 分页读取诊断；spec §4.3
         // queryPagination v1：停止读取≠完整名单，partial 恒 true，不新增名单形状变化）。
         queryPagination: JsonObject? = null,
+        // M3-4 设备域回报①（WAVE5-T2a，docs/17 §4.4）：601 真实执行成功回执携
+        // configAck:{domain,version}（服务端据以推进 persisted；干跑/失败/暂停
+        // 不携——未落盘不得伪确认）。
+        configAck: JsonObject? = null,
     ) {
         // W-M6：批量结果并入回执（有逐格上报则覆盖单目标归档；空批=首批行为）。
         val batch = takeBatchOutcomes?.invoke().orEmpty()
@@ -1420,6 +1429,7 @@ class DeviceSessionLoop(
                 }
                 if (deviceDryRun) put("deviceDryRun", true) // FR-54 端侧干跑审计标记
                 if (skippedExpired) put("skipped", "expired") // U4 过期跳过审计标记
+                configAck?.let { put("configAck", it) } // 601 配置确认（仅真实成功路径传入）
             }.toString(),
         )
         val logProjectedBean = LogSnippetReceipt.attach(legacyBean, queryResults.map { it.second })

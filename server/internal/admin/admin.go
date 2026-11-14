@@ -188,6 +188,9 @@ func (s *Server) Register(mux *http.ServeMux) {
 	amux.HandleFunc("POST /api/v1/admin/batches/{batchId}/cancel", s.handleBatchCancel)
 	// —— T3.10 配置三态收敛（config_state_admin.go：POST settings/{domain}/reconcile）——
 	amux.HandleFunc("POST /api/v1/admin/settings/{domain}/reconcile", s.handleConfigReconcile)
+	// —— M3-4 设备域试点（WAVE5-T2a）：设备运行时段期望值保存（desired+1；
+	// 设备域三态块投影 = 既有 GET /api/v1/admin/settings 的 deviceConfigs 节）——
+	amux.HandleFunc("PUT /api/v1/admin/settings/device/{deviceId}/runtime-window", s.handleDeviceRuntimeWindowPut)
 	// —— W-ops cron 定时任务管理面（cron_admin.go：列表/创建/更新/预览/启停/删除）——
 	amux.HandleFunc("GET /api/v1/admin/cron-jobs", s.handleCronJobList)
 	amux.HandleFunc("POST /api/v1/admin/cron-jobs", s.handleCronJobCreate)

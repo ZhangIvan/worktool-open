@@ -9,8 +9,8 @@
     "type": {
       "type": "integer",
       "minimum": 201,
-      "maximum": 509,
-      "description": "所响应的原始指令 type（201~234 操作类 / 501~509 获取类）"
+      "maximum": 601,
+      "description": "所响应的原始指令 type（201~234 操作类 / 501~509 获取类；601 设备运行时段配置下发——6xx 设备配置扩展段，M3-4 起回执同构，上游还原段上界 509 不变，601 为显式单点登记）"
     },
     "errorCode": {
       "type": "integer",

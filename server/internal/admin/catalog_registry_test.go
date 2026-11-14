@@ -12,7 +12,7 @@ import (
 
 // 契约注册表机检（2026-11-04 契约注册表车道）：catalog.go 是跨端单一能力契约的
 // 服务端注册表面——本文件把「目录与各契约源一致」从口头纪律变为回归测试：
-//   1. 编号集合 = openapi 注册表（52 条集合相等）；
+//   1. 编号集合 = openapi 注册表（53 条集合相等——52 冻结基线+601 M3-4 追加）；
 //   2. 每条 example 是合法 JSON（catalog_test.go 已锁）且经 compat 必填预校验
 //      通过（含按 required 合成的最小合法载荷；命中 prevalidate 表的类型缺
 //      字段必须报错——校验敏感性锁死）；
@@ -20,9 +20,9 @@ import (
 //   4. status 履历标记与 rawMsg 语义注记口径锁定；
 //   5. ?withSchema=1 能力矩阵每个 required 路径均有类型且与 example 形态一致。
 
-// TestCatalogRegistrySetMatchesOpenAPI 锁「52 条 catalog 与 openapi_registry 编号
-// 集合一致」。api 侧不导出枚举面，集合相等由三段式证明：|catalog|=52 且无重复 +
-// catalog ⊆ registry（OpenAPIIntent 逐条非空）+ |registry|=52（api 包
+// TestCatalogRegistrySetMatchesOpenAPI 锁「53 条 catalog 与 openapi_registry 编号
+// 集合一致」。api 侧不导出枚举面，集合相等由三段式证明：|catalog|=53 且无重复 +
+// catalog ⊆ registry（OpenAPIIntent 逐条非空）+ |registry|=53（api 包
 // openapi_rest_test.go 锁定）⟹ registry ⊆ catalog。
 func TestCatalogRegistrySetMatchesOpenAPI(t *testing.T) {
 	seen := map[int]bool{}
@@ -35,8 +35,8 @@ func TestCatalogRegistrySetMatchesOpenAPI(t *testing.T) {
 			t.Fatalf("type=%d（%s）不在 openapi 注册表——目录与注册表面漂移", c.Type, c.Name)
 		}
 	}
-	if len(adminCommandCatalog) != 52 {
-		t.Fatalf("目录应与 openapi 注册表同面 52 条（api 侧 52 条由 api 包测试锁定），实际 %d", len(adminCommandCatalog))
+	if len(adminCommandCatalog) != 53 {
+		t.Fatalf("目录应与 openapi 注册表同面 53 条（52 条冻结基线+601 M3-4 追加；api 侧 53 条由 api 包测试锁定），实际 %d", len(adminCommandCatalog))
 	}
 }
 
@@ -185,7 +185,7 @@ func TestCatalogRiskMatchesClassifyRisk(t *testing.T) {
 }
 
 // TestCatalogStatusLifecycle：status 词表锁定 + 当前口径（501/502/513=verified，
-// 其余 implemented；registered 保留给 Unimplemented 执行器条目——52 条现均有
+// 其余 implemented；registered 保留给 Unimplemented 执行器条目——53 条现均有
 // 实装执行器，出现 registered 即登记错误）。
 func TestCatalogStatusLifecycle(t *testing.T) {
 	valid := map[string]bool{
@@ -197,7 +197,7 @@ func TestCatalogStatusLifecycle(t *testing.T) {
 			t.Fatalf("type=%d status=%q 不在履历词表 registered/implemented/wired/verified", c.Type, c.Status)
 		}
 		if c.Status == StatusRegistered {
-			t.Fatalf("type=%d status=registered：该值保留给 Unimplemented 执行器条目（现 52 条均实装）", c.Type)
+			t.Fatalf("type=%d status=registered：该值保留给 Unimplemented 执行器条目（现 53 条均实装）", c.Type)
 		}
 		want := StatusImplemented
 		if verified[c.Type] {
@@ -288,8 +288,8 @@ func TestCatalogHandlerWithSchemaMatrix(t *testing.T) {
 	assertCommands := func(t *testing.T, out map[string]any, wantSchema bool) {
 		t.Helper()
 		cmds, ok := out["commands"].([]any)
-		if !ok || len(cmds) != 52 {
-			t.Fatalf("catalog commands 应为 52 条，got %T len=%v", out["commands"], len(cmds))
+		if !ok || len(cmds) != 53 {
+			t.Fatalf("catalog commands 应为 53 条，got %T len=%v", out["commands"], len(cmds))
 		}
 		for _, raw := range cmds {
 			item, _ := raw.(map[string]any)

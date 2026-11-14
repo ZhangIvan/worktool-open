@@ -73,5 +73,6 @@ internal fun cn.worktool.open.feature.executor.ports.ExecutorBindings.withQueryO
     report = report, session = session, loop = loop, console = console, queue = queue,
     resources = resources, logs = logs, logUpload = logUpload, remoteFiles = remoteFiles,
     qrJoin = qrJoin, appConfig = appConfig, corp = corp,
+    deviceConfig = deviceConfig,
     cacheCleanGuard = cacheCleanGuard, logSnippetGuard = logSnippetGuard,
 )

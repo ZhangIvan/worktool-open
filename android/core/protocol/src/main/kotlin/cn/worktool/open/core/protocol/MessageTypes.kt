@@ -72,19 +72,27 @@ object MessageTypes {
     const val GET_ALL_GROUP_INFO = 508
     const val GET_LOCAL_FILE = 509
 
+    // 设备配置 6xx（WorkTool-Open 设备配置扩展段，M3-4 起启用；上游 apifox 无
+    // 6xx 页面——同 9xx 自分配逻辑，spec §4.2 6xx 段位注记）
+    /** 601 设备运行时段配置下发（runtime_window 试点域，FR-52；docs/17 §4.4）。 */
+    const val DEVICE_RUNTIME_WINDOW = 601
+
     // v2 控制类 901~904（WorkTool-Open 扩展段）
     const val CREDENTIAL_ROTATE = 901
     const val CREDENTIAL_REVOKED = 902
     const val RESYNC_REQUEST = 903
     const val JOURNAL_REPLAY = 904
 
-    /** 上游已还原 type 范围（9xx 之外的合法值域；9xx 为我方扩展）。 */
+    /** 上游已还原 type 范围（扩展段之外的合法值域；扩展段为我方自分配）。 */
     val UPSTREAM_RANGE = 11..509
 
     /** v2 扩展控制段。 */
     val V2_CONTROL_RANGE = 901..904
 
-    fun isKnown(type: Int): Boolean = type in UPSTREAM_RANGE || type in V2_CONTROL_RANGE
+    /** 设备配置扩展段（M3-4 起启用，试点单型）。 */
+    val DEVICE_CONFIG_RANGE = 601..601
+
+    fun isKnown(type: Int): Boolean = type in UPSTREAM_RANGE || type in V2_CONTROL_RANGE || type in DEVICE_CONFIG_RANGE
 }
 
 /** roomType 枚举（spec §4.3）。 */

@@ -5,6 +5,9 @@ package cn.worktool.open.feature.executor.intent
 
 import cn.worktool.open.core.protocol.MessageTypes
 import cn.worktool.open.core.protocol.WeworkMessageBean
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 
 /**
  * 协议载荷 → 规范化 [CommandIntent]（T3.1 执行器唯一入口形态）。
@@ -120,10 +123,51 @@ class IntentNormalizer(
         MessageTypes.PUSH_OFFICE -> normalizeCard(bean) { t, d, u, i ->
             CommandIntent.PushOffice(t, d.first, d.second, u, i)
         }
+
+        // ---- M3-4 设备域试点（WAVE5-T2a，docs/17 §4.4） ----
+        MessageTypes.DEVICE_RUNTIME_WINDOW -> normalizeDeviceRuntimeWindow(bean)
         else -> NormalizedIntent.Unsupported(bean.type)
     }
 
     // ---- B3/B4 规范化 ----
+
+    /**
+     * 601 设备运行时段配置下发（M3-4 试点域 runtime_window，WAVE5-T2a）：
+     * domain 须恰为试点域短名（其他域=Invalid——逐域立卡未开通）；version 正整数；
+     * runtimeWindow 三键全必填（enabled bool + start/end 0..1439 当日分钟数，
+     * start>end=跨零点窗合法）。校验失败=PAYLOAD_INVALID 路径（执行前拒收，
+     * 不落半套配置）。
+     */
+    private fun normalizeDeviceRuntimeWindow(bean: WeworkMessageBean): NormalizedIntent {
+        val domain = bean.extraString(PayloadFields.CONFIG_DOMAIN)?.takeIf { it.isNotBlank() }
+            ?: return invalid(bean.type, PayloadFields.CONFIG_DOMAIN, "必填且非空（试点域=runtime_window）")
+        if (domain != "runtime_window") {
+            return invalid(bean.type, PayloadFields.CONFIG_DOMAIN, "试点仅开通 runtime_window（其余设备域逐域立卡）")
+        }
+        val version = (bean.extras[PayloadFields.CONFIG_VERSION] as? kotlinx.serialization.json.JsonPrimitive)
+            ?.let { it.longOrNull ?: it.content.toLongOrNull() }
+            ?: return invalid(bean.type, PayloadFields.CONFIG_VERSION, "必填且为正整数")
+        if (version < 1) return invalid(bean.type, PayloadFields.CONFIG_VERSION, "须为正整数（≥1）")
+        val window = bean.extras[PayloadFields.RUNTIME_WINDOW] as? kotlinx.serialization.json.JsonObject
+            ?: return invalid(bean.type, PayloadFields.RUNTIME_WINDOW, "必填且为对象 {enabled,startMinute,endMinute}")
+        val enabled = (window["enabled"] as? kotlinx.serialization.json.JsonPrimitive)?.let {
+            (it.booleanOrNull ?: it.content.lowercase().toBooleanStrictOrNull())
+        } ?: return invalid(bean.type, PayloadFields.RUNTIME_WINDOW + ".enabled", "必填且为布尔")
+        fun minuteOf(key: String): Int? =
+            (window[key] as? kotlinx.serialization.json.JsonPrimitive)?.let {
+                it.intOrNull ?: it.content.toIntOrNull()
+            }?.takeIf { it in 0..1439 }
+        val start = minuteOf("startMinute")
+            ?: return invalid(bean.type, PayloadFields.RUNTIME_WINDOW + ".startMinute", "必填且为 0..1439（当日分钟数）")
+        val end = minuteOf("endMinute")
+            ?: return invalid(bean.type, PayloadFields.RUNTIME_WINDOW + ".endMinute", "必填且为 0..1439（start>end=跨零点窗）")
+        return NormalizedIntent.Valid(
+            CommandIntent.DeviceRuntimeWindow(
+                domain = domain, version = version,
+                enabled = enabled, startMinute = start, endMinute = end,
+            ),
+        )
+    }
 
     /** 239：newGroupName 必填（兼容 groupName）；select 模式 selectList ≤5 不重复。 */
     private fun normalizeLiveQr(bean: WeworkMessageBean): NormalizedIntent {

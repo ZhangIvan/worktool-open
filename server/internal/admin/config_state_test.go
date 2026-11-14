@@ -120,9 +120,16 @@ func TestReconcileIdempotentPerVersion(t *testing.T) {
 		`{"l1WindowSeconds":120,"l1MaxPerTx":5,"whitelistDefaultDeny":true}`, true); st != http.StatusOK {
 		t.Fatal(st)
 	}
-	// 未知域/设备域拒收（设备域试点=M3 卡）。
-	if st, out := f.call(t, http.MethodPost, "/api/v1/admin/settings/device.d1.runtime_window/reconcile", "", true); st != http.StatusBadRequest {
-		t.Fatalf("设备域须 400: %d %v", st, out)
+	// 未知域拒收；设备域试点域已开通（M3-4，WAVE5-T2a）——试点域按设备分支
+	// 处置（未知设备=404），未立卡 field-group（扩域逐域立卡）维持 400。
+	if st, out := f.call(t, http.MethodPost, "/api/v1/admin/settings/unknown_domain/reconcile", "", true); st != http.StatusBadRequest {
+		t.Fatalf("未知域须 400: %d %v", st, out)
+	}
+	if st, out := f.call(t, http.MethodPost, "/api/v1/admin/settings/device.d1.float_window/reconcile", "", true); st != http.StatusBadRequest {
+		t.Fatalf("非试点 field-group 须 400（扩域逐域立卡）: %d %v", st, out)
+	}
+	if st, out := f.call(t, http.MethodPost, "/api/v1/admin/settings/device.d1.runtime_window/reconcile", "", true); st != http.StatusNotFound {
+		t.Fatalf("试点域未知设备须 404（设备域分支开通，M3-4）: %d %v", st, out)
 	}
 	st, out := f.call(t, http.MethodPost, "/api/v1/admin/settings/guard/reconcile", "", true)
 	if st != http.StatusOK || out["replay"] != false || out["reconciled"] != true {

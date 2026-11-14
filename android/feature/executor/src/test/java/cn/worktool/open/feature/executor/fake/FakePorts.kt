@@ -267,6 +267,22 @@ class FakeSingleFlightGuard(var held: Boolean = false) :
     }
 }
 
+/** 601 设备运行时段配置落盘假件（记录末次落盘值与历史；失败可预置）。 */
+class FakeDeviceConfig(
+    var applyOk: Boolean = true,
+) : cn.worktool.open.feature.executor.ports.DeviceConfigPort {
+    val applied = mutableListOf<Triple<Long, Boolean, Pair<Int, Int>>>()
+    var version: Long? = null
+        private set
+    override fun applyRuntimeWindow(version: Long, enabled: Boolean, startMinute: Int, endMinute: Int): Boolean {
+        if (!applyOk) return false
+        applied += Triple(version, enabled, startMinute to endMinute)
+        this.version = version
+        return true
+    }
+    override fun runtimeWindowVersion(): Long? = version
+}
+
 /** 全量批端口假件聚合（各字段可按测试覆写）。 */
 fun testBindings(
     querySink: RecordingQuerySink = RecordingQuerySink(),
@@ -285,6 +301,7 @@ fun testBindings(
     qrJoin: FakeQrJoin = FakeQrJoin(),
     appConfig: FakeAppConfig = FakeAppConfig(),
     corp: FakeCurrentCorp = FakeCurrentCorp("A公司"),
+    deviceConfig: FakeDeviceConfig = FakeDeviceConfig(),
     cacheCleanGuard: FakeSingleFlightGuard = FakeSingleFlightGuard(),
     logSnippetGuard: FakeSingleFlightGuard = FakeSingleFlightGuard(),
 ): cn.worktool.open.feature.executor.ports.ExecutorBindings =
@@ -305,6 +322,7 @@ fun testBindings(
         qrJoin = qrJoin,
         appConfig = appConfig,
         corp = corp,
+        deviceConfig = deviceConfig,
         cacheCleanGuard = cacheCleanGuard,
         logSnippetGuard = logSnippetGuard,
     )

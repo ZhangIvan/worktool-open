@@ -33,6 +33,21 @@ class InitGroupExecutor(
     override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L1
 
     override fun buildTypedPlan(intent: CommandIntent.InitGroup): ExecutionPlan {
+        // D-4 端侧 fail-closed（2026-11-14 WAVE4 AD-3·REC-D4，user-adjudicated 按建议；
+        // WAVE5-T2a 落账实装）：selectList 空名单首步拒收——catalog Required 与
+        // compat/prevalidate 双面已必填、upstream api-23520350 initGroup 亦必填，
+        // FR-09 建外部群语义=拉人建群（空名单建群=误操作面）。对齐 501 O-1
+        // 「空名单单步如实失败」模式；四面同归「selectList 必填」。此前解析层
+        // 放行+计划零选人步直建（静默丢失拉人语义）。
+        if (intent.members.isEmpty()) {
+            return ExecutionPlan(
+                commandType = commandType,
+                riskLevel = riskLevel(intent),
+                target = intent.groupName,
+                paramsSummary = "members=0（拒收：selectList 必填）",
+                steps = listOf(requireSelectListStep()),
+            )
+        }
         val steps = buildList {
             add(openCreateMenuStep())
             add(chooseInitGroupStep())
@@ -51,6 +66,21 @@ class InitGroupExecutor(
             paramsSummary = "members=${intent.members.size}${intent.members.take(5).joinToString(prefix = "（", separator = "、", postfix = "）")}" +
                 if (intent.announcement != null) "，announcement.length=${intent.announcement.length}" else "",
             steps = steps,
+        )
+    }
+
+    /**
+     * 空名单拒收步（D-4）：载荷不合法口径（101001 必填缺失）——执行前零 UI 动作，
+     * 回执 errorCode=PAYLOAD_INVALID + 指引（拉人建群语义，非界面缺陷）。
+     */
+    private fun requireSelectListStep(): PlanStep = PlanStep(
+        id = "require-select-list",
+        description = "校验拉人名单（selectList）",
+    ) { _ ->
+        StepOutcome.Failure(
+            ExecutorErrorCodes.PAYLOAD_INVALID,
+            "selectList 为空：206 建群=拉人建群（FR-09），拉人名单必填" +
+                "（catalog/prevalidate/upstream api-23520350 同口径；D-4 端侧 fail-closed）——空名单请用 207 或补名单",
         )
     }
 

@@ -9,7 +9,7 @@ import (
 )
 
 // adminCommandCatalog 为管理台指令目录常量（2026-11-04 所有者反馈②③）。
-// 编号面=openapi 注册表（52 条，openapi_registry.go——两处同步维护）；中文名与
+// 编号面=openapi 注册表（53 条，openapi_registry.go——两处同步维护；52 条基线 + 601 M3-4 设备域试点纯追加）；中文名与
 // scheduler/dryrun.go plannedActionNames 同源；风险级取 ClassifyRisk 口径
 // （L1={206,207,213,220,227,228,229,230}、L2={219,234,304}∪{236,237,238,239,240,244
 // ——S7 补缺六条显式钉 L2（scheduler/guard.go riskClassByType），其余 L0；
@@ -22,11 +22,11 @@ import (
 // 标记（Status* 常量）与 rawMsg 语义注记（rawMsgNote，按结果数据通道推导）；
 // 不变量由 catalog_registry_test.go 逐条机检（编号集合=registry、example 过
 // prevalidate、risk=ClassifyRisk、status/rawMsg 口径）。rawMsg 注记为推导值
-// （单一事实源=结果通道装配，见 rawMsgNote 注），不入表避免 52 行重复漂移。
+// （单一事实源=结果通道装配，见 rawMsgNote 注），不入表避免逐行重复漂移。
 //
 // ---- 指令字段契约冻结（2026-11-05 契约冻结车道，docs/16 同名节） ----
 //
-// 52 条 example 逐一对照端侧执行器载荷解析路径（feature:executor
+// 52 条冻结基线 example 逐一对照端侧执行器载荷解析路径（feature:executor
 // IntentNormalizer——设备侧唯一线上字段读取点）审计：22 条漂移，30 条一致。
 // 决策规则：默认以执行器语义为准修 example；仅当 example 原字段名更符合
 // upstream openapi 契约（local-private/parity apifox 字段级比对 + upstream
@@ -365,4 +365,17 @@ var adminCommandCatalog = []adminCommandEntry{
 	// （spec §4.2 514 行注+必填集块注同口径）；prevalidate 表外维持。
 	{514, "查询日志片段", "L0", []string{"objectName"}, `{"type":514,"objectName":"消息ID"}`, "运维", StatusImplemented},
 	{515, "查询群名信息", "L0", []string{"groupName"}, `{"type":515,"groupName":"交付群"}`, "查询", StatusImplemented},
+	// 601 M3-4 设备域试点（2026-11-14 WAVE5-T2a 纯追加；rc2 冻结目录语义不动）：
+	// 设备运行时段配置下发（runtime_window，FR-52 域；docs/17 §4.4）。6xx 段首型
+	// ——现用段位 grep 证实未占用（留证 scratch w5-t2a/601-type-number-occupancy
+	// -evidence.txt；上游 apifox 无 6xx 页面=我方扩展段，同 510~515 先例；apifox
+	// 页面核对以 spec/catalog/fixtures 三面一致替代——本项目无 apifox 实体）。
+	// 载荷：domain=试点域短名 runtime_window；version=期望版本（configAck 携回）；
+	// runtimeWindow 三键写 AppSettings 运行时段（端侧 RuntimeWindowConfigExecutor
+	// 经 DeviceConfigPort）。回执 metaJson 携 configAck:{domain,version}→服务端
+	// 推进 persisted；301 configVersions 块推进 runtime；伪版本拒收。主下发面=
+	// 设备域 reconcile（幂等键 config-<domain>-<desiredVersion>）；REST 直提面
+	// 随注册表放行（L0，无企微 UI 副作用——设备本地配置写）。rawMsg=指令原文
+	// （无查询数据本体轨道，rawMsgNote 默认支线）。
+	{601, "设备运行时段配置下发", "L0", []string{"domain", "version", "runtimeWindow.enabled", "runtimeWindow.startMinute", "runtimeWindow.endMinute"}, `{"type":601,"domain":"runtime_window","version":1,"runtimeWindow":{"enabled":true,"startMinute":480,"endMinute":1320}}`, "设备配置", StatusImplemented},
 }

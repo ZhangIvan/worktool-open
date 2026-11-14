@@ -360,6 +360,9 @@ class SessionRuntime(
                 qrJoin = DevicePortImpls.QrJoin(appContext),
                 appConfig = DevicePortImpls.AppConfig { baseUrl },
                 corp = DevicePortImpls.CurrentCorp,
+                // M3-4 设备域试点（WAVE5-T2a）：601 配置指令落盘口（AppSettings
+                // 三键+版本同 commit）；301 configVersions 数据源同源。
+                deviceConfig = DevicePortImpls.DeviceConfig(appContext),
         )
         val executorRegistries = ProductionExecutorRegistry.fromContext(appContext, controllerLog = { line ->
             check(logEnabled) { "Local device logging disabled" }
@@ -523,7 +526,8 @@ class SessionRuntime(
 
     /**
      * FR-49 ③ / 契约 301 S1：会话建立即上报环境快照（appVersion/workVersion/
-     * 分辨率/processSessionId/previousExitReason/logHealth）——socketType=2、
+     * 分辨率/processSessionId/previousExitReason/logHealth + M3-4 configVersions
+     * 块[设备域运行中生效版本，可选携带]）——socketType=2、
      * 无 commandId（自动上报非指令产物，服务端 301 上报分支消费）。
      * previousExitReason：SP 标记位近似（stop 正常落 marker，下次启动读后清；
      * 进程被杀无 marker → "unexpected_process_death" 无法区分冷启，v0.1 登记近似口径）。
@@ -549,6 +553,14 @@ class SessionRuntime(
                         put("todayFile", today.name)
                         put("todayBytes", if (today.isFile) today.length() else 0L)
                     })
+                    // M3-4 设备域回报②（WAVE5-T2a，docs/17 §4.4）：configVersions
+                    // 块=各域运行中生效版本（服务端据以推进 config_state.runtime；
+                    // 伪版本拒收）。runtime_window 数据源=AppSettings 版本键——
+                    // 未经过 601 服务端配置（或本地编辑后清除）=无键=域不回报
+                    //（unreportable 如实，不伪报）。
+                    AppSettings(appContext).runtimeWindowConfigVersion?.let { v ->
+                        put("configVersions", buildJsonObject { put("runtime_window", v) })
+                    }
                 },
             )
             portHub.loop?.sendReportBeans(listOf(bean))

@@ -23,7 +23,8 @@ import org.junit.Test
 /**
  * 管理台指令目录 × 端侧载荷解析路径契约一致性（2026-11-05 契约冻结车道）。
  *
- * 数据源 = `protocol/fixtures/admin-command-examples.json`（52 条目录示例的跨语言
+ * 数据源 = `protocol/fixtures/admin-command-examples.json`（53 条目录示例的跨语言
+ * 交换夹具[52 条冻结基线 + 601 M3-4 设备域试点追加，2026-11-14 WAVE5-T2a]；
  * 交换夹具；与 `server/internal/admin/catalog.go` adminCommandCatalog 逐字节同步，
  * 同步性由 Go 侧 TestCatalogExamplesFixtureInSync 锁定——本测试不依赖 Go 代码，
  * Go 侧不依赖本测试，夹具是唯一交接面）。
@@ -52,8 +53,8 @@ class CatalogExampleContractTest {
             val o = it.jsonObject
             CatalogEntry(o["type"]!!.jsonPrimitive.longOrNull!!, o["name"]!!.jsonPrimitive.content, o["example"]!!.jsonPrimitive.content)
         }
-        assertEquals("目录夹具应与 openapi 注册表同面 52 条", 52, entries.size)
-        assertEquals("夹具 type 不得重复", 52, entries.map { it.type }.toSet().size)
+        assertEquals("目录夹具应与 openapi 注册表同面 53 条（52 冻结基线+601 M3-4 追加）", 53, entries.size)
+        assertEquals("夹具 type 不得重复", 53, entries.map { it.type }.toSet().size)
         return entries
     }
 
@@ -70,7 +71,7 @@ class CatalogExampleContractTest {
     }
 
     @Test
-    fun `全部52条目录示例经执行器载荷解析路径可消费`() {
+    fun `全部53条目录示例经执行器载荷解析路径可消费`() {
         catalog().forEach { entry ->
             val intent = validIntent(entry)
             assertEquals("解析产物指令号须与目录编号一致", entry.type.toLong(), intent.commandType.toLong())

@@ -11,6 +11,7 @@ import android.os.StatFs
 import android.widget.Toast
 import cn.worktool.open.feature.executor.ports.AppConfigPort
 import cn.worktool.open.feature.executor.ports.CurrentCorpPort
+import cn.worktool.open.feature.executor.ports.DeviceConfigPort
 import cn.worktool.open.feature.executor.ports.DeviceResourcePort
 import cn.worktool.open.feature.executor.ports.DeviceResourceSnapshot
 import cn.worktool.open.feature.executor.ports.LogSnippet
@@ -221,6 +222,18 @@ object DevicePortImpls {
     /** 223：当前企业名（UI 域未接线 → null=未知，见类注）。 */
     object CurrentCorp : CurrentCorpPort {
         override fun currentCorpName(): String? = null
+    }
+
+    /**
+     * 601 设备运行时段配置落盘（M3-4 试点，WAVE5-T2a）：AppSettings 三键+版本键
+     * 同一 commit（原子——半套=撕裂，见 AppSettings.applyRuntimeWindowConfig）；
+     * 301 configVersions 数据源=runtimeWindowConfigVersion（无服务端配置史=null）。
+     */
+    class DeviceConfig(private val context: Context) : DeviceConfigPort {
+        private val settings get() = AppSettings(context)
+        override fun applyRuntimeWindow(version: Long, enabled: Boolean, startMinute: Int, endMinute: Int): Boolean =
+            settings.applyRuntimeWindowConfig(version, enabled, startMinute, endMinute)
+        override fun runtimeWindowVersion(): Long? = settings.runtimeWindowConfigVersion
     }
 
     /** 243：相册下载真实；个微扫码=诚实失败（FR-56 未交付，见类注）。 */

@@ -838,11 +838,16 @@ func (h *Hub) dispatchV2Payload(ctx context.Context, s *v2Session, env *wire.Env
 				continue
 			}
 			if _, err := h.Pipeline.HandleResultFromTarget(ctx, s.DeviceID, commandID, r); err != nil {
-				h.Log.Printf("gateway: 结果处理 commandId=%s: %v", commandID, err)
-				if errors.Is(err, scheduler.ErrResultSourceTarget) || errors.Is(err, sqlite.ErrQueryOwnerChanged) || errors.Is(err, sqlite.ErrQueryEventOwnerMissing) {
-					resultOwnerRejected = true
+					h.Log.Printf("gateway: 结果处理 commandId=%s: %v", commandID, err)
+					if errors.Is(err, scheduler.ErrResultSourceTarget) || errors.Is(err, sqlite.ErrQueryOwnerChanged) || errors.Is(err, sqlite.ErrQueryEventOwnerMissing) {
+						resultOwnerRejected = true
+					}
+				} else if r.Type == wire.TypeDeviceRuntimeWindow {
+					// M3-4 设备域回报①（WAVE5-T2a）：601 成功回执 metaJson
+					// configAck{domain,version} → 推进 persisted（伪版本拒收）。
+					// 仅在结果帧被管线接纳（err==nil）后推进——拒源回执不授信。
+					h.consumeDeviceConfigAck(ctx, s, r, commandID, now)
 				}
-			}
 		case t == wire.TypeReceiveMessageList || t == wire.TypeRobotLog || t == wire.TypeRobotErrorLog:
 			// 上报：审计 + 回调 outbox（仅元数据不 echo 内容，docs/02 §6.1）
 			kind := "report"
@@ -915,6 +920,89 @@ func (h *Hub) consumeEnvSnapshot301(ctx context.Context, s *v2Session, item json
 			_ = tx.Commit()
 		}
 	}
+	// M3-4 设备域回报②（WAVE5-T2a）：301 configVersions 块 → 推进 runtime。
+	// 与企微版本汇聚同尺：尽力推进，失败仅日志+审计不阻断会话；未携块（旧端
+	// 设备）= 无回报能力，域保持 unreportable 不动。
+	h.consumeDeviceConfigVersions301(ctx, s, item, now)
+}
+
+// consumeDeviceConfigVersions301 消费 301 环境快照顶层 configVersions 块
+// （端侧 SessionRuntime.sendEnvSnapshot301 会话建立自动上报的运行中生效版本，
+// docs/17 §4.4「设备域回报②」）。试点域=runtime_window（全域键 device.<id>.
+// runtime_window）；伪版本（> desired 或域未开通）拒收并审计（fail-closed，
+// kind=config_ack_rejected），陈旧回报幂等跳过。
+func (h *Hub) consumeDeviceConfigVersions301(ctx context.Context, s *v2Session, item json.RawMessage, now time.Time) {
+	versions, err := wire.ConfigVersionsSnapshot(item)
+	if err != nil {
+		h.Log.Printf("gateway: 301 configVersions 块形状非法 deviceId=%s: %v", s.DeviceID, err)
+		h.auditDeviceConfigRejected(ctx, s.DeviceID, "runtime", 0, "301 configVersions 形状非法: "+err.Error(), now)
+		return
+	}
+	if versions == nil {
+		return
+	}
+	version, ok := versions[wire.DeviceRuntimeWindowDomain]
+	if !ok {
+		return
+	}
+	adv, aerr := h.DB.AdvanceDeviceConfigRuntime(ctx, deviceRuntimeWindowDomain(s.DeviceID), version, now)
+	if aerr != nil {
+		h.Log.Printf("gateway: 301 configVersions 推进失败 deviceId=%s: %v", s.DeviceID, aerr)
+		return
+	}
+	if adv.Pseudo {
+		h.auditDeviceConfigRejected(ctx, s.DeviceID, "runtime", version, "伪版本（>desired 或域未开通）", now)
+		return
+	}
+	if adv.Advanced {
+		h.Log.Printf("gateway: 301 configVersions 推进 runtime deviceId=%s runtime_window→v%d", s.DeviceID, version)
+	}
+}
+
+// consumeDeviceConfigAck 消费 601 成功回执 metaJson.configAck{domain,version}
+// （docs/17 §4.4「设备域回报①」：设备已按该版本写入 AppSettings 落盘）→
+// 推进 persisted；伪版本拒收并审计（fail-closed）。
+func (h *Hub) consumeDeviceConfigAck(ctx context.Context, s *v2Session, r *wire.ExecResult, commandID string, now time.Time) {
+	claim, present, err := wire.ConfigAckClaimFromResult(r)
+	if err != nil {
+		h.Log.Printf("gateway: 601 configAck 形状非法 deviceId=%s commandId=%s: %v", s.DeviceID, commandID, err)
+		h.auditDeviceConfigRejected(ctx, s.DeviceID, "persisted", 0, "configAck 形状非法: "+err.Error(), now)
+		return
+	}
+	if !present {
+		// 成功回执未携 configAck：不推进（域保持既有态）；不做惩罚性审计
+		//（旧端/异常端混合面，unreportable 语义由设置页如实呈现）。
+		return
+	}
+	adv, aerr := h.DB.AdvanceDeviceConfigAck(ctx, deviceRuntimeWindowDomain(s.DeviceID), claim.Version, now)
+	if aerr != nil {
+		h.Log.Printf("gateway: configAck 推进失败 deviceId=%s commandId=%s: %v", s.DeviceID, commandID, aerr)
+		return
+	}
+	if adv.Pseudo {
+		h.auditDeviceConfigRejected(ctx, s.DeviceID, "persisted", claim.Version, "伪版本（>desired 或域未开通）", now)
+		return
+	}
+	if adv.Advanced {
+		h.Log.Printf("gateway: configAck 推进 persisted deviceId=%s runtime_window→v%d commandId=%s", s.DeviceID, claim.Version, commandID)
+	}
+}
+
+// auditDeviceConfigRejected 伪版本/形状拒收留痕（config_ack_rejected；fail-closed
+// 证据面——audit_log 不可毁，版本演进史依赖审计行，docs/17 §4.8.4）。
+func (h *Hub) auditDeviceConfigRejected(ctx context.Context, deviceID, channel string, version int64, reason string, now time.Time) {
+	tx, txErr := h.DB.Tx(ctx)
+	if txErr != nil {
+		return
+	}
+	detail := "channel=" + channel + " version=" + strconv.FormatInt(version, 10) + " reason=" + reason
+	_ = h.DB.InsertAudit(ctx, tx, "config_ack_rejected", deviceID, string(truncateForAudit([]byte(detail), 512)), now)
+	_ = tx.Commit()
+}
+
+// deviceRuntimeWindowDomain 拼设备域全域键（试点域 runtime_window）。
+func deviceRuntimeWindowDomain(deviceID string) string {
+	return "device." + deviceID + "." + wire.DeviceRuntimeWindowDomain
 }
 
 // receiptContent 为入向结果帧的回执内容（inbound_events.receipt 存储形态）。

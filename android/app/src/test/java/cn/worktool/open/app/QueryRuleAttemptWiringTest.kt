@@ -170,6 +170,7 @@ class QueryRuleAttemptWiringTest {
             report = unused(), session = unused(), loop = unused(), console = unused(), queue = unused(),
             resources = unused(), logs = unused(), logUpload = unused(), remoteFiles = unused(),
             qrJoin = unused(), appConfig = unused(), corp = unused(),
+            deviceConfig = unused(),
         )
         val queryInstances = mutableListOf<QueryResultSink>()
         val sinkInstances = mutableListOf<StructuredResultSink>()

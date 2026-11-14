@@ -39,12 +39,12 @@ func TestAdminCommandCatalogData(t *testing.T) {
 			}
 		}
 	}
-	if len(adminCommandCatalog) != 52 {
-		t.Fatalf("目录应与 openapi 注册表同面 52 条，实际 %d", len(adminCommandCatalog))
+	if len(adminCommandCatalog) != 53 {
+		t.Fatalf("目录应与 openapi 注册表同面 53 条（52 冻结基线+601 追加），实际 %d", len(adminCommandCatalog))
 	}
 }
 
-// TestCatalogExamplesFixtureInSync（2026-11-05 契约冻结车道）：目录 52 条 example
+// TestCatalogExamplesFixtureInSync（2026-11-05 契约冻结车道）：目录 53 条 example（52 冻结基线+601 M3-4 追加）
 // 与跨语言交换夹具 protocol/fixtures/admin-command-examples.json 逐字节一致。
 // 夹具是 Kotlin 侧 CatalogExampleContractTest（每条 example 经端侧执行器载荷解析
 // 路径 IntentNormalizer 断言可消费）的唯一数据源——本测试锁「catalog 即夹具」，
@@ -210,16 +210,16 @@ func TestCatalogAd3AdjudicatedFaces(t *testing.T) {
 }
 
 // TestSpecSection42RequiredInSync（2026-11-12 W2-1 协议车道登记补行，P4 C-8 收口
-// 配套；同日 W6 独审 F-2 注释对齐；2026-11-13 W4Q6 增 244 扩为九型）：spec.md
-// §4.2 为 W-M5/W-M6 扩展段九型（236/237/238/239/240/244/512/514/515）补行后，
-// 登记面与本目录契约面必须保持一致——①九型在 §4.2 表内有行且常量名与上游 APK
-// 常量实证一致；②§4.2 表下「补行九型必填集」块与目录 Required 逐字一致。断言面
+// 配套；同日 W6 独审 F-2 注释对齐；2026-11-13 W4Q6 增 244 扩为九型；2026-11-14 WAVE5-T2a 增 601 扩为十型——M3-4 设备域试点纯追加，九型冻结基线不动）：spec.md
+// §4.2 为扩展段十型（236/237/238/239/240/244/512/514/515/601）补行后，
+// 登记面与本目录契约面必须保持一致——①十型在 §4.2 表内有行且常量名一致（W-M5/W-M6 九型与上游 APK
+// 常量实证一致；601=WorkTool-Open 设备配置扩展段自拟常量）；②§4.2 表下「补行十型必填集」块与目录 Required 逐字一致。断言面
 // 与实现严格一致（F-2 修正原注「块内顺序=目录顺序」的过宽声明）：只锁——条目数
-// 恰为九且键集=九型；每型条目文本与 strings.Join(Required, ", ") 逐字相等（单行
+// 恰为十且键集=十型；每型条目文本与 strings.Join(Required, ", ") 逐字相等（单行
 // 内字段排列由此连带锁定与目录一致）；**不锁块内九条目之间的排列顺序**（当前按
 // 编号升序书写，属书写惯例非断言面）。任何一侧改动（目录必填增删/单行字段换序、
 // spec 表行删除/改名/必填块值改写）不同步另一侧即红——防「spec 登记」与「提交面
-// 契约」漂移复发（九型均不在 prevalidate 表内，fixtures 由
+// 契约」漂移复发（十型均不在 prevalidate 表内，fixtures 由
 // TestCatalogExamplesFixtureInSync 另行锁定，本测试补 spec 这第三面）。
 func TestSpecSection42RequiredInSync(t *testing.T) {
 	raw, err := os.ReadFile("../../../protocol/spec.md")
@@ -253,7 +253,8 @@ func TestSpecSection42RequiredInSync(t *testing.T) {
 		specConstants[typ] = strings.TrimSpace(fields[3])
 	}
 
-	// §4.2 表下「补行九型必填集」块：type → 必填列表（", " 分隔；「无」=空）。
+	// §4.2 表下「补行十型必填集」块：type → 必填列表（", " 分隔；「无」=空）。
+	// 601（WAVE5-T2a）：M3-4 设备域试点——常量名为我方自拟（上游无 6xx 页面）。
 	expectedConstants := map[int]string{
 		236: "DELETE_SINGLE_DIRECTIONAL_CONTACT",
 		237: "WEWORK_CLEAN_CACHE",
@@ -264,12 +265,13 @@ func TestSpecSection42RequiredInSync(t *testing.T) {
 		512: "GET_GROUP_MEMBER_INFO",
 		514: "GET_LOG_SNIPPET",
 		515: "GET_GROUP_NAME_INFO",
+		601: "DEVICE_RUNTIME_WINDOW",
 	}
 	specRequired := map[int]string{}
 	inBlock := false
 	for _, ln := range lines {
 		if !inBlock {
-			if strings.Contains(ln, "补行九型必填集") {
+			if strings.Contains(ln, "补行十型必填集") {
 				inBlock = true
 			}
 			continue

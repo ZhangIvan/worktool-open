@@ -85,11 +85,11 @@ func listOf(t *testing.T, env map[string]any) []any {
 
 // ---- ② 注册表扩容 ----
 
-// TestOpenAPIRegistryFullSurface 注册表全量断言：46 条（39 + 本批 7 条
-// 212/236/237/238/239/240/244），命名空间 intent 正确，无重复 type。
+// TestOpenAPIRegistryFullSurface 注册表全量断言：53 条（W-M6 扩容后 52 条基线
+// + 601 M3-4 设备域试点追加），命名空间 intent 正确，无重复 type。
 func TestOpenAPIRegistryFullSurface(t *testing.T) {
-	if len(openapiCommandRegistry) != 52 {
-		t.Fatalf("W-M6 扩容后注册表应 52 条，实际 %d", len(openapiCommandRegistry))
+	if len(openapiCommandRegistry) != 53 {
+		t.Fatalf("注册表应 53 条（52 条基线 + 601 M3-4 设备域试点追加），实际 %d", len(openapiCommandRegistry))
 	}
 	seen := map[int]bool{}
 	for _, it := range openapiCommandRegistry {
@@ -106,6 +106,7 @@ func TestOpenAPIRegistryFullSurface(t *testing.T) {
 		239: "openapi.v1.command.create_customer_group_live_qrcode",
 		240: "openapi.v1.command.add_group_board_webpage",
 		244: "openapi.v1.command.exit_group",
+		601: "openapi.v1.command.device_runtime_window",
 	}
 	for typ, intent := range want {
 		if got := OpenAPIIntent(typ); got != intent {

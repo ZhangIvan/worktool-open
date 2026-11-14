@@ -14,7 +14,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 对等计划全量批注册表（docs/10 §B 68 条矩阵 → 端侧可执行 66 条映射）：
+ * 对等计划全量批注册表（docs/10 §B 68 条矩阵 → 端侧可执行 66 条基线映射 + 601
+ * M3-4 设备域试点[2026-11-14 WAVE5-T2a] = 67 条）：
  * 覆盖集 / 011·101 双例外（非缺漏，docs/02 §3 分工）/ FR-53 风险级矩阵
  * （docs/10 §B 各批行 + FR-53 基线表）。
  */
@@ -23,7 +24,7 @@ class FullBatchRegistryTest {
     private val registry = ExecutorRegistry.defaultFullBatch(testBindings())
 
     @Test
-    fun `全量批-端侧可执行66条全覆盖`() {
+    fun `全量批-端侧可执行67条全覆盖（66基线+601 M3-4）`() {
         val expected = setOf(
             // 首批 8
             MessageTypes.SEND_MESSAGE, MessageTypes.INIT_GROUP, MessageTypes.UPDATE_GROUP,
@@ -61,9 +62,11 @@ class FullBatchRegistryTest {
             MessageTypes.ROBOT_CONTROLLER_TEST, ExtendedCommandTypes.QR_CODE_JOIN_GROUP,
             // B4 2
             MessageTypes.PUSH_MICROPROGRAM, MessageTypes.PUSH_OFFICE,
+            // M3-4 设备域试点 1（WAVE5-T2a，2026-11-14）：601 运行时段配置落盘
+            MessageTypes.DEVICE_RUNTIME_WINDOW,
         )
-        assertEquals("全量批 = 8+4+22+30+2 = 66 条", expected, registry.supportedTypes)
-        assertEquals(66, registry.supportedTypes.size)
+        assertEquals("全量批 = 8+4+22+30+2+1 = 67 条（66 基线 + 601 M3-4 追加）", expected, registry.supportedTypes)
+        assertEquals(67, registry.supportedTypes.size)
         assertTrue("首批 8 条是全量批子集", ExecutorRegistry.defaultFirstBatch(
             cn.worktool.open.feature.executor.fake.RecordingQuerySink(),
             cn.worktool.open.feature.executor.fake.FakeLocalFiles(mapOf(), null),

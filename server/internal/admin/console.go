@@ -1701,6 +1701,25 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		"note": "事件类回调开关（T3.5）：pushEventCallback 总门（101 被拉群/102 群名更新/103 群解散/104 被踢/105 好友通过 + 511/512/513/515 查询推送，默认开）；pushImage 图片 fileBase64 回调独立门（默认关）。改即生效（分发内核逐事件读 KV）",
 	}
 	eventCallbacks["configState"] = s.configStateBlock(ctx, "event_callbacks")
+	// M3-4 设备域试点（WAVE5-T2a）：设备域三态块投影（additive——设置页设备域
+	// 徽标数据面，UI=T2b）。仅列 config_state 已有设备域行（保存过期望值的设备）；
+	// runtimeWindow = KV 期望值（desired 语义，非设备实况——实况以三态版本为准）。
+	deviceConfigs := []map[string]any{}
+	if domains, derr := s.db.DeviceConfigDomains(ctx); derr == nil {
+		for _, domain := range domains {
+			entry := map[string]any{"domain": domain, "configState": s.configStateBlock(ctx, domain)}
+			if deviceID, _, ok := deviceConfigDomainParts(domain); ok {
+				entry["deviceId"] = deviceID
+			}
+			if raw, found, verr := s.settingGet(ctx, domain); verr == nil && found {
+				var vv map[string]any
+				if json.Unmarshal([]byte(raw), &vv) == nil {
+					entry["runtimeWindow"] = vv
+				}
+			}
+			deviceConfigs = append(deviceConfigs, entry)
+		}
+	}
 	tokens := map[string]any{}
 	if rows, err := s.db.QueryDump(ctx, `SELECT COUNT(*) FROM api_tokens WHERE status='active'`); err == nil && len(rows) == 1 {
 		tokens["activeTokens"] = atoiDefault(rows[0][0])
@@ -1708,7 +1727,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if rows, err := s.db.QueryDump(ctx, `SELECT COUNT(*) FROM recipient_whitelist`); err == nil && len(rows) == 1 {
 		tokens["whitelistEntries"] = atoiDefault(rows[0][0])
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"guard": guard, "breaker": breaker, "encryption": encryption, "eventCallbacks": eventCallbacks, "counts": tokens})
+	writeJSON(w, http.StatusOK, map[string]any{"guard": guard, "breaker": breaker, "encryption": encryption, "eventCallbacks": eventCallbacks, "deviceConfigs": deviceConfigs, "counts": tokens})
 }
 
 // handleGuardSettings PUT /api/v1/admin/settings/guard（限流/白名单策略：实时

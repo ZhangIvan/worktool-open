@@ -29,7 +29,14 @@ const (
 	TypeJournalReplay      = 904 // JOURNAL_REPLAY（端→云离线 journal 补报，spec §5.4.5）
 
 	minExecCallbackType = 201 // ExecCallbackBean.type 下界（schema exec-callback）
-	maxCommandType      = 509 // 指令/结果 type 上界
+	maxCommandType      = 509 // 指令/结果 type 上界（上游还原段）
+
+	// TypeDeviceRuntimeWindow 601 设备运行时段配置下发（M3-4 设备域试点，
+	// WAVE5-T2a；docs/17 §4.4）。6xx 段为 WorkTool-Open 设备配置扩展段（上游
+	// apifox 无 6xx 页面，同 9xx 控制段自分配逻辑）；其执行回执沿用
+	// ExecCallbackBean 形态（type=601），metaJson 携 configAck{domain,version}
+	// （解析见 config_ack.go）。
+	TypeDeviceRuntimeWindow = 601
 )
 
 // v2 会话 WS 关闭码（spec §5.2.5）。
@@ -288,7 +295,9 @@ type ExecResult struct {
 	RawMsg string `json:"rawMsg,omitempty"`
 }
 
-// IsExecResult 报告载荷项是否为执行结果（type ∈ 201~509 且携带 errorCode）。
+// IsExecResult 报告载荷项是否为执行结果（type ∈ 201~509 且携带 errorCode；
+// 6xx 设备配置段 601 的回执同为 ExecCallbackBean 形态，M3-4 起一并识别——
+// 上游还原段上界 509 不动，601 为显式白名单单点，602+ 未登记不识别）。
 func IsExecResult(item json.RawMessage) bool {
 	var probe struct {
 		Type      *int `json:"type"`
@@ -297,8 +306,11 @@ func IsExecResult(item json.RawMessage) bool {
 	if err := json.Unmarshal(item, &probe); err != nil {
 		return false
 	}
-	return probe.Type != nil && probe.ErrorCode != nil &&
-		*probe.Type >= minExecCallbackType && *probe.Type <= maxCommandType
+	if probe.Type == nil || probe.ErrorCode == nil {
+		return false
+	}
+	return (*probe.Type >= minExecCallbackType && *probe.Type <= maxCommandType) ||
+		*probe.Type == TypeDeviceRuntimeWindow
 }
 
 var errExecResultList = errors.New("wire/envelope: result target list must contain only strings")
