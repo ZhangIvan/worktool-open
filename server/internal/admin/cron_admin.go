@@ -339,3 +339,150 @@ func (s *Server) handleCronJobDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"jobId": jobID, "deleted": true})
 }
+
+// adminCronJobUpdateRequest 更新请求（W4 L5a，I-11）：部分更新语义——仅传
+// 变更字段（nil/缺省 = 不改，置空必填值 400）；无 riskClass（恒按类型分级，
+// 与创建面同纪律）。expectedNextFireMs 为可选乐观锁令牌（客户端读到的行版本
+// next_fire 毫秒；失配 409——防编辑与 TickCron/并发编辑交错丢更）。
+type adminCronJobUpdateRequest struct {
+	Name       *string         `json:"name"`
+	Target     *string         `json:"target"`
+	Type       *int            `json:"type"`
+	Params     map[string]any  `json:"params"`
+	Payload    json.RawMessage `json:"payload"`
+	CronExpr   *string         `json:"cronExpr"`
+	ApprovalID *string         `json:"approvalId"`
+	Timezone   *string         `json:"timezone"`
+
+	ExpectedNextFireMs int64 `json:"expectedNextFireMs"`
+}
+
+// handleCronJobUpdate PUT /api/v1/admin/cron-jobs/{jobId}：更新任务。载荷合成
+// 与创建同式（payload 优先；否则 {type:N, ...params}——type 未传时取现行
+// type）；timezone 经 v9 校验门（IANA 命名区，拒 Local/乱串）；调度面字段
+// （cronExpr/timezone）变更时 next_fire 按新表达式新区重算；审计
+// cron_job_updated + admin_cron_job_updated。
+func (s *Server) handleCronJobUpdate(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	admin := s.requireAdmin(w, r)
+	if admin == nil {
+		return
+	}
+	jobID := r.PathValue("jobId")
+	var req adminCronJobUpdateRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		(&adminError{http.StatusBadRequest, "INVALID_BODY",
+			"请求体解析失败/含未定义字段（须为 {name?,target?,type?,params?|payload?,cronExpr?,approvalId?,timezone?,expectedNextFireMs?}；不支持 riskClass——恒按类型分级）"}).write(w)
+		return
+	}
+	patch := scheduler.CronJobPatch{}
+	if req.Name != nil {
+		v := strings.TrimSpace(*req.Name)
+		if v == "" || len(v) > 128 {
+			(&adminError{http.StatusBadRequest, "INVALID_NAME", "name 传值必填且 ≤128 字符（置空非部分更新语义；清空须删除任务）"}).write(w)
+			return
+		}
+		patch.Name = &v
+	}
+	if req.Target != nil {
+		v := strings.TrimSpace(*req.Target)
+		if v == "" {
+			(&adminError{http.StatusBadRequest, "INVALID_TARGET", "target 传值必填（deviceId 或 v1:robotId）"}).write(w)
+			return
+		}
+		patch.Target = &v
+	}
+	if req.Type != nil {
+		v := *req.Type
+		patch.CommandType = &v
+	}
+	if req.CronExpr != nil {
+		v := strings.TrimSpace(*req.CronExpr)
+		if v == "" {
+			(&adminError{http.StatusBadRequest, "INVALID_CRON_EXPR", "cronExpr 传值必填（5 字段：min hour dom mon dow；置空非部分更新语义）"}).write(w)
+			return
+		}
+		patch.CronExpr = &v
+	}
+	if req.ApprovalID != nil {
+		v := strings.TrimSpace(*req.ApprovalID)
+		patch.ApprovalID = &v
+	}
+	if req.Timezone != nil {
+		v := strings.TrimSpace(*req.Timezone)
+		if _, err := scheduler.ValidateCronTimezone(v); err != nil {
+			(&adminError{http.StatusBadRequest, "INVALID_TIMEZONE",
+				"timezone 须为命名 IANA 时区（如 Asia/Shanghai）+ UTC；拒 Local（随宿主机漂移不可复现）与不可加载乱串（v9 语义）"}).write(w)
+			return
+		}
+		patch.Timezone = &v
+	}
+	if req.ExpectedNextFireMs < 0 {
+		(&adminError{http.StatusBadRequest, "INVALID_EXPECTED_NEXT", "expectedNextFireMs 须为 ≥0 毫秒（0=不带乐观锁令牌）"}).write(w)
+		return
+	}
+	// 载荷合成：payload 优先（原文透传，校验在 scheduler）；否则 params 合成
+	// {type:effType, ...params}——effType = 传入 type 或现行 type（需读行）。
+	if len(req.Payload) > 0 {
+		v := string(req.Payload)
+		patch.Payload = &v
+	} else if req.Params != nil {
+		effType := 0
+		if req.Type != nil {
+			effType = *req.Type
+		} else if cur, ok, err := s.pipeline.GetCronJob(r.Context(), jobID); err != nil {
+			s.storeError(w, err)
+			return
+		} else if !ok {
+			(&adminError{http.StatusNotFound, "CRON_JOB_NOT_FOUND", "定时任务 " + jobID + " 不存在"}).write(w)
+			return
+		} else {
+			effType = cur.CommandType
+		}
+		obj := map[string]any{"type": effType}
+		for k, v := range req.Params {
+			obj[k] = v
+		}
+		raw, merr := json.Marshal(obj)
+		if merr != nil {
+			(&adminError{http.StatusBadRequest, "INVALID_PAYLOAD", "params 序列化失败: " + merr.Error()}).write(w)
+			return
+		}
+		v := string(raw)
+		patch.Payload = &v
+	}
+	job, changed, err := s.pipeline.UpdateAuthorizedAdminCronJob(r.Context(), jobID, patch, req.ExpectedNextFireMs, admin.TokenHash)
+	if err != nil {
+		switch {
+		case errors.Is(err, sqlite.ErrNotFound):
+			(&adminError{http.StatusNotFound, "CRON_JOB_NOT_FOUND", "定时任务 " + jobID + " 不存在"}).write(w)
+		case errors.Is(err, scheduler.ErrCronJobConcurrentUpdate):
+			(&adminError{http.StatusConflict, "CRON_JOB_CONFLICT",
+				"任务行已被并发修改（TickCron 触发推进/并发编辑）；请重读任务后携新 expectedNextFireMs 重试"}).write(w)
+		default:
+			var ge *scheduler.GuardError
+			if errors.As(err, &ge) {
+				status := http.StatusForbidden
+				if ge.Code == scheduler.ErrCodeApprovalMismatch {
+					status = http.StatusConflict
+				}
+				(&adminError{status, ge.Code, ge.Msg}).write(w)
+				return
+			}
+			var inputErr *scheduler.CronInputError
+			if errors.As(err, &inputErr) {
+				(&adminError{http.StatusBadRequest, "INVALID_CRON_INPUT", inputErr.Error()}).write(w)
+				return
+			}
+			s.writeAdminMutationError(w, err)
+		}
+		return
+	}
+	row := s.cronJobRow(r.Context(), job)
+	s.log.Printf("admin: 更新定时任务 %s fields=%v（乐观锁令牌=%t）", jobID, changed, req.ExpectedNextFireMs > 0)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"job": row, "nextFireMs": row.NextFireMs, "changed": changed,
+	})
+}

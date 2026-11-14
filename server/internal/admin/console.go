@@ -2036,18 +2036,23 @@ func (s *Server) handleWhitelist(w http.ResponseWriter, r *http.Request) {
 
 // handleTokensList GET /api/v1/admin/tokens（全部令牌只读投影：hash 前 8 位 +
 // scope（admin 保留名 → 管理面）/租户/状态/时间；原始值不可再生，永不出现在
-// 响应）。签发/吊销走既有 /robots/{robotId}/openapi-tokens 与 IssueAdminToken。
+// 响应）。签发/吊销走既有 /robots/{robotId}/openapi-tokens 与 IssueAdminToken；
+// 轮换走 M3-3 POST /tokens/{tokenHashPrefix}/rotate。鉴权 = requireReadonly
+// （M3-3：admin 与 readonly 令牌均放行——本端点即 readonly 面冻结白名单首项）。
+// M3-3 投影扩展：rotatedFrom（轮换链前驱，空=非轮换乘品）+ valid（有效态 =
+// active 且未过期）。
 func (s *Server) handleTokensList(w http.ResponseWriter, r *http.Request) {
-	if s.requireAdmin(w, r) == nil {
+	if s.requireReadonly(w, r) == nil {
 		return
 	}
 	rows, err := s.db.QueryDump(r.Context(), `
-SELECT substr(token_hash,1,8), robot_id, tenant, status, created_ms, COALESCE(last_used_ms,0), COALESCE(scope,'robot'), COALESCE(expires_ms,0)
+SELECT substr(token_hash,1,8), robot_id, tenant, status, created_ms, COALESCE(last_used_ms,0), COALESCE(scope,'robot'), COALESCE(expires_ms,0), COALESCE(rotated_from,'')
 FROM api_tokens ORDER BY created_ms DESC LIMIT 500`)
 	if err != nil {
 		s.storeError(w, err)
 		return
 	}
+	nowMs := int(s.now().UTC().UnixMilli())
 	items := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
 		scope := "robot:" + row[1]
@@ -2057,17 +2062,23 @@ FROM api_tokens ORDER BY created_ms DESC LIMIT 500`)
 		case approverScopeRobotID:
 			scope = "approver（决议面，P0-3）"
 		}
+		exp := atoiDefault(row[7])
 		item := map[string]any{
 			"hashPrefix8": row[0], "robotId": row[1], "scope": scope, "tenant": row[2],
 			"status": row[3], "createdMs": atoiDefault(row[4]),
-			// T3.9（additive）：显式 scope 列 + 过期投影（完整投影扩展=M3 卡）。
+			// T3.9（additive）：显式 scope 列 + 过期投影。
 			"tokenScope": row[6],
+			// M3-3（additive）：有效态（active 且未过期）+ 轮换链前驱。
+			"valid": row[3] == "active" && (exp == 0 || exp > nowMs),
 		}
-		if exp := atoiDefault(row[7]); exp > 0 {
+		if exp > 0 {
 			item["expiresMs"] = exp
 		}
 		if used := atoiDefault(row[5]); used > 0 {
 			item["lastUsedMs"] = used
+		}
+		if row[8] != "" {
+			item["rotatedFrom"] = row[8]
 		}
 		items = append(items, item)
 	}
