@@ -103,9 +103,12 @@ class CommandCatalogFixtureTest {
         val byType = entries.associateBy { it.type }
         for ((type, name, exampleContains) in listOf(
             Triple(203, "发送文本消息", "\"titleList\":[\"成员甲\"]"),
-            Triple(206, "创建群（拉人/公告/备注）", "\"groupName\":\"交付群\""),
+            // 以下三条为 W4 AD-3 用户裁定值（2026-11-14"REC 按建议"）后的契约锚：
+            // 206 行名去"备注"（REC-206）；225 Required 改 memberName 主名（D7）；
+            // 206/207 示例含 selectList/removeMembers（207 踢人面 W3R4）。
+            Triple(206, "创建群（拉人/公告）", "\"groupName\":\"交付群\""),
             Triple(207, "修改群配置（含拉人/踢人）", "\"announcement\":\"新公告\""),
-            Triple(225, "修改群成员备注/标签", "\"friend\":{\"name\":\"成员乙\""),
+            Triple(225, "修改群成员备注/标签", "\"memberName\":\"成员乙\""),
             Triple(212, "通过全部待处理好友请求", "{\"type\":212}"),
             Triple(501, "查询群信息（按名单）", "\"selectList\":["),
             Triple(502, "查询好友列表", "{\"type\":502}"),
