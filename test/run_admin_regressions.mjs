@@ -27,6 +27,7 @@ const suites = [
   "admin_queue_clear_async.spec.mjs",
   "admin_consistency_matrix.spec.mjs",
   "admin_u02_states_completion.spec.mjs",
+  "admin_w4l5b_m3_admin.spec.mjs", // W4 L5b（M3-2 时区 UI/预览/PUT 编辑 + M3-3 rotate/readonly 管理面）
 ];
 
 // Individual suites may support overlays for diagnostics. Never silently accept

@@ -102,7 +102,12 @@ const canned = [
   [/^\/api\/v1\/admin\/logs\/executions/, () => ({ events: [{ commandId: CMD_ID, target: "dev-1", type: 203, riskClass: "L0", edge: "E01", fromState: "", toState: "queued", event: "created", detail: "受理", atMs: NOW }], count: 1, limit: 50, offset: 0 })],
   [/^\/api\/v1\/admin\/logs\/audit/, () => ({ entries: [{ id: 1, kind: "admin_command_submitted", subject: "cmd-9", detail: "target=dev-1 type=203 dryRun=false actor=admin-token:abcd1234 state=queued idemKey=k1", atMs: NOW }], count: 1, limit: 50, offset: 0 })],
   [/^\/api\/v1\/admin\/callbacks$/, () => ({ callbacks: [{ robotId: "robot-x", type: 1, typeName: "指令结果回调", callbackUrl: "http://127.0.0.1:9999/cb", enabled: true }], count: 1 })],
-  [/^\/api\/v1\/admin\/tokens$/, () => ({ tokens: [{ hashPrefix8: "abcd1234", robotId: "robot-x", scope: "robot:robot-x", tenant: "default", status: "active", createdMs: NOW }], count: 1 })],
+  [/^\/api\/v1\/admin\/tokens$/, () => ({ tokens: [
+    // W4 L5b M3-3 期望值同步：夹具扩为两行——robot 现行令牌 + readonly 轮换乘品
+    // （tokenScope/rotatedFrom/valid 为 L5a 投影扩展，additive）。
+    { hashPrefix8: "abcd1234", robotId: "robot-x", scope: "robot:robot-x", tokenScope: "robot", tenant: "default", status: "active", createdMs: NOW, valid: true },
+    { hashPrefix8: "ffff0000", robotId: "robot-y", scope: "robot:robot-y", tokenScope: "readonly", tenant: "default", status: "active", createdMs: NOW + 1, rotatedFrom: "eeee9999", valid: true },
+  ], count: 2 })],
   [/^\/api\/v1\/admin\/overview$/, () => ({ devicesOnline: 1, devicesTotal: 3, todayCommands: 24, todaySucceeded: 18, todayFailed: 2, todayErrorRate: 0.1, pendingApprovals: 1, queuedCommands: 1, pendingCallbacks: 0, recentCallbacks: [] })],
   // S5 熔断参数表单提交路径：PUT settings/breaker 应答（服务端 handleBreakerSettings 形态：
   // applied + 应用后的五字段 + source=persisted）
@@ -114,7 +119,10 @@ const canned = [
     eventCallbacks: { pushEventCallback: true, pushImage: false, source: "default" },
     counts: { activeTokens: 2, whitelistEntries: 1 },
   })],
-  [/^\/api\/v1\/admin\/cron-jobs/, () => ({ jobs: [{ jobId: "job-1", name: "巡检", target: "robot-x", type: 503, cronExpr: "30 9 * * *", riskClass: "L0", approvalId: "", enabled: true, lastFireMs: 0, lastCommandId: "", lastResult: "", nextFireMs: NOW, createdAtMs: NOW }], count: 1 })],
+  [/^\/api\/v1\/admin\/cron-jobs/, () => ({ jobs: [{ jobId: "job-1", name: "巡检", target: "robot-x", type: 503, cronExpr: "30 9 * * *", riskClass: "L0", approvalId: "", enabled: true, lastFireMs: 0, lastCommandId: "", lastResult: "", nextFireMs: NOW, createdAtMs: NOW,
+    // W4 L5b M3-2 期望值同步：时区投影（timezone + nextFireLocal=服务端按任务时区
+    // 换算的本地墙钟；NOW=06:00Z → 上海 14:00+08:00）。
+    timezone: "Asia/Shanghai", nextFireLocal: "2026-11-04T14:00:00+08:00" }], count: 1 })],
 ];
 
 /* ---------- 沙箱（最小 DOM stub + 可切换的 fetch） ---------- */
@@ -246,13 +254,13 @@ const renderCases = [
   ["renderCommands", ["任务中心", "创建任务", "干跑", "详情", "选中任务", "结果未知"]],
   ["renderQueue", ["指令队列", "移到队首", "取消待执行", "清空该目标队列", "最长等待"]],
   ["renderApprovals", ["审批", "决议令牌", "通过审批", "审批前核对", "去处理"]],
-  ["renderCronJobs", ["定时任务", "cron", "预览触发时刻", "启用中", "今日计划预览"]],
+  ["renderCronJobs", ["定时任务", "cron", "预览触发时刻", "启用中", "今日计划预览", "时区", "编辑"]],
   ["renderBatches", ["批量执行", "新建批次", "批次直达", "批次列表", "childKey"]],
   ["renderObsExecLogs", ["执行日志", "结构化事件", "原始记录", "打开任务轨迹", "结果未知"]],
   ["renderCallbackLogs", ["回调记录", "下次尝试", "不会自动重试", "未投递", "接收器"]],
   ["renderAuditLogs", ["系统审计日志", "主体（谁）", "动作（做了什么）", "对象（对什么）", "提交了指令任务"]],
   ["renderCallbacks", ["回调配置", "回调类型说明", "保存", "http://127.0.0.1:9999/cb", "投递链路"]],
-  ["renderApi", ["OpenAPI 接入", "令牌凭据", "吊销该 robot 全部有效令牌", "一次显示", "签发令牌"]],
+  ["renderApi", ["OpenAPI 接入", "令牌凭据", "吊销该 robot 全部有效令牌", "一次显示", "签发令牌", "轮换", "READONLY_SCOPE"]],
   ["renderSettings", ["系统安全设置", "限流与接收对象白名单", "全局熔断器", "通讯加密", "风险分级查询", "保存安全草稿"]],
 ];
 for (const [fn, marks] of renderCases) {
@@ -790,6 +798,43 @@ section("S5. 熔断参数调整表单（可折叠/提交/400 回显）");
     breakerPutStatus = 200;
   }
   sandbox.location.hash = "#/home";
+}
+
+/* ---------- J. W4 L5b M3 面在位（M3-2 时区 UI + M3-3 rotate/readonly 消费面） ----------
+ * 深行为（提交体/PUT/POST 流/并发 409/陈旧栅栏）由 test/admin_w4l5b_m3_admin.spec.mjs
+ * 锁定；本节锁「页面级标记 + 投影消费 + 纯函数取法」不回退。 */
+section("J. W4 L5b M3 面（时区选择/本地墙钟/轮换/readonly 呈现）");
+{
+  ok(html.includes("id='cjr-tz'") && html.includes("id='cjr-tz-custom'"), "M3-2：cron 表单时区选择器 + 自定义输入在位");
+  ok(sandbox.CRON_TZ_COMMON[0] === "UTC" && sandbox.CRON_TZ_COMMON.includes("Asia/Shanghai")
+     && sandbox.CRON_TZ_COMMON.includes("America/New_York"), "M3-2：常用 IANA 列表（UTC 首位=服务端缺省）");
+  ok(sandbox.cronTzValid("UTC") && sandbox.cronTzValid("Asia/Shanghai") &&
+     !sandbox.cronTzValid("Local") && !sandbox.cronTzValid("") && !sandbox.cronTzValid("Not/A Zone"),
+    "M3-2：cronTzValid 预检（IANA 命名形态；Local/空/含空格拒）");
+  ok(sandbox.fmtZoneLocal("2026-11-04T14:00:00+08:00") === "2026-11-04 14:00 UTC+08:00" &&
+     sandbox.fmtZoneLocal("2026-11-04T06:00:00Z") === "2026-11-04 06:00 UTC+00:00" &&
+     sandbox.fmtZoneLocal("bad") === "—", "M3-2：fmtZoneLocal 纯格式化（RFC3339→墙钟；非法输入 —）");
+  const pv = sandbox.cronPreviewText({ previewUtc: ["2026-11-05T01:30:00Z", "2026-11-05T02:30:00Z"] }, "Asia/Shanghai", null);
+  ok(pv.includes("墙钟预览") && pv.includes("Asia/Shanghai") && pv.includes("01:30（Shanghai 墙钟）") &&
+     pv.includes("以保存后服务端计算为准"), "M3-2：非 UTC 预览=墙钟重标 + 服务端权威取法说明", pv);
+  const pvUtc = sandbox.cronPreviewText({ previewUtc: ["2026-11-05T01:30:00Z"] }, "UTC", null);
+  ok(pvUtc.includes("权威") && !pvUtc.includes("墙钟预览"), "M3-2：UTC 预览即权威（端点按 UTC 评估）", pvUtc);
+  // D 段渲染后的消费面（夹具含 timezone/nextFireLocal + readonly/rotatedFrom 令牌）
+  sandbox.renderCronJobs();
+  await settle();
+  ok(els["cj-body"].innerHTML.includes("14:00 +08:00"), "M3-2：列表下次触发双行（紧凑墙钟 HH:mm ±HH:MM，源=服务端 nextFireLocal）", els["cj-body"].innerHTML.slice(0, 200));
+  ok(els["cj-body"].innerHTML.includes("Asia/Shanghai 本地 2026-11-04 14:00 UTC+08:00"), "M3-2：完整墙钟入 title 悬停（不占窄列宽）", els["cj-body"].innerHTML.slice(0, 200));
+  ok(els["cj-body"].innerHTML.includes("Asia/Shanghai"), "M3-2：列表行呈现任务时区");
+  ok(els["cj-today"].innerHTML.includes("14:00 Shanghai"), "M3-2：今日预览按任务时区本地墙钟（源=服务端投影）", els["cj-today"].innerHTML.slice(0, 160));
+  ok(els["cj-body"].innerHTML.includes("data-cjedit='job-1'"), "M3-2：行级「编辑」入口（PUT 消费面）");
+  sandbox.renderApi();
+  await settle();
+  ok(els["tk-body"].innerHTML.includes("轮换自 eeee9999"), "M3-3：rotatedFrom 轮换链行内显示", els["tk-body"].innerHTML.slice(0, 200));
+  ok(els["tk-body"].innerHTML.includes("readonly（只读）") && els["tk-body"].innerHTML.includes("写操作 403 READONLY_SCOPE"),
+    "M3-3：readonly 标识 + 权限说明（写操作 403 的 UI 呈现）");
+  ok(els["tk-body"].innerHTML.includes("data-tkrot='abcd1234"), "M3-3：现行 robot 令牌行有「轮换」按钮");
+  ok(els["tk-body"].innerHTML.includes("data-tkrot='ffff0000"), "M3-3：readonly 现行令牌同样可轮换（服务端仅拒 admin/approver 目标）");
+  ok(view.innerHTML.includes("id='tk-rotated'"), "M3-3：轮换回执区（新原始值仅此一次显示载体）在位");
 }
 
 console.log(`\n结果：${passed} 过 / ${failed} 败`);

@@ -56,6 +56,15 @@ from wq2_admin_consistency_matrix import (  # noqa: E402
 REPO = HERE.resolve().parents[1]
 WIDE, NARROW = dict(width=1440, height=1000), dict(width=375, height=812)
 
+
+def reset_scroll(page):
+    """截图前把页面滚回顶部（计量归一）：交互步（fill/select_option/click）会按
+    Playwright 就地可见性自动滚动，全页截图把 sticky 顶栏拍在滚动位——顶栏下缘线
+    量测随交互滚动量漂移（W4 L5b 实测 x11 页 57→80），非页面本身布局差异。
+    scrollY=0 与无交互页的取证状态一致；不改变任何页面内容/对比度计量语义。"""
+    page.evaluate("window.scrollTo(0, 0)")
+    page.wait_for_timeout(80)
+
 # DOM 计量（像素审计②③⑥的 DOM 侧事实源；像素侧在判官脚本复核）：
 #  顶栏高度/位置、#content 盒、横向溢出、表格右缘、卡片 padding 阶、字号阶、
 #  空/错态插画（.empty/.bigempty::before 盒宽）、stalebox/banner 在位、
@@ -471,6 +480,7 @@ def main():
                             page.wait_for_timeout(1600)
                             rec["markers_ok"] = any(m in dom_text(page) for m in spec["markers"])
                             shot_path = shots / (key + ".png")
+                            reset_scroll(page)
                             page.screenshot(path=str(shot_path), full_page=True)
                             ctx.unroute("**/api/v1/admin/**")
                         elif kind == "stale":
@@ -491,6 +501,7 @@ def main():
                             page.wait_for_timeout(400)
                             rec["markers_ok"] = all(m in dom_text(page) for m in spec["stale_markers"])
                             shot_path = shots / (key + ".png")
+                            reset_scroll(page)
                             page.screenshot(path=str(shot_path), full_page=True)
                         elif kind == "x11":
                             ctx, page, errors = new_ctx(base, token, vp)
@@ -502,6 +513,7 @@ def main():
                             page.wait_for_timeout(900)
                             rec["markers_ok"] = all(m in dom_text(page) for m in spec["markers"])
                             shot_path = shots / (key + ".png")
+                            reset_scroll(page)
                             page.screenshot(path=str(shot_path), full_page=True)
                         else:  # plain / empty / modal
                             ctx, page, errors = new_ctx(base, token, vp)
@@ -525,6 +537,7 @@ def main():
                                     for m in spec["modal_markers"])
                             page.wait_for_timeout(350)
                             shot_path = shots / (key + ".png")
+                            reset_scroll(page)
                             page.screenshot(path=str(shot_path), full_page=True)
                         rec["dom"] = page.evaluate(DOMAUDIT_JS)
                         rec["js_errors"] = errors[:5]

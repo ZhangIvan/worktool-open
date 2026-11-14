@@ -213,8 +213,10 @@ await test('provably invalid params type name and field count fail before the du
  const h=harness();await settle();h.fill();h.el('cjr-name').value='中'.repeat(42);h.el('cjr-params').value='{"type":503}';h.el('cjr-create').click();assert.ok(h.el('modal-ok'));
 });
 await test('reviewed snapshot is escaped and persisted metadata never contains payload approval or credentials',async()=>{
- const h=harness();h.save('synthetic-secret');await settle();h.fill();h.el('cjr-name').value='<img src=x onerror=bad>';h.el('cjr-approval').value='synthetic-approval';h.el('cjr-create').click();assert.equal(h.el('modal-box').querySelectorAll('img,script').length,0);
- h.el('cjr-name').value='later';h.el('cjr-params').value='{"later":true}';h.el('modal-ok').click();await settle();const body=JSON.parse(h.posts[0].options.body);assert.deepEqual({...body,idempotencyKey:undefined},{name:'<img src=x onerror=bad>',target:'synthetic-device',cronExpr:'30 9 * * *',type:503,params:{},approvalId:'synthetic-approval',idempotencyKey:undefined});assertMinimal(h);
+ const h=harness();await h.save('synthetic-secret');await settle();h.fill();h.el('cjr-name').value='<img src=x onerror=bad>';h.el('cjr-approval').value='synthetic-approval';h.el('cjr-create').click();assert.equal(h.el('modal-box').querySelectorAll('img,script').length,0);
+ // W4 L5b M3-2 期望值同步：创建体现在恒含 timezone（时区选择缺省 UTC）——
+ // 字段新增（additive），既有键断言不降。
+ h.el('cjr-name').value='later';h.el('cjr-params').value='{"later":true}';h.el('modal-ok').click();await settle();const body=JSON.parse(h.posts[0].options.body);assert.deepEqual({...body,idempotencyKey:undefined},{name:'<img src=x onerror=bad>',target:'synthetic-device',cronExpr:'30 9 * * *',type:503,params:{},approvalId:'synthetic-approval',timezone:'UTC',idempotencyKey:undefined});assertMinimal(h);
 });
 for(const failure of ['missing','open','write','commit'])await test('storage '+failure+' fails closed without a volatile/keyless POST',async()=>{
  const database=intentDatabase();if(failure==='open')database.state.failOpen=true;const h=harness({database,noStorage:failure==='missing'});await settle();if(failure==='write')database.state.failWrite=true;if(failure==='commit')database.state.failCommit=true;await h.begin();assert.equal(h.posts.length,0);assert.equal(h.el('cjr-create').disabled,true);assert.ok(h.el('cjr-create-state').textContent.includes('持久存储不可用'));assert.equal(database.state.record,null);

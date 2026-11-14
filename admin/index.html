@@ -812,6 +812,60 @@ function fmtMs(ms) {
 
 function banner(msg) { var b = $("banner"); b.textContent = msg || ""; b.style.display = msg ? "block" : "none"; }
 function okmsg(msg) { var b = $("okmsg"); b.textContent = msg || ""; b.style.display = msg ? "block" : "none"; }
+/* M3-2（W4 L5b）时区墙钟辅助——取法说明（诚实边界，展示层不做时区数学）：
+   · 权威源=服务端：cron 列表/创建/更新响应均带 job.timezone 与 nextFireLocal
+     （RFC3339 含偏移；服务端按任务时区换算并做 DST 归一——缺口顺延/重复取首次）。
+     fmtZoneLocal 只做 RFC3339 → 可读墙钟的纯格式化。
+   · 客户端 tz 数据仅一处：cronTzValid() 用 Intl 预检自定义 IANA 名可解析（快败
+     改善体验；权威校验仍是服务端 ValidateCronTimezone → 400 INVALID_TIMEZONE；
+     Intl 不可用时不预拦，交服务端）。绝不在客户端重算 cron 触发时刻——与服务端
+     DST 归一语义分叉的风险由服务端单源承担。 */
+function fmtZoneLocal(rfc3339) {
+  var m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?(?:([+-])(\d{2}):?(\d{2})|Z)$/.exec(String(rfc3339 || ""));
+  if (!m) return "—";
+  var off = m[8] ? m[7] + m[8] + ":" + m[9] : "+00:00";
+  return m[1] + "-" + m[2] + "-" + m[3] + " " + m[4] + ":" + m[5] + " UTC" + off;
+}
+function tzShort(tz) {
+  var s = String(tz || "UTC");
+  return s === "UTC" ? "UTC" : s.split("/").pop().replace(/_/g, " ");
+}
+function cronTzValid(tz) {
+  var s = String(tz || "").trim();
+  if (!s || s === "Local") return false;
+  if (!/^[A-Za-z][A-Za-z0-9_+\-]*(\/[A-Za-z0-9_+\-]+)*$/.test(s)) return false;
+  try {
+    if (typeof Intl === "undefined" || !Intl.DateTimeFormat) return true; // 无客户端 tz 数据不预拦，服务端权威
+    new Intl.DateTimeFormat("en-US", { timeZone: s });
+    return true;
+  } catch (e) { return false; }
+}
+/* M3-2 表达式墙钟预览取法：预览端点（GET /cron-jobs/preview）按 UTC 评估表达式
+   （端点无时区参数——服务端 L5a 面未扩）。cron 墙钟字段在任何时区同值（字段
+   09:30 在 Asia/Shanghai 亦为 09:30 墙钟），故墙钟预览 = UTC 评估行重标所选时区；
+   绝对时刻与 DST 归一以保存后服务端按任务时区计算的 next_fire 为准（编辑带/
+   列表行的 nextFireLocal 即权威投影）。tz=UTC 时预览即权威。 */
+function cronPreviewText(preview, tz, editJob) {
+  var utc = (preview && preview.previewUtc) || [];
+  if (!utc.length) return "—";
+  var zone = cronTzValid(tz) ? String(tz).trim() : "UTC";
+  var head = zone === "UTC"
+    ? "下次触发（服务端按 UTC 评估，权威）："
+    : "墙钟预览（按 " + zone + " 解释表达式；预览端点按 UTC 评估——绝对时刻与 DST 归一以保存后服务端计算为准）：";
+  var lines = utc.map(function (s) {
+    var m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(String(s));
+    return m ? m[1] + " " + m[2] + "（" + tzShort(zone) + " 墙钟）" : String(s);
+  });
+  var tail = editJob && editJob.timezone ? "\n现行任务时区：" + editJob.timezone : "";
+  return head + "\n" + lines.join("\n") + tail;
+}
+/* M3-2 常用时区列表（IANA 命名区；UTC 恒在首位=服务端缺省。不在列表的存量值
+   由 fillTzSelect 以「当前值」选项回显，不静默改写）。 */
+var CRON_TZ_COMMON = ["UTC", "Asia/Shanghai", "Asia/Hong_Kong", "Asia/Taipei", "Asia/Singapore",
+  "Asia/Tokyo", "Asia/Seoul", "Asia/Kolkata", "Asia/Bangkok", "Asia/Jakarta", "Asia/Dubai",
+  "Europe/London", "Europe/Paris", "Europe/Berlin", "Europe/Moscow",
+  "America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles",
+  "America/Sao_Paulo", "Australia/Sydney", "Pacific/Auckland"];
 // api 封装（保留语义：Bearer 头/JSON 体/401 引导/错误横幅；P0-3：第 4 参 tok 可选——
 // 缺省用管理令牌，传入（决议请求）用 approver 决议令牌，决议只认 approver scope）
 // + 20s 超时（AbortController）——超时抛 err.timeout=true，由页面渲染
@@ -4805,39 +4859,45 @@ function cronReceipt(result, record, lookup) {
   return j;
 }
 function renderCronJobs() {
-  var owner = { authRevision: AUTH_REVISION, hash: location.hash, request: 0, preview: 0, pending: false };
+  // M3-2（W4 L5b）：editJob = 正在编辑的任务快照（jobId + 乐观锁令牌 nextFireMs +
+  // 时区回显源）；editPending = PUT 单飞。编辑不占用创建意图协议（意图仍只属于 POST）。
+  var owner = { authRevision: AUTH_REVISION, hash: location.hash, request: 0, preview: 0, pending: false,
+    editJob: null, editPending: false, jobs: null };
   CRON_OWNER = owner;
   $("view").innerHTML = wsTabs("tasks", "tasks-cron") +
     "<div class='crumb'><a href='#/tasks-history'>任务</a> / 定时任务</div>" +
-    pageHead({ title: "定时任务", sub: "创建后立即启用，按计划触发 Android 设备任务 · 表达式 5 字段 min hour dom mon dow，服务端 UTC 触发",
+    pageHead({ title: "定时任务", sub: "创建后立即启用，按计划触发 Android 设备任务 · 表达式 5 字段 min hour dom mon dow，按所选时区解释与触发（缺省 UTC）",
       actions: btnPrimary("cjr-create", "创建并启用计划", "check") }) +
     "<p id='cjr-create-state' role='status' aria-live='polite' class='note'></p>" +
     "<p id='cjr-intent-id' class='mono'></p>" +
     "<div class='row'><button id='cjr-recover' class='mini' disabled>核对已保存的创建意图</button></div>" +
     "<div class='grid-main-side'>" +
     "<div>" +
-    "<div class='darkpanel'><div class='dp-head'><h3>今日计划预览</h3><span class='dp-meta'>" + new Date().toISOString().slice(0, 10) + " · UTC</span></div>" +
+    "<div class='darkpanel'><div class='dp-head'><h3>今日计划预览</h3><span class='dp-meta'>" + new Date().toISOString().slice(0, 10) + " · 各任务时区</span></div>" +
     "<div id='cj-today'><div class='empty' style='color:#9db8dc'>加载中…</div></div>" +
-    "<div class='dp-foot'>" + ico("info", 13) + " 展示最近 3 个启用中计划的下次触发时刻（服务端 UTC）。</div></div>" +
+    "<div class='dp-foot'>" + ico("info", 13) + " 展示最近 3 个启用中计划的下次触发时刻（源=服务端 next_fire，按各任务时区显示本地墙钟）。</div></div>" +
     "<section class='card'><h3>计划列表 <span class='hint'>last_result = 最近触发指令状态投影；next_fire = 计划触发时刻</span></h3>" +
     "<div class='row'><button id='cj-refresh' class='mini'>刷新</button><label><input type='checkbox' id='cj-auto'> 每 5s 自动刷新</label></div>" +
     "<table><thead><tr><th>名称</th><th>cron 表达式</th><th>目标</th><th>指令</th><th>风险</th><th>状态</th><th>上次触发</th><th>上次结果</th><th>下次触发</th><th>操作</th></tr></thead>" +
     "<tbody id='cj-body'><tr><td colspan='10' class='empty'>加载中…</td></tr></tbody></table>" +
     "<p class='note'>启用中任务由服务端每 15s 扫描到期触发，触发指令走与手动提交同一条统一管线（幂等键 = cron-{jobId}-{计划时刻}）；上次触发指令未终态（设备离线积压）时跳过本次并推进下次时刻（堆积保护）。删除不移除历史触发的指令记录（审计不可毁）。</p></section>" +
     "</div>" +
-    "<section class='card'><h3>计划编辑 <span class='hint'>POST /api/v1/admin/cron-jobs · 服务端解析表达式并返回 next 触发预览</span><span class='headlink pill'>创建即生效</span></h3>" +
+    "<section class='card'><h3>计划编辑 <span class='hint'>创建 POST /api/v1/admin/cron-jobs · 编辑 PUT /api/v1/admin/cron-jobs/{jobId}（部分更新；调度面字段变更后服务端按任务时区重算 next_fire）</span><span class='headlink pill' id='cjr-mode-pill'>创建即生效</span></h3>" +
+    "<div class='infoband' id='cjr-edit-band' style='display:none;margin:0 0 10px'></div>" +
     "<label class='param'>任务名称<input id='cjr-name' placeholder='如 每日巡检'></label>" +
     "<label class='param'>目标设备<input id='cjr-target' list='cjr-robots' placeholder='deviceId 或 robotId'><datalist id='cjr-robots'></datalist></label>" +
     "<label class='param'>执行动作（指令类型）<input id='cjr-type' placeholder='如 503（查询我的信息）'></label>" +
     "<label class='param'>重复规则 <span class='pk'>cron 5 字段（min hour dom mon dow）</span>" +
     "<div class='row'><select id='cjr-preset'><option value=''>自定义…</option><option value='0 8 * * *'>每日 08:00</option><option value='30 9 * * 1-5'>工作日 09:30</option><option value='0 * * * *'>每小时</option><option value='*/15 * * * *'>每 15 分钟</option></select>" +
     "<input id='cjr-expr' placeholder='30 9 * * *'></div></label>" +
-    "<div class='kvrow'><span class='k'>时区</span><span class='v'>UTC（服务端）</span></div>" +
+    "<label class='param'>时区（cron 表达式按此时区解释与触发）" +
+    "<div class='row'><select id='cjr-tz' aria-label='任务时区'></select><input id='cjr-tz-custom' placeholder='自定义 IANA 时区名（如 Asia/Macau）'></div>" +
+    "<p class='note' style='margin:4px 0 0'>缺省 UTC；须为命名 IANA 时区（如 Asia/Shanghai）——Local 与乱串被服务端拒绝。</p></label>" +
     "<details class='adv'><summary>高级参数与常设审批（L2 必填）</summary>" +
     "<label class='param'>参数 JSON <input id='cjr-params' placeholder='{}（缺省仅含 type；载荷自动合成）'></label>" +
     "<label class='param'>常设审批号 <input id='cjr-approval' placeholder='L2 任务必填（Recurring=true）'></label>" +
     "<p class='note'>L2 定时任务必须绑定常设审批（审批页批准常设请求后登记），且每次触发复验审批仍 approved，失效即跳过并留审计。风险分级恒按指令类型（管理面创建不支持手工指定风险级）。</p></details>" +
-    "<div class='row' style='margin-top:12px'><button id='cjr-preview' class='mini'>预览触发时刻</button></div>" +
+    "<div class='row' style='margin-top:12px'><button id='cjr-preview' class='mini'>预览触发时刻</button><button id='cjr-edit-cancel' class='mini' style='display:none'>取消编辑（返回创建）</button></div>" +
     "<div class='infoband' style='margin:10px 0 0'><div style='flex:1'><div class='k' style='font-size:12px;color:#a8cafd'>下次计划时间（预览）</div><div class='mono' id='cjr-preview-out' style='white-space:pre-wrap'>—</div></div></div>" +
     "<p class='note'>L1/L2 指令建议先在「新建任务」页干跑验证载荷；保存后任务即按计划触发（触发前复验权限/策略/设备）。</p></section>" +
     "</div>" +
@@ -4848,12 +4908,22 @@ function renderCronJobs() {
     if (!currentCron()) return;
     var pending = CRON_CREATE && CRON_CREATE.state === "pending";
     var record = owner.intent, unresolved = record && record.status !== "committed";
-    $("cjr-intent-id").textContent = record ? "本浏览器保存的创建意图：" + record.idempotencyKey : "";
-    $("cjr-create").disabled = !owner.intentReady || owner.storageFailed || pending || !!unresolved || !!owner.recovering;
-    $("cjr-create").textContent = pending ? "正在创建…" : record && record.status === "committed" ? "另建计划并启用（新意图）" : "创建并启用计划";
-    $("cjr-create").setAttribute("aria-busy", pending ? "true" : "false");
-    $("cjr-recover").disabled = !owner.intentReady || owner.storageFailed || pending || !!owner.recovering;
-    $("cjr-create-state").textContent = owner.storageFailed ?
+    var editing = !!owner.editJob;
+    $("cjr-intent-id").textContent = !editing && record ? "本浏览器保存的创建意图：" + record.idempotencyKey : "";
+    $("cjr-create").disabled = editing
+      ? owner.editPending
+      : !owner.intentReady || owner.storageFailed || pending || !!unresolved || !!owner.recovering;
+    $("cjr-create").textContent = editing
+      ? (owner.editPending ? "正在保存…" : "保存修改（PUT）")
+      : pending ? "正在创建…" : record && record.status === "committed" ? "另建计划并启用（新意图）" : "创建并启用计划";
+    $("cjr-create").setAttribute("aria-busy", pending || owner.editPending ? "true" : "false");
+    $("cjr-recover").disabled = editing || !owner.intentReady || owner.storageFailed || pending || !!owner.recovering;
+    $("cjr-mode-pill").textContent = editing ? "编辑现行计划" : "创建即生效";
+    $("cjr-edit-cancel").style.display = editing ? "" : "none";
+    $("cjr-create-state").textContent = editing ? (owner.editPending ?
+        "修改保存中。切换页面或令牌不会取消请求；结果未知时不自动重试，刷新列表核对。" :
+        "正在编辑现行计划（PUT 部分更新）。保存携乐观锁令牌（expectedNextFireMs），与触发推进/并发编辑冲突时服务端 409 拒绝，不会半改。") :
+      owner.storageFailed ?
       "创建意图的持久存储不可用。已停止创建和重试；不能用临时内存替代重载保护。请保留现场并人工核对。" :
       !owner.intentReady ? "正在读取本浏览器保存的创建意图…" : pending ?
       "创建请求处理中。切换页面或令牌不会取消请求；请求只对应一个已保存的创建意图。" : owner.recovering ?
@@ -4881,6 +4951,127 @@ function renderCronJobs() {
       if (!currentCron() || $("modal-ok") !== button || $("modal").style.display !== "flex") return;
       accept();
     };
+  }
+  /* ---- M3-2：时区选择（常用 IANA 列表 + 当前值回显 + 自定义）与编辑模式 ---- */
+  function fillTzSelect(sel, current) {
+    var cur = current || "UTC";
+    var list = CRON_TZ_COMMON.slice();
+    if (cur && list.indexOf(cur) < 0) list.unshift(cur);
+    sel.innerHTML = list.map(function (z) {
+      return "<option value='" + esc(z) + "'" + (z === cur ? " selected" : "") + ">" +
+        esc(z) + (z === current && CRON_TZ_COMMON.indexOf(z) < 0 ? "（当前值）" : "") + "</option>";
+    }).join("") + "<option value='__custom__'>自定义…</option>";
+  }
+  function selectedTz() {
+    if ($("cjr-tz").value === "__custom__") return $("cjr-tz-custom").value.trim();
+    return $("cjr-tz").value;
+  }
+  fillTzSelect($("cjr-tz"), null);
+  $("cjr-tz-custom").style.display = "none";
+  $("cjr-tz").onchange = function () {
+    var custom = $("cjr-tz").value === "__custom__";
+    $("cjr-tz-custom").style.display = custom ? "" : "none";
+    if (custom) $("cjr-tz-custom").focus();
+  };
+  // 编辑带：正在编辑的任务 + 服务端权威下次触发（nextFireLocal=服务端按任务时区
+  // 换算的本地墙钟；PUT 响应刷新此带——「预览正确」的消费面）。
+  function editBand(job) {
+    var band = $("cjr-edit-band");
+    if (!band) return;
+    if (!owner.editJob && !job) { band.style.display = "none"; band.innerHTML = ""; return; }
+    var j = job || {};
+    band.style.display = "";
+    band.innerHTML = "<div style='flex:1'><div style='font-size:12px'>正在编辑 <span class='mono'>" + esc((owner.editJob || {}).jobId || j.jobId || "") + "</span>" +
+      ((owner.editJob && owner.editJob.tokenStale) ? "（上次保存撞并发 409：本次按服务端事务内现值保存，不带过期令牌）" : "（保存携乐观锁令牌 expectedNextFireMs=" + esc(String(j.nextFireMs || (owner.editJob || {}).nextFireMs || 0)) + "）") + "</div>" +
+      (j.nextFireLocal ? "<div class='mono' style='white-space:pre-wrap;margin-top:3px'>服务端下次触发（按任务时区 " + esc(j.timezone || "UTC") + " 换算）：" + esc(fmtZoneLocal(j.nextFireLocal)) + "</div>" : "") +
+      "</div>";
+  }
+  function beginEdit(job) {
+    if (!currentCron()) return;
+    owner.editJob = { jobId: job.jobId, nextFireMs: job.nextFireMs || 0, timezone: job.timezone || "UTC", tokenStale: false };
+    $("cjr-name").value = job.name || "";
+    $("cjr-target").value = job.target || "";
+    $("cjr-type").value = String(job.type || "");
+    $("cjr-expr").value = job.cronExpr || "";
+    $("cjr-approval").value = job.approvalId || "";
+    $("cjr-params").value = ""; // 列表投影不含载荷：留空=本次不修改载荷（PUT 不传 params）
+    $("cjr-preset").value = "";
+    $("cjr-tz-custom").style.display = "none"; $("cjr-tz-custom").value = "";
+    fillTzSelect($("cjr-tz"), job.timezone || "UTC");
+    editBand(job);
+    banner(""); syncCreate();
+  }
+  function endEdit() {
+    owner.editJob = null; owner.editPending = false;
+    editBand();
+    $("cjr-tz-custom").style.display = "none"; $("cjr-tz-custom").value = "";
+    fillTzSelect($("cjr-tz"), null);
+    syncCreate();
+  }
+  $("cjr-edit-cancel").onclick = function () {
+    if (!currentCron()) return;
+    endEdit(); banner("已退出编辑，表单保留当前内容；再次点击「创建并启用计划」将作为新计划提交。");
+  };
+  // PUT 编辑提交（M3-2：编辑用 L5a 的 PUT /api/v1/admin/cron-jobs/{jobId}，含 timezone；
+  // 部分更新语义——params 留空=不改载荷；expectedNextFireMs=加载行 next_fire 乐观锁）。
+  function submitEdit() {
+    if (!currentCron() || owner.editPending) return;
+    var snapshot = owner.editJob;
+    if (!snapshot) return;
+    var body = { name: $("cjr-name").value.trim(), target: $("cjr-target").value.trim(), cronExpr: $("cjr-expr").value.trim(), timezone: selectedTz() };
+    var typeText = $("cjr-type").value.trim();
+    if (!body.name || !body.target || !body.cronExpr) { banner("名称/目标/cron 表达式必填。"); return; }
+    if (cronUTF8Size(body.name) > 128) { banner("名称须为有效文本，UTF-8 编码不超过 128 字节。请缩短后重试。"); return; }
+    if (!/^[0-9]+$/.test(typeText)) { banner("指令类型须为正整数（目录见「新建任务」页）。"); return; }
+    body.type = Number(typeText);
+    if (!Number.isSafeInteger(body.type) || body.type < 1) { banner("指令类型须为正整数（目录见「新建任务」页）。"); return; }
+    if (body.cronExpr.split(/\s+/).length !== 5) { banner("cron 表达式须恰为 5 字段（min hour dom mon dow）。"); return; }
+    if (!cronTzValid(body.timezone)) { banner("时区须为命名 IANA 时区（如 Asia/Shanghai）或 UTC；Local 与不可解析名会被服务端拒绝（400 INVALID_TIMEZONE）。"); return; }
+    var paramsRaw = $("cjr-params").value.trim();
+    if (paramsRaw) {
+      try { body.params = JSON.parse(paramsRaw); }
+      catch (e) { banner("参数 JSON 格式无效，请检查后再保存。"); return; }
+      if (!body.params || typeof body.params !== "object" || Array.isArray(body.params)) { banner("参数 JSON 必须是对象，不能是 null、数组或标量。"); return; }
+      if (Object.prototype.hasOwnProperty.call(body.params, "type") && body.params.type !== body.type) { banner("参数中的 type 必须与执行动作的指令类型一致。"); return; }
+    }
+    var approval = $("cjr-approval").value.trim();
+    if (approval) body.approvalId = approval;
+    body.expectedNextFireMs = snapshot.tokenStale ? 0 : (snapshot.nextFireMs || 0);
+    confirmCreate("保存修改（PUT " + esc(snapshot.jobId) + "）",
+      "<p>确认保存对 <b>" + esc($("cjr-name").value.trim()) + "</b>（" + esc(snapshot.jobId) + "）的修改？调度面字段（cron 表达式/时区）变更时，服务端按新表达式与新区从当前时刻重算下次触发；其余字段变更不动调度。</p>" +
+      "<p>名称：" + esc(body.name) + "<br>目标：" + esc(body.target) + "<br>指令类型：" + esc(body.type) + "<br>cron：" + esc(body.cronExpr) + "<br>时区：" + esc(body.timezone) +
+      (paramsRaw ? "<br>参数 JSON：将整体替换载荷（{type,…params} 合成）" : "<br>参数 JSON：留空=不修改载荷") + "</p>" +
+      "<p>保存立即生效并落审计；与触发推进/并发编辑冲突时服务端 409 拒绝（不会半改），届时请基于最新行重试。</p>", "保存修改", function () {
+        if (!currentCron() || owner.editPending || owner.editJob !== snapshot) return;
+        owner.editPending = true; syncCreate(); banner(""); okmsg("");
+        api("PUT", "/api/v1/admin/cron-jobs/" + encodeURIComponent(snapshot.jobId), body, undefined, currentCron)
+          .then(function (j2) {
+            owner.editPending = false;
+            if (!currentCron()) return;
+            if (j2 && j2.job) {
+              owner.editJob = { jobId: snapshot.jobId, nextFireMs: j2.job.nextFireMs || j2.nextFireMs || 0,
+                timezone: j2.job.timezone || body.timezone, tokenStale: false };
+              editBand(j2.job);
+              okmsg("修改已保存（服务端已按任务时区重算下次触发；变更字段：" + ((j2.changed || []).join(", ") || "无") + "）");
+            } else { okmsg("修改已保存（响应不含任务投影，请刷新列表核对）。"); }
+            syncCreate();
+            load();
+          })
+          .catch(function (e) {
+            owner.editPending = false;
+            if (!currentCron()) return;
+            if (e && e.status === 409) {
+              if (owner.editJob) { owner.editJob.tokenStale = true; editBand(); }
+              banner("保存被拒（409 CRON_JOB_CONFLICT）：任务行已被并发修改（触发推进/并发编辑），未半改。列表已刷新；请核对最新行后重试保存（本次起不带过期令牌，按服务端事务内现值保存）。");
+              load();
+            } else if (e && e.status === 404) {
+              banner("保存被拒（404）：任务已不存在（可能已被删除）；已退出编辑。");
+              endEdit(); load();
+            }
+            // 其余失败（400/403/5xx/超时）由 api() 横幅如实呈现；结果未知时不自动重试。
+            syncCreate();
+          });
+      });
   }
   syncCreate();
   readIntent();
@@ -4925,13 +5116,16 @@ function renderCronJobs() {
         if (onl !== true) return "<div class='cell-sub'>目标未见于当前设备列表（未配对/已删除/绑定未上报）——触发准入以服务端为准</div>";
         return "";
       }
-      // 今日计划预览：启用中计划按 nextFireMs 升序取 3
+      // 今日计划预览：启用中计划按 nextFireMs 升序取 3（M3-2：时刻=各任务时区本地
+      // 墙钟，取自服务端 nextFireLocal——无该投影的旧响应回落 UTC 显示）。
       var upcoming = jobs.filter(function (j) { return j.enabled && j.nextFireMs && !j.admission; })
         .sort(function (a, b) { return a.nextFireMs - b.nextFireMs; }).slice(0, 3);
       $("cj-today").innerHTML = upcoming.length ? upcoming.map(function (j, i) {
-        var hhmm = new Date(j.nextFireMs).toISOString().slice(11, 16);
+        var local = typeof j.nextFireLocal === "string" && j.nextFireLocal.indexOf("T") > 0;
+        var hhmm = local ? j.nextFireLocal.slice(11, 16) : new Date(j.nextFireMs).toISOString().slice(11, 16);
+        var zlab = local ? tzShort(j.timezone) : "UTC";
         return "<div class='bandstats' style='padding:4px 0'><div class='bs' style='border:none;flex:1'>" +
-          "<div class='ic-circ'>" + ico("clock", 16) + "</div><div><div class='k'>" + esc(hhmm) + " UTC · " + esc(j.name) + "</div>" +
+          "<div class='ic-circ'>" + ico("clock", 16) + "</div><div><div class='k'>" + esc(hhmm) + " " + esc(zlab) + " · " + esc(j.name) + "</div>" +
           "<div class='s'>每日/按计划 · " + esc(shortIdPlain(j.target)) + " · " + typePill(j.type, j.riskClass) + "</div></div></div></div>";
       }).join("") : "<div class='empty' style='color:#9db8dc'>暂无启用中的计划——在右侧「计划编辑」保存后，下次触发时刻将在此预览。</div>";
       function admissionText(a) {
@@ -4942,9 +5136,21 @@ function renderCronJobs() {
           (a.admissionState === "manual_review" ? "<br>需要人工核对。不会自动重投，重新启用不会解除此状态。" : "") + "</div>";
       }
       var rows = jobs.map(function (j) {
+        // M3-2 时区双行展示（紧凑形态，防窄列多行换行混边）：cron 表达式行下挂
+        // 任务时区名；下次触发列在绝对时刻（浏览器本地时区）下挂任务时区本地
+        // 墙钟的紧凑 HH:mm ±HH:MM（源=服务端 nextFireLocal 投影，完整墙钟与
+        // 时区名入 title 悬停；UTC 任务不重复挂行——绝对时刻行已可读）。
+        var hasLocal = typeof j.nextFireLocal === "string" && j.nextFireLocal.indexOf("T") > 0;
+        var zone = j.timezone || "UTC";
+        var wallShort = hasLocal ? j.nextFireLocal.slice(11, 16) + " " + (
+          /([+-]\d{2}:\d{2})$/.exec(j.nextFireLocal) || [, "+00:00"])[1] : "";
+        var wallFull = hasLocal ? zone + " 本地 " + fmtZoneLocal(j.nextFireLocal) : zone;
+        var nextCell = "<td class='mono'>" + fmtMs(j.nextFireMs);
+        if (hasLocal && zone !== "UTC") nextCell += "<div class='cell-sub' title='" + esc(wallFull) + "'>" + esc(wallShort) + "</div>";
+        nextCell += "</td>";
         return "<tr>" +
           "<td><div class='cell-main'>" + esc(j.name) + "</div></td>" +
-          "<td class='mono'>" + esc(j.cronExpr) + "</td>" +
+          "<td class='mono'>" + esc(j.cronExpr) + (zone !== "UTC" || !hasLocal ? "<div class='cell-sub'>" + esc(zone) + "</div>" : "<div class='cell-sub'>UTC</div>") + "</td>" +
           "<td class='mono'>" + esc(shortIdPlain(j.target)) + cronTargetNote(j) + "</td>" +
           "<td>" + typePill(j.type, j.riskClass) + "</td>" +
           "<td>" + riskPill(j.riskClass) + "</td>" +
@@ -4955,8 +5161,9 @@ function renderCronJobs() {
               ? "<div class='cell-sub'>结果未知（等待回执超时）：先到任务轨迹核对回执，确认结果前不重建相同计划；后续触发按堆积保护跳过</div>"
               : "")
             : "<span class='dim'>未触发</span>") + admissionText(j.admission) + "</td>" +
-          "<td class='mono'>" + fmtMs(j.nextFireMs) + "</td>" +
-          "<td><button class='mini' data-cjtoggle='" + esc(j.jobId) + "|" + (j.enabled ? "0" : "1") + "'>" + (j.enabled ? "停用" : "启用") + "</button> " +
+          nextCell +
+          "<td><button class='mini' data-cjedit='" + esc(j.jobId) + "'>编辑</button> " +
+          "<button class='mini' data-cjtoggle='" + esc(j.jobId) + "|" + (j.enabled ? "0" : "1") + "'>" + (j.enabled ? "停用" : "启用") + "</button> " +
           "<button class='no mini' data-cjdel='" + esc(j.jobId) + "|" + esc(j.name) + "'>删除</button></td>" +
           "</tr>";
       });
@@ -4965,7 +5172,13 @@ function renderCronJobs() {
         if (!knownJobs[a.jobId]) rows.push("<tr><td colspan='10'>已删除计划 " + esc(a.jobId) + admissionText(a) + "</td></tr>");
       });
       $("cj-body").innerHTML = rows.join("") ||
-        "<tr><td colspan='10' class='empty'>暂无定时任务：用右侧「计划编辑」登记（cron 表达式 5 字段，服务端 UTC 触发）。</td></tr>";
+        "<tr><td colspan='10' class='empty'>暂无定时任务：用右侧「计划编辑」登记（cron 表达式 5 字段，按所选时区触发，缺省 UTC）。</td></tr>";
+      owner.jobs = jobs;
+      // 正在编辑的任务从列表消失（并发删除）→ 如实退出编辑，不保留悬空 PUT 目标。
+      if (owner.editJob && !knownJobs[owner.editJob.jobId]) {
+        banner("正在编辑的任务 " + owner.editJob.jobId + " 已不在列表（可能已被删除）；已退出编辑，未发送保存。");
+        endEdit();
+      }
       forEach("[data-cjtoggle]", function (btn) {
         btn.onclick = function () {
           if (!currentCron()) return;
@@ -4986,6 +5199,15 @@ function renderCronJobs() {
           });
         };
       });
+      forEach("[data-cjedit]", function (btn) {
+        btn.onclick = function () {
+          if (!currentCron()) return;
+          var jobId = btn.getAttribute("data-cjedit");
+          var job = (owner.jobs || []).filter(function (x) { return x.jobId === jobId; })[0];
+          if (!job) { banner("任务行已过期（列表将刷新）；请刷新后重新点击编辑。"); load(); return; }
+          beginEdit(job);
+        };
+      });
     }).catch(function (e) {
       if (!currentLoad()) return; owner.pending = false;
       setState(owner.node, (e && e.timeout) ? "timeout" : "error", 10, "", errName(e));
@@ -5004,7 +5226,7 @@ function renderCronJobs() {
     api("GET", "/api/v1/admin/cron-jobs/preview?expr=" + encodeURIComponent(expr) + "&limit=5", undefined, undefined, currentPreview)
       .then(function (j) {
         if (!currentPreview()) return;
-        $("cjr-preview-out").textContent = (j.previewUtc || []).join("\n") || "—";
+        $("cjr-preview-out").textContent = cronPreviewText(j, selectedTz(), owner.editJob);
         banner("");
       }).catch(function () {});
   };
@@ -5044,7 +5266,9 @@ function renderCronJobs() {
     }).then(function() { if (currentCron()) { owner.recovering = false; syncCreate(); } });
   };
   $("cjr-create").onclick = function () {
-    if (!currentCron() || !owner.intentReady || owner.storageFailed || owner.recovering || CRON_CREATE ||
+    if (!currentCron()) return;
+    if (owner.editJob) { submitEdit(); return; }
+    if (!owner.intentReady || owner.storageFailed || owner.recovering || CRON_CREATE ||
         (owner.intent && owner.intent.status !== "committed")) return;
     var body = { name: $("cjr-name").value.trim(), target: $("cjr-target").value.trim(), cronExpr: $("cjr-expr").value.trim() };
     var typeText = $("cjr-type").value.trim();
@@ -5053,6 +5277,8 @@ function renderCronJobs() {
     if (cronUTF8Size(body.name) > 128) { banner("名称须为有效文本，UTF-8 编码不超过 128 字节。请缩短后重试。"); return; }
     if (!/^[0-9]+$/.test(typeText) || !Number.isSafeInteger(body.type) || body.type < 1) { banner("指令类型须为正整数（目录见「新建任务」页）。"); return; }
     if (body.cronExpr.split(/\s+/).length !== 5) { banner("cron 表达式须恰为 5 字段（min hour dom mon dow）。"); return; }
+    body.timezone = selectedTz();
+    if (!cronTzValid(body.timezone)) { banner("时区须为命名 IANA 时区（如 Asia/Shanghai）或 UTC；Local 与不可解析名会被服务端拒绝（400 INVALID_TIMEZONE）。"); return; }
     var paramsRaw = $("cjr-params").value.trim();
     if (paramsRaw) {
       try { body.params = JSON.parse(paramsRaw); }
@@ -5068,9 +5294,9 @@ function renderCronJobs() {
     } catch (_) { banner("参数嵌套过深，无法安全生成请求，请简化后重试。"); return; }
     var previousKey = owner.intent ? owner.intent.idempotencyKey : null;
     confirmCreate(previousKey ? "另建并启用计划（新的创建意图）" : "创建并启用定时计划",
-      "<p>确认后计划将<strong>立即启用</strong>，由服务端按 UTC 计划触发，不是保存草稿。</p>" +
+      "<p>确认后计划将<strong>立即启用</strong>，由服务端按所选时区（" + esc(body.timezone) + "）解释表达式并计划触发，不是保存草稿。</p>" +
       (previousKey ? "<p><strong>这是另一项新的创建意图，即使内容相同也会创建另一个计划，不是重试旧请求。</strong></p>" : "") +
-      "<p>名称：" + esc(body.name) + "<br>目标：" + esc(body.target) + "<br>指令类型：" + esc(body.type) + "<br>cron：" + esc(body.cronExpr) + "</p>" +
+      "<p>名称：" + esc(body.name) + "<br>目标：" + esc(body.target) + "<br>指令类型：" + esc(body.type) + "<br>cron：" + esc(body.cronExpr) + "<br>时区：" + esc(body.timezone) + "</p>" +
       "<p>触发会执行设备动作；权限、风险策略及常设审批仍由服务端校验。将提交本次确认前填写的内容。意图编号持久保存后才发送；结果不明时只读核对，不会自动重试。</p>", "创建并启用", function () {
       if (!currentCron() || CRON_CREATE || owner.storageFailed || owner.recovering) return;
       var operation = { state: "pending" }, auth = token;
@@ -5829,10 +6055,10 @@ function renderApi() {
     "<section class='card'><div class='sect'><div class='no'>" + ico("key", 20) + "</div><div class='bd'>" +
     "<h3>凭证草稿 <span class='hint'>签发 robot 令牌（原始值一次显示）</span><span class='headlink pill unk' id='tk-state'>尚未创建访问凭证</span></h3>" +
     "<div class='kvrow'><span class='k'>名称</span><span class='v'>robot 访问令牌（作用域随 robot）</span></div>" +
-    "<div class='kvrow'><span class='k'>权限草稿</span><span class='v'>scope robot:{robotId}（跨 robot 访问被拒绝）；可选 readonly（只读面当前 fail-closed：两面均拒，无安全面）</span></div>" +
+    "<div class='kvrow'><span class='k'>权限草稿</span><span class='v'>scope robot:{robotId}（跨 robot 访问被拒绝）；可选 readonly（只读管理面：GET /api/v1/admin/tokens 放行，任何管理面写操作 403 READONLY_SCOPE）</span></div>" +
     "<div class='kvrow'><span class='k'>访问范围 robotId</span><span class='v'><input id='tk-robot' size='14' placeholder='robotId'></span></div>" +
     "<div class='kvrow'><span class='k'>tenant</span><span class='v'><input id='tk-tenant' placeholder='留空 = default' size='12'></span></div>" +
-    "<div class='kvrow'><span class='k'>scope（可选）</span><span class='v'><select id='tk-scope'><option value='' selected>缺省 robot（不发送该字段）</option><option value='robot'>robot（业务面）</option><option value='readonly'>readonly（只读面，当前两面均拒）</option></select></span></div>" +
+    "<div class='kvrow'><span class='k'>scope（可选）</span><span class='v'><select id='tk-scope'><option value='' selected>缺省 robot（不发送该字段）</option><option value='robot'>robot（业务面）</option><option value='readonly'>readonly（只读管理面：仅 GET /admin/tokens；写操作 403）</option></select></span></div>" +
     "<div class='kvrow'><span class='k'>有效期（可选）</span><span class='v'><input id='tk-expiry' size='6' placeholder='天'> 天（留空/0 = 不过期；上限 180 天；ImmutableRobotOwnership 候选装配下定制会被 400 拒绝）</span></div>" +
     "<div class='kvrow'><span class='k'>token</span><span class='v dim' id='tk-state2'>未生成（签发后仅此一次显示）</span></div>" +
     "<div id='tk-issued'></div>" +
@@ -5853,15 +6079,16 @@ function renderApi() {
     "<li><b>API base</b>：本服务同源（示例占位 <span class='mono'>https://example.invalid</span>；以实际部署域名为准）。</li>" +
     "<li><b>认证</b>：<span class='mono'>Authorization: Bearer &lt;robot token&gt;</span>；令牌仅存 SHA-256 hash，原始值签发时一次返回。</li>" +
     "<li><b>作用域</b>：令牌按 robot 绑定（跨 robot 访问被拒绝）；管理面令牌（scope=admin）与审批决议令牌（scope=approver）经服务器启动参数 <span class='mono'>-issue-admin-token</span> / <span class='mono'>-issue-approver-token</span> 签发，不在本页管理——双向 scope 隔离（P0-3）：决议令牌不能提交指令（403 ADMIN_SCOPE_REQUIRED），管理令牌不能决议（403 APPROVER_SCOPE_REQUIRED）。</li>" +
-    "<li><b>能力边界（如实标注）</b>：签发可选 scope（robot|readonly）与有效期（≤180 天，缺省不过期），列表展示 tokenScope 与到期时刻；细粒度 scope（按指令/资源）、单令牌吊销/轮换、调用诊断记录——服务端<b>未提供</b>，本页不虚构开关或字段。readonly 面（requireReadonly）当前 fail-closed：签出的 readonly 令牌两面均拒。</li>" +
+    "<li><b>能力边界（如实标注）</b>：签发可选 scope（robot|readonly）与有效期（≤180 天，缺省不过期），列表展示 tokenScope 与到期时刻；<b>单令牌轮换已提供</b>（M3-3：按 hash 前缀定位，旧行同事务吊销+同 scope/tenant 新签，新原始值仅一次显示，rotatedFrom 链可溯）；细粒度 scope（按指令/资源）、单令牌吊销、调用诊断记录——服务端<b>未提供</b>（吊销仍按 robot 全量；需要令牌换新而不动其他令牌时用轮换），本页不虚构开关或字段。readonly 面（requireReadonly，M3-3）：readonly 令牌可读管理面令牌列表（GET /api/v1/admin/tokens，冻结白名单首项），任何管理面写操作 403 READONLY_SCOPE；白名单外管理面 GET 维持 401 fail-closed。</li>" +
     "<li><b>待定义、不可调用</b>：215–217 防骚扰规则（具体契约待确认）；231／232 语音／视频通话（方向与参数待确认）；241／242 业务未知。七项未实现，是否纳入首发待确认。</li>" +
     "<li><b>文档</b>：协议契约与指令状态机见仓库 <span class='mono'>docs/</span>、<span class='mono'>protocol/</span>（本页不引外部资源）。</li>" +
     "</ul></section>" +
-    "<section class='card'><h3>令牌凭据 <span class='hint'>列表仅显示 hash 前 8 位；原始值签发时一次显示，关闭后不可恢复</span></h3>" +
+    "<section class='card'><h3>令牌凭据 <span class='hint'>列表仅显示 hash 前 8 位；原始值签发/轮换时一次显示，关闭后不可恢复</span></h3>" +
     "<div class='row'><button id='tk-refresh' class='mini'>刷新列表</button></div>" +
+    "<div id='tk-rotated'></div>" +
     "<table><thead><tr><th>hash 标识</th><th>scope</th><th>tokenScope</th><th>tenant</th><th>状态</th><th>签发时间</th><th>有效期至</th><th>最近使用</th><th>操作</th></tr></thead>" +
     "<tbody id='tk-body'><tr><td colspan='9' class='empty'>加载中…</td></tr></tbody></table>" +
-    "<p class='note'>吊销范围（如实）：当前后端仅支持按 robot <b>全量吊销</b>——按钮即「吊销该 robot 的全部有效令牌」，受影响集成需换用新令牌；不存在单令牌吊销。保留名 admin/approver 的 scope 令牌不适用兼容面吊销。有效期列 = 服务端 expiresMs 投影（未设置 = 不过期）；到期判定在鉴权时按当前时刻重检（等号拒绝）。</p></section>";
+    "<p class='note'>吊销范围（如实）：当前后端仅支持按 robot <b>全量吊销</b>——按钮即「吊销该 robot 的全部有效令牌」，受影响集成需换用新令牌；不存在单令牌吊销（需替换单枚令牌时用「轮换」：旧令牌立即吊销+同 scope/tenant 新签）。保留名 admin/approver 的 scope 令牌不适用兼容面吊销/轮换（P0-3 分持：仅启动打印通道签发）。有效期列 = 服务端 expiresMs 投影（未设置 = 不过期）；到期判定在鉴权时按当前时刻重检（等号拒绝）。readonly 令牌：仅 GET /api/v1/admin/tokens 放行（冻结白名单），任何管理面写操作 403 READONLY_SCOPE，白名单外管理面 GET 维持 401。</p></section>";
   var tokenViewAuth = AUTH_REVISION, tokenViewRoute = location.hash, tokenViewBody = $("tk-body");
   function tokenViewCurrent() { return AUTH_REVISION === tokenViewAuth && location.hash === tokenViewRoute && $("tk-body") === tokenViewBody; }
   var tkListGen = 0;
@@ -5874,16 +6101,28 @@ function renderApi() {
       if (!currentRead()) return;
       var rows = (j.tokens || []).map(function (t) {
         var isScope = t.scope.indexOf("admin") === 0 || t.scope.indexOf("approver") === 0;
-        var revoke = isScope ? "<span class='dim'>scope 令牌（服务器签发，不在本页操作）</span>"
-          : "<button class='no mini' data-tkrev='" + esc(t.robotId) + "'>吊销该 robot 全部有效令牌</button>";
+        // M3-3：rotatedFrom 轮换链前驱显示（服务端投影，空=非轮换乘品）；
+        // readonly 标识 + 权限说明（写操作 403 READONLY_SCOPE 的 UI 呈现）。
+        var hashCell = "<td class='mono'>" + esc(t.hashPrefix8) + "…" +
+          (t.rotatedFrom ? "<div class='cell-sub'>轮换自 " + esc(t.rotatedFrom) + "…</div>" : "") + "</td>";
+        var scopeCell = (t.tokenScope === "readonly")
+          ? "<td><span class='pill cb1'>readonly（只读）</span><div class='cell-sub'>仅 GET /admin/tokens；写操作 403 READONLY_SCOPE</div></td>"
+          : "<td class='mono'>" + esc(t.tokenScope || "robot") + "</td>";
+        var act = isScope
+          ? "<span class='dim'>scope 令牌（服务器签发，不在本页操作）</span>"
+          : (t.status === "active"
+            ? "<button class='mini' data-tkrot='" + esc(t.hashPrefix8) + "|" + esc(t.robotId) + "'>轮换</button> "
+            : "<span class='dim'>非现行（轮换对象须为 active 令牌）</span> ") +
+            "<button class='no mini' data-tkrev='" + esc(t.robotId) + "'>吊销该 robot 全部有效令牌</button>";
         var exp = t.expiresMs ? fmtMs(t.expiresMs) : "不过期";
         var expired = t.expiresMs && Number(t.expiresMs) <= Date.now();
-        return "<tr><td class='mono'>" + esc(t.hashPrefix8) + "…</td><td>" + esc(t.scope) + "</td>" +
-          "<td class='mono'>" + esc(t.tokenScope || "robot") + "</td><td>" + esc(t.tenant) + "</td>" +
-          "<td><span class='pill st-" + esc(t.status) + "'>" + esc(t.status) + "</span></td>" +
+        return "<tr>" + hashCell + "<td>" + esc(t.scope) + "</td>" +
+          scopeCell + "<td>" + esc(t.tenant) + "</td>" +
+          "<td><span class='pill st-" + esc(t.status) + "'>" + esc(t.status) + "</span>" +
+          (t.status === "active" && t.valid === false ? " <span class='dim'>（投影 valid=false）</span>" : "") + "</td>" +
           "<td class='mono'>" + fmtMs(t.createdMs) + "</td>" +
           "<td class='mono'>" + (expired ? "<span class='pill st-expired'>已到期</span> " : "") + exp + "</td>" +
-          "<td class='mono'>" + fmtMs(t.lastUsedMs) + "</td><td>" + revoke + "</td></tr>";
+          "<td class='mono'>" + fmtMs(t.lastUsedMs) + "</td><td>" + act + "</td></tr>";
       });
       $("tk-body").innerHTML = rows.join("") || "<tr><td colspan='9' class='empty'>暂无令牌</td></tr>";
       forEach("[data-tkrev]", function (b) {
@@ -5897,6 +6136,51 @@ function renderApi() {
               api("DELETE", "/api/v1/admin/robots/" + encodeURIComponent(rid) + "/openapi-tokens")
                 .then(function (j2) { if (!currentRead()) return; okmsg("已吊销 " + j2.revoked + " 枚"); tkLoad(); })
                 .catch(function () { if (currentRead()) banner("吊销结果未确认——不自动重发；刷新列表按状态核对（active 仍在 = 未吊销）。"); });
+            });
+        };
+      });
+      // M3-3 轮换：确认弹层 → POST /tokens/{prefix}/rotate（空体）→ 新原始值仅此
+      // 一次显示 + rotatedFrom 链回执；列表读回（GET /tokens）核对新行 active/旧行
+      // revoked 与轮换链。失败路径：4xx=服务端确定未轮换（横幅如实）；5xx/超时/
+      // 网络=结果未知（不自动重发，只读核对）。
+      forEach("[data-tkrot]", function (b) {
+        b.onclick = function () {
+          var parts = b.getAttribute("data-tkrot").split("|");
+          var prefix = parts[0], rid = parts[1];
+          confirmBox("轮换令牌 " + prefix + "…",
+            "<p>确认轮换 robot <span class='mono'>" + esc(rid) + "</span> 的令牌 <span class='mono'>" + esc(prefix) + "…</span>？</p>" +
+            "<p class='dim'>同一事务内：旧令牌立即吊销（在用集成即刻 401），并按<b>原 scope/tenant</b> 新签一枚（缺省不过期）；rotatedFrom 链留痕可溯（列表「轮换自」行）。<b>新令牌原始值仅此一次显示</b>（服务端仅存 hash，关闭后不可恢复），请立即保存到受控凭据库。操作落审计（api_token_rotated，不含原始值）。</p>",
+            "确认轮换", function () {
+              if (!currentRead()) return;
+              api("POST", "/api/v1/admin/tokens/" + encodeURIComponent(prefix) + "/rotate", undefined, undefined, currentRead)
+                .then(function (j2) {
+                  if (!currentRead()) return;
+                  if (!j2 || typeof j2.token !== "string" || !j2.token.trim() || !j2.rotatedFrom) {
+                    // 响应形态异常：不显示凭据、不虚称成功——按未知核对。
+                    banner("轮换响应未能确认（形态异常）；不显示凭据。请只读刷新列表核对：旧前缀行应 revoked、新行 active 且带「轮换自 " + esc(prefix) + "」链。");
+                    tkLoad();
+                    return;
+                  }
+                  $("tk-rotated").innerHTML =
+                    "<div class='warnbox'>轮换回执（仅此一次显示）——robot " + esc(j2.robotId || rid) +
+                    " · scope " + esc(j2.scope || "") + " · tenant " + esc(j2.tenant || "") +
+                    (j2.expiresMs ? " · 有效期至 " + fmtMs(j2.expiresMs) : " · 不过期") +
+                    "<br>轮换链：<span class='mono'>" + esc(j2.rotatedFrom) + "…（旧，已吊销）→ 新令牌（见下方列表首行，「轮换自 " + esc(j2.rotatedFrom) + "」链在位）</span>" +
+                    "<div class='mono' style='word-break:break-all;margin-top:4px'>" + esc(j2.token) + "</div>" +
+                    "<span class='dim'>关闭后不可恢复（服务端仅存 hash）；请立即保存到受控凭据库并更新集成配置。</span></div>";
+                  okmsg("令牌已轮换（旧 " + prefix + "… 已吊销；新行见列表）");
+                  tkLoad();
+                })
+                .catch(function (e) {
+                  if (!currentRead()) return;
+                  if (e && (e.status === 409 || e.status === 404 || e.status === 403 || e.status === 400)) {
+                    // 服务端确定未轮换（非现行/未命中/歧义/scope 拒绝/入参形态）——刷新如实。
+                    tkLoad();
+                  } else {
+                    banner("轮换结果未知（超时/网络/服务端错误）——不自动重发。请只读刷新列表核对：旧前缀仍 active 且无新行 = 未轮换；新行 active 带「轮换自」链 = 已轮换（新原始值无法再取，需再次轮换换新）。");
+                    tkLoad();
+                  }
+                });
             });
         };
       });
