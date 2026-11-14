@@ -482,3 +482,5 @@ Arbitrary matching page text does not prove a new outgoing message, its recipien
 - The 30-second cooldown is measured between persistent wall-clock reservations. Clock rollback is refused; forward clock jumps and delays between reservation and socket write mean this is not a hard monotonic wire-to-wire timing guarantee.
 - SQLite's 512-row trim now retains newest receipt metadata instead of oldest; evicted metadata remains unknown and cannot be replayed. Server callback selection skips an already-cleaned observation without obtaining a send permit; other storage errors still stop processing.
 - Offline host SQLite exercises exact production SQL, including migration rollback, separate-connection reservation and capacity. It does not replace Android SQLiteOpenHelper, real device reboot, or callback environment acceptance. No private-body retention or permission scope is broadened.
+
+<!-- D-3 user-adjudicated 2026-11-14：229 行级 fileUrl 域门随后继批收编 checkFileURLDomains 到 messageList 行级（当前顶层域门 SR-11 在位） -->

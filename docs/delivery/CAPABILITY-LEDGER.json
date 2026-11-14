@@ -714,7 +714,8 @@
       "remaining": [
         "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实现。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F6 行 CMD-233",
         "注：P4 C-5 KDoc 修正已由 W2-5 完成（qrContent 直传未实现如实登记）；选图步/qrContent 消费实现待 233 语义裁定",
-        "W4-Q8 第二人复核（2026-11-13）@26197e2：维持部分/待实现——qrContent 仍仅入 paramsSummary（ScanAndQrJoinExecutors.kt:43）、四步无条件（:44-49）、无相册选图步；Wave4 Q6 车道在途实现 qrContent 消费+选图步，合入后本行应复核改为待实机"
+        "W4-Q8 第二人复核（2026-11-13）@26197e2：维持部分/待实现——qrContent 仍仅入 paramsSummary（ScanAndQrJoinExecutors.kt:43）、四步无条件（:44-49）、无相册选图步；Wave4 Q6 车道在途实现 qrContent 消费+选图步，合入后本行应复核改为待实机",
+        "W4-CAL 2026-11-14：qrContent 字段名冻结（user-adjudicated\"按建议方案\"）；直传=fileUrl 两口径并存"
       ],
       "currentPatch": null,
       "candidateStateBeforeP4Verdict": "待核",
