@@ -189,8 +189,10 @@ WHERE domain=?`, at.UnixMilli(), at.UnixMilli(), at.UnixMilli(), domain)
 // runtime）；伪版本（> desired）拒收不推进（fail-closed）。----
 
 // BumpDeviceConfigDesiredTx 设备域保存推进 desired（+1 单调；persisted/runtime
-// 不动——等待设备确认；runtime_status 置 pending 除非 desired 仍 0）。首保存
-// INSERT 1/0/0（unreportable——设备尚无回报证据）。
+// 不动——等待设备确认）。首保存 INSERT 1/0/0（unreportable——设备尚无回报证据）。
+// W6-T2a F2 修正注记：ON CONFLICT 不重置 runtime_status——读侧按版本现场推导
+// （persisted/runtime 版本落后 desired 即呈现待应用），列值仅作首 INSERT 初值，
+// 消除"已 applied 域新保存后列残留 applied"的注释/SQL 矛盾口径。
 func (db *DB) BumpDeviceConfigDesiredTx(ctx context.Context, tx *sql.Tx, domain string, at time.Time) error {
 	_, err := db.exec(ctx, tx)(`
 INSERT INTO config_state(domain,desired_version,persisted_version,runtime_version,runtime_status,updated_ms)

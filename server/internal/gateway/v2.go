@@ -838,16 +838,16 @@ func (h *Hub) dispatchV2Payload(ctx context.Context, s *v2Session, env *wire.Env
 				continue
 			}
 			if _, err := h.Pipeline.HandleResultFromTarget(ctx, s.DeviceID, commandID, r); err != nil {
-					h.Log.Printf("gateway: 结果处理 commandId=%s: %v", commandID, err)
-					if errors.Is(err, scheduler.ErrResultSourceTarget) || errors.Is(err, sqlite.ErrQueryOwnerChanged) || errors.Is(err, sqlite.ErrQueryEventOwnerMissing) {
-						resultOwnerRejected = true
-					}
-				} else if r.Type == wire.TypeDeviceRuntimeWindow {
-					// M3-4 设备域回报①（WAVE5-T2a）：601 成功回执 metaJson
-					// configAck{domain,version} → 推进 persisted（伪版本拒收）。
-					// 仅在结果帧被管线接纳（err==nil）后推进——拒源回执不授信。
-					h.consumeDeviceConfigAck(ctx, s, r, commandID, now)
+				h.Log.Printf("gateway: 结果处理 commandId=%s: %v", commandID, err)
+				if errors.Is(err, scheduler.ErrResultSourceTarget) || errors.Is(err, sqlite.ErrQueryOwnerChanged) || errors.Is(err, sqlite.ErrQueryEventOwnerMissing) {
+					resultOwnerRejected = true
 				}
+			} else if r.Type == wire.TypeDeviceRuntimeWindow {
+				// M3-4 设备域回报①（WAVE5-T2a）：601 成功回执 metaJson
+				// configAck{domain,version} → 推进 persisted（伪版本拒收）。
+				// 仅在结果帧被管线接纳（err==nil）后推进——拒源回执不授信。
+				h.consumeDeviceConfigAck(ctx, s, r, commandID, now)
+			}
 		case t == wire.TypeReceiveMessageList || t == wire.TypeRobotLog || t == wire.TypeRobotErrorLog:
 			// 上报：审计 + 回调 outbox（仅元数据不 echo 内容，docs/02 §6.1）
 			kind := "report"
