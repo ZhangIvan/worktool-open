@@ -28,6 +28,7 @@ const suites = [
   "admin_consistency_matrix.spec.mjs",
   "admin_u02_states_completion.spec.mjs",
   "admin_w4l5b_m3_admin.spec.mjs", // W4 L5b（M3-2 时区 UI/预览/PUT 编辑 + M3-3 rotate/readonly 管理面）
+  "admin_w5t1_batch_editor.spec.mjs", // W5 T1（M3-1 批量编辑器：就地校验态/重复行确认/提交门/行内编辑/删行 If-Match 两键面板/七桶/变参 409 确认面/断网恢复/队列 If-Match+batchId 联动）
 ];
 
 // Individual suites may support overlays for diagnostics. Never silently accept

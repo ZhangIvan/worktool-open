@@ -871,7 +871,9 @@ var CRON_TZ_COMMON = ["UTC", "Asia/Shanghai", "Asia/Hong_Kong", "Asia/Taipei", "
 // + 20s 超时（AbortController）——超时抛 err.timeout=true，由页面渲染
 // 「请求超时」状态，不再永远转圈。成功响应刷新全局数据更新时间（顶栏展示）。
 var API_TIMEOUT_MS = 20000;
-function api(method, path, body, tok, presentationCurrent) {
+// extraHeaders（W5-T1，additive）：可选附加请求头（如行操作 If-Match 乐观锁），
+// 既有调用点不传不受影响。
+function api(method, path, body, tok, presentationCurrent, extraHeaders) {
   var bearer = tok !== undefined ? tok : token;
   var authRevision = AUTH_REVISION;
   var adminProbe = tok === undefined && path.indexOf("/api/v1/admin/") === 0;
@@ -883,6 +885,7 @@ function api(method, path, body, tok, presentationCurrent) {
   var ctrl = (typeof AbortController === "function") ? new AbortController() : null;
   var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, API_TIMEOUT_MS) : null;
   var opt = { method: method, headers: { "Authorization": "Bearer " + bearer } };
+  if (extraHeaders) { for (var hk in extraHeaders) { if (Object.prototype.hasOwnProperty.call(extraHeaders, hk)) opt.headers[hk] = extraHeaders[hk]; } }
   if (ctrl) opt.signal = ctrl.signal;
   if (body !== undefined) {
     opt.headers["Content-Type"] = "application/json";
@@ -906,6 +909,9 @@ function api(method, path, body, tok, presentationCurrent) {
         var e2 = new Error(String(r.status)); e2.status = r.status;
         // 表单级原样回显用（如熔断 400 BREAKER_INVALID 越界文本）；不改 e2.message，全局 errName 展示不受影响
         e2.serverCode = j.error || ""; e2.serverMessage = j.message || "";
+        // 409 快照等结构化响应体（W5-T1：REVISION_CONFLICT 携 draftRevision/rowCount
+        // 或 commandId/state/revision/sortKey 快照，供「刷新/放弃」两键面板呈现）。
+        e2.body = j;
       // Only an allowlisted registry code crosses into binding presentation.
       if (/^(ROBOT_REGISTRY_DISABLED|ROBOT_BINDING_BLOCKED|ROBOT_BINDING_CONFLICT|ROBOT_ALREADY_REGISTERED|ROBOT_NOT_REGISTERED|DEVICE_NOT_FOUND|INVALID_ROBOT_REGISTRY_INPUT|ROBOT_REGISTRY_UNAVAILABLE)$/.test(j.error || "")) e2.code = j.error;
       throw e2;
@@ -4352,6 +4358,7 @@ function renderQueue() {
     "<label>" + ico("search") + " <input id='q-idsearch' placeholder='搜索指令 ID' size='16'></label>" +
     "<span class='seg'><a href='#/tasks-history'>已结束 → 任务中心</a></span>" +
     "<span class='dim' id='q-summary'></span></div>" +
+    "<div id='q-batchfilter' class='row' style='margin-top:4px'></div>" +
     "<div id='q-banner'></div>" +
     "<div id='q-locks'></div>" +
     "<table><thead><tr><th>序位</th><th>指令 ID / 指令</th><th>目标设备</th><th>状态</th><th>等待</th><th>操作</th></tr></thead>" +
@@ -4365,6 +4372,10 @@ function renderQueue() {
     "</div>" +
     "<div class='infoband'>" + ico("info") + "<span>状态图例：<span class='pill st-queued' id='q-lg-queued'>排队</span> 蓝色=进行中（排队/下发/执行） · <span class='pill st-pending'>待审批</span> 黄色=等待 · <span class='pill st-execution_unknown' id='q-lg-unk'>结果未知</span> 灰色=需核对证据。</span></div>";
   Q_STALE = false;
+  // W5-T1（I-3 队列视图联动）：?batchId= 过滤（服务端 v8 已支持）+ 行操作携
+  // If-Match: <revision>（409 REVISION_CONFLICT → 「刷新/放弃」两键面板）。
+  var qBatch = (ROUTE_Q.batchId || "").trim();
+  var Q_REV = {};
   queueClearLocksRestore();
   renderQueueClearLocks(load);
   function load() {
@@ -4377,6 +4388,13 @@ function renderQueue() {
       if (lgU) lgU.textContent = stName("execution_unknown");
       var q = "";
       if ($("q-target").value.trim()) q = "?target=" + encodeURIComponent($("q-target").value.trim());
+      if (qBatch) q += (q ? "&" : "?") + "batchId=" + encodeURIComponent(qBatch);
+      var bf = $("q-batchfilter");
+      if (bf) bf.innerHTML = qBatch
+        ? "<span class='pill warn'>批次过滤 <span class='mono'>" + esc(shortIdPlain(qBatch)) + "</span>（仅本批排队行）</span> <a class='btnlink' href='#/tasks-batches?id=" + encodeURIComponent(qBatch) + "'>批次详情 →</a> <button class='mini' id='q-batch-clear'>清除批次过滤</button>"
+        : "";
+      var clearBtn = $("q-batch-clear");
+      if (clearBtn) clearBtn.onclick = function () { location.hash = "#/tasks-queue"; };
       api("GET", "/api/v1/admin/queue" + q).then(function (j) {
         Q_STALE = false;
         clearStale("q-stale");
@@ -4401,12 +4419,17 @@ function renderQueue() {
           : "<div class='oknote'>排队 " + nQ + " 条（设备上线后按序投递；24h 未投递自动取消）</div>");
         var kw = ($("q-idsearch").value || "").trim().toLowerCase();
         var shown = items.filter(function (c) { return !kw || String(c.commandId).toLowerCase().indexOf(kw) >= 0; });
+        Q_REV = {};
+        items.forEach(function (c) { if (c.revision != null) Q_REV[c.commandId] = c.revision; });
         var rows = shown.map(function (c) {
           var ageMs = Date.now() - (c.createdAtMs || 0);
           var ageH = Math.floor(ageMs / 3600000);
           var ageTxt = ageH >= 1 ? (ageH + " 小时") : Math.max(0, Math.floor(ageMs / 60000)) + " 分钟";
+          var batchSub = c.batchId
+            ? "<div class='cell-sub'>批次 <a href='#/tasks-batches?id=" + encodeURIComponent(c.batchId) + "' title='" + esc(c.batchId) + "'>" + esc(shortIdPlain(c.batchId)) + "</a> · 行 <span class='mono'>" + esc(c.childKey || "—") + "</span></div>"
+            : "";
           return "<tr class='click' data-qrow='" + esc(c.commandId) + "'><td>" + c.position + "</td>" +
-            "<td><div class='cell-main'>" + esc(shortIdPlain(c.commandId)) + "</div><div class='cell-sub'>" + typeCell(c.type) + "</div></td>" +
+            "<td><div class='cell-main'>" + esc(shortIdPlain(c.commandId)) + "</div><div class='cell-sub'>" + typeCell(c.type) + "</div>" + batchSub + "</td>" +
             "<td>" + (c.target ? shortId(c.target) : "<span class='dim'>—</span>") + "</td><td>" + stPill(c.state || "queued") + "</td>" +
             "<td>" + (ageH >= 1 ? "<span class='pill st-pending' title='排队超过 1 小时（24h 自动取消 E19）'>已等 " + ageTxt + "</span>" : "<span class='dim'>" + ageTxt + "</span>") + "</td>" +
             "<td><button class='mini' data-prio='" + esc(c.commandId) + "'>移到队首</button> " +
@@ -4428,11 +4451,19 @@ function renderQueue() {
         forEach("[data-prio]", function (b) {
           b.onclick = function () {
             if (Q_STALE) { banner("队列数据已过期：请先刷新成功后再操作。"); return; }
-            api("POST", "/api/v1/admin/queue/" + encodeURIComponent(b.getAttribute("data-prio")) + "/priority", {})
+            var cid = b.getAttribute("data-prio");
+            // I-3：行操作携 If-Match: <revision>（快照乐观锁；409 → 两键面板）。
+            api("POST", "/api/v1/admin/queue/" + encodeURIComponent(cid) + "/priority", {}, undefined, undefined,
+              Q_REV[cid] != null ? { "If-Match": String(Q_REV[cid]) } : undefined)
               .then(function (j2) {
                 okmsg("已移到队首：" + (j2.adjusted ? "原序位 " + j2.previousPosition + " → 1" : "该指令已在队首"));
                 load();
-              }).catch(function () {});
+              }).catch(function (e) {
+                if (e && e.status === 409 && e.serverCode === "REVISION_CONFLICT") {
+                  batchConflictPanel("队列行 " + shortIdPlain(cid) + " 移到队首冲突", e.body || {},
+                    function () { load(); }, function () { banner("已放弃本次移到队首（未写入）。"); });
+                }
+              });
           };
         });
         forEach("[data-rm]", function (b) {
@@ -4442,8 +4473,15 @@ function renderQueue() {
               "<p>确认取消指令 <span class='mono'>" + esc(b.getAttribute("data-rm")) + "</span> 的待执行？</p>" +
               "<p class='dim'>仅 queued 可取消（服务端强制）；被取消指令落 101018 取消回执并留审计——这与「删除历史」不同，历史仍可查。</p>",
               "确认取消", function () {
-                api("DELETE", "/api/v1/admin/queue/" + encodeURIComponent(b.getAttribute("data-rm")))
-                  .then(function () { okmsg("待执行已取消（101018 回执）"); load(); }).catch(function () {});
+                var cid = b.getAttribute("data-rm");
+                api("DELETE", "/api/v1/admin/queue/" + encodeURIComponent(cid), undefined, undefined, undefined,
+                  Q_REV[cid] != null ? { "If-Match": String(Q_REV[cid]) } : undefined)
+                  .then(function () { okmsg("待执行已取消（101018 回执）"); load(); }).catch(function (e) {
+                    if (e && e.status === 409 && e.serverCode === "REVISION_CONFLICT") {
+                      batchConflictPanel("队列行 " + shortIdPlain(cid) + " 取消冲突", e.body || {},
+                        function () { load(); }, function () { banner("已放弃本次取消（未写入）。"); });
+                    }
+                  });
               });
           };
         });
@@ -6233,6 +6271,106 @@ function batchDraftError(rows) {
   }
   return null;
 }
+/* ---- W5-T1（M3-1 批量编辑器）建批/详情共用件 ---- */
+// BT_COPY_DRAFT：断网恢复处置（⑥）——submission_unknown 行经只读核对确认未受理
+// 需重发时，把行参数带回建批表单（新 childKey 由提交方确认，本页不自动重发）。
+// 只在内存传递；禁 localStorage 存正文/联系人/令牌（v3 规格 §3.5）。
+var BT_COPY_DRAFT = null;
+// batchDraftParseParams params 输入解析（{} 兜底；非法 → ok:false）。
+function batchDraftParseParams(paramsStr) {
+  var s = String(paramsStr == null ? "" : paramsStr).trim();
+  if (!s) return { params: {}, ok: true };
+  try {
+    var v = JSON.parse(s);
+    if (!v || typeof v !== "object" || Array.isArray(v)) return { params: null, ok: false };
+    return { params: v, ok: true };
+  } catch (e) { return { params: null, ok: false }; }
+}
+// batchRowParamsSignature 行逻辑指纹（目标+类型+参数）——重复行检测口径：
+// 同目标同类型同参数 = 重复发送同一意图（图05「与第 1 行重复」，与 childKey
+// 行键唯一是两类问题）。
+function batchRowParamsSignature(target, type, params) {
+  var p = "{}";
+  try { p = JSON.stringify(params == null ? {} : params); } catch (e) { p = String(params); }
+  return String(target) + "|" + String(Number(type) || 0) + "|" + p;
+}
+// batchDraftDupMap 建批草稿重复行检测：返回 {行序: 首次出现行序}（只标记后续
+// 重复行）；形态不完整的行不参与（避免把错误行误报为重复）。
+function batchDraftDupMap(rows) {
+  var seen = {}, dup = {};
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    if (!r || !String(r.target || "").trim() || !isFinite(Number(r.type)) || Number(r.type) <= 0) continue;
+    var pp = batchDraftParseParams(r.paramsStr);
+    if (!pp.ok) continue;
+    var sig = batchRowParamsSignature(String(r.target).trim(), r.type, pp.params);
+    if (seen[sig] !== undefined) dup[i] = seen[sig];
+    else seen[sig] = i;
+  }
+  return dup;
+}
+// batchRowIssueMsgs 单行就地校验（childKey/target/type/params 形态 + 目录
+// required 必填——withSchema 为第一真相；目录未载时不伪造必填判断，服务端
+// 提交门链统一执行）。rows 供 childKey 批内唯一上下文；返回错误文案数组。
+function batchRowIssueMsgs(r, rows) {
+  var msgs = [];
+  var ck = String(r.childKey == null ? "" : r.childKey);
+  if (!ck || ck.length > 128 || /\||\s/.test(ck)) msgs.push("childKey 必填且 ≤128 字符（字母数字._-，不含 | 与空白）");
+  else {
+    var same = 0;
+    for (var i = 0; i < rows.length; i++) if (rows[i] && String(rows[i].childKey) === ck) same++;
+    if (same > 1) msgs.push("重复 childKey: " + ck + "（行键批次内唯一）");
+  }
+  if (!String(r.target || "").trim()) msgs.push("target 必填");
+  if (!isFinite(Number(r.type)) || Number(r.type) <= 0) msgs.push("type 须为正整数");
+  var pp = batchDraftParseParams(r.paramsStr);
+  if (!pp.ok) msgs.push("params 须为 JSON 对象");
+  else if (pp.params && Object.keys(pp.params).length) {
+    var missing = missingRequired(CAT.byType[Number(r.type)], pp.params);
+    if (missing.length) msgs.push("缺少必填参数：" + missing.join("、") + "（按目录 required）");
+  }
+  return msgs;
+}
+// batchConflictPanel 409 REVISION_CONFLICT 快照「刷新/放弃」两键面板（I-3：
+// 本地编辑保留、展示最新服务端差异，不静默覆盖——docs/17 §1.5）。snap = 服务端
+// 409 响应体（批草稿：draftRevision/rowCount；队列行：commandId/state/revision）。
+// inlineEl 提供 → 渲染进该容器（用于编辑弹层/行内编辑内部——避免 openModal
+// 覆盖正在编辑的本地输入）；否则开独立弹层。
+var BT_CONF_SEQ = 0;
+function batchConflictPanel(title, snap, onRefresh, onDiscard, inlineEl) {
+  BT_CONF_SEQ++;
+  var rid = "bt-conf-refresh-" + BT_CONF_SEQ, did = "bt-conf-discard-" + BT_CONF_SEQ;
+  var snapHtml = (snap && snap.commandId)
+    ? "<div class='kvrow'><span class='k'>指令</span><span class='v mono'>" + esc(shortIdPlain(snap.commandId)) + "</span></div>" +
+      "<div class='kvrow'><span class='k'>现行态</span><span class='v'>" + esc(batchStLabel(snap.state || "")) + "</span></div>" +
+      "<div class='kvrow'><span class='k'>最新 revision</span><span class='v mono'>" + esc(String(snap.revision != null ? snap.revision : "—")) + "</span></div>"
+    : "<div class='kvrow'><span class='k'>最新草稿版本</span><span class='v mono'>" + esc((snap && snap.draftRevision) || "—") + "</span></div>" +
+      "<div class='kvrow'><span class='k'>最新行数</span><span class='v mono'>" + esc(String(snap && snap.rowCount != null ? snap.rowCount : "—")) + "</span></div>";
+  var html = "<p><b>" + esc(title) + "</b> <span class='pill warn'>409 REVISION_CONFLICT</span>——该行已被其他操作变更（并发编辑/删除/提交/队列操作）。<b>本地编辑已保留，不静默覆盖。</b></p>" + snapHtml +
+    "<div class='row'><button id='" + rid + "' class='primary mini'>刷新（读取最新状态，保留本地编辑）</button>" +
+    "<button id='" + did + "' class='mini'>放弃（丢弃本地编辑，不写入）</button></div>" +
+    "<p class='note'>「刷新」重新读取服务端最新状态后由你决定是否再次操作；「放弃」关闭本次操作且不写任何内容。</p>";
+  if (inlineEl) {
+    inlineEl.innerHTML = html;
+  } else {
+    openModal("<h3>并发冲突 <span class='pill warn'>409</span><button class='mini' onclick='closeModal()'>关闭</button></h3>" + html, true);
+  }
+  $(rid).onclick = function () { if (!inlineEl) closeModal(); onRefresh(); };
+  $(did).onclick = function () { if (!inlineEl) closeModal(); onDiscard(); };
+}
+// batchDetailRowsIssue 详情行就绪校验（提交门前）：行 params/payload 回显按目录
+// required 校验；返回 map childKey → 缺失参数数组（空对象=全部就绪）。payload
+// 为原始 JSON 时按同对象口径校验。
+function batchDetailRowsIssue(rows) {
+  var out = {};
+  (rows || []).forEach(function (r) {
+    if (!(r.state === "unsubmitted" || (r.state === "rejected" && !r.commandId))) return;
+    var params = (r.payload != null && typeof r.payload === "object") ? r.payload : (r.params != null ? r.params : {});
+    var missing = missingRequired(CAT.byType[Number(r.type)], params || {});
+    if (missing.length) out[r.childKey] = missing;
+  });
+  return out;
+}
 function renderBatches() {
   var id = ROUTE_Q.id || "";
   $("view").innerHTML = wsTabs("tasks", "tasks-batches") +
@@ -6241,8 +6379,9 @@ function renderBatches() {
     "<div id='bt-box'>" + (id ? "" : "<div class='grid2'>" +
     "<section class='card'><h3>新建批次 <span class='hint'>POST /api/v1/admin/batches</span></h3>" +
     "<div class='row'><label>备注 <input id='bt-note' size='24' placeholder='任务名/备注（≤128 字符，不存正文）'></label></div>" +
-    "<table><thead><tr><th>childKey</th><th>目标</th><th>动作类型</th><th>params（JSON 对象）</th><th>干跑</th><th></th></tr></thead><tbody id='bt-draft-body'></tbody></table>" +
+    "<table><thead><tr><th>childKey</th><th>目标</th><th>动作类型</th><th>params（JSON 对象）</th><th>干跑</th><th>校验态</th><th></th></tr></thead><tbody id='bt-draft-body'></tbody></table>" +
     "<div class='row'><button id='bt-draft-add' class='mini'>+ 加一行</button><span id='bt-create-status' class='dim'>字段校验按目录 required 在提交门链统一执行；建批只登记草稿。</span></div>" +
+    "<div id='bt-gate-status' class='dim' role='status'></div>" +
     "</section>" +
     "<section class='card'><h3>批次直达 <span class='hint'>崩溃/断网后对账入口</span></h3>" +
     "<div class='row'><label>batchId <input id='bt-goto' size='40' placeholder='从审计日志/回执复制的批次 ID'></label><button id='bt-goto-go' class='mini'>打开批次</button></div>" +
@@ -6258,8 +6397,16 @@ function renderBatches() {
   function current() { return AUTH_REVISION === btAuth && location.hash === btHash && $("bt-box") === btBox; }
 
   if (!id) {
-    /* ---- 列表 + 建批模式 ---- */
-    var draft = [{ childKey: "row-1", target: "", type: "303", paramsStr: "", dryRun: false }];
+    /* ---- 列表 + 建批模式（W5-T1：行编辑器=就地校验态/重复行确认/提交门） ---- */
+    var draft = [{ childKey: "row-1", target: "", type: "303", paramsStr: "", dryRun: false, dupConfirmed: false }];
+    // ⑥ 断网恢复处置：对账行「复制参数去新批次」带入（新 childKey 待提交方确认；
+    // 不自动发送）。仅在内存传递，不落任何存储。
+    var copyNote = "";
+    if (BT_COPY_DRAFT && BT_COPY_DRAFT.target) {
+      draft = [{ childKey: "row-new-1", target: BT_COPY_DRAFT.target, type: String(BT_COPY_DRAFT.type || "303"), paramsStr: BT_COPY_DRAFT.paramsStr || "", dryRun: !!BT_COPY_DRAFT.dryRun, dupConfirmed: false }];
+      copyNote = "已带入对账行参数（来自批次 " + shortIdPlain(BT_COPY_DRAFT.batchId || "") + " 行 " + esc(BT_COPY_DRAFT.childKey || "") + " 的处置复制）——须用<b>新 childKey</b> 确认后创建，本页不会自动发送。";
+      BT_COPY_DRAFT = null;
+    }
     var createBusy = false, createUnknown = false;
     function typeInputHtml(val, idx) {
       if (CAT.ok && CAT.commands.length) {
@@ -6268,58 +6415,142 @@ function renderBatches() {
       }
       return "<input data-bttype='" + idx + "' size='6' value='" + esc(val) + "' placeholder='如 303'>";
     }
+    // 就地校验态计算：每行错误（errline 就地显示，不压成一块 JSON）+ 重复行标记。
+    function draftIssues() {
+      var byRow = draft.map(function (r) { return batchRowIssueMsgs(r, draft); });
+      var dup = batchDraftDupMap(draft);
+      return { byRow: byRow, dup: dup };
+    }
+    // 行校验态单元（pill + 就地错误/重复说明；paintGate 逐行刷新——输入不重绘，
+    // 焦点不丢）。
+    function rowStateHtml(i, msgs, dupOf) {
+      var r = draft[i];
+      var st = msgs.length ? "<span class='pill st-rejected'>invalid</span>" : (dupOf !== undefined ? "<span class='pill warn'>重复行</span>" : "<span class='pill st-succeeded'>ready</span>");
+      var note = "";
+      if (msgs.length) note += "<div class='errline' style='margin-top:4px'>" + msgs.map(esc).join("；") + "</div>";
+      if (dupOf !== undefined) note += "<div class='dim' style='margin-top:3px'>与第 " + (dupOf + 1) + " 行重复（目标+类型+参数相同）" + (r.dupConfirmed ? "——已确认保留两行" : "——需确认（合并/保留）") + "</div>";
+      return st + note;
+    }
+    // 提交门（图05 底部「还有 N 项错误，提交已禁用」）：存在 invalid 行 → 创建
+    // 禁用；存在未决重复行 → 创建先走「合并重复行 / 保留两行（需确认）」确认面。
+    function paintGate() {
+      if (!current()) return;
+      var gate = $("bt-gate-status"), btn = $("bt-create-go");
+      if (!gate || !btn) return;
+      if (createBusy || createUnknown) return; // 未知锁/在途由建批按钮态表达
+      var issues = draftIssues();
+      for (var i = 0; i < draft.length; i++) {
+        var cell = $("bt-rowst-" + i);
+        if (cell) cell.innerHTML = rowStateHtml(i, issues.byRow[i], issues.dup[i]);
+      }
+      var errRows = [], dupRows = [];
+      issues.byRow.forEach(function (m, k) { if (m.length) errRows.push(k + 1); });
+      Object.keys(issues.dup).forEach(function (k) { if (!draft[Number(k)].dupConfirmed) dupRows.push(Number(k) + 1); });
+      if (draft.length > 100) errRows.push("行数超限");
+      if (errRows.length) {
+        btn.disabled = true;
+        var firstMsg = "";
+        for (var j = 0; j < draft.length; j++) { if (issues.byRow[j].length) { firstMsg = "第 " + (j + 1) + " 行 " + issues.byRow[j][0]; break; } }
+        gate.innerHTML = "<span class='errline'>还有 " + errRows.length + " 项错误，创建已禁用——" + esc(firstMsg || "") + "</span>";
+      } else if (dupRows.length) {
+        btn.disabled = false; // 允许点击进入重复行确认面（不自动去重、不自动发送）
+        gate.innerHTML = "<span class='dim'>存在 " + dupRows.length + " 行重复（目标+类型+参数相同，行 " + dupRows.join("/") + "）——点「创建批次」显式确认「合并重复行 / 保留两行」，不自动重复发送。</span>";
+      } else {
+        btn.disabled = false;
+        gate.innerHTML = draft.length + " 行草稿可创建（已通过就地校验；服务端提交门链仍统一校验）。";
+      }
+      if (copyNote) gate.innerHTML = "<div class='warnbox'>" + copyNote + "</div>" + gate.innerHTML;
+    }
     function paintDraft() {
       if (!current()) return;
+      var issues = draftIssues();
       $("bt-draft-body").innerHTML = draft.map(function (r, i) {
         return "<tr>" +
-          "<td><input data-btck='" + i + "' size='10' value='" + esc(r.childKey) + "'></td>" +
-          "<td><input data-bttg='" + i + "' size='16' value='" + esc(r.target) + "' placeholder='deviceId 或 v1:robotId'></td>" +
+          "<td><input data-btck='" + i + "' size='9' value='" + esc(r.childKey) + "'></td>" +
+          "<td><input data-bttg='" + i + "' size='13' value='" + esc(r.target) + "' placeholder='deviceId 或 v1:robotId'></td>" +
           "<td>" + typeInputHtml(r.type, i) + "</td>" +
-          "<td><input data-btpa='" + i + "' size='24' value='" + esc(r.paramsStr) + "' placeholder='{} 或留空'></td>" +
+          "<td><input data-btpa='" + i + "' size='17' value='" + esc(r.paramsStr) + "' placeholder='{} 或留空'></td>" +
           "<td style='text-align:center'><input type='checkbox' data-btdr='" + i + "'" + (r.dryRun ? " checked" : "") + "></td>" +
-          "<td><button class='mini no' data-btdel='" + i + "'>删</button></td></tr>";
+          "<td id='bt-rowst-" + i + "'>" + rowStateHtml(i, issues.byRow[i], issues.dup[i]) + "</td>" +
+          "<td><button class='mini' data-btdup='" + i + "' title='复制本行为新行（新 childKey）'>复制</button> <button class='mini no' data-btdel='" + i + "'>删</button></td></tr>";
       }).join("");
-      forEach("[data-btck]", function (el) { el.oninput = function () { draft[Number(el.getAttribute("data-btck"))].childKey = el.value; }; });
-      forEach("[data-bttg]", function (el) { el.oninput = function () { draft[Number(el.getAttribute("data-bttg"))].target = el.value; }; });
-      forEach("[data-btpa]", function (el) { el.oninput = function () { draft[Number(el.getAttribute("data-btpa"))].paramsStr = el.value; }; });
-      forEach("[data-bttype]", function (el) { el.onchange = el.oninput = function () { draft[Number(el.getAttribute("data-bttype"))].type = el.value; }; });
+      forEach("[data-btck]", function (el) { el.oninput = function () { draft[Number(el.getAttribute("data-btck"))].childKey = el.value; paintGate(); }; });
+      forEach("[data-bttg]", function (el) { el.oninput = function () { draft[Number(el.getAttribute("data-bttg"))].target = el.value; paintGate(); }; });
+      forEach("[data-btpa]", function (el) { el.oninput = function () { draft[Number(el.getAttribute("data-btpa"))].paramsStr = el.value; paintGate(); }; });
+      forEach("[data-bttype]", function (el) { el.onchange = el.oninput = function () { draft[Number(el.getAttribute("data-bttype"))].type = el.value; paintGate(); }; });
       forEach("[data-btdr]", function (el) { el.onchange = function () { draft[Number(el.getAttribute("data-btdr"))].dryRun = el.checked; }; });
-      forEach("[data-btdel]", function (el) { el.onclick = function () { if (draft.length > 1) { draft.splice(Number(el.getAttribute("data-btdel")), 1); paintDraft(); } }; });
+      forEach("[data-btdel]", function (el) { el.onclick = function () { if (draft.length > 1) { draft.splice(Number(el.getAttribute("data-btdel")), 1); paintDraft(); } } });
+      forEach("[data-btdup]", function (el) { el.onclick = function () { var i = Number(el.getAttribute("data-btdup")); var src = draft[i]; var n = 2; while (draft.some(function (r) { return r.childKey === src.childKey + "-" + n; })) n++; draft.push({ childKey: src.childKey + "-" + n, target: src.target, type: src.type, paramsStr: src.paramsStr, dryRun: src.dryRun, dupConfirmed: false }); paintDraft(); } });
+      paintGate();
     }
-    $("bt-draft-add").onclick = function () { if (!current()) return; draft.push({ childKey: "row-" + (draft.length + 1), target: "", type: draft.length ? draft[draft.length - 1].type : "303", paramsStr: "", dryRun: false }); paintDraft(); };
+    $("bt-draft-add").onclick = function () { if (!current()) return; draft.push({ childKey: "row-" + (draft.length + 1), target: "", type: draft.length ? draft[draft.length - 1].type : "303", paramsStr: "", dryRun: false, dupConfirmed: false }); paintDraft(); };
+    // 重复行确认面（图05 第 4 行「与第 1 行重复」→ 显式选择，不自动重复发送）。
+    function confirmDuplicatesThen(go) {
+      var dup = batchDraftDupMap(draft);
+      var pending = Object.keys(dup).map(Number).filter(function (i) { return !draft[i].dupConfirmed; });
+      if (!pending.length) { go(); return; }
+      var lines = pending.map(function (i) {
+        return "<li>第 " + (i + 1) + " 行 <span class='mono'>" + esc(draft[i].childKey) + "</span> 与第 " + (dup[i] + 1) + " 行 <span class='mono'>" + esc(draft[dup[i]].childKey) + "</span> 重复（同目标+类型+参数）</li>";
+      }).join("");
+      openModal("<h3>重复行确认 <span class='pill warn'>合并 / 保留</span><button class='mini' onclick='closeModal()'>取消</button></h3>" +
+        "<p>检测到重复行（目标+类型+参数完全相同——重复发送同一意图）：</p><ul>" + lines + "</ul>" +
+        "<div class='row'><button id='bt-dup-merge' class='primary mini'>合并重复行（删除后继行）</button>" +
+        "<button id='bt-dup-keep' class='mini'>保留两行（已确认要重复发送）</button></div>" +
+        "<p class='note'>「合并重复行」删除重复的后继行；「保留两行」为显式确认——服务端不会自动去重，两行将各自受理。</p>", true);
+      $("bt-dup-merge").onclick = function () {
+        closeModal();
+        var keep = {};
+        Object.keys(batchDraftDupMap(draft)).forEach(function (k) { if (!draft[Number(k)].dupConfirmed) keep[Number(k)] = true; });
+        draft = draft.filter(function (r, i) { return !keep[i]; });
+        draft.forEach(function (r) { r.dupConfirmed = false; });
+        paintDraft(); go();
+      };
+      $("bt-dup-keep").onclick = function () {
+        closeModal();
+        Object.keys(batchDraftDupMap(draft)).forEach(function (k) { draft[Number(k)].dupConfirmed = true; });
+        paintDraft(); go();
+      };
+    }
     $("bt-create-go").onclick = function () {
       if (!current() || createBusy || createUnknown) return;
-      var rows = draft.map(function (r) {
-        var row = { childKey: r.childKey.trim(), target: r.target.trim(), type: Number(r.type), dryRun: !!r.dryRun };
-        if (r.paramsStr && r.paramsStr.trim()) { try { row.params = JSON.parse(r.paramsStr); } catch (e) { row.params = "INVALID"; } }
-        return row;
-      });
-      var err = batchDraftError(rows);
-      if (err || rows.some(function (r) { return r.params === "INVALID"; })) { banner(err || "params 须为 JSON 对象"); return; }
-      createBusy = true; $("bt-create-go").disabled = true;
-      $("bt-create-status").textContent = "建批中…";
-      api("POST", "/api/v1/admin/batches", { note: $("bt-note").value.trim(), rows: rows }, undefined, current).then(function (j) {
-        if (!current()) return;
-        if (!j || !j.batchId || !Array.isArray(j.rows)) throw new Error("unconfirmed");
-        okmsg("批次已创建（" + j.rowCount + " 行）——打开详情核对草稿");
-        location.hash = "#/tasks-batches?id=" + encodeURIComponent(j.batchId);
-      }).catch(function (e) {
-        if (!current()) return;
-        createBusy = false;
-        if (e && (e.status === 400 || e.status === 409 || e.status === 401 || e.status === 403)) {
-          // 明确拒绝（校验/重复键/鉴权）：未建成任何批次，可修正后重试
-          $("bt-create-go").disabled = false;
-          $("bt-create-status").textContent = (e.status === 401 || e.status === 403 ? "鉴权失败/无权限（" + e.status + "），建批未执行" : "建批被拒绝（" + e.status + " " + (e.serverCode || "") + "）：" + (e.serverMessage || errName(e)));
-        } else {
-          // 超时/网络/5xx：结果未知——批次可能已建成。不自动重试，不盲目重建。
-          createUnknown = true;
-          $("bt-create-status").textContent = "建批结果未确认（可能已建成）——不要重复建批；先在下方列表/直达框只读核对，确认未建成后再启用重试。";
-          var rearm = document.createElement("button");
-          rearm.className = "mini"; rearm.id = "bt-create-rearm"; rearm.textContent = "已只读核对未建成，重新启用建批";
-          rearm.onclick = function () { if (!current()) return; createUnknown = false; createBusy = false; $("bt-create-go").disabled = false; $("bt-create-status").textContent = "已重新启用（此前结果按未建成处理）。"; rearm.remove(); };
-          var slot = $("bt-create-status").parentNode;
-          if (slot && !$("bt-create-rearm")) slot.appendChild(rearm);
-        }
+      function buildRows() {
+        return draft.map(function (r) {
+          var row = { childKey: r.childKey.trim(), target: r.target.trim(), type: Number(r.type), dryRun: !!r.dryRun };
+          if (r.paramsStr && r.paramsStr.trim()) { try { row.params = JSON.parse(r.paramsStr); } catch (e) { row.params = "INVALID"; } }
+          return row;
+        });
+      }
+      var preRows = buildRows();
+      var err = batchDraftError(preRows);
+      if (err || preRows.some(function (r) { return r.params === "INVALID"; })) { banner(err || "params 须为 JSON 对象"); paintGate(); return; }
+      confirmDuplicatesThen(function () {
+        if (!current() || createBusy || createUnknown) return;
+        var rows = buildRows(); // 重复行合并/保留确认后的现行草稿（合并后行集已变）
+        createBusy = true; $("bt-create-go").disabled = true;
+        $("bt-create-status").textContent = "建批中…";
+        api("POST", "/api/v1/admin/batches", { note: $("bt-note").value.trim(), rows: rows }, undefined, current).then(function (j) {
+          if (!current()) return;
+          if (!j || !j.batchId || !Array.isArray(j.rows)) throw new Error("unconfirmed");
+          okmsg("批次已创建（" + j.rowCount + " 行）——打开详情核对草稿");
+          location.hash = "#/tasks-batches?id=" + encodeURIComponent(j.batchId);
+        }).catch(function (e) {
+          if (!current()) return;
+          createBusy = false;
+          if (e && (e.status === 400 || e.status === 409 || e.status === 401 || e.status === 403)) {
+            // 明确拒绝（校验/重复键/鉴权）：未建成任何批次，可修正后重试
+            $("bt-create-go").disabled = false;
+            $("bt-create-status").textContent = (e.status === 401 || e.status === 403 ? "鉴权失败/无权限（" + e.status + "），建批未执行" : "建批被拒绝（" + e.status + " " + (e.serverCode || "") + "）：" + (e.serverMessage || errName(e)));
+          } else {
+            // 超时/网络/5xx：结果未知——批次可能已建成。不自动重试，不盲目重建。
+            createUnknown = true;
+            $("bt-create-status").textContent = "建批结果未确认（可能已建成）——不要重复建批；先在下方列表/直达框只读核对，确认未建成后再启用重试。";
+            var rearm = document.createElement("button");
+            rearm.className = "mini"; rearm.id = "bt-create-rearm"; rearm.textContent = "已只读核对未建成，重新启用建批";
+            rearm.onclick = function () { if (!current()) return; createUnknown = false; createBusy = false; $("bt-create-go").disabled = false; $("bt-create-status").textContent = "已重新启用（此前结果按未建成处理）。"; rearm.remove(); };
+            var slot = $("bt-create-status").parentNode;
+            if (slot && !$("bt-create-rearm")) slot.appendChild(rearm);
+          }
+        });
       });
     };
     $("bt-goto-go").onclick = function () {
@@ -6365,7 +6596,7 @@ function renderBatches() {
     return;
   }
 
-  /* ---- 详情模式（含 claim 人工对账操作面） ---- */
+  /* ---- 详情模式（W5-T1：行内编辑/删行/If-Match 乐观锁/选择保持/断网恢复处置） ---- */
   $("bt-box").innerHTML =
     "<div class='grid-main-side'><div>" +
     "<section class='card'><h3>批次根 <span class='headlink' id='bt-det-status'>读取中</span></h3>" +
@@ -6373,26 +6604,36 @@ function renderBatches() {
     "<div class='kvrow'><span class='k'>备注</span><span class='v' id='bt-det-note'>—</span></div>" +
     "<div class='kvrow'><span class='k'>行数</span><span class='v' id='bt-det-rows'>—</span></div>" +
     "<div class='kvrow'><span class='k'>创建时间</span><span class='v mono' id='bt-det-created'>—</span></div>" +
+    "<div class='kvrow'><span class='k'>草稿版本</span><span class='v mono' id='bt-det-drev'>—</span></div>" +
     "<div class='row' style='margin-top:8px'><button id='bt-det-submit-all' class='primary mini' disabled>提交未受理行</button>" +
     "<button id='bt-det-submit-sel' class='mini' disabled>提交所选行</button>" +
+    "<button id='bt-det-del-sel' class='no mini' disabled>删除所选行</button>" +
     "<button id='bt-det-cancel' class='no mini' disabled>取消批次（仅排队行可取消）</button>" +
     "<span id='bt-det-op-status' role='status'></span></div>" +
-    "<p class='note'>逐行独立受理；「提交未受理行」对提交中/结果未知行不重新 Submit（服务端如实返回未知并要求对账）。部分失败不回滚已受理行。</p>" +
+    "<p class='note'>逐行独立受理；「提交未受理行」对提交中/结果未知行不重新 Submit（服务端如实返回未知并要求对账）。部分失败不回滚已受理行。行编辑/删行携 If-Match 草稿版本乐观锁（409 时弹出「刷新/放弃」两键，不静默覆盖）。</p>" +
     "</section>" +
     "<section class='card' id='bt-recon-card'><h3>受理对账（claim 先持久未准入即崩溃的人工操作面）<span class='headlink pill unk' id='bt-recon-badge'>读取中</span></h3>" +
     "<div id='bt-recon-body' class='dim'>读取中…</div>" +
     "<p class='note'>提交门崩溃窗口 = 行回执已登记「提交中/结果未知」但未确认准入。处置纪律：只读查回（本页刷新/轨迹/审批），<b>不自动重新 Submit</b>；确认该行最终未受理且需重发时，用<b>新 childKey</b> 新建行（原行不可编辑、不可删除）；执行结果未知（execution_unknown）以设备回执为准。</p>" +
     "</section>" +
     "<section class='card'><h3>行清单 <span class='hint'>行级现行态以本聚合读为准；受理后载荷不可变</span></h3>" +
-    "<table><thead><tr><th></th><th>childKey</th><th>目标</th><th>类型</th><th>状态</th><th>指令</th><th>审批</th><th>失败证据</th><th>操作</th></tr></thead>" +
+    "<div class='row'><a class='ghost' style='margin-right:8px' href='#/tasks-queue?batchId=" + encodeURIComponent(id) + "'>队列视图（本批排队行）</a><span class='dim' id='bt-det-hint'></span></div>" +
+    "<table><thead><tr><th><input type='checkbox' id='bt-det-selall' title='全选可操作草稿行'></th><th>childKey</th><th>目标</th><th>类型</th><th>状态</th><th>指令</th><th>审批</th><th>失败证据</th><th>操作</th></tr></thead>" +
     "<tbody id='bt-det-body'><tr><td colspan='9' class='empty'>加载中…</td></tr></tbody></table>" +
     "</section>" +
     "<section class='card' id='bt-results-card' hidden><h3>操作结果 <span class='hint' id='bt-results-title'></span></h3><div id='bt-results-body'></div></section>" +
     "</div>" +
     "<div class='wizside'><section class='card'><h3>摘要 <span class='hint' id='bt-sum-source'>聚合读</span></h3><div id='bt-det-summary' class='dim'>读取中…</div>" +
-    "<p class='note'>未知不并入失败（v3 规格 §13.1 摘要口径）；取消未确认 ≠ 未提交。</p></section></div></div>";
+    "<p class='note'>七桶口径（D-DEL-6）：未知不并入失败（v3 规格 §13.1）；在途（已下发/确认/执行中）独立于排队；取消未确认 ≠ 未提交。</p></section></div></div>";
 
   var detGen = 0, detBusy = false, detRows = [];
+  // W5-T1 详情编辑器状态：草稿版本锚（If-Match）/选择保持/行内编辑/深链定位。
+  var detDraftRev = "", detSel = {}, detEditKey = "", detEditDraft = null, detEditNote = "", detFocusRow = ROUTE_Q.row || "";
+  function detButtons() { return ["bt-det-submit-all", "bt-det-submit-sel", "bt-det-del-sel", "bt-det-cancel"]; }
+  function rowEditable(childKey) {
+    var row = detRows.filter(function (r) { return r.childKey === childKey; })[0];
+    return !!row && (row.state === "unsubmitted" || (row.state === "rejected" && !row.commandId));
+  }
   function canMutate() { return current() && !detBusy; }
   function opStatus(t) { var el = $("bt-det-op-status"); if (el) el.textContent = t || ""; }
   function showResults(title, rowsHtml, tail) {
@@ -6402,7 +6643,10 @@ function renderBatches() {
     body.innerHTML = rowsHtml + (tail || "");
   }
   function submitResults(j) {
+    var conflicts = [];
     var lines = (j.results || []).map(function (r) {
+      var isVarConflict = r.state === "rejected" && r.message && /幂等键冲突|同键变参/.test(String(r.message));
+      if (isVarConflict) conflicts.push(r.childKey);
       return "<tr><td class='mono'>" + esc(r.childKey) + "</td><td>" + batchStatePill(r.state) + "</td>" +
         "<td class='mono'>" + (r.commandId ? "<a href='#/tasks-current?id=" + encodeURIComponent(r.commandId) + "'>" + esc(shortIdPlain(r.commandId)) + "</a>" : "—") + "</td>" +
         "<td>" + (r.approvalId ? "<a href='#/tasks-approvals'>" + esc(shortIdPlain(r.approvalId)) + "</a>" : "—") + "</td>" +
@@ -6412,7 +6656,18 @@ function renderBatches() {
       " · 拒收 " + (j.rejected != null ? j.rejected : "?") + " · 未知 " + (j.unknown != null ? j.unknown : "?") + "</b>" +
       (j.partialAcceptance ? " · <b>部分受理（不回滚已受理行）</b>" : "") + "</p>" +
       "<table><thead><tr><th>childKey</th><th>结果状态</th><th>指令</th><th>审批</th><th>说明</th></tr></thead><tbody>" + lines + "</tbody></table>";
+    // ⑤ 同 childKey 变参 409（幂等键冲突）确认面：载荷不可变——按原指令继续或
+    // 换新 childKey，不自动重发、不自动换键。
+    if (conflicts.length) {
+      head += "<div class='warnbox'><b>变参冲突确认（" + conflicts.length + " 行）</b>——行 " + conflicts.map(esc).join("、") +
+        " 以同一 childKey 携不同参数提交，被服务端 409 拒绝（同键变参；childKey↔载荷绑定，防偷换参数）。处置二选一：" +
+        "<div class='row' style='margin-top:6px'><button class='mini' data-btvarkeep='" + esc(conflicts[0]) + "'>按原指令继续（刷新读回原行状态与 commandId）</button>" +
+        "<button class='mini' data-btvarnew='" + esc(conflicts[0]) + "'>换新 childKey（复制行参数去新建批次）</button></div>" +
+        "<div class='dim'>本页不自动重发、不自动换键。</div></div>";
+    }
     showResults("提交回执", head, "<p class='note'>拒收行（管线门明确拒绝）可修复后编辑重试；未知行进入上方「受理对账」。幂等重放 = 原 commandId 返回，不换新键。</p>");
+    forEach("[data-btvarkeep]", function (b) { b.onclick = function () { opStatus("已选择按原指令继续——只读读回中"); loadDetail(); }; });
+    forEach("[data-btvarnew]", function (b) { b.onclick = function () { copyRowToNewBatch(b.getAttribute("data-btvarnew")); }; });
   }
   function cancelResults(j) {
     var lines = (j.results || []).map(function (r) {
@@ -6426,8 +6681,10 @@ function renderBatches() {
   function rowOps(row) {
     var st = row.state, ops = [];
     if (st === "unsubmitted" || (st === "rejected" && !row.commandId)) {
+      ops.push("<button class='mini' data-btinline='" + esc(row.childKey) + "'>行内编辑</button>");
       ops.push("<button class='mini' data-btedit='" + esc(row.childKey) + "'>" + (st === "rejected" ? "编辑（修复后重试）" : "编辑") + "</button>");
       ops.push("<button class='mini' data-btsubmit1='" + esc(row.childKey) + "'>提交该行</button>");
+      ops.push("<button class='mini no' data-btdelrow='" + esc(row.childKey) + "' title=\"删未提交草稿行（owner 审计同事务；已受理行不可删）\">删行</button>");
     } else if (st === "awaiting_approval") {
       ops.push("<a href='#/tasks-approvals'>去审批</a>");
       ops.push("<button class='mini' data-btsubmit1='" + esc(row.childKey) + "' title='审批通过后续接原审批载荷准入；未批准则重放待审批'>续接审批提交</button>");
@@ -6451,16 +6708,35 @@ function renderBatches() {
       return "<div class='warnbox' style='margin-bottom:6px'><b class='mono'>" + esc(r.childKey) + "</b> · " + batchStatePill(r.state) +
         " · 提交时刻 " + fmtMs(r.submittedMs) +
         (r.approvalId ? " · 原审批 <a href='#/tasks-approvals'>" + esc(shortIdPlain(r.approvalId)) + "</a>" : "") +
-        "<div class='dim'>处置：点「刷新（只读对账）」查回——若指令已受理会出现 commandId 并可开轨迹；确认最终未受理需重发时，用新 childKey 新建行。<b>本页不会自动重新 Submit。</b></div></div>";
+        "<div class='row' style='margin-top:5px'><button class='mini' data-btreconrow='" + esc(r.childKey) + "'>刷新查回</button>" +
+        "<button class='mini' data-btcopyrow='" + esc(r.childKey) + "' title='断网恢复处置：确认未受理需重发时，把行参数带入建批表单（新 childKey），不自动发送'>复制参数去新批次</button></div>" +
+        "<div class='dim'>处置：点「刷新查回」（只读）——若指令已受理会出现 commandId 并可开轨迹；确认最终未受理需重发时，「复制参数去新批次」用新 childKey 新建（原行不可编辑、不可删除）。<b>本页不会自动重新 Submit。</b></div></div>";
     }).join("");
+    forEach("[data-btreconrow]", function (b) { b.onclick = function () { if (current()) { opStatus(""); loadDetail(); } }; });
+    forEach("[data-btcopyrow]", function (b) { b.onclick = function () { copyRowToNewBatch(b.getAttribute("data-btcopyrow")); }; });
+  }
+  // ⑥ 断网恢复处置：行参数带入建批表单（新 childKey 由提交方确认；不自动发送；
+  // 不写任何 Web 存储——正文只在内存传递）。
+  function copyRowToNewBatch(childKey) {
+    var row = detRows.filter(function (r) { return r.childKey === childKey; })[0];
+    if (!row) return;
+    BT_COPY_DRAFT = {
+      batchId: id, childKey: childKey, target: row.target || "", type: row.type,
+      paramsStr: JSON.stringify(row.payload != null ? row.payload : (row.params != null ? row.params : {})),
+      dryRun: !!row.dryRun,
+    };
+    location.hash = "#/tasks-batches";
   }
   function paintDetail(j) {
+    lastDetail = j;
     detRows = Array.isArray(j.rows) ? j.rows : [];
+    if (j.draftRevision) detDraftRev = String(j.draftRevision);
     $("bt-det-status").innerHTML = batchRootStatusPill(j.status);
     $("bt-det-id").textContent = j.batchId || id;
     $("bt-det-note").textContent = j.note || "—";
     $("bt-det-rows").textContent = String(j.rowCount != null ? j.rowCount : "—");
     $("bt-det-created").textContent = fmtMs(j.createdAtMs);
+    $("bt-det-drev").textContent = detDraftRev || "—（旧服务端未投影；行操作将不带乐观锁）";
     var s = j.summary || {};
     $("bt-det-summary").innerHTML =
       "<div class='kvrow'><span class='k'>成功</span><span class='v mono'>" + (s.succeeded != null ? s.succeeded : "—") + "</span></div>" +
@@ -6470,25 +6746,73 @@ function renderBatches() {
       "<div class='kvrow'><span class='k'>排队/受理中</span><span class='v mono'>" + (s.queued != null ? s.queued : "—") + "</span></div>" +
       "<div class='kvrow'><span class='k'>在途（已下发/确认/执行）</span><span class='v mono'>" + (s.inFlight != null ? s.inFlight : "—") + "</span></div>" +
       "<div class='kvrow'><span class='k'>未提交</span><span class='v mono'>" + (s.unsubmitted != null ? s.unsubmitted : "—") + "</span></div>";
+    // 就绪校验（提交门前就地提示，与服务端提交门链双保险）
+    var rowIssues = batchDetailRowsIssue(detRows);
+    var issueCount = Object.keys(rowIssues).length;
+    $("bt-det-hint").textContent = issueCount
+      ? issueCount + " 行草稿缺目录必填参数（提交前会要求显式选择行集合）"
+      : "行编辑/删行携 If-Match 草稿版本（当前 " + (detDraftRev || "—") + "）";
     $("bt-det-body").innerHTML = detRows.map(function (r) {
       var ev = "";
       if (r.errorCode != null) ev = "errorCode " + esc(String(r.errorCode));
       else if (r.lastError) ev = esc(r.lastError);
-      return "<tr>" +
-        "<td style='text-align:center'><input type='checkbox' data-btsel='" + esc(r.childKey) + "'></td>" +
+      var editable = r.state === "unsubmitted" || (r.state === "rejected" && !r.commandId);
+      var focus = detFocusRow && r.childKey === detFocusRow ? " style='outline:2px solid var(--info);outline-offset:-2px'" : "";
+      // 行内编辑态（W5-T1 ①：本地编辑保输入框，PUT 整行覆写 + If-Match 乐观锁）
+      if (detEditKey === r.childKey && editable && detEditDraft) {
+        var d = detEditDraft;
+        return "<tr" + focus + ">" +
+          "<td style='text-align:center'><input type='checkbox' data-btsel='" + esc(r.childKey) + "'" + (detSel[r.childKey] ? " checked" : "") + "></td>" +
+          "<td class='mono'>" + esc(r.childKey) + (r.dryRun ? " <span class='pill dry'>干跑</span>" : "") + "<div class='dim'>行内编辑中（整行覆写）</div></td>" +
+          "<td><input id='bt-ie-target' size='14' value='" + esc(d.target) + "' placeholder='deviceId 或 v1:robotId'></td>" +
+          "<td><input id='bt-ie-type' size='5' value='" + esc(String(d.type)) + "'></td>" +
+          "<td><input id='bt-ie-params' size='20' value='" + esc(d.paramsStr) + "' placeholder='params JSON 对象'>" +
+          "<div class='row' style='margin-top:4px'><label><input type='checkbox' id='bt-ie-dry'" + (d.dryRun ? " checked" : "") + "> 干跑</label></div></td>" +
+          "<td colspan='3'>" + (detEditNote ? "<div class='warnbox' style='margin:0 0 4px'>" + detEditNote + "</div>" : "") + "<div id='bt-ie-status' class='dim'></div><div id='bt-ie-conf'></div></td>" +
+          "<td><button class='primary mini' id='bt-ie-save'>保存</button> <button class='mini' id='bt-ie-cancel'>取消</button></td></tr>";
+      }
+      var issue = rowIssues[r.childKey];
+      return "<tr" + focus + ">" +
+        "<td style='text-align:center'><input type='checkbox' data-btsel='" + esc(r.childKey) + "'" + (detSel[r.childKey] ? " checked" : "") + (editable ? "" : " title='不可删/不可编辑行'") + "></td>" +
         "<td class='mono'>" + esc(r.childKey) + (r.dryRun ? " <span class='pill dry'>干跑</span>" : "") + "</td>" +
         "<td class='mono' title='" + esc(r.target) + "'>" + esc(shortIdPlain(r.target)) + "</td>" +
         "<td class='mono'>" + esc(String(r.type)) + (CAT.byType[r.type] ? " <span class='dim'>" + esc(CAT.byType[r.type].name) + "</span>" : "") + "</td>" +
-        "<td>" + batchStatePill(r.state) + "</td>" +
+        "<td>" + batchStatePill(r.state) + (issue ? "<div class='errline'>缺必填：" + issue.map(esc).join("、") + "</div>" : "") + "</td>" +
         "<td class='mono'>" + (r.commandId ? "<a href='#/tasks-current?id=" + encodeURIComponent(r.commandId) + "' title='" + esc(r.commandId) + "'>" + esc(shortIdPlain(r.commandId)) + "</a>" : "—") + "</td>" +
         "<td>" + (r.approvalId ? "<a href='#/tasks-approvals'>" + esc(shortIdPlain(r.approvalId)) + "</a>" : "—") + "</td>" +
         "<td class='dim'>" + (ev || "—") + "</td>" +
         "<td>" + rowOps(r) + "</td></tr>";
     }).join("") || "<tr><td colspan='9' class='empty'>无行（数据异常——建批至少一行）</td></tr>";
+    forEach("[data-btsel]", function (c) {
+      c.onchange = function () {
+        var k = c.getAttribute("data-btsel");
+        if (c.checked) detSel[k] = true; else delete detSel[k];
+        paintSelAll();
+      };
+    });
+    var editableRows = detRows.filter(function (r) { return r.state === "unsubmitted" || (r.state === "rejected" && !r.commandId); });
+    var sel = $("bt-det-selall");
+    if (sel) {
+      sel.disabled = !editableRows.length || j.status === "closed";
+      sel.checked = editableRows.length > 0 && editableRows.every(function (r) { return detSel[r.childKey]; });
+      sel.onclick = function () {
+        if (sel.checked) editableRows.forEach(function (r) { detSel[r.childKey] = true; });
+        else editableRows.forEach(function (r) { delete detSel[r.childKey]; });
+        forEach("[data-btsel]", function (c) {
+          var k = c.getAttribute("data-btsel");
+          c.checked = !!detSel[k];
+        });
+      };
+    }
     paintRecon(detRows);
     var closed = j.status === "closed";
-    ["bt-det-submit-all", "bt-det-submit-sel", "bt-det-cancel"].forEach(function (b) { $(b).disabled = closed || detBusy; });
+    detButtons().forEach(function (b) { if ($(b)) $(b).disabled = closed || detBusy; });
     bindDetailOps();
+  }
+  function paintSelAll() {
+    var editableRows = detRows.filter(function (r) { return r.state === "unsubmitted" || (r.state === "rejected" && !r.commandId); });
+    var sel = $("bt-det-selall");
+    if (sel) sel.checked = editableRows.length > 0 && editableRows.every(function (r) { return detSel[r.childKey]; });
   }
   function loadDetail() {
     if (!current()) return;
@@ -6502,7 +6826,7 @@ function renderBatches() {
         paintDetail(j);
       }).catch(function (e) {
         if (!current() || read !== detGen) return;
-        ["bt-det-submit-all", "bt-det-submit-sel", "bt-det-cancel"].forEach(function (b) { $(b).disabled = true; });
+        detButtons().forEach(function (b) { var el = $(b); if (el) el.disabled = true; });
         if (e && e.status === 404) {
           $("bt-det-status").outerHTML = "<span class='headlink pill st-failed' id='bt-det-status'>批次不存在</span>";
           setState($("bt-det-body"), "error", 9, "", "404");
@@ -6520,7 +6844,7 @@ function renderBatches() {
     // 统一后置：明确拒绝/鉴权失败提示原文；未知结果不自动重发，只读读回。
     if (!current()) return;
     detBusy = false;
-    ["bt-det-submit-all", "bt-det-submit-sel", "bt-det-cancel"].forEach(function (b) { var el = $(b); if (el) el.disabled = false; });
+    detButtons().forEach(function (b) { var el = $(b); if (el) el.disabled = false; });
     if (e && (e.status === 400 || e.status === 401 || e.status === 403)) {
       opStatus(what + "被拒绝（" + e.status + " " + (e.serverCode || "") + "）：" + (e.serverMessage || errName(e)));
     } else if (e && e.status === 409) {
@@ -6530,10 +6854,54 @@ function renderBatches() {
     }
     loadDetail();
   }
+  // 提交门前置（W5-T1 ③/⑤，图05 提交门）：目标集合内存在缺必填参数的草稿行 →
+  // 显式确认「仅提交有效行」行集合；有效行间存在重复行 → 显式确认「每组只提交
+  // 第一条 / 保留全部重复」。未选/无效行保留草稿并显示未提交（未提交 ≠ 失败）。
   function submitRows(only) {
     if (!canMutate()) return;
+    var target = detRows.filter(function (r) {
+      if (only && only.indexOf(r.childKey) < 0) return false;
+      return true;
+    });
+    var fresh = target.filter(function (r) { return r.state === "unsubmitted" || (r.state === "rejected" && !r.commandId); });
+    var issues = batchDetailRowsIssue(fresh);
+    var invalidKeys = Object.keys(issues);
+    if (invalidKeys.length) {
+      var listHtml = invalidKeys.map(function (k) {
+        return "<li><span class='mono'>" + esc(k) + "</span>：缺少 " + issues[k].map(esc).join("、") + "</li>";
+      }).join("");
+      confirmBox("存在缺必填参数的行（" + invalidKeys.length + " 行）",
+        "<p>以下草稿行按目录 required 缺必填参数（提交会被服务端门链拒收）：</p><ul>" + listHtml + "</ul>" +
+        "<p class='dim'>选择「仅提交有效行」= 显式确认行集合（?only=）；未选/无效行保留草稿并显示未提交——<b>未提交 ≠ 失败</b>。</p>",
+        "仅提交有效行（" + (fresh.length - invalidKeys.length) + " 行）", function () {
+          doSubmitRows(fresh.filter(function (r) { return !issues[r.childKey]; }).map(function (r) { return r.childKey; }));
+        });
+      return;
+    }
+    // 有效行间重复行检测（同目标+类型+参数）→ 确认面（合并=每组只提交第一条）。
+    var seen = {}, dupKeys = [];
+    fresh.forEach(function (r) {
+      var sig = batchRowParamsSignature(r.target, r.type, r.payload != null ? r.payload : (r.params != null ? r.params : {}));
+      if (seen[sig] !== undefined) dupKeys.push({ key: r.childKey, first: seen[sig] });
+      else seen[sig] = r.childKey;
+    });
+    if (dupKeys.length) {
+      confirmBox("重复行确认（" + dupKeys.length + " 行）",
+        "<p>待提交行中存在重复（同目标+类型+参数）：</p><ul>" +
+        dupKeys.map(function (d) { return "<li><span class='mono'>" + esc(d.key) + "</span> 与 <span class='mono'>" + esc(d.first) + "</span> 重复</li>"; }).join("") + "</ul>" +
+        "<p class='dim'>「每组重复只提交第一条」用 ?only= 排除后继行；「保留全部重复（已确认）」按原集合提交——服务端不去重，两行各自受理。不自动重复发送。</p>",
+        "每组重复只提交第一条", function () {
+          var skip = {}; dupKeys.forEach(function (d) { skip[d.key] = true; });
+          doSubmitRows(fresh.filter(function (r) { return !skip[r.childKey]; }).map(function (r) { return r.childKey; }));
+        });
+      return;
+    }
+    doSubmitRows(only);
+  }
+  function doSubmitRows(only) {
+    if (!canMutate()) return;
     detBusy = true;
-    ["bt-det-submit-all", "bt-det-submit-sel", "bt-det-cancel"].forEach(function (b) { $(b).disabled = true; });
+    detButtons().forEach(function (b) { $(b).disabled = true; });
     opStatus("提交中…");
     var path = "/api/v1/admin/batches/" + encodeURIComponent(id) + "/submit" + (only && only.length ? "?only=" + encodeURIComponent(only.join(",")) : "");
     api("POST", path, undefined, undefined, current).then(function (j) {
@@ -6553,6 +6921,69 @@ function renderBatches() {
     if (!sel.length) { banner("先勾选要提交的行。"); return; }
     submitRows(sel);
   };
+  // 删行（W5-T1 ②）：DELETE 未提交草稿行，携 If-Match 草稿版本乐观锁；已受理行
+  // 409 ROW_IMMUTABLE（按钮只出现在可编辑行上）；未知结果不自动重发只读读回。
+  // done(res) 在所有分类完成路径恰调一次（res.ok / res.err / res.conflict）。
+  function delRow(childKey, done) {
+    if (!current()) { if (done) done({ childKey: childKey, ok: false, err: "页面已切换" }); return; }
+    opStatus("删除行 " + childKey + "…");
+    api("DELETE", "/api/v1/admin/batches/" + encodeURIComponent(id) + "/rows/" + encodeURIComponent(childKey), undefined, undefined, current,
+      detDraftRev ? { "If-Match": detDraftRev } : undefined).then(function (j) {
+      if (!current()) { if (done) done({ childKey: childKey, ok: false, err: "页面已切换" }); return; }
+      if (!j || j.batchId !== id || j.childKey !== childKey || j.state !== "deleted") throw new Error("unconfirmed");
+      if (j.draftRevision) detDraftRev = String(j.draftRevision);
+      delete detSel[childKey];
+      if (done) done({ childKey: childKey, ok: true });
+      else { okmsg("行 " + childKey + " 已删除（未提交草稿行；owner 审计已落账）"); loadDetail(); }
+    }).catch(function (e) {
+      if (!current()) { if (done) done({ childKey: childKey, ok: false, err: "页面已切换" }); return; }
+      if (e && e.status === 409 && e.serverCode === "REVISION_CONFLICT") {
+        if (done) done({ childKey: childKey, ok: false, err: "409 REVISION_CONFLICT（草稿已被并发变更）", conflict: e.body || {} });
+        else {
+          batchConflictPanel("删除行 " + childKey + " 冲突", e.body || {},
+            function () { opStatus("已刷新——请核对最新草稿后再删除"); loadDetail(); },
+            function () { opStatus("已放弃删除（未写入）"); });
+        }
+        return;
+      }
+      if (done) done({ childKey: childKey, ok: false, err: (e && (e.serverCode || e.status)) || errName(e) });
+      else afterMutation(e, "删除行");
+    });
+  }
+  $("bt-det-del-sel").onclick = function () {
+    if (!canMutate()) return;
+    var sel = Object.keys(detSel).filter(function (k) { return detSel[k] && rowEditable(k); });
+    if (!sel.length) { banner("先勾选要删除的草稿行（仅未提交草稿行可删）。"); return; }
+    confirmBox("删除所选行（" + sel.length + " 行）",
+      "<p>逐行删除未提交草稿行：<span class='mono'>" + sel.map(esc).join("、") + "</span>。</p>" +
+      "<p class='dim'>删除只删草稿行（DELETE 行端点，owner 审计同事务）；已受理行不可删。携 If-Match 草稿版本——中途并发变更会中止并弹「刷新/放弃」。</p>",
+      "确认删除", function () {
+        var results = [], conflictSnap = null;
+        (function next(keys) {
+          if (!current()) return;
+          if (!keys.length || conflictSnap) {
+            var lines = results.map(function (r) {
+              return "<tr><td class='mono'>" + esc(r.childKey) + "</td><td>" +
+                (r.ok ? "<span class='pill st-cancelled'>已删除</span>" : "<span class='pill warn'>" + esc(r.err || "未删除") + "</span>") + "</td></tr>";
+            }).join("");
+            var stopped = conflictSnap ? "<p class='note'>检测到草稿被并发变更（REVISION_CONFLICT）——序列已中止，剩余行未尝试；请刷新核对后再删。</p>" : "";
+            showResults("删行回执", "<table><thead><tr><th>childKey</th><th>结果</th></tr></thead><tbody>" + lines + "</tbody></table>" + stopped);
+            if (conflictSnap) {
+              batchConflictPanel("删除所选行冲突", conflictSnap,
+                function () { opStatus("已刷新——请核对最新草稿后再删除"); loadDetail(); },
+                function () { opStatus("已放弃后续删除（未写入）"); loadDetail(); });
+            } else loadDetail();
+            return;
+          }
+          var k = keys.shift();
+          delRow(k, function (res) {
+            results.push(res);
+            if (res.conflict) conflictSnap = res.conflict;
+            next(keys);
+          });
+        })(sel.slice());
+      });
+  };
   $("bt-det-cancel").onclick = function () {
     if (!canMutate()) return;
     confirmBox("取消批次（仅排队行可取消）",
@@ -6561,7 +6992,7 @@ function renderBatches() {
       "确认取消", function () {
         if (!canMutate()) return;
         detBusy = true;
-        ["bt-det-submit-all", "bt-det-submit-sel", "bt-det-cancel"].forEach(function (b) { $(b).disabled = true; });
+        detButtons().forEach(function (b) { $(b).disabled = true; });
         opStatus("取消中…");
         api("POST", "/api/v1/admin/batches/" + encodeURIComponent(id) + "/cancel", undefined, undefined, current).then(function (j) {
           if (!current()) return;
@@ -6582,6 +7013,99 @@ function renderBatches() {
     forEach("[data-btedit]", function (b) {
       b.onclick = function () { editRow(b.getAttribute("data-btedit")); };
     });
+    forEach("[data-btdelrow]", function (b) {
+      b.onclick = function () {
+        if (!canMutate()) return;
+        confirmBox("删除行 " + b.getAttribute("data-btdelrow"),
+          "<p>删除未提交草稿行 <span class='mono'>" + esc(b.getAttribute("data-btdelrow")) + "</span>？（DELETE 行端点；owner 审计与草稿更新同事务；携 If-Match 草稿版本乐观锁。）</p>" +
+          "<p class='dim'>删除只删草稿，不取消已受理行；不可恢复（需要时重新加行）。</p>",
+          "确认删除", function () { if (current()) delRow(b.getAttribute("data-btdelrow")); });
+      };
+    });
+    forEach("[data-btinline]", function (b) {
+      b.onclick = function () { startInlineEdit(b.getAttribute("data-btinline")); };
+    });
+    bindInlineEdit();
+  }
+  // 行内编辑（W5-T1 ①）：输入框驻留行内、本地草稿不随重绘丢失；PUT 整行覆写携
+  // If-Match——409 REVISION_CONFLICT 时行内呈现「刷新/放弃」两键（本地编辑保留）。
+  var lastDetail = null;
+  function startInlineEdit(childKey) {
+    if (!current() || detBusy) return;
+    var row = detRows.filter(function (r) { return r.childKey === childKey; })[0];
+    if (!row) return;
+    if (!(row.state === "unsubmitted" || (row.state === "rejected" && !row.commandId))) { banner("该行状态（" + batchStLabel(row.state) + "）不可编辑——受理后载荷不可变。"); return; }
+    detEditKey = childKey; detEditNote = "";
+    detEditDraft = {
+      target: row.target || "",
+      type: row.type,
+      paramsStr: JSON.stringify(row.payload != null ? row.payload : (row.params != null ? row.params : {})),
+      dryRun: !!row.dryRun, usePayload: !!row.payload, approvalId: row.draftApprovalId || "",
+    };
+    if (lastDetail) paintDetail(lastDetail);
+  }
+  function bindInlineEdit() {
+    if (!detEditKey || !$("bt-ie-save")) return;
+    var t = $("bt-ie-target"), ty = $("bt-ie-type"), pa = $("bt-ie-params"), dr = $("bt-ie-dry");
+    t.oninput = function () { detEditDraft.target = t.value; };
+    ty.oninput = function () { detEditDraft.type = ty.value; };
+    pa.oninput = function () { detEditDraft.paramsStr = pa.value; };
+    dr.onchange = function () { detEditDraft.dryRun = dr.checked; };
+    $("bt-ie-cancel").onclick = function () {
+      if (!current()) return;
+      detEditKey = ""; detEditDraft = null; detEditNote = "";
+      loadDetail();
+    };
+    $("bt-ie-save").onclick = function () {
+      if (!current() || detBusy) return;
+      var d = detEditDraft, st = $("bt-ie-status");
+      // 保存时读现行 DOM 输入（与编辑弹层同式——直接改值不经 input 事件也可保存）。
+      var target = String($("bt-ie-target").value || "").trim();
+      var typ = Number($("bt-ie-type").value);
+      var paramsStr = String($("bt-ie-params").value || "");
+      var dryRun = $("bt-ie-dry").checked;
+      if (!target) { st.textContent = "target 必填"; return; }
+      if (!isFinite(typ) || typ <= 0) { st.textContent = "type 须为正整数"; return; }
+      var pp = batchDraftParseParams(paramsStr);
+      if (!pp.ok) { st.textContent = "params 须为 JSON 对象"; return; }
+      var body = { target: target, type: typ, approvalId: d.approvalId || "", dryRun: !!dryRun };
+      if (d.usePayload) body.payload = pp.params; else body.params = pp.params;
+      $("bt-ie-save").disabled = true; st.textContent = "保存中…";
+      api("PUT", "/api/v1/admin/batches/" + encodeURIComponent(id) + "/rows/" + encodeURIComponent(detEditKey), body, undefined, current,
+        detDraftRev ? { "If-Match": detDraftRev } : undefined).then(function (j) {
+        if (!current()) return;
+        if (!j || j.batchId !== id || j.childKey !== detEditKey || j.state !== "unsubmitted") throw new Error("unconfirmed");
+        okmsg("行 " + detEditKey + " 已保存（行内编辑，整行覆写）");
+        detEditKey = ""; detEditDraft = null; detEditNote = "";
+        loadDetail();
+      }).catch(function (e) {
+        if (!current()) return;
+        $("bt-ie-save").disabled = false;
+        if (e && e.status === 409 && e.serverCode === "REVISION_CONFLICT") {
+          st.textContent = "草稿已被其他操作变更（409 REVISION_CONFLICT）——选择下方「刷新/放弃」，无自动重试";
+          var confBox = $("bt-ie-conf");
+          batchConflictPanel("行内编辑 " + detEditKey + " 冲突", e.body || {},
+            function () {
+              // 刷新：读最新草稿，行内编辑保留本地输入并附最新值对照
+              detEditNote = "已刷新（最新草稿见下）；你的本地编辑保留在输入框中，确认后再保存。";
+              loadDetail();
+            },
+            function () {
+              detEditKey = ""; detEditDraft = null; detEditNote = "";
+              opStatus("已放弃行内编辑（未写入）");
+              loadDetail();
+            }, confBox);
+          return;
+        }
+        if (e && e.status === 409) {
+          st.textContent = "行已被提交锁定（409 " + (e.serverCode || "") + "）：" + (e.serverMessage || "并发变化或已受理") + "——以刷新后的行状态为准，无自动重试";
+        } else if (e && (e.status === 400 || e.status === 401 || e.status === 403)) {
+          st.textContent = "保存被拒绝（" + e.status + " " + (e.serverCode || "") + "）：" + (e.serverMessage || errName(e));
+        } else {
+          st.textContent = "保存结果未确认——不自动重发；可刷新批次只读核对现行草稿";
+        }
+      });
+    };
   }
   function editRow(childKey) {
     if (!current() || detBusy) return;
@@ -6597,7 +7121,8 @@ function renderBatches() {
       "<div class='row'><label>类型 <input id='bt-ed-type' size='6' value='" + esc(String(row.type)) + "'></label>" +
       "<span class='dim'>" + (CAT.byType[row.type] ? esc(CAT.byType[row.type].name) : "目录未载，填数字") + "</span></div>" +
       "<div class='row'><label>" + (usePayload ? "payload（JSON 对象）" : "params（JSON 对象）") + " <input id='bt-ed-params' size='36' value='" + esc(JSON.stringify(initial)) + "'></label></div>" +
-      "<div class='row'><button id='bt-ed-save' class='primary mini'>保存（覆写整行）</button><span id='bt-ed-status' class='dim'></span></div>", true);
+      "<div class='row'><button id='bt-ed-save' class='primary mini'>保存（覆写整行）</button><span id='bt-ed-status' class='dim'></span></div>" +
+      "<div id='bt-ed-conf'></div>", true);
     $("bt-ed-save").onclick = function () {
       var target = $("bt-ed-target").value.trim(), typ = Number($("bt-ed-type").value), paramsStr = $("bt-ed-params").value.trim();
       if (!target) { $("bt-ed-status").textContent = "target 必填"; return; }
@@ -6611,7 +7136,8 @@ function renderBatches() {
         } catch (e) { $("bt-ed-status").textContent = "须为 JSON 对象"; return; }
       } else if (usePayload) body.payload = {}; else body.params = {};
       $("bt-ed-save").disabled = true; $("bt-ed-status").textContent = "保存中…";
-      api("PUT", "/api/v1/admin/batches/" + encodeURIComponent(id) + "/rows/" + encodeURIComponent(childKey), body, undefined, current).then(function (j) {
+      api("PUT", "/api/v1/admin/batches/" + encodeURIComponent(id) + "/rows/" + encodeURIComponent(childKey), body, undefined, current,
+        detDraftRev ? { "If-Match": detDraftRev } : undefined).then(function (j) {
         if (!current()) return;
         if (!j || j.batchId !== id || j.childKey !== childKey || j.state !== "unsubmitted") throw new Error("unconfirmed");
         closeModal(); okmsg("行 " + childKey + " 已保存（草稿，未受理）");
@@ -6619,6 +7145,16 @@ function renderBatches() {
       }).catch(function (e) {
         if (!current()) return;
         $("bt-ed-save").disabled = false;
+        if (e && e.status === 409 && e.serverCode === "REVISION_CONFLICT") {
+          // 草稿版本乐观锁冲突（I-3）：弹层内呈现「刷新/放弃」两键——本地输入保留，
+          // 不静默覆盖、不自动重试。
+          $("bt-ed-status").textContent = "草稿已被其他操作变更（409 REVISION_CONFLICT）——选择「刷新/放弃」，无自动重试";
+          batchConflictPanel("编辑行 " + childKey + " 冲突", e.body || {},
+            function () { $("bt-ed-status").textContent = "已刷新最新草稿版本；本地输入保留，确认后再保存"; loadDetail(); },
+            function () { closeModal(); opStatus("已放弃编辑（未写入）"); },
+            $("bt-ed-conf"));
+          return;
+        }
         if (e && e.status === 409) {
           // 明确并发拒绝：另一操作者已受理该行（ROW_IMMUTABLE）或批次已关闭。
           // 不自动重试/不自动关闭弹层——单次只读读回刷新行状态后再由人决定。

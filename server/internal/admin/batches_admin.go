@@ -9,6 +9,8 @@ package admin
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -358,6 +360,8 @@ func (s *Server) handleBatchGet(w http.ResponseWriter, r *http.Request) {
 		"batchId": batch.BatchID, "note": batch.Note, "status": status,
 		"rowCount": len(rows), "createdAtMs": batch.CreatedAt.UnixMilli(),
 		"rows": items, "summary": summary,
+		// W5-T1（I-3）：草稿版本指纹投影——行操作（PUT/DELETE 行）If-Match 锚。
+		"draftRevision": batchDraftFingerprint(batch.RowsJSON),
 		"noteSemantics": "逐行独立受理，不承诺整批全成或全败（v3 规格 §13.1）",
 	})
 }
@@ -406,7 +410,10 @@ func (s *Server) batchProjectedStatus(ctx context.Context, batch sqlitestore.Bat
 
 // handleBatchRowPut PUT /api/v1/admin/batches/{batchId}/rows/{childKey}：改行
 // （仅 open 批、仅未受理草稿行——受理后载荷不可变，改参须删旧增新换 childKey，
-// 防审批后偷换参数）。
+// 防审批后偷换参数）。W5-T1（I-3，additive 头不改签名）：可携
+// If-Match: <draftRevision>（GET 聚合读投影的草稿版本指纹）——携带且与当前
+// 草稿不符 → 409 REVISION_CONFLICT + 当前草稿快照（不静默覆盖）；并发改写
+// CAS 失败（ErrBatchRevisionConflict）同回 409 快照；不携带 = 现状语义直通。
 func (s *Server) handleBatchRowPut(w http.ResponseWriter, r *http.Request) {
 	if s.requireAdminSubmit(w, r) == nil {
 		return
@@ -465,9 +472,15 @@ func (s *Server) handleBatchRowPut(w http.ResponseWriter, r *http.Request) {
 		(&adminError{http.StatusConflict, "ROW_IMMUTABLE", "row already admitted"}).write(w)
 		return
 	}
-	if rec := rows[idx].Receipt; rec != nil && (rec.CommandID != "" || rec.State == "awaiting_approval" || rec.State == "submitting" || rec.State == "submission_unknown") {
+	if batchRowImmutable(rows[idx]) {
 		(&adminError{http.StatusConflict, "ROW_IMMUTABLE",
 			"行 " + childKey + " 已受理（载荷不可变）——改参须删除旧行并新增行（新 childKey），防审批后偷换参数；门拒绝行（rejected）可修复后编辑重试"}).write(w)
+		return
+	}
+	// I-3：携 If-Match 且与当前草稿指纹不符 → 409 + 当前草稿快照（本地编辑
+	// 已保留由管理台呈现，服务端不合并、不静默覆盖）。
+	if expect, has := ifMatchDraft(r); has && expect != batchDraftFingerprint(batch.RowsJSON) {
+		s.writeBatchRevisionConflict(w, batchID, batch)
 		return
 	}
 	rows[idx].Target = strings.TrimSpace(req.Target)
@@ -481,6 +494,14 @@ func (s *Server) handleBatchRowPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.updateBatchRows(ctx, batchID, batch.RowsJSON, rows, batch.Status); err != nil {
+		// 读-改-写窗口内草稿被并发变更（CAS 0 行生效）→ 409 快照（I-3 同模式；
+		// 此前 blanket 500 STORE 改为显式乐观锁冲突——调用方读回后重试）。
+		if errors.Is(err, sqlitestore.ErrBatchRevisionConflict) {
+			if cur, ok2, gerr := s.db.GetBatch(ctx, batchID); gerr == nil && ok2 {
+				s.writeBatchRevisionConflict(w, batchID, cur)
+				return
+			}
+		}
 		s.storeError(w, err)
 		return
 	}
@@ -505,6 +526,188 @@ func (s *Server) updateBatchRows(ctx context.Context, batchID, expected string, 
 		return err
 	}
 	return tx.Commit()
+}
+
+// ---- W5-T1（M3-1 批量编辑器）：草稿版本乐观锁（I-3）+ DELETE 草稿行（I-2）----
+
+// batchDraftFingerprint 草稿版本指纹（rows_json 的 SHA-256 前 16 位十六进制）：
+// GET 聚合读投影为 draftRevision，行操作（PUT/DELETE 行）可携 If-Match 该值——
+// 携带且与当前草稿不符 → 409 REVISION_CONFLICT + 当前草稿快照（与队列行
+// If-Match: <revision> 同模式，docs/17 §1.3/§1.5；不携带 = 现状语义直通）。
+// 指纹为内容导出值而非计数器：与既有 rows_json CAS（UpdateBatchRowsCASTx）
+// 同一事实源，无需迁移加列；只读不推进，任何草稿写（建批后 PUT 行/提交回执
+// 登记/删行）内容变化即变。
+func batchDraftFingerprint(rowsJSON string) string {
+	sum := sha256.Sum256([]byte(rowsJSON))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// ifMatchDraft 解析可选请求头 If-Match: <draftRevision>（16 位十六进制草稿
+// 指纹）。形态不符按未携带处理（additive：不新增拒绝面，与 ifMatchRevision
+// 同尺）；未携带（ok=false）= 现状语义。
+func ifMatchDraft(r *http.Request) (string, bool) {
+	v := strings.TrimSpace(r.Header.Get("If-Match"))
+	v = strings.Trim(v, `"`)
+	if len(v) != 16 {
+		return "", false
+	}
+	for _, c := range v {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return "", false
+		}
+	}
+	return v, true
+}
+
+// batchDraftSnapshot 当前草稿快照投影（409 REVISION_CONFLICT 响应体）：
+// 管理台据此呈现「该行已被其他操作变更」+ 刷新/放弃两键（不静默覆盖）。
+func batchDraftSnapshot(batchID string, batch sqlitestore.Batch) map[string]any {
+	return map[string]any{
+		"batchId": batchID, "draftRevision": batchDraftFingerprint(batch.RowsJSON),
+		"rowCount": batch.RowCount, "status": batch.Status,
+	}
+}
+
+// writeBatchRevisionConflict 409 REVISION_CONFLICT + 当前草稿快照（I-3 与
+// writeRevisionConflict 同模式——队列行为 commandId/state/revision/sortKey，
+// 批草稿行为 batchId/draftRevision/rowCount/status）。
+func (s *Server) writeBatchRevisionConflict(w http.ResponseWriter, batchID string, batch sqlitestore.Batch) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusConflict)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"error": "REVISION_CONFLICT",
+		"message": fmt.Sprintf("批次草稿已被其他操作变更（draftRevision=%s，rowCount=%d；本地编辑已保留，请刷新后重试或放弃，不静默覆盖）",
+			batchDraftFingerprint(batch.RowsJSON), batch.RowCount),
+		"batchId": batchID, "draftRevision": batchDraftFingerprint(batch.RowsJSON),
+		"rowCount": batch.RowCount, "status": batch.Status,
+	})
+}
+
+// batchRowImmutable 草稿行不可变判定（PUT/DELETE 共用同一口径）：已受理
+// （commands 行在）或回执指针指向受理门内/审批中/未知（submitting/
+// submission_unknown/awaiting_approval/有 commandId）——受理后载荷不可变，
+// 改参须删旧增新换 childKey，防审批后偷换参数；受理门崩溃窗口行只读对账。
+func batchRowImmutable(row batchRowDraft) bool {
+	if rec := row.Receipt; rec != nil {
+		return rec.CommandID != "" || rec.State == "awaiting_approval" ||
+			rec.State == "submitting" || rec.State == "submission_unknown"
+	}
+	return false
+}
+
+// handleBatchRowDelete DELETE /api/v1/admin/batches/{batchId}/rows/{childKey}
+// （I-2，M3-1 立卡补齐——docs/17 §1.4 表未列、编辑器需要）：删**未提交草稿行**。
+// 语义边界：仅 open 批；已受理行 409 ROW_IMMUTABLE（对齐 PUT 行口径——删除
+// 只删草稿，不取消已受理行）；受理门未知行同拒（claim 只读对账纪律）。
+// 可携 If-Match: <draftRevision>（I-3 同模式：过期 → 409 + 当前草稿快照，
+// 零副作用；不携带 = 现状语义直通）。owner 审计（admin_batch_row_deleted，
+// 记录操作者身份）与 rows_json CAS 更新**同一事务**——CAS 失败事务回滚时审计
+// 一并回滚，不存在「已删行无审计」或「有审计未删行」中间态。幂等：重复删除
+// 已删行 → 404 ROW_NOT_FOUND（行已不在草稿，无新副作用、不再落审计）。
+func (s *Server) handleBatchRowDelete(w http.ResponseWriter, r *http.Request) {
+	tok := s.requireAdminSubmit(w, r)
+	if tok == nil {
+		return
+	}
+	batchID := r.PathValue("batchId")
+	childKey := r.PathValue("childKey")
+	ctx := r.Context()
+	// 前置读（非事务）：守卫分类 + If-Match 预检。写侧以事务内重读 + rows_json
+	// CAS 收口（读改写竞态由 CAS 兜底 → 409 快照，绝不盲覆盖）。
+	batch, ok, err := s.db.GetBatch(ctx, batchID)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	if !ok {
+		(&adminError{http.StatusNotFound, "BATCH_NOT_FOUND", "批次 " + batchID + " 不存在"}).write(w)
+		return
+	}
+	// closed 判定用读侧投影（batchProjectedStatus——与列表/详情同源同推导；根行
+	// 持久值仅 open|submitted，closed 从不回写根行）。
+	projected, perr := s.batchProjectedStatus(ctx, batch)
+	if perr != nil {
+		s.storeError(w, perr)
+		return
+	}
+	if projected == "closed" {
+		(&adminError{http.StatusConflict, "BATCH_CLOSED", "批次已关闭（全部行终态），不可编辑"}).write(w)
+		return
+	}
+	rows, err := parseBatchRows(batch.RowsJSON)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	idx := -1
+	for i := range rows {
+		if rows[i].ChildKey == childKey {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		(&adminError{http.StatusNotFound, "ROW_NOT_FOUND",
+			"行 " + childKey + " 不在批次草稿中（可能已被删除——重复删除按已删除处理，无新副作用）"}).write(w)
+		return
+	}
+	if _, exists, e := s.db.CommandByChildKey(ctx, batchID, childKey); e != nil {
+		s.storeError(w, e)
+		return
+	} else if exists || batchRowImmutable(rows[idx]) {
+		(&adminError{http.StatusConflict, "ROW_IMMUTABLE",
+			"行 " + childKey + " 已受理或受理结果未知（载荷不可变、不可删除）——删除只删未提交草稿行；对账行只读刷新，确认未受理需重发时用新 childKey 新建行"}).write(w)
+		return
+	}
+	if expect, has := ifMatchDraft(r); has && expect != batchDraftFingerprint(batch.RowsJSON) {
+		s.writeBatchRevisionConflict(w, batchID, batch)
+		return
+	}
+	remaining := append(rows[:idx:idx], rows[idx+1:]...)
+	raw, err := json.Marshal(remaining)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	actor := scopedIdentity("admin-token:", tok.TokenHash, "")
+	tx, err := s.db.Tx(ctx)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	defer tx.Rollback()
+	// 事务内重读：行集与前置读一致才 CAS（期间被并发改 → 按乐观锁冲突回快照）。
+	cur, ok, err := s.db.GetBatchTx(ctx, tx, batchID)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	if !ok {
+		(&adminError{http.StatusNotFound, "BATCH_NOT_FOUND", "批次 " + batchID + " 不存在"}).write(w)
+		return
+	}
+	if cur.RowsJSON != batch.RowsJSON {
+		s.writeBatchRevisionConflict(w, batchID, cur)
+		return
+	}
+	if err := s.db.UpdateBatchRowsTx(ctx, tx, batchID, string(raw), len(remaining), cur.Status); err != nil {
+		s.storeError(w, err)
+		return
+	}
+	// owner 审计同事务：删除者身份 + 行键 + 删后行数（对账证据）。
+	if err := s.db.InsertAudit(ctx, tx, "admin_batch_row_deleted", batchID,
+		fmt.Sprintf("childKey=%s rowsAfter=%d actor=%s（未提交草稿行删除，与 rows_json 更新同事务）", childKey, len(remaining), actor), s.now().UTC()); err != nil {
+		s.storeError(w, err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		s.storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"batchId": batchID, "childKey": childKey, "state": "deleted",
+		"rowCount": len(remaining), "draftRevision": batchDraftFingerprint(string(raw)),
+	})
 }
 
 // handleBatchSubmit POST /api/v1/admin/batches/{batchId}/submit[?only=k1,k2]：

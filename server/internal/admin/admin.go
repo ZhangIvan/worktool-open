@@ -180,10 +180,13 @@ func (s *Server) Register(mux *http.ServeMux) {
 	amux.HandleFunc("/api/v1/admin/whitelist", s.handleWhitelist)
 	amux.HandleFunc("GET /api/v1/admin/tokens", s.handleTokensList)
 	// —— T3.7 批量执行合同（batches_admin.go：建批/列表/聚合读/行编辑/逐行提交/取消）——
+	// W5-T1（M3-1）：+DELETE 行（I-2 删未提交草稿行，owner 审计同事务）；
+	// PUT/DELETE 行可携 If-Match: <draftRevision>（I-3 乐观锁，409 快照同模式）。
 	amux.HandleFunc("GET /api/v1/admin/batches", s.handleBatchesList)
 	amux.HandleFunc("POST /api/v1/admin/batches", s.handleBatches)
 	amux.HandleFunc("GET /api/v1/admin/batches/{batchId}", s.handleBatchGet)
 	amux.HandleFunc("PUT /api/v1/admin/batches/{batchId}/rows/{childKey}", s.handleBatchRowPut)
+	amux.HandleFunc("DELETE /api/v1/admin/batches/{batchId}/rows/{childKey}", s.handleBatchRowDelete)
 	amux.HandleFunc("POST /api/v1/admin/batches/{batchId}/submit", s.handleBatchSubmit)
 	amux.HandleFunc("POST /api/v1/admin/batches/{batchId}/cancel", s.handleBatchCancel)
 	// —— T3.10 配置三态收敛（config_state_admin.go：POST settings/{domain}/reconcile）——
