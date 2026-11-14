@@ -148,15 +148,21 @@ class IntentNormalizer(
         )
     }
 
-    /** 240：groupName + 网页 URL（objectName 或 fileUrl，须 http(s)——字段名自拟待冻结）。 */
+    /**
+     * 240：groupName + 网页 URL（须 http(s)）。
+     * URL 字段名冻结（2026-11-14 WAVE4 AD-3·REC-240，user-adjudicated）：
+     * canonical=顶层 fileUrl（与 210/211/218/224 推送族同名一致）；objectName
+     * 降级迁移期只读别名（T3.2 apifox 冒烟后撤，203 targetRoom 同型）——读序
+     * 自 objectName 主读迁移为 fileUrl 主读（信封→extras→objectName 兜底）。
+     */
     private fun normalizeBoardWebpage(bean: WeworkMessageBean): NormalizedIntent {
         val group = bean.extraString(PayloadFields.GROUP_NAME)?.takeIf { it.isNotBlank() }
             ?: return invalid(bean.type, PayloadFields.GROUP_NAME, "必填且非空")
-        val url = bean.extraString(PayloadFields.OBJECT_NAME)
-            ?: bean.fileUrl
+        val url = bean.fileUrl
             ?: bean.extraString(PayloadFields.FILE_URL_FIELD)
+            ?: bean.extraString(PayloadFields.OBJECT_NAME)
         val urlSafe = url?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
-            ?: return invalid(bean.type, PayloadFields.OBJECT_NAME, "必填且须 http(s) URL（网页链接）")
+            ?: return invalid(bean.type, PayloadFields.FILE_URL_FIELD, "必填且须 http(s) URL（网页链接；objectName 迁移期兼容）")
         return NormalizedIntent.Valid(CommandIntent.AddGroupBoardWebpage(groupName = group, url = urlSafe))
     }
 

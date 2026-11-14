@@ -48,6 +48,27 @@ import (
 //      207/225（targetRoom→groupName 主读）——IntentNormalizer 决策注释；
 //      候选名 targetRoom 降级迁移期只读别名（T3.2 apifox 冒烟后撤），
 //      groupMembers 退役不再读取。
+//
+// ---- WAVE4 AD-3 REC 落账（2026-11-14 用户批复「REC 按建议」，user-adjudicated；
+//      落账锚=V2-STATE.wave4.addendum.approvals，建议原文=WAVE4-L4-P4PACK-SPEC2.md
+//      §四；八项涉 catalog/fixtures/spec 文件变更=D1/D2/D6/D7/D8/D9/REC-206/
+//      REC-240，逐条目注记见下；D4（206 端侧 fail-closed）与 REC-304（维持现
+//      语义）=纯文档化裁决不涉本表） ----
+//   D1=509：Required 改 nil（filePath 端侧可选，缺省=当前日志文件）。
+//   D2=514：Required 维持 [objectName]（提交面子集），条目补双模式注记。
+//   D6=213：Required 维持 [friend.phone]（添加主语义提交面），条目补双语义注记。
+//   D7=225：Required 改 [groupName, memberName]（memberName 主名），修正 2026-11-05
+//      冻结注记中「upstream 与执行器同读 friend.name」失实句（端侧实况=memberName
+//      主读→friend.name 兜底），example 改 canonical memberName 形态。
+//   D8=236：Required 维持 [friend.name]（提交面子集），条目补两口径注记。
+//   D9=239：Required/example 改 newGroupName 主名（端侧主读），groupName 降级
+//      迁移期只读别名（T3.2 冒烟后撤，203 targetRoom 同型）；spec 必填集块+fixtures
+//      两锁内同步。
+//   REC-206：行名去「备注」（六步无备注步，备注能力在 207 groupRemark 就位），
+//      fixtures name 同步。
+//   REC-240：URL 字段冻结=顶层 fileUrl（210/211/218/224 推送族同名一致），objectName
+//      降级迁移期只读别名（T3.2 冒烟后撤，203 targetRoom 同型），Required 补齐
+//      fileUrl（原 [groupName] 漏 URL 必填=目录欠账 D-10 销账）。
 type adminCommandEntry struct {
 	Type     int
 	Name     string
@@ -195,7 +216,10 @@ var adminCommandCatalog = []adminCommandEntry{
 	// groupMembers（目录按 selectList 提交被端侧静默忽略=拉人名单丢失），
 	// upstream initGroup「selectList 添加群成员名称列表」= catalog 同名 →
 	// IntentNormalizer 改 selectList 主读，groupMembers 退役。example 不变。
-	{206, "创建群（拉人/公告/备注）", "L1", []string{"groupName", "selectList"}, `{"type":206,"groupName":"交付群","selectList":["成员甲"]}`, "群·写操作", StatusImplemented},
+	// 行名落账（2026-11-14 WAVE4 AD-3·REC-206，user-adjudicated）：行名去
+	// 「备注」——InitGroupExecutor 六步无备注步，备注能力在 207 groupRemark
+	// 就位；fixtures name 同步（TestCatalogExamplesFixtureInSync 锁内）。
+	{206, "创建群（拉人/公告）", "L1", []string{"groupName", "selectList"}, `{"type":206,"groupName":"交付群","selectList":["成员甲"]}`, "群·写操作", StatusImplemented},
 	// 207 冻结决策（2026-11-05）：目标字段=执行器迁移例（targetRoom→groupName
 	// 主读，upstream updateGroup「groupName 待修改的群」）；公告字段 catalog 原
 	// groupAnnouncement 为 upstream 206 的字段名（207 upstream=newGroupAnnouncement，
@@ -221,6 +245,12 @@ var adminCommandCatalog = []adminCommandEntry{
 	// docs/10 B4 已登记）→ example 补 objectName。
 	{211, "推送腾讯文档", "L0", []string{"titleList", "objectName", "fileUrl"}, `{"type":211,"titleList":["成员甲"],"objectName":"交付文档","fileUrl":"https://example.com/doc"}`, "文件·推送", StatusImplemented},
 	{212, "通过全部待处理好友请求", "L0", nil, `{"type":212}`, "联系人", StatusImplemented},
+	// 213 双语义注记（2026-11-14 WAVE4 AD-3·REC-D6，user-adjudicated）：
+	// Required=[friend.phone]=添加主语义提交面维持；端侧双语义——添加语义
+	// phone 必填；修改语义 friend.name 定位（端侧 friend 必填且 phone|name
+	// 至少其一，leavingMsg 有无=分流键，IntentNormalizer.normalizeAddFriend
+	// addPlan/modifyPlan 双语义计划）；prevalidate fail-fast=添加主语义提交面
+	// 同口径维持（表内 213 行不动）。
 	{213, "按手机号添加好友", "L1", []string{"friend.phone"}, `{"type":213,"friend":{"phone":"13800000000","leavingMsg":"你好"}}`, "联系人", StatusImplemented},
 	{214, "展示群信息", "L0", []string{"groupName"}, `{"type":214,"groupName":"交付群"}`, "群·查询", StatusImplemented},
 	// 218 冻结决策（2026-11-05）：upstream api-43191166=type,titleList,objectName,
@@ -241,9 +271,17 @@ var adminCommandCatalog = []adminCommandEntry{
 	{224, "推送链接", "L0", []string{"titleList", "objectName", "extraText", "fileUrl"}, `{"type":224,"titleList":["成员甲"],"objectName":"标题","extraText":"副标题","fileUrl":"https://example.com"}`, "文件·推送", StatusImplemented},
 	// 225 冻结决策（2026-11-05）：目标字段=执行器迁移例（targetRoom→groupName
 	// 主读，upstream modifyGroupMemberInfo「groupName」）；selectList 为幻影字段
-	// （成员定位=friend 子结构，upstream 与执行器同读 friend.name）→ example
-	// 改 friend{name,markName} 形态。
-	{225, "修改群成员备注/标签", "L0", []string{"groupName", "friend.name"}, `{"type":225,"groupName":"交付群","friend":{"name":"成员乙","markName":"重要"}}`, "群·写操作", StatusImplemented},
+	// （成员定位非顶层名单）。原注「upstream 与执行器同读 friend.name」为失实句
+	// ——端侧实况（IntentNormalizer.normalizeModifyMember）=memberName 主读→
+	// friend.name 兼容兜底，2026-11-14 WAVE4 AD-3·REC-D7（user-adjudicated）
+	// 修正。
+	// 225 裁决落账（2026-11-14 WAVE4 AD-3·REC-D7，user-adjudicated）：Required
+	// 改 [groupName, memberName]（memberName 主名=端侧主读，friend.name 兼容
+	// 兜底）；markName|tagList 至少一项变更为端侧必填约束（至少一项语义无法入
+	// Required 表达，本注记承载）；example 改 canonical memberName 形态
+	// （friend 形态兼容读合法，fixtures 同步——TestCatalogExamplesFixtureInSync
+	// 锁内）。
+	{225, "修改群成员备注/标签", "L0", []string{"groupName", "memberName"}, `{"type":225,"groupName":"交付群","memberName":"成员乙","markName":"重要"}`, "群·写操作", StatusImplemented},
 	// 226 冻结决策（2026-11-12 裁决 A-226）：originalContent 语义冻结为「待撤回消息
 	// 原文文本」——端侧 RecallMessageExecutor 按原文 locateBubble 定位首个命中气泡
 	// 长按撤回并校验系统提示（企微 UI 自动化无 messageId 可读面，字段名本义即原文；
@@ -263,14 +301,32 @@ var adminCommandCatalog = []adminCommandEntry{
 	{230, "合并发送", "L1", []string{"weworkMessageList", "nameList"}, `{"type":230,"weworkMessageList":[{"textType":1,"receivedContent":"内容一"}],"nameList":["成员甲"]}`, "消息·发送", StatusImplemented},
 	{233, "扫一扫", "L0", nil, `{"type":233}`, "效率", StatusImplemented},
 	{234, "删除联系人", "L2", []string{"friend.name"}, `{"type":234,"friend":{"name":"成员丙"}}`, "联系人·高风险", StatusImplemented},
+	// 236 两口径注记（2026-11-14 WAVE4 AD-3·REC-D8，user-adjudicated）：
+	// Required=[friend.name]=提交面子集维持；端侧 nameList 优先、friend.name
+	// 兼容兜底，≤50/次（IntentNormalizer.normalizeDeleteSingleDirectional；
+	// spec §4.2 236 行注已文档化）。
 	{236, "删除单向联系人", "L2", []string{"friend.name"}, `{"type":236,"friend":{"name":"成员丙"}}`, "联系人", StatusImplemented},
 	{237, "清理企微缓存", "L2", nil, `{"type":237}`, "运维·高风险", StatusImplemented},
 	// 238 冻结决策（2026-11-05）：receivedContent=JSON 数组字符串（≥2 条非空
 	// 文本，upstream「批量发送至少需要两条非空文本」101011 族）——原 example 纯
 	// 字符串端侧解析必败 → 修值形态（字段名不变）。
 	{238, "批量发送文本", "L2", []string{"titleList", "receivedContent"}, `{"type":238,"titleList":["成员甲"],"receivedContent":"[\"文本一\",\"文本二\"]"}`, "消息·发送", StatusImplemented},
-	{239, "创建客户群活码", "L2", []string{"groupName"}, `{"type":239,"groupName":"客户群"}`, "群·写操作", StatusImplemented},
-	{240, "添加群公告网页", "L2", []string{"groupName"}, `{"type":240,"groupName":"交付群","fileUrl":"https://example.com/board"}`, "群·写操作", StatusImplemented},
+	// 239 裁决落账（2026-11-14 WAVE4 AD-3·REC-D9，user-adjudicated）：canonical
+	// 修正——Required/example 改 newGroupName 主名（端侧 IntentNormalizer.
+	// normalizeLiveQr 主读，spec §4.2 239 行文「newGroupName 必填、兼容
+	// groupName」一致，spec 内部两处互不一致消除）；groupName 降级迁移期只读
+	// 别名（T3.2 冒烟后撤，203 targetRoom 同型）；spec 必填集块（239 行）+fixtures
+	// 同步——TestSpecSection42RequiredInSync+TestCatalogExamplesFixtureInSync
+	// 两锁内一次四面同步。
+	{239, "创建客户群活码", "L2", []string{"newGroupName"}, `{"type":239,"newGroupName":"客户群"}`, "群·写操作", StatusImplemented},
+	// 240 裁决落账（2026-11-14 WAVE4 AD-3·REC-240，user-adjudicated）：URL 字段
+	// 冻结=顶层 fileUrl（与 210/211/218/224 推送族同名一致；fixtures example 已用
+	// fileUrl）；objectName 降级迁移期只读别名（T3.2 冒烟后撤，203 targetRoom
+	// 同型，IntentNormalizer.normalizeBoardWebpage 读序同步迁移=fileUrl 主读）；
+	// Required 补齐 fileUrl——URL 端侧必填 http(s)，原 [groupName] 漏 URL 必填=
+	// 目录欠账 D-10 销账；spec 必填集块（240 行）同步（TestSpecSection42
+	// RequiredInSync 锁内）。
+	{240, "添加群公告网页", "L2", []string{"groupName", "fileUrl"}, `{"type":240,"groupName":"交付群","fileUrl":"https://example.com/board"}`, "群·写操作", StatusImplemented},
 	{244, "退出群", "L2", []string{"groupName"}, `{"type":244,"groupName":"交付群"}`, "群·写操作", StatusImplemented},
 	{303, "接口连通测试", "L0", nil, `{"type":303}`, "运维", StatusImplemented},
 	{304, "清空待执行队列", "L2", nil, `{"type":304}`, "队列", StatusImplemented},
@@ -282,7 +338,12 @@ var adminCommandCatalog = []adminCommandEntry{
 	{506, "查询企业列表", "L0", nil, `{"type":506}`, "查询", StatusImplemented},
 	{507, "查询全部好友", "L0", nil, `{"type":507}`, "查询", StatusImplemented},
 	{508, "查询全部群", "L0", nil, `{"type":508}`, "查询", StatusImplemented},
-	{509, "上传本地文件/日志", "L0", []string{"filePath"}, `{"type":509,"filePath":"/sdcard/Download/文件.pdf"}`, "运维", StatusImplemented},
+	// 509 裁决落账（2026-11-14 WAVE4 AD-3·REC-D1，user-adjudicated）：
+	// Required 改 nil——filePath 端侧可选（IntentNormalizer.normalizeGetLocalFile
+	// 空缺=默认当前日志文件），原 [filePath] 与端侧可执行面矛盾（缺 filePath 且
+	// 其余合法的载荷端侧可成功=语义可选，漂移 D-1 销账）；509 提交面 prevalidate
+	// 表外透传维持；example 保留 filePath 形态（可选字段示例可消费）。
+	{509, "上传本地文件/日志", "L0", nil, `{"type":509,"filePath":"/sdcard/Download/文件.pdf"}`, "运维", StatusImplemented},
 	{510, "上传运行日志包", "L0", nil, `{"type":510,"logDate":"2026-11-04"}`, "运维", StatusImplemented},
 	// 511 冻结决策（2026-11-05）：upstream doc-9564531 §511 objectName(yyyy-MM-dd)
 	// = schema required（执行器同读且必填）——example 本已可消费，补 Required 标注。
@@ -297,6 +358,11 @@ var adminCommandCatalog = []adminCommandEntry{
 	// 514 冻结决策（2026-11-05）：messageId 为幻影字段（upstream doc-9564531 §514
 	// messageId 模式承载字段=objectName，时间段模式=logStartTime/logEndTime）→
 	// 修 example 并补 Required（objectName 单项即最小可提交）。
+	// 双模式注记（2026-11-14 WAVE4 AD-3·REC-D2，user-adjudicated）：Required
+	// 维持 [objectName]=messageId 模式最小可提交面（提交面子集）；端侧双模式
+	// ——objectName（messageId 模式，originalContent 兼容读）或
+	// logStartTime/logEndTime（时间段模式）至少其一、双模式互斥单飞
+	// （spec §4.2 514 行注+必填集块注同口径）；prevalidate 表外维持。
 	{514, "查询日志片段", "L0", []string{"objectName"}, `{"type":514,"objectName":"消息ID"}`, "运维", StatusImplemented},
 	{515, "查询群名信息", "L0", []string{"groupName"}, `{"type":515,"groupName":"交付群"}`, "查询", StatusImplemented},
 }

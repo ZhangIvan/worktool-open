@@ -739,7 +739,11 @@ object PayloadFields {
     /** 被引用/原始消息内容（204/205/226/305/514 复用为 messageId）。 */
     const val ORIGINAL_CONTENT = "originalContent"
 
-    /** 群名（219/220/240/244/504/512/515 等复用上方 [GROUP_NAME] 同名候选）。 */
+    /**
+     * 通用目标对象名（208/209/210/211/218/223/224/511/514 等标题/日期/企业名承载；
+     * 240 曾以本名承载网页 URL——2026-11-14 WAVE4 AD-3·REC-240（user-adjudicated）
+     * 冻结 URL=fileUrl 后本名在 240 降级迁移期只读别名，T3.2 冒烟后撤）。
+     */
     const val OBJECT_NAME = "objectName"
 
     /** 附加留言（205/208/209/218/227/228/229/230；与 extraText 已还原字段二选一）。 */
@@ -748,7 +752,10 @@ object PayloadFields {
     /** 文件类型（218：image、audio、video 或星号通配其他）。 */
     const val FILE_TYPE_FIELD = "fileType"
 
-    /** 链接/文档跳转 URL（224/240/210/211 自拟 schema）。 */
+    /**
+     * 链接/文档跳转 URL（224/210/211 自拟 schema；240 已冻结为本名承载——
+     * 2026-11-14 WAVE4 AD-3·REC-240，user-adjudicated）。
+     */
     const val FILE_URL_FIELD = "fileUrl"
 
     /** icon 图标 URL（224/210/211 自拟 schema）。 */

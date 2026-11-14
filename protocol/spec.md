@@ -64,7 +64,7 @@
 | 操作 | 210 | PUSH_MICROPROGRAM | 云→端 | 推小程序（R6：WWAPI 剥离后评估替代） |
 | 操作 | 211 | PUSH_OFFICE | 云→端 | 推腾讯文档 |
 | 操作 | 212 | PASS_ALL_FRIEND_REQUEST | 云→端 | 上游开源版空实现 |
-| 操作 | 213 | ADD_FRIEND_BY_PHONE | 云→端 | 手机号加好友 |
+| 操作 | 213 | ADD_FRIEND_BY_PHONE | 云→端 | 手机号加好友（2026-11-14 WAVE4 AD-3·REC-D6 user-adjudicated 补注：双语义——添加语义 friend.phone 必填（提交面/prevalidate fail-fast 口径）；修改语义 friend.name 定位；端侧 friend 必填且 phone\|name 至少其一，leavingMsg 有无=添加/修改分流键） |
 | 操作 | 214 | SHOW_GROUP_INFO | 云→端 | 展示群信息 |
 | 操作 | 215/216/217 | INIT/UPDATE/DELETED_ANTI_HARASSMENT_RULE | 云→端 | 上游仅常量定义，未见调用；DEC-3 落账（2026-11-14）：首发排除——用户裁定排除，非自动缩减 |
 | 操作 | 218 | PUSH_FILE | 云→端 | fileUrl/fileBase64/fileType（G11 外链白名单） |
@@ -86,8 +86,8 @@
 | 操作 | 236 | DELETE_SINGLE_DIRECTIONAL_CONTACT | 云→端 | 删除单向联系人（W-M5 补登记；nameList 优先、兼容 friend.name，≤50/次；逐名 successList/failList 回执；服务端显式钉 L2，docs/10 规划 L2） |
 | 操作 | 237 | WEWORK_CLEAN_CACHE | 云→端 | 清理企微存储空间（W-M5 补登记；无参数；破坏性清理面；服务端显式钉 L2） |
 | 操作 | 238 | SEND_BATCH_TEXT_MESSAGE | 云→端 | 批量连续文本发送（W-M5 补登记；receivedContent=JSON 数组字符串 ≥2 条非空；二维矩阵逐格回执；服务端显式钉 L2，docs/10 规划 L1 待裁决——分级漂移登记见 P4 C-7） |
-| 操作 | 239 | CREATE_CUSTOMER_GROUP_LIVE_QRCODE | 云→端 | 创建客户群永久入群活码（W-M5 补登记；newGroupName 必填、兼容 groupName；select 模式 selectList≤5；成功经 504 通道回传二维码（extraText="239" 隔离留存）；REST/cron 提交门=`-enable-query-239` 默认关；服务端显式钉 L2） |
-| 操作 | 240 | ADD_GROUP_BOARD_WEBPAGE | 云→端 | 添加群公告网页（W-M5 补登记；groupName+http(s) 网页 URL，objectName/fileUrl 双读——字段名 WorkTool-Open 自拟未冻结；仅内部群；服务端显式钉 L2） |
+| 操作 | 239 | CREATE_CUSTOMER_GROUP_LIVE_QRCODE | 云→端 | 创建客户群永久入群活码（W-M5 补登记；newGroupName 必填、兼容 groupName——2026-11-14 WAVE4 AD-3·REC-D9 user-adjudicated：目录 Required/example 已统一 newGroupName 主名，groupName 降迁移期只读别名（T3.2 冒烟后撤）；select 模式 selectList≤5；成功经 504 通道回传二维码（extraText="239" 隔离留存）；REST/cron 提交门=`-enable-query-239` 默认关；服务端显式钉 L2） |
+| 操作 | 240 | ADD_GROUP_BOARD_WEBPAGE | 云→端 | 添加群公告网页（W-M5 补登记；groupName+fileUrl（http(s)）必填——URL 字段名已冻结=顶层 fileUrl（2026-11-14 WAVE4 AD-3·REC-240 user-adjudicated），objectName 降级迁移期只读别名（T3.2 冒烟后撤）；仅内部群；服务端显式钉 L2） |
 | 操作 | 244 | EXIT_GROUP | 云→端 | 退群（W4Q6 补登记；groupName 必填；离开群聊破坏性写面；服务端显式钉 L2，docs/10 规划 L1、端侧执行器 L1——分级漂移待裁决） |
 | 日志 | 301/302 | ROBOT_LOG / ROBOT_ERROR_LOG | 端→云 | 运行日志上报（v2 须过脱敏管道 SR-06） |
 | 日志 | 303 | ROBOT_CONTROLLER_TEST | 云→端 | 接口测试 |
@@ -100,7 +100,7 @@
 | 获取 | 506 | GET_CORP_LIST | 端执行→云 | 企业列表 |
 | 获取 | 507 | GET_ALL_FRIEND_INFO | 端执行→云 | 全部好友 |
 | 获取 | 508 | GET_ALL_GROUP_INFO | 端执行→云 | 全部群 |
-| 获取 | 509 | GET_LOCAL_FILE | 端执行→云 | 上传本地文件（默认当前日志） |
+| 获取 | 509 | GET_LOCAL_FILE | 端执行→云 | 上传本地文件（2026-11-14 WAVE4 AD-3·REC-D1 user-adjudicated：filePath 可选，缺省=当前日志文件；catalog Required 已改 nil 同口径） |
 | 获取 | 512 | GET_GROUP_MEMBER_INFO | 端执行→云 | 查询群成员信息（W-M6 扩展段补登记；groupName 必填；群名/群主/公告/成员列表=群详情页可见子集；结果经 socketType=2 结构化上行 → query_result 事件回调） |
 | 获取 | 514 | GET_LOG_SNIPPET | 端执行→云 | 查询日志片段（W-M6 扩展段补登记；objectName=messageId 模式或 logStartTime/logEndTime 时间段模式至少其一；双模式互斥单飞；结果走 514 受控签名回执专用通道（RAW_CONFIRM 扩展）；提交门=`-enable-query-514`+`-enable-query-retention` 默认关） |
 | 获取 | 515 | GET_GROUP_NAME_INFO | 端执行→云 | 查询群名/群备注（W-M6 扩展段补登记；groupName 必填；轻量查询不读成员列表（退群分支文本判定）；结果经 socketType=2 结构化上行 → query_result 事件回调） |
@@ -112,12 +112,12 @@
 - 9xx 为 WorkTool-Open 扩展段：90x 无碰撞；新增控制类型必须先在本表登记。
 - **段位事实（2026-11-12 W2-1 核对修正；2026-11-13 W4Q6 补 244 行后更新，W4Q9 头部勘误）**：W-M5/W-M6 批（上游 APK 常量实证 cmd-catalog 对账 + apifox 全量映射，openapi_registry.go）入册的 236~240/244、510~515 中，本表登记 236/237/238/239/240/244 与 512/514/515 九型（v1.3.0 八型 + W4Q6 补 244 = 九型；此前 v1.0「上游已还原类型仅 11~509」的段位自述已过期；补行依据=catalog/prevalidate/fixtures 三面真实契约，见下方必填集）。**尚无表行**：仅 510/511/513（机器契约分布于 `openapi/compat-openapi.yaml`+catalog+fixtures，P4 判定=扩展段分布事实，非欠账）。244 EXIT_GROUP 补行（W4Q6，P4 C-8 登记欠账销账）：与 236~240 同族同批、三面契约齐备（catalog Required=groupName、prevalidate 表外透传、fixtures 已由 TestCatalogExamplesFixtureInSync 锁定）。
 - **首发排除裁决（DEC-3，2026-11-14 WAVE4-L2 落账）**：七项 215/216/217/231/232/241/242 经用户裁定**排除出首发**（上游无契约页实证——双侧皆无定义页，Codex 裁定转呈，用户 D-DEL-3 按建议版纳入；**用户裁定排除，非自动缩减**；241/242 无本表行，账本行见 `docs/delivery/CAPABILITY-LEDGER.json`）。同批维持裁定：243 维持 QR_NOT_RECOGNIZED 诚实失败现状；X11-P2 维持 registry/组合模式普通推送拒绝；X11-P4 维持 239 全模式 L2 审批。排除集与四层拒绝纵深（openapi 注册表/compat 路由/admin 目录/端侧 COMMAND_NOT_IMPLEMENTED）不因裁决放宽——再纳入须新裁决+契约定义先行。
-- **补行九型必填集（2026-11-12 W2-1 登记，同日 W6 独审 F-4 口径澄清；2026-11-13 W4Q6 增 244；与 `server/internal/admin/catalog.go` `Required` 逐字一致——注意该值是「提交面」（catalog Required=管理台最小可提交必填字段）口径，非端侧解析全集：端侧实际解析更宽，236=nameList|friend.name 至少其一（nameList 优先，≤50）、514=消息 ID 模式（objectName，originalContent 兼容读）或时间段模式（logStartTime/logEndTime）至少其一，其余七型两口径一致；九型均不在 `compat/prevalidate.go` 提交面必填表内=表外透传；防漂移断言=server `TestSpecSection42RequiredInSync`）**：
+- **补行九型必填集（2026-11-12 W2-1 登记，同日 W6 独审 F-4 口径澄清；2026-11-13 W4Q6 增 244；2026-11-14 WAVE4 AD-3 user-adjudicated 两值落账——239: groupName→newGroupName（REC-D9 canonical 主名统一）、240: groupName→groupName, fileUrl（REC-240 URL 必填补齐）；与 `server/internal/admin/catalog.go` `Required` 逐字一致——注意该值是「提交面」（catalog Required=管理台最小可提交必填字段）口径，非端侧解析全集：端侧实际解析更宽，236=nameList|friend.name 至少其一（nameList 优先，≤50）、514=消息 ID 模式（objectName，originalContent 兼容读）或时间段模式（logStartTime/logEndTime）至少其一，其余七型两口径一致；九型均不在 `compat/prevalidate.go` 提交面必填表内=表外透传；防漂移断言=server `TestSpecSection42RequiredInSync`）**：
   - 236: friend.name
   - 237: 无
   - 238: titleList, receivedContent
-  - 239: groupName
-  - 240: groupName
+  - 239: newGroupName
+  - 240: groupName, fileUrl
   - 244: groupName
   - 512: groupName
   - 514: objectName

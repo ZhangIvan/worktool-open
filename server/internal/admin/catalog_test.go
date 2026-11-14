@@ -146,6 +146,69 @@ func TestCatalogExample207RemoveMembersFace(t *testing.T) {
 	}
 }
 
+// TestCatalogAd3AdjudicatedFaces（2026-11-14 WAVE4 AD-3·REC 按建议落账，
+// user-adjudicated——落账锚=V2-STATE.wave4.addendum.approvals，建议原文=
+// WAVE4-L4-P4PACK-SPEC2.md §四）：锁五项裁决面防漂移——509 Required=nil
+// （D1，filePath 端侧可选缺省当前日志）、225 Required=[groupName, memberName]
+// （D7，memberName 主名）、239 Required/example=newGroupName 主名（D9）、
+// 240 Required=[groupName, fileUrl]（REC-240，URL 必填补齐）、206 行名无
+// 「备注」（REC-206，六步无备注步）。反例守卫：各旧口径（[filePath]/
+// [groupName, friend.name]/groupName 主名/[groupName]/行名含备注）一旦
+// 回退即红——旧断言对新 catalog 必败的镜像面（红绿对证据见
+// scratch/2026-11-13-production-delivery-v2/w4-ad3/）。
+func TestCatalogAd3AdjudicatedFaces(t *testing.T) {
+	entry := func(typ int) adminCommandEntry {
+		t.Helper()
+		for _, c := range adminCommandCatalog {
+			if c.Type == typ {
+				return c
+			}
+		}
+		t.Fatalf("目录缺 %d 条目", typ)
+		return adminCommandEntry{}
+	}
+	joined := func(typ int) string {
+		c := entry(typ)
+		if len(c.Required) == 0 {
+			return ""
+		}
+		return strings.Join(c.Required, ",")
+	}
+
+	// D1=509：Required=nil（filePath 可选=条目注记承载，不入表）。
+	if got := joined(509); got != "" {
+		t.Fatalf("509 Required 应为 nil（D1：filePath 端侧可选），got [%s]", got)
+	}
+	// D7=225：memberName 主名；example=canonical memberName 形态。
+	if got := joined(225); got != "groupName,memberName" {
+		t.Fatalf("225 Required 应为 [groupName, memberName]（D7：memberName 主名），got [%s]", got)
+	}
+	var ex225 map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(entry(225).Example), &ex225); err != nil {
+		t.Fatalf("225 example 非法 JSON: %v", err)
+	}
+	if _, ok := ex225["memberName"]; !ok {
+		t.Fatalf("225 example 缺 memberName（D7 canonical 主名示例）：%s", entry(225).Example)
+	}
+	// D9=239：newGroupName 主名；example 同步（groupName=迁移期只读别名）。
+	if got := joined(239); got != "newGroupName" {
+		t.Fatalf("239 Required 应为 [newGroupName]（D9：canonical 主名统一），got [%s]", got)
+	}
+	if ex := entry(239).Example; !strings.Contains(ex, `"newGroupName"`) || strings.Contains(ex, `"groupName"`) {
+		t.Fatalf("239 example 应为 newGroupName 主名形态（groupName 仅迁移期别名不入示例）：%s", ex)
+	}
+	// REC-240：URL 必填入表（fileUrl 冻结主名，objectName=迁移期只读别名）。
+	if got := joined(240); got != "groupName,fileUrl" {
+		t.Fatalf("240 Required 应为 [groupName, fileUrl]（REC-240：URL 必填补齐），got [%s]", got)
+	}
+	// REC-206：行名无「备注」（备注能力在 207 groupRemark 就位）。
+	if name := entry(206).Name; strings.Contains(name, "备注") {
+		t.Fatalf("206 行名不得再含「备注」（REC-206：六步无备注步），got %q", name)
+	} else if name != "创建群（拉人/公告）" {
+		t.Fatalf("206 行名应为「创建群（拉人/公告）」（REC-206），got %q", name)
+	}
+}
+
 // TestSpecSection42RequiredInSync（2026-11-12 W2-1 协议车道登记补行，P4 C-8 收口
 // 配套；同日 W6 独审 F-2 注释对齐；2026-11-13 W4Q6 增 244 扩为九型）：spec.md
 // §4.2 为 W-M5/W-M6 扩展段九型（236/237/238/239/240/244/512/514/515）补行后，
