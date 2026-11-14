@@ -243,6 +243,8 @@
   .pill.st-expired, .pill.st-rejected, .pill.st-cancelled { color:var(--err-tx); border-color:var(--err-line); background:var(--err-bg); }
   .pill.st-pending, .pill.warn, .pill.dry, .pill.st-awaiting_approval { color:var(--warn-tx); border-color:var(--warn-line); background:var(--warn-bg); }
   .pill.st-skipped, .pill.unk, .pill.st-execution_unknown { color:var(--unk-tx); border-color:var(--unk-line); background:var(--unk-bg); }
+  /* M3-4（WAVE5-T2b）restartRestored info 徽标：淡底信息族（token 引用，同族规则同构） */
+  .pill.info { color:var(--info-tx); border-color:var(--info-line); background:var(--info-bg); }
   .pill.L2 { color:var(--err-tx); border-color:var(--err-line); background:var(--err-bg); }
   .pill.L1 { color:var(--warn-tx); border-color:var(--warn-line); background:var(--warn-bg); }
   .pill.L0 { color:var(--ok-tx); border-color:var(--ok-line); background:var(--ok-bg); }
@@ -7172,6 +7174,45 @@ function renderBatches() {
 }
 
 /* ============ 设置 · 安全设置（S16：实际生效范围如实标注） ============ */
+// —— M3-4 设备域四态徽标推导（WAVE5-T2b，docs/17 §4.5 UI 合同；纯函数——spec
+// 逐态断言面）：已生效=三版相等+applied（configAck/301 双回报齐）；待应用=
+// desired>persisted（或 configAck 已到 301 未到）；收敛失败=runtimeStatus
+// failed/degraded 或下发超时；设备未回报=unreportable 中性灰不假绿（优先于
+// pending——无回报能力的老设备永不显示待收敛红/黄，docs/17 §4.6.4）。——
+var DEV_CFG_ACK_TTL_MS = 300000; // 与管线 ack TTL 默认同尺（statemachine Policy.AckTTLSeconds=300）
+function deviceConfigBadge(entry, audits, nowMs) {
+  var cs = (entry && entry.configState) || {}, v = cs.versions || {};
+  var d = Number(v.desired) || 0, p = Number(v.persisted) || 0, rt = Number(v.runtime) || 0;
+  var st = String(cs.runtimeStatus || "");
+  var a = audits || {}, disp = a.dispatched || null, fail = a.failed || null;
+  var neutral = { cls: "pill unk", label: "设备未回报", action: "重新下发", dispatchedMs: null,
+    reason: cs.note || "设备尚无 configAck/301 双回报证据（无回报能力的旧版本设备恒为未回报，如实中性灰）" };
+  if (!st || st === "unreportable") return neutral;
+  if (st === "failed" || st === "degraded") {
+    return { cls: "pill st-failed", label: "收敛失败", action: "重新下发",
+      dispatchedMs: disp ? disp.atMs : null,
+      reason: fail && fail.detail ? "最近失败：" + fail.detail : "runtimeStatus=" + st + "（设备报告运行面无法按版本执行）" };
+  }
+  if (d > p) {
+    if (disp && Number(nowMs) - Number(disp.atMs) > DEV_CFG_ACK_TTL_MS) {
+      return { cls: "pill st-failed", label: "收敛失败（下发超时）", action: "重新下发", dispatchedMs: disp.atMs,
+        reason: "下发 " + fmtMs(disp.atMs) + " 后超过管线 ack TTL（" + Math.round(DEV_CFG_ACK_TTL_MS / 1000) + " 秒）未获设备确认，保持 pending" };
+    }
+    return { cls: "pill warn", label: "待应用", action: disp ? "重新下发" : "下发配置",
+      dispatchedMs: disp ? disp.atMs : null,
+      reason: "已保存（desired=" + d + "），等待设备确认" + (disp ? "；下发时间 " + fmtMs(disp.atMs) : "；未下发（保存后须下发 601）") };
+  }
+  if (d > 0 && d === p && p === rt && st === "applied") {
+    return { cls: "pill st-succeeded", label: "已生效", action: "", dispatchedMs: null,
+      reason: "三版相等（" + d + "/" + p + "/" + rt + "）且 configAck/301 双回报齐（applied）" };
+  }
+  if (d > 0 && p === d && rt < d) {
+    return { cls: "pill warn", label: "待应用", action: "重新下发",
+      dispatchedMs: disp ? disp.atMs : null,
+      reason: "设备已确认落盘（persisted=" + p + "），等待 301 运行态回报（runtime=" + rt + "）" };
+  }
+  return neutral; // 其余形态如实中性（不假绿）
+}
 function renderSettings() {
   $("view").innerHTML = wsTabs("config", "settings") +
     pageHead({ eyebrow: "SYSTEM SECURITY SETTINGS", title: "系统安全设置", sub: "为 Android 设备管理定义安全边界 · 限流/接收对象/执行控制/通讯保护 · 保存即持久化并应用至管线；重启恢复经装配处 ApplyPersistedSettings 重放（见 admin/README）",
@@ -7232,6 +7273,18 @@ function renderSettings() {
     "<p class='sd'>desired=已保存意图版本；persisted=已持久化版本；runtime=已应用至进程版本。desired&gt;persisted 即 pending（持久化待收敛）；收敛 = 按当前 desired 重放应用（幂等键 config-&lt;域&gt;-&lt;desiredVersion&gt;，与普通设置发布/启动恢复共用锁；配置状态待核对（uncertain）时服务端拒绝收敛）。本地域：guard（限流/白名单）、encryption（通讯加密）、event_callbacks（事件回调开关）。</p>" +
     "<div id='cfg-states' class='dim'>读取中…</div>" +
     "<p class='note'>版本相等不无条件显示已生效：runtimeStatus（applied/pending/degraded/failed/unreportable）与 lastAppliedMs 一并核对；影子行缺失如实显示 unreportable（可由重放重建），不显示为已生效。收敛失败保持 pending 由人再次触发，不自动重试。</p>" +
+    "</div></div></section>" +
+    "<section class='card'><div class='sect'><div class='no'>07</div><div class='bd'>" +
+    "<h3>设备域配置四态徽标 <span class='hint'>M3-4 试点 runtime_window · configAck/301 双回报 · GET settings deviceConfigs</span></h3>" +
+    "<p class='sd'>设备运行时段（runtime_window）按 desired/persisted/runtime 三态呈现：保存仅登记期望（desired+1，PUT settings/device/{deviceId}/runtime-window）；设备执行 601 配置指令后经结果回执 configAck 推进 persisted、经 301 环境快照 configVersions 推进 runtime——两条回报齐且三版相等才显示已生效。「重新下发」= 按当前 desired 下发 601（幂等键 config-&lt;域&gt;-&lt;desiredVersion&gt;；下发≠生效，端点不推进状态）。</p>" +
+    "<div class='row'>" +
+    "<span class='pill st-succeeded'>已生效</span><span class='dim'>=三版相等+双回报齐</span>" +
+    "<span class='pill warn'>待应用</span><span class='dim'>=desired&gt;persisted（附下发时间）</span>" +
+    "<span class='pill st-failed'>收敛失败</span><span class='dim'>=失败/下发超时（最近失败原因+重新下发）</span>" +
+    "<span class='pill unk'>设备未回报</span><span class='dim'>=unreportable（中性灰，不假绿）</span>" +
+    "</div>" +
+    "<div id='dev-cfg' class='dim'>读取中…</div>" +
+    "<p class='note'>设备未回报（unreportable）不显示为已生效：无回报能力的旧版本设备恒为未回报（不阻断保存，desired 照常登记）；下发超时口径=管线 ack TTL（300 秒）内未获设备确认。徽标不是安全门，写操作鉴权照旧；收敛失败保持 pending 由人再次触发，不自动重试。</p>" +
     "</div></div></section>" +
     "</div>" +
     "<div class='wizside'>" +
@@ -7411,6 +7464,109 @@ function renderSettings() {
         });
       });
   }
+  // —— M3-4 设备域四态徽标渲染（WAVE5-T2b）：数据源=GET settings deviceConfigs
+  // 节（T2a 备好）+ 审计补全（config_dispatched=下发时间、config_reconcile_
+  // failed/config_ack_rejected=最近失败原因）；四态推导=deviceConfigBadge（顶层
+  // 纯函数，spec 逐态断言面）。——
+  var devCfgRead = 0, devCfgBusy = {};
+  function paintDeviceConfigs(j) {
+    var box = $("dev-cfg");
+    if (!box || !breakerCurrent()) return;
+    var list = j && j.deviceConfigs;
+    if (!Array.isArray(list)) {
+      box.className = "dim";
+      box.textContent = "deviceConfigs 节未上报——设备域四态未知，不显示假态；点「重新读取设置」重试。";
+      return;
+    }
+    if (!list.length) {
+      box.className = "dim";
+      box.textContent = "暂无设备域配置（未保存过任何设备的运行时段期望值）；保存面=PUT /api/v1/admin/settings/device/{deviceId}/runtime-window，保存后此处呈现四态与「下发配置」收敛键。";
+      return;
+    }
+    var read = ++devCfgRead;
+    renderDeviceConfigs(list, {}, Date.now()); // 先按 settings 载荷出四态；下发时间/失败原因随后按审计补全
+    var kinds = ["config_dispatched", "config_reconcile_failed", "config_ack_rejected"];
+    Promise.all(kinds.map(function (k) {
+      return api("GET", "/api/v1/admin/logs/audit?kind=" + k + "&limit=50", undefined, undefined, breakerCurrent)
+        .then(function (r) { return { kind: k, entries: (r && r.entries) || [] }; })
+        .catch(function () { return { kind: k, entries: null }; }); // 审计读取失败不毁四态——徽标照出，时间/原因如实「未知」
+    })).then(function (rs) {
+      if (!breakerCurrent() || read !== devCfgRead) return;
+      var auditFail = rs.some(function (r) { return r.entries === null; });
+      var audits = {};
+      list.forEach(function (entry) {
+        var disp = null, fail = null;
+        rs.forEach(function (r) {
+          if (!r.entries) return;
+          r.entries.forEach(function (e) {
+            var detail = String(e.detail || "");
+            if (r.kind === "config_dispatched") {
+              if (detail.indexOf("domain=" + entry.domain + " ") === 0) {
+                var vm = / version=(\d+)/.exec(detail);
+                var desired = entry.configState && entry.configState.versions ? Number(entry.configState.versions.desired) : NaN;
+                if (vm && Number(vm[1]) === desired) disp = { atMs: e.atMs }; // 只认当前 desired 版本的下发
+              }
+            } else if (r.kind === "config_reconcile_failed") {
+              if (e.subject === entry.domain) fail = { detail: detail, atMs: e.atMs };
+            } else if (r.kind === "config_ack_rejected") {
+              if (e.subject === entry.deviceId && (!fail || e.atMs > fail.atMs)) fail = { detail: detail, atMs: e.atMs };
+            }
+          });
+        });
+        audits[entry.domain] = { dispatched: disp, failed: fail, auditFail: auditFail };
+      });
+      renderDeviceConfigs(list, audits, Date.now());
+    });
+  }
+  function renderDeviceConfigs(list, audits, nowMs) {
+    var box = $("dev-cfg");
+    if (!box || !breakerCurrent()) return;
+    box.className = "";
+    box.innerHTML = "<table><thead><tr><th>设备域</th><th>四态徽标</th><th>期望值（desired）</th><th>d/p/r 版本</th><th>说明 / 最近失败原因</th><th>重启恢复</th><th></th></tr></thead><tbody>" +
+      list.map(function (entry) {
+        var cs = entry.configState || {}, v = cs.versions || {};
+        var b = deviceConfigBadge(entry, (audits || {})[entry.domain], nowMs);
+        var rw = entry.runtimeWindow || {};
+        return "<tr><td class='mono'>" + esc(entry.domain) + "</td>" +
+          "<td><span class='" + b.cls + "'>" + esc(b.label) + "</span>" +
+          (cs.restartRestored ? " <span class='pill info' title='restartRestored=1：最近一次启动由 persisted 重放成功'>重启后已从持久化恢复</span>" : "") + "</td>" +
+          "<td>" + (entry.runtimeWindow
+            ? "启用 " + (rw.enabled ? "是" : "否") + " · " + esc(String(rw.startMinute != null ? rw.startMinute : "—")) + "–" + esc(String(rw.endMinute != null ? rw.endMinute : "—")) + " 分钟（当日分钟数，start&gt;end=跨零点）"
+            : "<span class='dim'>期望值未上报（KV 缺失）</span>") + "</td>" +
+          "<td class='mono'>" + esc(String(v.desired != null ? v.desired : "—")) + "/" + esc(String(v.persisted != null ? v.persisted : "—")) + "/" + esc(String(v.runtime != null ? v.runtime : "—")) + "</td>" +
+          "<td>" + esc(b.reason) + ((audits && audits[entry.domain] && audits[entry.domain].auditFail) ? " <span class='dim'>（审计读取失败，下发时间/失败原因可能不全——以审计页为准）</span>" : "") + "</td>" +
+          "<td>" + (cs.restartRestored ? "是" : "否") + "</td>" +
+          "<td>" + (b.action ? "<button class='mini' data-devcfg='" + esc(entry.domain) + "'" + (devCfgBusy[entry.domain] ? " disabled" : "") + ">" + esc(b.action) + "</button>" : "") + "</td></tr>";
+      }).join("") + "</tbody></table>";
+    forEach("[data-devcfg]", function (btn) {
+      btn.onclick = function () { dispatchDeviceConfig(btn.getAttribute("data-devcfg")); };
+    });
+  }
+  function dispatchDeviceConfig(domain) {
+    if (!breakerCurrent() || devCfgBusy[domain]) return;
+    confirmBox("下发设备配置 " + esc(domain),
+      "<p>按<b>当前 desired 版本</b>下发 601 配置指令（幂等键 config-" + esc(domain) + "-&lt;desiredVersion&gt;；同版本重发命中管线幂等重放返回原指令）。</p>" +
+      "<p class='dim'>下发≠生效：persisted/runtime 由设备 configAck 与 301 configVersions 双回报推进；收敛失败保持 pending 由人再次触发（不自动重试）。此操作落审计。</p>",
+      "确认下发", function () {
+        if (!breakerCurrent() || devCfgBusy[domain]) return;
+        devCfgBusy[domain] = true;
+        forEach("[data-devcfg='" + domain + "']", function (b) { b.disabled = true; });
+        api("POST", "/api/v1/admin/settings/" + encodeURIComponent(domain) + "/reconcile", undefined, undefined, breakerCurrent).then(function (j) {
+          if (!breakerCurrent()) return;
+          devCfgBusy[domain] = false;
+          if (!j || j.domain !== domain || j.dispatched !== true) throw new Error("unconfirmed");
+          okmsg("设备域 " + domain + " 已下发 601" + (j.replay ? "（幂等重放，原指令 " + esc(j.commandId || "") + "）" : "（commandId " + esc(j.commandId || "") + "）") + "——下发≠生效，等待设备 configAck/301 双回报");
+          loadSettings();
+        }).catch(function (e) {
+          if (!breakerCurrent()) return;
+          devCfgBusy[domain] = false;
+          if (e && e.status === 409) banner("下发失败（" + (e.serverCode || "") + "）：" + (e.serverMessage || "") + "——保持 pending，由人再次触发，不自动重试");
+          else if (e && (e.status === 400 || e.status === 401 || e.status === 403 || e.status === 404 || e.status === 503)) banner("下发未执行（" + e.status + " " + (e.serverCode || "") + "）：" + (e.serverMessage || errName(e)));
+          else banner("下发结果未确认（超时/网络）——不自动重试；点「重新读取设置」核对三态版本后决定");
+          loadSettings();
+        });
+      });
+  }
   function validGuard(g) {
     return !!g && Number.isInteger(g.l1WindowSeconds) && g.l1WindowSeconds >= 1 && g.l1WindowSeconds <= 3600 &&
       Number.isInteger(g.l1MaxPerTx) && g.l1MaxPerTx >= 1 && g.l1MaxPerTx <= 1000 && typeof g.whitelistDefaultDeny === "boolean";
@@ -7455,6 +7611,7 @@ function renderSettings() {
         " 枚 · 白名单条目 " + (c.whitelistEntries != null ? c.whitelistEntries : "—") + " 条";
       settingsControls(); setAuthPill();
       paintConfigStates(j);
+      paintDeviceConfigs(j);
     }).catch(function () {
       if (!breakerCurrent() || read !== settingsRead) return;
       guardReady = eventReady = encReady = false; settingsControls();
@@ -7464,6 +7621,9 @@ function renderSettings() {
       $("st-counts").textContent = "设置加载失败（不显示伪零值）";
       var cfgBox = $("cfg-states");
       if (cfgBox) { cfgBox.className = "dim"; cfgBox.textContent = "三态读取失败——版本未知，不显示假版本；点「重新读取设置」重试（收敛按钮未渲染，不误触发）。"; }
+      var devBox = $("dev-cfg");
+      if (devBox) { devBox.className = "dim"; devBox.textContent = "设备域四态读取失败——状态未知，不显示假态；点「重新读取设置」重试（下发按钮未渲染，不误触发）。"; }
+      ++devCfgRead; // 作废在途审计补全（防晚到覆盖失败态）
     });
   }
   function saveSettings(scope) {

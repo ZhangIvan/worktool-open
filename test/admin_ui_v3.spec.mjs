@@ -117,6 +117,16 @@ const canned = [
     breaker: { state: "closed", windowSeconds: 60, minSamples: 5, threshold: 0.5, cooldownSeconds: 120, closeSamples: 3, source: "default" },
     encryption: { enabled: false, note: "当前版本仅保存配置意图" },
     eventCallbacks: { pushEventCallback: true, pushImage: false, source: "default" },
+    // W5-T2b（M3-4 四态徽标）：deviceConfigs 节合成两面——已生效（1/1/1 applied，
+    // 双回报齐）+ 设备未回报（2/0/0 unreportable，无回报能力旧设备——不假绿）。
+    deviceConfigs: [
+      { domain: "device.dev-applied-synth-0001.runtime_window", deviceId: "dev-applied-synth-0001",
+        runtimeWindow: { enabled: true, startMinute: 480, endMinute: 1080 },
+        configState: { versions: { desired: 1, persisted: 1, runtime: 1 }, runtimeStatus: "applied", restartRestored: false } },
+      { domain: "device.dev-old-synth-000000002.runtime_window", deviceId: "dev-old-synth-000000002",
+        runtimeWindow: { enabled: false, startMinute: 0, endMinute: 1439 },
+        configState: { versions: { desired: 2, persisted: 0, runtime: 0 }, runtimeStatus: "unreportable", restartRestored: false } },
+    ],
     counts: { activeTokens: 2, whitelistEntries: 1 },
   })],
   [/^\/api\/v1\/admin\/cron-jobs/, () => ({ jobs: [{ jobId: "job-1", name: "巡检", target: "robot-x", type: 503, cronExpr: "30 9 * * *", riskClass: "L0", approvalId: "", enabled: true, lastFireMs: 0, lastCommandId: "", lastResult: "", nextFireMs: NOW, createdAtMs: NOW,
@@ -261,7 +271,7 @@ const renderCases = [
   ["renderAuditLogs", ["系统审计日志", "主体（谁）", "动作（做了什么）", "对象（对什么）", "提交了指令任务"]],
   ["renderCallbacks", ["回调配置", "回调类型说明", "保存", "http://127.0.0.1:9999/cb", "投递链路"]],
   ["renderApi", ["OpenAPI 接入", "令牌凭据", "吊销该 robot 全部有效令牌", "一次显示", "签发令牌", "轮换", "READONLY_SCOPE"]],
-  ["renderSettings", ["系统安全设置", "限流与接收对象白名单", "全局熔断器", "通讯加密", "风险分级查询", "保存安全草稿"]],
+  ["renderSettings", ["系统安全设置", "限流与接收对象白名单", "全局熔断器", "通讯加密", "风险分级查询", "保存安全草稿", "设备域配置四态徽标", "已生效", "设备未回报"]],
 ];
 for (const [fn, marks] of renderCases) {
   let threw = null;
@@ -611,7 +621,7 @@ ok(!/console\.log/.test(src), "无 console.log（令牌/数据不入浏览器日
 // 与服务端 UI 面对齐门（server/internal/admin/admin_test.go TestUIServing 的标记表）——
 // 前端单文件须继续含全部 API 面标记；banned 外链一律不得出现。
 {
-  const needMarkers = ["WorkTool-Open", "pairing-codes", "approvals", "admin/overview", "admin/queue", "admin/callbacks", "admin/whitelist", "logs/executions", "logs/audit", "settings/guard", "settings/encryption", "approver-token", "wt_approver_token", "issue-approver-token"];
+  const needMarkers = ["WorkTool-Open", "pairing-codes", "approvals", "admin/overview", "admin/queue", "admin/callbacks", "admin/whitelist", "logs/executions", "logs/audit", "settings/guard", "settings/encryption", "approver-token", "wt_approver_token", "issue-approver-token", "runtime-window", "deviceConfigs"];
   const missM = needMarkers.filter(mk => !html.includes(mk));
   ok(missM.length === 0, "UI 与 API 面对齐标记齐全（对齐 TestUIServing）", missM);
   const banned = ["http://cdn", "https://cdn", "googleapis", "jsdelivr", "unpkg", "<img ", "background-image:url(http"];
