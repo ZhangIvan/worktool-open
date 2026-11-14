@@ -73,12 +73,14 @@ class CaptureChainEndToEndTest {
     private fun activeRegistry(): CaptureProfileRegistry {
         val registry = CaptureProfileRegistry()
         val spec = RoomPageStructure.SYNTHETIC_UNCALIBRATED.copy(titleDepth = 3)
+        // W4-L3 sealed origin：实机出身携带绑定本材料的合成签署（signed-by/at/version）。
+        val signOff = CalibrationProvenanceSignOff.of(
+            "e2e-profile", descriptorHash, "synthetic-e2e-signer", /* signedAtMillis = */ 1L, /* version = */ 1)
         val result = registry.install(CaptureProfileRegistry.InstallMaterial(
             profileId = "e2e-profile",
             descriptorBytes = "e2e-synthetic-descriptor".toByteArray(),
             reviewRecordBytes = reviewBytes(),
-            roomReaderSpec = spec,
-            provenance = CaptureProfileRegistry.Provenance.DEVICE_CALIBRATED,
+            origin = CaptureInstallOrigin.DeviceCalibrated(spec, signOff!!),
         ))
         assertTrue(result is CaptureProfileRegistry.InstallResult.Accepted)
         assertTrue(registry.review("e2e-profile", "synthetic-e2e-reviewer"))

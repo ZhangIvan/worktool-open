@@ -48,7 +48,23 @@ class CaptureProfileRegistryTest {
         profileId: String = "registry-p1",
         descriptorBytes: ByteArray = "synthetic-registry-descriptor".toByteArray(),
         reviewBytes: ByteArray = reviewJson(profileId),
-    ) = CaptureProfileRegistry.InstallMaterial(profileId, descriptorBytes, reviewBytes, spec, provenance)
+    ): CaptureProfileRegistry.InstallMaterial {
+        // W4-L3 sealed origin：实机出身必须携带绑定本材料的合成签署（signed-by/at/version）。
+        val origin = when (provenance) {
+            CaptureProfileRegistry.Provenance.SYNTHETIC_TEST -> CaptureInstallOrigin.SyntheticTest(spec)
+            CaptureProfileRegistry.Provenance.DEVICE_CALIBRATED -> CaptureInstallOrigin.DeviceCalibrated(
+                spec,
+                CalibrationProvenanceSignOff.of(
+                    profileId,
+                    sha256Hex(String(descriptorBytes, Charsets.UTF_8)),
+                    "synthetic-signer",
+                    /* signedAtMillis = */ 1L,
+                    /* version = */ 1,
+                )!!,
+            )
+        }
+        return CaptureProfileRegistry.InstallMaterial(profileId, descriptorBytes, reviewBytes, origin)
+    }
 
     @Test
     fun `lifecycle install review select active revoke with single active slot`() {
