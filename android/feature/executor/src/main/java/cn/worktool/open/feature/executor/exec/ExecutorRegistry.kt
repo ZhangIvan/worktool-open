@@ -53,6 +53,7 @@ import cn.worktool.open.feature.executor.commands.RobotErrorLogExecutor
 import cn.worktool.open.feature.executor.commands.RobotLogExecutor
 import cn.worktool.open.feature.executor.commands.RobotQueueClearExecutor
 import cn.worktool.open.feature.executor.commands.RobotQueueGetExecutor
+import cn.worktool.open.feature.executor.commands.RuntimeWindowConfigExecutor
 import cn.worktool.open.feature.executor.commands.RobotQueueRemoveExecutor
 import cn.worktool.open.feature.executor.commands.ScanQrCodeExecutor
 import cn.worktool.open.feature.executor.commands.SendBatchTextExecutor
@@ -235,6 +236,8 @@ class ExecutorRegistry private constructor(
             // B4 批（docs/10 §B B4 行：长尾 2 条）
             PushMicroprogramExecutor(bindings.remoteFiles, bindings.batch),
             PushOfficeExecutor(bindings.remoteFiles, bindings.batch),
+            // M3-4 设备域试点（WAVE5-T2a）：601 运行时段配置落盘（设备本地写，L0）
+            RuntimeWindowConfigExecutor(bindings.deviceConfig),
             )
         }
     }

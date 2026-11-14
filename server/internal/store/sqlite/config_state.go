@@ -183,3 +183,110 @@ UPDATE config_state SET persisted_version=desired_version, persisted_ms=COALESCE
 WHERE domain=?`, at.UnixMilli(), at.UnixMilli(), at.UnixMilli(), domain)
 	return err
 }
+
+// ---- M3-4 设备域试点（WAVE5-T2a，docs/17 §4.4）：desired 由管理台保存推进，
+// persisted/runtime 由设备双回报推进（configAck→persisted、301 configVersions→
+// runtime）；伪版本（> desired）拒收不推进（fail-closed）。----
+
+// BumpDeviceConfigDesiredTx 设备域保存推进 desired（+1 单调；persisted/runtime
+// 不动——等待设备确认）。首保存 INSERT 1/0/0（unreportable——设备尚无回报证据）。
+// W6-T2a F2 修正注记：ON CONFLICT 不重置 runtime_status——读侧按版本现场推导
+// （persisted/runtime 版本落后 desired 即呈现待应用），列值仅作首 INSERT 初值，
+// 消除"已 applied 域新保存后列残留 applied"的注释/SQL 矛盾口径。
+func (db *DB) BumpDeviceConfigDesiredTx(ctx context.Context, tx *sql.Tx, domain string, at time.Time) error {
+	_, err := db.exec(ctx, tx)(`
+INSERT INTO config_state(domain,desired_version,persisted_version,runtime_version,runtime_status,updated_ms)
+VALUES(?,1,0,0,'unreportable',?)
+ON CONFLICT(domain) DO UPDATE SET
+  desired_version=desired_version+1, updated_ms=excluded.updated_ms`,
+		domain, at.UnixMilli())
+	return err
+}
+
+// DeviceConfigAdvance 设备域回报推进结果（configAck 与 301 configVersions 共用）。
+type DeviceConfigAdvance struct {
+	// Advanced=true 表示本次回报把版本推进到了 Version（单调：旧版 < v ≤ desired）。
+	Advanced bool
+	// Pseudo=true 表示伪版本（v > desired 或行缺失/未开通）——fail-closed 拒收，
+	// 不推进任何列（调用方审计留痕）。
+	Pseudo bool
+}
+
+// AdvanceDeviceConfigVersion 设备域版本推进（列=persisted 或 runtime）：
+//   - v > desired 或域无行 → Pseudo（拒收；行缺失即无 desired 合同，任何回报
+//     都不可信——不自动建行，fail-closed）；
+//   - v ≤ 当前已推进值 → 幂等陈旧回报（不回退不重记，Advanced=false）；
+//   - 旧值 < v ≤ desired → 推进 + persisted_ms/last_applied_ms/updated_ms 刷新；
+//     runtime_status 按推进后三态推导（runtime==desired 且 persisted==desired →
+//     applied，否则 pending——「每域须设备确认+运行态两条回报都可用才允许显示
+//     已生效」，docs/17 §4.6.3）。
+func (db *DB) AdvanceDeviceConfigVersion(ctx context.Context, domain, column string, version int64, at time.Time) (DeviceConfigAdvance, error) {
+	switch column {
+	case "persisted_version", "runtime_version":
+	default:
+		return DeviceConfigAdvance{}, fmt.Errorf("sqlite: 设备域推进列非法: %s", column)
+	}
+	if version < 1 {
+		return DeviceConfigAdvance{Pseudo: true}, nil
+	}
+	cs, ok, err := db.GetConfigState(ctx, domain)
+	if err != nil {
+		return DeviceConfigAdvance{}, err
+	}
+	if !ok || version > cs.DesiredVersion {
+		return DeviceConfigAdvance{Pseudo: true}, nil
+	}
+	current := cs.PersistedVersion
+	if column == "runtime_version" {
+		current = cs.RuntimeVersion
+	}
+	if version <= current {
+		return DeviceConfigAdvance{}, nil // 陈旧/重复回报：幂等不回退
+	}
+	nextRuntime := cs.RuntimeVersion
+	nextPersisted := cs.PersistedVersion
+	if column == "persisted_version" {
+		nextPersisted = version
+	} else {
+		nextRuntime = version
+	}
+	status := "pending"
+	if nextPersisted == cs.DesiredVersion && nextRuntime == cs.DesiredVersion {
+		status = "applied"
+	}
+	persistedMs := cs.PersistedMs
+	if column == "persisted_version" {
+		persistedMs = sql.NullInt64{Int64: at.UnixMilli(), Valid: true}
+	}
+	_, err = db.sql.ExecContext(ctx, `UPDATE config_state SET `+column+`=?, persisted_ms=?,
+  runtime_status=?, last_applied_ms=?, updated_ms=? WHERE domain=?`,
+		version, persistedMs, status, at.UnixMilli(), at.UnixMilli(), domain)
+	if err != nil {
+		return DeviceConfigAdvance{}, err
+	}
+	return DeviceConfigAdvance{Advanced: true}, nil
+}
+
+// AdvanceDeviceConfigAck configAck 回报 → persisted 推进（docs/17 §4.4 ①）。
+func (db *DB) AdvanceDeviceConfigAck(ctx context.Context, domain string, version int64, at time.Time) (DeviceConfigAdvance, error) {
+	return db.AdvanceDeviceConfigVersion(ctx, domain, "persisted_version", version, at)
+}
+
+// AdvanceDeviceConfigRuntime 301 configVersions 回报 → runtime 推进（docs/17 §4.4 ②）。
+func (db *DB) AdvanceDeviceConfigRuntime(ctx context.Context, domain string, version int64, at time.Time) (DeviceConfigAdvance, error) {
+	return db.AdvanceDeviceConfigVersion(ctx, domain, "runtime_version", version, at)
+}
+
+// DeviceConfigDomains 列举 config_state 内全部设备域行（device.%，设置页设备域
+// 三态块投影数据面——按域名字典序稳定输出）。
+func (db *DB) DeviceConfigDomains(ctx context.Context) ([]string, error) {
+	rows, err := db.QueryDump(ctx, `SELECT domain FROM config_state WHERE domain LIKE 'device.%' ORDER BY domain`)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r[0])
+	}
+	return out, nil
+}

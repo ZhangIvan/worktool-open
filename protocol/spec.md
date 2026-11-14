@@ -104,15 +104,16 @@
 | 获取 | 512 | GET_GROUP_MEMBER_INFO | 端执行→云 | 查询群成员信息（W-M6 扩展段补登记；groupName 必填；群名/群主/公告/成员列表=群详情页可见子集；结果经 socketType=2 结构化上行 → query_result 事件回调） |
 | 获取 | 514 | GET_LOG_SNIPPET | 端执行→云 | 查询日志片段（W-M6 扩展段补登记；objectName=messageId 模式或 logStartTime/logEndTime 时间段模式至少其一；双模式互斥单飞；结果走 514 受控签名回执专用通道（RAW_CONFIRM 扩展）；提交门=`-enable-query-514`+`-enable-query-retention` 默认关） |
 | 获取 | 515 | GET_GROUP_NAME_INFO | 端执行→云 | 查询群名/群备注（W-M6 扩展段补登记；groupName 必填；轻量查询不读成员列表（退群分支文本判定）；结果经 socketType=2 结构化上行 → query_result 事件回调） |
+| 配置 | 601 | DEVICE_RUNTIME_WINDOW | 云→端 | 设备运行时段配置下发（M3-4 设备域试点，WAVE5-T2a 2026-11-14 纯追加；6xx=WorkTool-Open 设备配置扩展段首型——上游 apifox 无 6xx 页面，段位占用核对以注册表 grep+本表/catalog/fixtures 三面一致留证替代[本项目无 apifox 实体]，留证=scratch w5-t2a/601-type-number-occupancy-evidence.txt；载荷 domain=试点域短名 runtime_window + version（期望版本，正整数）+ runtimeWindow{enabled,startMinute,endMinute}→端侧写 AppSettings 运行时段（FR-52 域）+ 落盘版本键；成功回执 metaJson 携 configAck:{domain,version}→服务端推进 config_state persisted，301 环境快照 configVersions 块（SessionRuntime 会话建立自动上报）推进 runtime，伪版本（>desired 或域未开通）拒收并审计 config_ack_rejected；主下发面=设备域 reconcile POST settings/device.\<id\>.runtime_window/reconcile[幂等键 config-\<domain\>-\<desiredVersion\> 四元组]，REST 直提面随注册表放行=L0[设备本地配置写零企微 UI 副作用]） |
 | **v2 控制类** | 901 | CREDENTIAL_ROTATE | 云→端 | 凭据轮换（§5.5.1） |
 | **v2 控制类** | 902 | CREDENTIAL_REVOKED | 云→端 | 撤销广播（§5.5.2） |
 | **v2 控制类** | 903 | RESYNC_REQUEST | 双向 | seq 乱序/冲突后重新同步（§5.4.4） |
 | **v2 控制类** | 904 | JOURNAL_REPLAY | 端→云 | 离线 journal 补报（§5.4.5） |
 
-- 9xx 为 WorkTool-Open 扩展段：90x 无碰撞；新增控制类型必须先在本表登记。
+- 9xx 为 WorkTool-Open 扩展段：90x 无碰撞；新增控制类型必须先在本表登记。6xx 为 WorkTool-Open 设备配置扩展段（M3-4 起启用，601 首型；上游 apifox 无 6xx 页面）；新增设备配置类型同样必须先在本表登记。
 - **段位事实（2026-11-12 W2-1 核对修正；2026-11-13 W4Q6 补 244 行后更新，W4Q9 头部勘误）**：W-M5/W-M6 批（上游 APK 常量实证 cmd-catalog 对账 + apifox 全量映射，openapi_registry.go）入册的 236~240/244、510~515 中，本表登记 236/237/238/239/240/244 与 512/514/515 九型（v1.3.0 八型 + W4Q6 补 244 = 九型；此前 v1.0「上游已还原类型仅 11~509」的段位自述已过期；补行依据=catalog/prevalidate/fixtures 三面真实契约，见下方必填集）。**尚无表行**：仅 510/511/513（机器契约分布于 `openapi/compat-openapi.yaml`+catalog+fixtures，P4 判定=扩展段分布事实，非欠账）。244 EXIT_GROUP 补行（W4Q6，P4 C-8 登记欠账销账）：与 236~240 同族同批、三面契约齐备（catalog Required=groupName、prevalidate 表外透传、fixtures 已由 TestCatalogExamplesFixtureInSync 锁定）。
 - **首发排除裁决（DEC-3，2026-11-14 WAVE4-L2 落账）**：七项 215/216/217/231/232/241/242 经用户裁定**排除出首发**（上游无契约页实证——双侧皆无定义页，Codex 裁定转呈，用户 D-DEL-3 按建议版纳入；**用户裁定排除，非自动缩减**；241/242 无本表行，账本行见 `docs/delivery/CAPABILITY-LEDGER.json`）。同批维持裁定：243 维持 QR_NOT_RECOGNIZED 诚实失败现状；X11-P2 维持 registry/组合模式普通推送拒绝；X11-P4 维持 239 全模式 L2 审批。排除集与四层拒绝纵深（openapi 注册表/compat 路由/admin 目录/端侧 COMMAND_NOT_IMPLEMENTED）不因裁决放宽——再纳入须新裁决+契约定义先行。
-- **补行九型必填集（2026-11-12 W2-1 登记，同日 W6 独审 F-4 口径澄清；2026-11-13 W4Q6 增 244；2026-11-14 WAVE4 AD-3 user-adjudicated 两值落账——239: groupName→newGroupName（REC-D9 canonical 主名统一）、240: groupName→groupName, fileUrl（REC-240 URL 必填补齐）；与 `server/internal/admin/catalog.go` `Required` 逐字一致——注意该值是「提交面」（catalog Required=管理台最小可提交必填字段）口径，非端侧解析全集：端侧实际解析更宽，236=nameList|friend.name 至少其一（nameList 优先，≤50）、514=消息 ID 模式（objectName，originalContent 兼容读）或时间段模式（logStartTime/logEndTime）至少其一，其余七型两口径一致；九型均不在 `compat/prevalidate.go` 提交面必填表内=表外透传；防漂移断言=server `TestSpecSection42RequiredInSync`）**：
+- **补行十型必填集（2026-11-12 W2-1 登记，同日 W6 独审 F-4 口径澄清；2026-11-13 W4Q6 增 244；2026-11-14 WAVE4 AD-3 user-adjudicated 两值落账——239: groupName→newGroupName（REC-D9 canonical 主名统一）、240: groupName→groupName, fileUrl（REC-240 URL 必填补齐）；2026-11-14 WAVE5-T2a 增 601（M3-4 设备域试点纯追加，九型冻结基线不动）；与 `server/internal/admin/catalog.go` `Required` 逐字一致——注意该值是「提交面」（catalog Required=管理台最小可提交必填字段）口径，非端侧解析全集：端侧实际解析更宽，236=nameList|friend.name 至少其一（nameList 优先，≤50）、514=消息 ID 模式（objectName，originalContent 兼容读）或时间段模式（logStartTime/logEndTime）至少其一，其余八型两口径一致；十型均不在 `compat/prevalidate.go` 提交面必填表内=表外透传；防漂移断言=server `TestSpecSection42RequiredInSync`）**：
   - 236: friend.name
   - 237: 无
   - 238: titleList, receivedContent
@@ -122,6 +123,7 @@
   - 512: groupName
   - 514: objectName
   - 515: groupName
+  - 601: domain, version, runtimeWindow.enabled, runtimeWindow.startMinute, runtimeWindow.endMinute
 - 图片上报旁路（上游还原，不走 WS）：`{receivedName, groupName, groupRemark, image(base64), robotId, roomType, atMe:false, textType:2}` POST 到服务端配置的回调 URL。v2 策略：回调出站仅 metadata/referenceId，不 echo 内容（docs/02 §6.1）。
 
 ### 4.3 关键子结构与错误码

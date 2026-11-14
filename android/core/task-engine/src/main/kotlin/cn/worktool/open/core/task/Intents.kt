@@ -78,6 +78,10 @@ object RiskLevels {
         MessageTypes.GET_GROUP_INFO,
         MessageTypes.GET_FRIEND_INFO,
         MessageTypes.GET_LOCAL_FILE,
+        // 601 设备运行时段配置下发（M3-4 试点，WAVE5-T2a）：设备本地配置写
+        // 零企微 UI 副作用——与服务端 plannedActionNames 名单内 L0 同级
+        //（两表同指令同级纪律；RuntimeWindowConfigExecutor.riskLevel 同 L0）。
+        MessageTypes.DEVICE_RUNTIME_WINDOW,
         -> RiskLevel.L0
 
         // 未登记类型 → L2 fail-closed（FR-53 裁决②；与服务端 riskUnregistered

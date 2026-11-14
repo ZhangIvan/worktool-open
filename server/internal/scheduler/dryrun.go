@@ -144,6 +144,11 @@ var plannedActionNames = map[int]string{
 	// W-M6 正式批扩容（2026-11-04，与 openapi 注册表同步维护）
 	510: "上传运行日志包", 511: "查询会议信息", 512: "查询群成员信息",
 	513: "查询设备资源", 514: "查询日志片段", 515: "查询群名信息",
+	// M3-4 设备域试点（2026-11-14，WAVE5-T2a）：601 设备运行时段配置下发
+	// （runtime_window）。已实现（端侧 RuntimeWindowConfigExecutor）→ 名单内 L0
+	// （设备本地配置写，零企微 UI 副作用——非 L1 白名单/限速族、非 L2 审批族；
+	// 端侧静态兜底表 task-engine RiskLevels 同步登记 601=L0，两表同指令同级）。
+	601: "设备运行时段配置下发",
 }
 
 func plannedAction(commandType int) string {

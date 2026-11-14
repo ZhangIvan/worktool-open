@@ -172,6 +172,24 @@ interface AppConfigPort {
     fun refreshRemoteConfig(): Boolean
 }
 
+/**
+ * 601：设备运行时段配置落盘出口（M3-4 设备域试点，WAVE5-T2a；docs/17 §4.4）。
+ * 生产=app 装配层写 AppSettings 运行时段三键 + 落盘版本键（configAck 与 301
+ * configVersions 数据源）；JVM 单测=Fake 注入断言。三键+版本须**同 commit 落盘**
+ * （半套配置=状态撕裂：运行时段新值配旧版本号会让 301 上报伪旧版本）。
+ */
+interface DeviceConfigPort {
+
+    /**
+     * 按版本落盘运行时段（原子：三键+版本同事务）。
+     * @return false = 落盘失败（回执失败，服务端保持 pending 不推进）
+     */
+    fun applyRuntimeWindow(version: Long, enabled: Boolean, startMinute: Int, endMinute: Int): Boolean
+
+    /** 已落盘版本（301 configVersions 块数据源；未落盘=null=域无回报）。 */
+    fun runtimeWindowVersion(): Long?
+}
+
 /** 223：当前企业名（切换去重判定：已在目标企业直接成功）。 */
 interface CurrentCorpPort {
     fun currentCorpName(): String?
@@ -239,6 +257,8 @@ class ExecutorBindings(
     val qrJoin: QrCodeJoinPort,
     val appConfig: AppConfigPort,
     val corp: CurrentCorpPort,
+    /** 601 设备运行时段配置落盘（M3-4 试点；fail-safe 无默认——缺省静默丢配置属接线错误）。 */
+    val deviceConfig: DeviceConfigPort,
     val cacheCleanGuard: SingleFlightGuard = AtomicSingleFlightGuard(),
     val logSnippetGuard: SingleFlightGuard = AtomicSingleFlightGuard(),
 )

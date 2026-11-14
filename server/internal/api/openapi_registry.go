@@ -80,6 +80,15 @@ var openapiCommandRegistry = []openapiIntent{
 	{507, "get_all_friend_info"}, {508, "get_all_group_info"}, {509, "get_local_file"},
 	{510, "upload_log_file"}, {511, "get_meeting_info"}, {512, "get_group_member_info"},
 	{513, "get_device_resource"}, {514, "get_log_snippet"}, {515, "get_group_name_info"},
+	// M3-4 设备域试点（2026-11-14，WAVE5-T2a）：601 设备运行时段配置下发
+	// （runtime_window，FR-52 域；docs/17 §4.4）。6xx 段为首用段——现用段位
+	// 2xx/3xx/5xx 全量 grep 证实 601 未占用（留证=scratch w5-t2a/
+	// 601-type-number-occupancy-evidence.txt；上游 apifox 无 6xx 页面=我方扩展段，
+	// 同 510~515 先例不构成约束，apifox 页面核对以 spec/catalog/fixtures 三面一致
+	// 替代——本项目无 apifox 实体，docs/10 §B 纪律替代口径已在交付注明）。
+	// 回执携 metaJson.configAck{domain,version}（服务端据以推进 persisted，伪版本
+	// 拒收）；301 configVersions 块推进 runtime（两条既有通道扩展，不新增控制帧）。
+	{601, "device_runtime_window"},
 }
 
 // openapiIntentByType 建 type → intent 反查表（构造期一次）。

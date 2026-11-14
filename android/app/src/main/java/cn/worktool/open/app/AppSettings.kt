@@ -22,6 +22,7 @@ class AppSettings(context: Context) {
         prefs.all
         serverAddress; logEnabled; dryRunEnabled; suppressNoticeEnabled; logReportEnabled
         runtimeWindowEnabled; runtimeWindowStartMinute; runtimeWindowEndMinute
+        runtimeWindowConfigVersion
         floatWindowEnabled; skipExpiredEnabled; expiredTtlHours; retryCount
         guideSkipAccessibility; guideSkipBattery; guideSkipMiui
     }
@@ -67,20 +68,48 @@ class AppSettings(context: Context) {
     /**
      * U1 运行时段总开关（docs/16；默认关 = 不拦截）。开启后非时段内机器人休眠
      * （PauseManager 联动，FR-52 同级安全语义：在线指令只入队不执行）。
+     * M3-4（WAVE5-T2a）：三键本地编辑即清除服务端版本标记（本地已偏离服务端
+     * 期望版本——301 不再伪报该版本，如实回无回报；reconcile 重下发后恢复）。
      */
     var runtimeWindowEnabled: Boolean
         get() = prefs.getBoolean(K_RUNTIME_WINDOW_ENABLED, false)
-        set(value) = prefs.edit().putBoolean(K_RUNTIME_WINDOW_ENABLED, value).apply()
+        set(value) = prefs.edit().putBoolean(K_RUNTIME_WINDOW_ENABLED, value)
+            .remove(K_RUNTIME_WINDOW_VERSION).apply()
 
     /** U1 运行时段起点（当日分钟数，默认 8:00=480；跨零点窗口支持）。 */
     var runtimeWindowStartMinute: Int
         get() = prefs.getInt(K_RUNTIME_WINDOW_START, 8 * 60)
-        set(value) = prefs.edit().putInt(K_RUNTIME_WINDOW_START, value).apply()
+        set(value) = prefs.edit().putInt(K_RUNTIME_WINDOW_START, value)
+            .remove(K_RUNTIME_WINDOW_VERSION).apply()
 
     /** U1 运行时段终点（当日分钟数，默认 22:00=1320）。 */
     var runtimeWindowEndMinute: Int
         get() = prefs.getInt(K_RUNTIME_WINDOW_END, 22 * 60)
-        set(value) = prefs.edit().putInt(K_RUNTIME_WINDOW_END, value).apply()
+        set(value) = prefs.edit().putInt(K_RUNTIME_WINDOW_END, value)
+            .remove(K_RUNTIME_WINDOW_VERSION).apply()
+
+    /**
+     * M3-4 设备域试点（WAVE5-T2a）：运行时段配置已落盘版本（601 指令按服务端
+     * desired 版本落盘时同 commit 写入；null=从未经服务端配置=域无回报）。
+     * 只经 [applyRuntimeWindowConfig] 原子写（三键+版本同一 commit——半套=撕裂，
+     * 301 configVersions 会携伪旧版本）；301 快照与 UI 只读。
+     */
+    val runtimeWindowConfigVersion: Long?
+        get() = if (prefs.contains(K_RUNTIME_WINDOW_VERSION)) prefs.getLong(K_RUNTIME_WINDOW_VERSION, 0L) else null
+
+    /**
+     * 601 配置指令原子落盘（RuntimeWindowConfigExecutor 经 DeviceConfigPort→
+     * DevicePortImpls.DeviceConfig 调用）：运行时段三键+版本键**同一 commit**
+     * （apply 异步落不保序——版本必须与值同盘可见，否则 301 上报伪版本）。
+     * @return false = commit 拒绝（回执失败，服务端保持 pending 不推进）
+     */
+    internal fun applyRuntimeWindowConfig(version: Long, enabled: Boolean, startMinute: Int, endMinute: Int): Boolean =
+        prefs.edit()
+            .putBoolean(K_RUNTIME_WINDOW_ENABLED, enabled)
+            .putInt(K_RUNTIME_WINDOW_START, startMinute)
+            .putInt(K_RUNTIME_WINDOW_END, endMinute)
+            .putLong(K_RUNTIME_WINDOW_VERSION, version)
+            .commit()
 
     /**
      * U2 悬浮窗开关（FR-50 最小集：暂停/恢复两钮；默认关）。
@@ -141,6 +170,7 @@ class AppSettings(context: Context) {
         const val K_RUNTIME_WINDOW_ENABLED = "runtime_window_enabled"
         const val K_RUNTIME_WINDOW_START = "runtime_window_start_min"
         const val K_RUNTIME_WINDOW_END = "runtime_window_end_min"
+        const val K_RUNTIME_WINDOW_VERSION = "runtime_window_config_version"
         const val K_FLOAT_WINDOW = "float_window_enabled"
         const val K_SKIP_EXPIRED = "skip_expired_enabled"
         const val K_EXPIRED_TTL_HOURS = "expired_ttl_hours"

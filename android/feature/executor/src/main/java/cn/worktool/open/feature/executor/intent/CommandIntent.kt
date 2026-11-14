@@ -666,6 +666,26 @@ sealed interface CommandIntent {
         override val commandType: Int get() = MessageTypes.PUSH_OFFICE
         override val targetDescription: String get() = targets.joinToString("、")
     }
+
+    // ---- M3-4 设备域试点（WAVE5-T2a，docs/17 §4.4） ----
+
+    /**
+     * 601 设备运行时段配置下发（runtime_window 试点域，FR-52 域）：写 AppSettings
+     * 运行时段三键（enabled/startMinute/endMinute，经 [DeviceConfigPort]——本模块
+     * 不触 Android）+ 落盘版本键（301 configVersions 与 configAck 数据源）。
+     * 成功回执 metaJson 携 configAck:{domain,version}（DeviceSessionLoop 组装）。
+     */
+    data class DeviceRuntimeWindow(
+        val domain: String,
+        val version: Long,
+        val enabled: Boolean,
+        val startMinute: Int,
+        val endMinute: Int,
+    ) : CommandIntent {
+        override val commandType: Int get() = MessageTypes.DEVICE_RUNTIME_WINDOW
+        override val targetDescription: String
+            get() = "runtime_window v$version（${startMinute}~$endMinute${if (enabled) "" else "，关"}）"
+    }
 }
 
 /**
@@ -805,4 +825,15 @@ object PayloadFields {
 
     /** 扫码内容直传（233 自拟；缺省走相机/相册扫描路径）。 */
     const val QR_CONTENT = "qrContent"
+
+    // ---- M3-4 设备域试点（WAVE5-T2a，docs/17 §4.4） ----
+
+    /** 配置域短名（601；试点=runtime_window）。 */
+    const val CONFIG_DOMAIN = "domain"
+
+    /** 配置期望版本（601；正整数，configAck 原样携回）。 */
+    const val CONFIG_VERSION = "version"
+
+    /** 运行时段三键容器（601：{enabled,startMinute,endMinute}）。 */
+    const val RUNTIME_WINDOW = "runtimeWindow"
 }

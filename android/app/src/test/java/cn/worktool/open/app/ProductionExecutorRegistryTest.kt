@@ -201,7 +201,7 @@ class ProductionExecutorRegistryTest {
         structured = StructuredResultSink { type, body -> assertEquals(503, type); output.add(body) },
         batch = unused(), report = unused(), session = unused(), loop = unused(), console = unused(), queue = unused(),
         resources = unused(), logs = unused(), logUpload = unused(), remoteFiles = unused(), qrJoin = unused(),
-        appConfig = unused(), corp = unused())
+        appConfig = unused(), corp = unused(), deviceConfig = unused())
 
     private inline fun <reified T> unused(): T = java.lang.reflect.Proxy.newProxyInstance(
         T::class.java.classLoader, arrayOf(T::class.java)) { _, method, _ ->

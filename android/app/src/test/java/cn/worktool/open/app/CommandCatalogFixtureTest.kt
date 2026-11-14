@@ -15,7 +15,7 @@ import org.junit.Test
 /**
  * D2+P3 指令目录同源锁（2026-11-10）：端侧全量目录与服务端权威目录
  * `protocol/fixtures/admin-command-examples.json`（单一事实源 =
- * server/internal/admin/catalog.go，52 条）逐字节/逐条一致。
+ * server/internal/admin/catalog.go，53 条[52 冻结基线+601 M3-4 设备域试点追加，2026-11-14 WAVE5-T2a]）逐字节/逐条一致。
  *
  * app 模块无法跨模块读 protocol/，fixture 以三份形态存在：
  * 1. `protocol/fixtures/admin-command-examples.json` —— 权威源（server Go 侧锁同步）；
@@ -62,8 +62,8 @@ class CommandCatalogFixtureTest {
     @Test
     fun `目录条数与fixture一致且类型不重复`() {
         val entries = CommandCatalog.parseFixture(testResourceBytes().toString(Charsets.UTF_8))
-        assertEquals("目录条数应等于 fixture commands 条数（52）", 52, entries.size)
-        assertEquals("目录 type 不得重复", 52, entries.map { it.type }.toSet().size)
+        assertEquals("目录条数应等于 fixture commands 条数（53=52 冻结基线+601 M3-4 追加）", 53, entries.size)
+        assertEquals("目录 type 不得重复", 53, entries.map { it.type }.toSet().size)
     }
 
     @Test
@@ -97,8 +97,10 @@ class CommandCatalogFixtureTest {
         // fixture 顺序锚点
         assertEquals(201, entries.first().type)
         assertEquals("停止任务回首页", entries.first().name)
-        assertEquals(515, entries.last().type)
-        assertEquals("查询群名信息", entries.last().name)
+        // 末条=601（M3-4 设备域试点纯追加于 515 之后；515 为冻结基线末条锚改次末校验）
+        assertEquals(601, entries.last().type)
+        assertEquals("设备运行时段配置下发", entries.last().name)
+        assertEquals(515, entries[entries.size - 2].type)
         // docs/05 P0 首批指令号全部在目录内且名称/示例逐字冻结
         val byType = entries.associateBy { it.type }
         for ((type, name, exampleContains) in listOf(

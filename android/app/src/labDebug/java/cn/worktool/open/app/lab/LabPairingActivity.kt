@@ -244,6 +244,8 @@ class LabPairingActivity : Activity() {
                 qrJoin = DevicePortImpls.QrJoin(applicationContext),
                 appConfig = DevicePortImpls.AppConfig { host },
                 corp = DevicePortImpls.CurrentCorp,
+                // M3-4 设备域试点（WAVE5-T2a）：601 配置指令落盘口（Lab 同产品装配）。
+                deviceConfig = DevicePortImpls.DeviceConfig(applicationContext),
         )
         fun queryRegistry(querySink: QueryResultSink,
             structured: cn.worktool.open.feature.executor.ports.StructuredResultSink) =
