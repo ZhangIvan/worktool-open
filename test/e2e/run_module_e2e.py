@@ -1372,11 +1372,14 @@ def scenario_f(repo, binary, scratch, expected_revision, evidence, ck):
         ck.check("f.connection_alive_after_rejection", dev.alive(),
                  "511 拒绝不应关闭设备会话（逐项降级不撕裂连接）")
 
-        # 不兼容面 2：管理台指令提交（无 owner scope）→ ownership 拒绝
+        # 不兼容面 2：管理台指令提交（X11-P3 后语义）→ registry 模式下经 OpenAPI 通道转发受理
+        # （W2 终段集成者同步：L2 a4f2773 已将该行为从 400 SUBMIT_REJECTED 审计改为 201
+        #  openapi-forward——断言随冻结语义更新，非弱化；转发通道=registry 身份+短期凭据+即吊销）
         st, body = http_json("127.0.0.1", srv.port, "POST", "/api/v1/admin/commands",
                              {"target": dev.device_id, "type": 506, "params": {}}, srv.auth())
-        ck.check("f.admin_submit_rejected",
-                 st == 400 and (body or {}).get("error") == "SUBMIT_REJECTED",
+        ck.check("f.admin_submit_forwarded",
+                 st == 201 and (body or {}).get("channel") == "openapi-forward"
+                 and bool((body or {}).get("commandId")) and bool((body or {}).get("forwardRobotId")),
                  f"status={st} body={body}")
         dev.drain(0.8)
         dev.close()

@@ -265,7 +265,11 @@ def main():
                     expect(page.locator('#tk-body')).to_contain_text('robot-e2e-r1')
                     expect(page.locator('#tk-body')).to_contain_text('readonly')
                     expect(page.locator('#view')).to_contain_text('有效期至')
-                    expect(page.locator('#tk-body')).to_contain_text('2026-12-13')
+                    # 到期日动态断言（W4 终段集成者修复：原硬编码 2026-12-13 为编写日+30d，日期腐烂致假红；
+                    # 现按签发时刻计算 30 天后的本地日期，容差同日）
+                    from datetime import datetime, timedelta
+                    expect(page.locator('#tk-body')).to_contain_text(
+                        (datetime.now() + timedelta(days=30)).strftime('%Y-%m-%d'))
                     page.screenshot(path=str(evidence / 'w3a-08-token-issued.png'), full_page=True)
                     with db_connect(db) as conn:
                         tok = conn.execute("SELECT status, scope, expires_ms FROM api_tokens WHERE robot_id='robot-e2e-r1'").fetchall()
