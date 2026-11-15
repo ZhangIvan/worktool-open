@@ -45,10 +45,11 @@ object WeworkSelectorIds {
      */
     const val CHAT_MORE_ENTRY = "wework.chat.more"
 
-    /** 聊天页输入框（校准 2026-11-04：EditText `iu5`；G5 复核沿用，**待 live 复验**——本轮未进聊天页）。 */
+    /** 聊天页输入框（校准 2026-11-04：EditText `iu5`；2026-11-15 W7C3b live 复验：真实会话页暴露、可点激活、键盘态 bounds 上移）。 */
     const val CHAT_INPUT = "wework.chat.input"
 
-    /** 聊天页发送按钮（旧校准 `ith`；G5 复核沿用，**待 live 复验**——本轮未进聊天页）。 */
+    /** 聊天页发送按钮（2026-11-15 W7C3b live 校准修正：`iu1` Button text='发送'，click=true——输入非空才显形；
+     * 旧校准 `ith` 实为消息文本节点（见 CHAT_MESSAGE_TEXT），作发送钮 0 命中=双轮 live 实证）。 */
     const val CHAT_SEND = "wework.chat.send"
 
     /** 主界面右上「+」入口（G5 校准 2026-11-12，WeCom 5.0.13(84802)：顶栏 TextView `o70`，clickable）。 */
@@ -132,9 +133,9 @@ object WeworkSelectorIds {
 
     /**
      * 聊天页消息气泡内容文本（204/205/226 定位目标消息；定位主径=findByText 精确文本）。
-     * **NOT_CALIBRATED（G5 2026-11-12）**：原 `ith` 按旧校准族归**发送按钮**（ith=发送，
-     * 见 CHAT_SEND），气泡文本 ID 无本轮证据——占位默认不虚构，真机未命中=该回退
-     * 路径如实不产出候选，待 live 复验校准。
+     * 2026-11-15 W7C3b live 校准（chat 页 dump 双证）：`ith` TextView=消息文本节点
+     * （click=false / long-clickable=true——226 长按撤回锚）；chat 页 ith×2 实证。
+     * 旧占位 `chat_message_text` 从未命中任何实机页面。
      */
     const val CHAT_MESSAGE_TEXT = "wework.chat.message_text"
 
@@ -561,10 +562,11 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
                 resourceId = "com.tencent.wework:id/iu5",
                 className = EDIT_TEXT,
             ),
-            // 旧校准族 iu5/ith；G5 2026-11-12 复核沿用（本轮未进聊天页，待 live 复验）。
+            // 2026-11-15 W7C3b live 校准：iu1=发送按钮（Button text='发送'，输入非空显形）；
+            // ith=消息文本（另见 CHAT_MESSAGE_TEXT），旧归发送钮系误校准。
             WeworkSelectorIds.CHAT_SEND to sel(
-                resourceId = "com.tencent.wework:id/ith",
-                className = TEXT_VIEW,
+                resourceId = "com.tencent.wework:id/iu1",
+                className = "android.widget.Button",
             ),
             WeworkSelectorIds.HOME_CREATE_PLUS to sel(
                 resourceId = "com.tencent.wework:id/o70",
@@ -653,9 +655,9 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
                 resourceId = "com.tencent.wework:id/lqg",
                 className = VIEW_GROUP_PLACEHOLDER,
             ),
-            // NOT_CALIBRATED（G5 2026-11-12）：ith 归发送按钮后气泡文本无本轮证据，占位待 live 复验。
+            // 2026-11-15 W7C3b live 校准：ith=消息文本节点（long-clickable，226 长按锚）。
             WeworkSelectorIds.CHAT_MESSAGE_TEXT to sel(
-                resourceId = "com.tencent.wework:id/chat_message_text",
+                resourceId = "com.tencent.wework:id/ith",
                 className = TEXT_VIEW,
             ),
             WeworkSelectorIds.CHAT_PLUS_ENTRY to sel(text = "+"),
