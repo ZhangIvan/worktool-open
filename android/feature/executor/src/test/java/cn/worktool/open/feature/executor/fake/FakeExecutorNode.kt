@@ -64,6 +64,12 @@ class FakeExecutorNode(
                     true
                 }
 
+            // W7 审计 F1 已知偏差（注释标注路径）：LONG_CLICK 与 CLICK 同判 isClickable——
+            // UiNode 接缝无 isLongClickable（实机 ith 消息文本 clickable=false/
+            // long-clickable=true）。生产路径不受影响：AtomicOperations.longClick 的
+            // ACTION_LONG_CLICK 失败后走手势回退（W7 F2 已接线），故实机长按不依赖
+            // 节点 long-clickable 属性；本偏差仅影响夹具保真度（fakeNode 须以
+            // clickable=true 表达可长按节点——见 BatchFlowScreens 聊天夹具标注）。
             NodeAction.CLICK, NodeAction.LONG_CLICK -> isClickable
             else -> true
         }

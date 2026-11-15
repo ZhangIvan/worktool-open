@@ -18,7 +18,10 @@ import cn.worktool.open.feature.executor.fake.fakeNode
  * 树形与 WeworkScreenRules 内置占位选择器一一对应（同 WeworkScreens.kt 口径）。
  */
 
-/** 富气泡聊天页：气泡行 = 发送人 TextView + 正文 TextView（ith，CHAT_MESSAGE_TEXT）。 */
+/** 富气泡聊天页：气泡行 = 发送人 TextView + 正文 TextView（ith，CHAT_MESSAGE_TEXT）。
+ *  W7 审计 F1 标注：实机 ith 为 clickable=false/long-clickable=true；fakeNode 基建
+ *  LONG_CLICK 同判 isClickable（UiNode 接缝无 isLongClickable），故可长按节点在夹具
+ *  里以 clickable 表达——生产路径经手势回退不依赖该属性（见 FakeExecutorNode 注释）。 */
 class RichChatFixture(
     title: String,
     bubbles: List<Pair<String, String>> = emptyList(),
