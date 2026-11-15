@@ -12,6 +12,10 @@ import kotlinx.serialization.json.put
 
 /** Reviewed 5.0.13/84802 drawer route. Only the product asset admission enables this plan.
  * Values are observed row values, not identities. No edits, scrolling, or phone inference.
+ * 2026-11-15 W6C2 recalibration (live raw dumps, flagIncludeNotImportantViews tree):
+ * tab clickable unit = nearest clickable RelativeLayout ancestor (direct parent is not clickable);
+ * field row = nearest ancestor carrying the expected row id (alias/gender labels sit inside a cx9
+ * wrapper; job row is j_e RelativeLayout); value = unique cxt in the row subtree right of the label.
  */
 class CalibratedMyInfoExecutor(
     private val sink: StructuredResultSink,
@@ -37,16 +41,19 @@ class CalibratedMyInfoExecutor(
                     else if (driver.goBack()) { backRan = true; StepOutcome.Success } else failure()
                 },
                 pace("profile-pace-back") { backRan },
-                PlanStep("profile-message-tab", "Click the observed message tab parent, never its text node") { driver ->
+                PlanStep("profile-message-tab", "Click the observed clickable tab ancestor, never its text node") { driver ->
                     val root = safeRoot(driver) ?: return@PlanStep failure()
                     if (matches(root, "contacts").size != 1) return@PlanStep failure()
                     val label = matches(root, "message").singleOrNull() ?: return@PlanStep failure()
-                    val parent = label.parent ?: return@PlanStep failure()
-                    val a = label.bounds; val b = parent.bounds
-                    if (parent.className != "android.widget.RelativeLayout" || a.isEmpty || b.isEmpty ||
-                        a.left != b.left || a.right != b.right || b.top > a.top || b.bottom < a.bottom)
-                        return@PlanStep failure()
-                    click(driver, parent)
+                    val a = label.bounds
+                    if (a.isEmpty) return@PlanStep failure()
+                    val target = generateSequence(label.parent) { it.parent }.take(ANCESTRY_LIMIT)
+                        .filter { it.className == "android.widget.RelativeLayout" && !it.bounds.isEmpty }
+                        .firstOrNull {
+                            it.isClickable && it.bounds.left == a.left && it.bounds.right == a.right &&
+                                it.bounds.top <= a.top && it.bounds.bottom >= a.bottom
+                        } ?: return@PlanStep failure()
+                    click(driver, target)
                 },
                 pace("profile-pace-message"),
                 PlanStep("profile-menu", "Open the observed menu from the message home") { driver ->
@@ -76,19 +83,18 @@ class CalibratedMyInfoExecutor(
                     val used = mutableSetOf<String>()
                     for (key in FIELDS) {
                         val label = matches(list, key).singleOrNull() ?: return@PlanStep failure()
-                        val row = label.parent ?: return@PlanStep failure()
-                        if (key == "job") {
-                            if (row.className != "android.widget.LinearLayout" || !row.viewIdResourceName.isNullOrEmpty()) return@PlanStep failure()
-                        } else if (row.viewIdResourceName != "com.tencent.wework:id/" + ROW_IDS.getValue(key)) return@PlanStep failure()
                         if (key == "showName" && label.text?.startsWith("对外信息显示") != true) return@PlanStep failure()
                         val box = label.bounds
                         if (box.isEmpty) return@PlanStep failure()
-                        // Important-only trees flatten the job row. Same parent + overlapping
-                        // vertical row and right-of-label prevents taking the first shared cxt.
-                        val candidates = (0 until row.childCount).map { row.childAt(it) ?: return@PlanStep failure() }
-                            .filter { child -> matches(child, "value").any { it.identityKey() == child.identityKey() } &&
-                                !child.bounds.isEmpty && child.bounds.left >= box.right &&
-                                child.bounds.top < box.bottom && child.bounds.bottom > box.top }
+                        val row = generateSequence(label.parent) { it.parent }.take(ANCESTRY_LIMIT)
+                            .firstOrNull { it.viewIdResourceName == "com.tencent.wework:id/" + ROW_IDS.getValue(key) }
+                            ?: return@PlanStep failure()
+                        // Full trees wrap the value in cxi/cxk containers: search the row subtree
+                        // for value nodes right of the label with vertical overlap; rows are
+                        // disjoint so neighbouring rows never contribute candidates.
+                        val candidates = matches(row, "value").filter {
+                            !it.bounds.isEmpty && it.bounds.left >= box.right &&
+                                it.bounds.top < box.bottom && it.bounds.bottom > box.top }
                         val value = candidates.singleOrNull() ?: return@PlanStep failure()
                         if (!used.add(value.identityKey())) return@PlanStep failure()
                         val text = value.text?.takeIf { it.isNotBlank() } ?: return@PlanStep failure()
@@ -132,9 +138,10 @@ class CalibratedMyInfoExecutor(
     companion object {
         const val PREFIX = "wework.profile503."
         private const val PACKAGE = "com.tencent.wework"
+        private const val ANCESTRY_LIMIT = 6
         val FIELDS = listOf("name", "alias", "gender", "showName", "workSign", "corporation", "job")
         private val ROW_IDS = mapOf("name" to "j_f", "alias" to "j_g", "gender" to "j_c",
-            "showName" to "j_a", "workSign" to "jkq", "corporation" to "jk9")
+            "showName" to "j_a", "workSign" to "jkq", "corporation" to "jk9", "job" to "j_e")
         val SELECTORS = (listOf("message", "contacts", "menu", "drawer", "nameEntry", "card", "fields", "title", "value") + FIELDS)
             .map { PREFIX + it }.toSet()
     }

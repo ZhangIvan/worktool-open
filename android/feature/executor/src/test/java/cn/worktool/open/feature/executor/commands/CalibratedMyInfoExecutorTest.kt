@@ -14,7 +14,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.w3c.dom.Element
 
-/** Sanitized copies of observed important-only structure; never live acceptance. */
+/** Sanitized copies of observed full-tree structure (2026-11-15 W6C2 live dumps); never live acceptance. */
 class CalibratedMyInfoExecutorTest {
     private class Node(val attrs: MutableMap<String,String>, override var parent: UiNode? = null) : UiNode {
         val children = mutableListOf<Node>()
@@ -46,7 +46,7 @@ class CalibratedMyInfoExecutorTest {
             return n
         }
         val roots=doc.documentElement.childNodes
-        return (0 until roots.length).mapNotNull { roots.item(it) as? Element }.map { read(it,null) }.single { node -> listOf("l_8", "db5", "j_9").any { node.id(it).isNotEmpty() } }
+        return (0 until roots.length).mapNotNull { roots.item(it) as? Element }.map { read(it,null) }.single { node -> listOf("ibi", "mfv", "n85", "j_9").any { node.id(it).isNotEmpty() } }
     }
     private inner class Driver : UiDriver {
         val pages=listOf("before-navigation","message-home","drawer","profile-detail","profile-fields").map(::page)
@@ -119,7 +119,13 @@ class CalibratedMyInfoExecutorTest {
         for(duplicate in listOf(true,false)) {
             output.clear();val d=Driver()
             if(duplicate){val menu=d.pages[1].id("o7p").single();(menu.parent as Node).children += Node(menu.attrs.toMutableMap(),menu.parent)}
-            else (d.pages[0].id("ibi").single { it.text=="消息" }.parent as Node).attrs["clickable"]="false"
+            else {
+                // W6C2: the clickable unit is the nearest clickable RelativeLayout ancestor (d2),
+                // not the direct parent (live d1 is already non-clickable).
+                var cur: Node = d.pages[0].id("ibi").single { it.text=="消息" }.parent as Node
+                while (!(cur.attrs["class"]=="android.widget.RelativeLayout" && cur.attrs["clickable"]=="true")) cur = cur.parent as Node
+                cur.attrs["clickable"]="false"
+            }
             assertEquals(ExecutionStatus.FAILED,run(d).status);assertTrue(output.isEmpty())
         }
     }
