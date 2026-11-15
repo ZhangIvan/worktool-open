@@ -133,7 +133,7 @@ class IntentNormalizerTest {
     // ---- 206/207/225 ----
 
     @Test
-    fun `206-群名必填成员可选（名单冻结selectList）`() {
+    fun `206-群名与拉人名单必填（名单冻结selectList）`() {
         val ok = bean(
             206,
             extras = mapOf(
@@ -149,6 +149,14 @@ class IntentNormalizerTest {
 
         val noName = bean(206)
         assertTrue(normalizer.normalize(noName) is NormalizedIntent.Invalid)
+
+        // 2026-11-15 W6C4：catalog Required=normalizer 必填口径——空名单前置拒绝
+        val noMembers = bean(
+            206,
+            extras = mapOf("groupName" to JsonPrimitive("客户交付群")),
+        )
+        val rejected = normalizer.normalize(noMembers) as NormalizedIntent.Invalid
+        assertEquals("selectList", rejected.field)
     }
 
     @Test
@@ -220,9 +228,10 @@ class IntentNormalizerTest {
     // ---- 501/502/509（v0.1 首批补齐，docs/05 P0 首批行） ----
 
     @Test
-    fun `501与502-无必填字段默认意图规范化`() {
-        val group = normalizer.normalize(bean(MessageTypes.GET_GROUP_INFO)) as NormalizedIntent.Valid
-        assertEquals(CommandIntent.GetGroupList(), group.intent)
+    fun `501与502-501空名单拒绝502默认意图规范化`() {
+        // 2026-11-15 W6C4：catalog Required=normalizer 必填口径——501 空 selectList 前置 Invalid
+        val group = normalizer.normalize(bean(MessageTypes.GET_GROUP_INFO)) as NormalizedIntent.Invalid
+        assertEquals("selectList", group.field)
 
         val friend = normalizer.normalize(bean(MessageTypes.GET_FRIEND_INFO)) as NormalizedIntent.Valid
         assertEquals(CommandIntent.GetFriendList(), friend.intent)

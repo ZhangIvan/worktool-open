@@ -32,9 +32,17 @@ class IntentNormalizer(
         MessageTypes.PASS_ALL_FRIEND_REQUEST -> NormalizedIntent.Valid(
             CommandIntent.PassFriend(),
         )
-        MessageTypes.GET_GROUP_INFO -> NormalizedIntent.Valid(
-            CommandIntent.GetGroupList(groupNames = selectList(bean)),
-        )
+        MessageTypes.GET_GROUP_INFO -> {
+            // 2026-11-15 W6C4 对齐（catalog Required=normalizer 必填口径）：
+            // 501 空名单此前端侧放行、仅执行器延迟失败（NODE_NOT_FOUND）——
+            // console/cron 提交面绕过服务端 prevalidate，须在解析层前置拒绝。
+            val groups = selectList(bean)
+            if (groups.isEmpty()) {
+                invalid(bean.type, PayloadFields.SELECT_LIST, "必填且非空（501 查询名单）")
+            } else {
+                NormalizedIntent.Valid(CommandIntent.GetGroupList(groupNames = groups))
+            }
+        }
         MessageTypes.GET_FRIEND_INFO -> NormalizedIntent.Valid(CommandIntent.GetFriendList())
         MessageTypes.GET_LOCAL_FILE -> normalizeGetLocalFile(bean)
 
@@ -719,6 +727,12 @@ class IntentNormalizer(
         if (name.isNullOrBlank()) {
             return invalid(bean.type, PayloadFields.GROUP_NAME, "必填且非空")
         }
+        // 2026-11-15 W6C4 对齐：catalog Required=normalizer 必填口径——206 selectList
+        // 缺失时此前静默建群不拉人（console/cron 面绕过 prevalidate），前置拒绝。
+        val members = bean.stringListExtra(PayloadFields.SELECT_LIST)
+        if (members.none { it.isNotBlank() }) {
+            return invalid(bean.type, PayloadFields.SELECT_LIST, "必填且非空（206 拉人名单）")
+        }
         val announcement = bean.extraString(PayloadFields.ANNOUNCEMENT)
             ?: bean.extraText
         return NormalizedIntent.Valid(
@@ -728,7 +742,7 @@ class IntentNormalizer(
                 // （upstream initGroup「selectList 添加群成员名称列表」= catalog/prevalidate
                 // 同名）。此前读候选名 groupMembers 与目录漂移——目录表单按 selectList
                 // 提交被端侧静默忽略（拉人名单丢失），本迁移即修该消费缺口。
-                members = bean.stringListExtra(PayloadFields.SELECT_LIST),
+                members = members,
                 announcement = announcement?.takeIf { it.isNotBlank() },
             ),
         )
