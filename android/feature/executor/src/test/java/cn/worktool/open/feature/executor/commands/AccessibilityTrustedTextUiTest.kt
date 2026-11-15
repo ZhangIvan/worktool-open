@@ -251,6 +251,28 @@ class AccessibilityTrustedTextUiTest {
         assertEquals("随后照常 RENDERED（失败从未铸造）", SendRowStateV2.RENDERED, stabilized!!.rows.single().state)
     }
 
+    @Test
+    fun `LOCAL_FAILED stays permanent when the indicator later disappears`() {
+        // W8 审计 R3：铸造后偶现非 failed 拍不得回退（applyContinuity :412 守卫的回归锁）。
+        val chat = world()
+        val row = fakeNode(resId = res("row"), cls = VIEW_GROUP, bounds = NodeRect(0, 110, 1080, 200))
+        row.add(fakeNode(text = "先失败后消失", resId = res("text"), cls = TEXT_VIEW, bounds = NodeRect(10, 118, 880, 192)))
+        val failNode = fakeNode(resId = res("fail"), cls = VIEW_GROUP, bounds = NodeRect(1000, 118, 1070, 192))
+        row.add(failNode)
+        chat.list.add(row)
+        val (driver, _) = driverOf(chat)
+        val ui = AccessibilityTrustedTextUi(driver, profile(), scope())
+        assertNotNull(ui.snapshot()) // 第 1 拍 failed
+        val second = ui.snapshot() // 第 2 拍 failed → 铸造
+        assertEquals(SendRowStateV2.LOCAL_FAILED, second!!.rows.single().state)
+        failNode.detachFromParent() // 指示消失（偶现非 failed 拍）
+        val third = ui.snapshot()
+        val fourth = ui.snapshot()
+        assertEquals("LOCAL_FAILED 铸造后不随指示消失回退（永久性）",
+            SendRowStateV2.LOCAL_FAILED, third!!.rows.single().state)
+        assertEquals(SendRowStateV2.LOCAL_FAILED, fourth!!.rows.single().state)
+    }
+
     // ---- outgoing geometry post-filter (W8 A1) ----
 
     @Test

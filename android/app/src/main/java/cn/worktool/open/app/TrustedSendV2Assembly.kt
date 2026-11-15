@@ -39,7 +39,9 @@ data class TrustedTextV2Provision(
 )
 
 /**
- * 用户裁决开关（W1 块 1c）。缺省 false；没有任何生产代码路径置 true。翻转它 = 用户
+ * 用户裁决开关（W1 块 1c）。缺省 false；没有任何生产代码路径置 true——唯一例外是
+ * labDebug+显式构建属性的实验位（[LabSendCalibration]，W8 A3：-PworktoolLabCalibration
+ * 注入 reviewed lab 档案时随之翻开；release/未带属性变体零装配零翻转）。翻转它 = 用户
  * 对 TrustedTextSendV2 E-1 条款（同账号并发同文单行归因）与平台残余风险的显式裁决，
  * 不是构建默认值。203 的关闭语义在开关翻开之前保持逐字不变。
  */

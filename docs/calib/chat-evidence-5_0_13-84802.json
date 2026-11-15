@@ -24,7 +24,7 @@
   },
   "_provenance": {
     "evidenceFiles": [
-      "scratch/2026-11-13-production-delivery-v2/w7/chat-chat-idle.xml（存档副本见 w6/chat-chat-idle.xml；企微主窗 96 节点：2 出向气泡行）",
+      "w6/chat-chat-idle.xml（w7 原件未单独存档，以 w6 存档副本为准——W8 审计 R4 修订引用；企微主窗 96 节点：2 出向气泡行）",
       "scratch/2026-11-13-production-delivery-v2/w7/chat-traj-0300ms.xml（在线发送 t+0.3s：W7TRAJ 无 iup）",
       "scratch/2026-11-13-production-delivery-v2/w7/chat-traj-2s.xml（t+2s：W7TRAJ iup 出现——成功路径瞬态实证）",
       "scratch/2026-11-13-production-delivery-v2/w7/chat-traj-10s.xml（t+10s：iup 驻留）",
