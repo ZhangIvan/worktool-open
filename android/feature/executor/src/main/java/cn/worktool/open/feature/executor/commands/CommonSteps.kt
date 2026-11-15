@@ -101,10 +101,33 @@ internal object CommonSteps {
                 }
             }
         }
-        if (!driver.click(requireNotNull(node))) {
+        // 2026-11-16 W9 live 实证修正（cmd 0c209c8b 三段诊断）：行文本节点 ACTION_CLICK
+        // 受理但无导航（G5「可点在父容器」同类）→ 后续 locateBubble 在主页误配行预览
+        // 文本→长按落在会话行（标为未读/置顶菜单实证）。两堵：
+        // A. 点击目标=最近可点祖先（文本节点本身不可点时逐层上溯，≤6 层）；
+        // B. 进页校验=点击后 awaitNode 聊天页标记（CHAT_INPUT），未达即 VERIFY_FAILED
+        //    如实失败，绝不带着主页态进入定位步。
+        val textNode = requireNotNull(node)
+        var target: UiNode = textNode
+        var hops = 0
+        while (!target.isClickable && hops < 6) {
+            target = target.parent ?: break
+            hops += 1
+        }
+        if (!driver.click(target)) {
             return@PlanStep StepOutcome.Failure(
                 ExecutorErrorCodes.ACTION_REJECTED,
                 "点击会话项「$conversationName」被界面拒绝",
+            )
+        }
+        val reachedChat = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "聊天页（输入框或标题=会话名）") { r ->
+            rules.find(r, WeworkSelectorIds.CHAT_INPUT)
+                ?: rules.find(r, WeworkSelectorIds.CHAT_TITLE)?.takeIf { it.text == conversationName }
+        }
+        if (reachedChat == null) {
+            return@PlanStep StepOutcome.Failure(
+                ExecutorErrorCodes.VERIFY_FAILED,
+                "点击会话项后聊天页未出现（导航未被界面执行——受理≠生效）；停止且不进入定位",
             )
         }
         StepOutcome.Success

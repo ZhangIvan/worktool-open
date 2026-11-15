@@ -118,8 +118,9 @@ class GetGroupListExecutorTest {
         )
 
         assertEquals(ExecutionStatus.FAILED, report.status)
-        assertEquals(ExecutorErrorCodes.STEP_TIMEOUT, report.errorCode)
-        assertEquals("read-group-header-0", report.errorStepId)
+        // W9 契约新语义：点击受理但聊天页未现 → open 步 VERIFY_FAILED 快败（不再误入定位步）
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
+        assertEquals("open-group-0", report.errorStepId)
         assertTrue(world.clock.now >= timeouts.awaitNodeMs)
         assertEquals(0, sink.results.size)
     }

@@ -140,8 +140,9 @@ class UpdateGroupExecutorTest {
         val report = runner(world).execute(fullIntent(world), registry)
 
         assertEquals(ExecutionStatus.FAILED, report.status)
-        assertEquals(ExecutorErrorCodes.STEP_TIMEOUT, report.errorCode)
-        assertEquals("await-chat-ready", report.errorStepId)
+        // W9 契约新语义：点击受理但聊天页未现 → open 步 VERIFY_FAILED 快败（原 await-chat-ready 超时口径被前移）
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
+        assertEquals("open-conversation", report.errorStepId)
         assertTrue(world.clock.now >= timeouts.awaitNodeMs)
     }
 

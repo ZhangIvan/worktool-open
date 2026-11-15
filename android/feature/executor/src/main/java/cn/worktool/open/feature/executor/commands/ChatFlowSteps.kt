@@ -51,6 +51,11 @@ internal object ChatFlowSteps {
     /**
      * 定位消息气泡（按原文精确匹配；发送人非空时校验同泡发送人位）。
      * 匹配优先级：动态文本精确匹配 → CHAT_MESSAGE_TEXT 选择器等值匹配。
+     * 2026-11-16 W9 作用域修正（cmd 0c209c8b 实证）：会话列表页上 findByText
+     * 会命中**行预览文本**（最后一条消息预览=正文），导致长按落在会话行——
+     * 列表页（存在会话名节点）禁用动态匹配；其余界面（聊天页/多选面板等
+     * 含消息文本的合法场景）保留。CHAT_MESSAGE_TEXT 选择器路径天然聊天页
+     * 限定（ith 仅存在于聊天页），不变。
      */
     fun locateBubble(
         root: UiNode,
@@ -58,7 +63,8 @@ internal object ChatFlowSteps {
         sender: String?,
         content: String,
     ): UiNode? {
-        val byDynamic = rules.findByText(root, content)
+        val onConversationList = rules.findAll(root, WeworkSelectorIds.CONVERSATION_ITEM_NAME).isNotEmpty()
+        val byDynamic = if (!onConversationList) rules.findByText(root, content) else null
         val candidates = ((if (byDynamic != null) listOf(byDynamic) else emptyList()) +
             rules.findAll(root, WeworkSelectorIds.CHAT_MESSAGE_TEXT).filter { it.text == content })
             .distinct()

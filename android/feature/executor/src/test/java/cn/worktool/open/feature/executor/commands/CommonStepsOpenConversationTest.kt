@@ -47,6 +47,14 @@ class CommonStepsOpenConversationTest {
         }
     }
 
+    /** W9 最小聊天页：标题=会话名（满足 openConversation 进页校验）。 */
+    private fun minimalChatScreen(name: String) = FakeScreen(
+        name = "chat-$name",
+        root = fakeNode(cls = VIEW_GROUP) {
+            add(fakeNode(text = name, resId = "com.tencent.wework:id/o6j", cls = TEXT_VIEW, clickable = true))
+        },
+    )
+
     // ---- ① 反向滚动兜底：目标行在视口上方（残留屏态）时正向滚 8 页不可得 → 上滚命中 ----
 
     @Test
@@ -64,7 +72,8 @@ class CommonStepsOpenConversationTest {
         )
         val driver = FakeUiDriver(FakeClock()).apply {
             show(screen)
-            onClick(screen, target) { /* 进入聊天页（本步骤只验证定位+点击） */ }
+            // W9 契约：点击须真实进入聊天页（进页校验=CHAT_INPUT 或标题==会话名）
+            onClick(screen, target) { push(minimalChatScreen("群聊(4)")) }
             var deeper = 0
             appendRowOnScroll(
                 screen, container,
@@ -101,7 +110,7 @@ class CommonStepsOpenConversationTest {
         )
         val driver = FakeUiDriver(FakeClock()).apply {
             show(screen)
-            onClick(screen, target) { /* 进入聊天页 */ }
+            onClick(screen, target) { push(minimalChatScreen("群聊(4)")) }
             appendRowOnScroll(
                 screen, decoy,
                 onForward = { /* 横幅滚动：内容不变 */ },

@@ -71,7 +71,16 @@ class GroupQueryUniqueNavigationTest {
         val home = HomeFixture(conversations = listOf("same"))
         val first = home.conversationNodes.getValue("same")
         home.screen.root.add(fakeNode(text = "same", resId = first.viewIdResourceName, cls = TEXT_VIEW, clickable = true))
-        val driver = FakeUiDriver().apply { show(home.screen) }
+        val chat = FakeScreen(
+            name = "chat",
+            root = fakeNode(cls = VIEW_GROUP) {
+                add(fakeNode(text = "same", resId = "com.tencent.wework:id/o6j", cls = TEXT_VIEW, clickable = true))
+            },
+        )
+        val driver = FakeUiDriver().apply {
+            show(home.screen)
+            home.conversationNodes["same"]?.let { onClick(home.screen, it) { push(chat) } }
+        }
         assertTrue(CommonSteps.openConversation(WeworkScreenRules(), "same").action(driver) is StepOutcome.Success)
     }
 }
