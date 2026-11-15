@@ -178,6 +178,8 @@ class DeviceSessionLoopGateTest {
                     put("epoch", JsonPrimitive(1))
                     if (type == 503) put("queryReceiptVersion", JsonPrimitive(1))
                     if (type == 508) put("queryResultVersion", JsonPrimitive(1))
+                    // 2026-11-15 W6C4：501 selectList 必填口径——传输层测试帧携带合法名单
+                    if (type == 501) put("selectList", kotlinx.serialization.json.JsonArray(listOf(JsonPrimitive("synthetic-name"))))
                     // U4：载荷 ts = 指令原创建时间（server flushQueued 注入点；帧 meta.ts
                     // 恒新鲜——FrameVerifier ±30s 冻结规则，TTL 判定源不可用帧时间戳）
                     payloadTs?.let { put("ts", JsonPrimitive(it)) }
@@ -1099,7 +1101,9 @@ class DeviceSessionLoopGateTest {
             loop.start()
             wire.serverMessage(helloAckText(serverBuilder(now)))
             val cid = "11111111-aaaa-4bbb-8ccc-000000000f${(type % 100) / 10}${type % 10}"
-            wire.serverMessage(queryCommandFrame(serverBuilder(now), cid, type))
+            // 2026-11-15 W6C4：501 selectList 必填口径——测试帧携带合法名单过解析层
+            wire.serverMessage(queryCommandFrame(serverBuilder(now), cid, type,
+                extras = if (type == 501) mapOf("selectList" to kotlinx.serialization.json.JsonArray(listOf(JsonPrimitive("synthetic-name")))) else emptyMap()))
             assertEquals("type=$type 无独立 socket2 推送", 0, wire.sent.count { it.contains("\"socketType\":2") })
             val terminals = wire.sent.filter { it.contains("\"socketType\":3") }
             assertEquals("type=$type 终态恰好一条", 1, terminals.size)
