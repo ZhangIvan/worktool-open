@@ -33,6 +33,11 @@ services:
         # 受限网络可覆盖（例：WT_GOPROXY=https://goproxy.cn,direct）——
         # 依赖完整性由 go.sum 哈希校验保证，proxy 只换传输不降门槛
         GOPROXY: ${WT_GOPROXY:-https://proxy.golang.org,direct}
+        # W9 L1：Build 信息注入（/server-version 升级核验链）；正式部署传
+        # WT_BUILD_REVISION=$(git rev-parse HEAD) WT_BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)。
+        # 缺省空 = 二进制零值 → 端点如实 unknown（serverversion.go 口径），不伪造。
+        WT_BUILD_REVISION: ${WT_BUILD_REVISION:-}
+        WT_BUILD_TIME: ${WT_BUILD_TIME:-}
     image: worktool-open-server:latest
     container_name: worktool-open-server
     restart: unless-stopped
@@ -43,6 +48,13 @@ services:
       WT_CALLBACK_URL: ${WT_CALLBACK_URL:-}
       WT_CALLBACK_SECRET: ${WT_CALLBACK_SECRET:-}
       WT_ALLOW_NONLOOPBACK_CALLBACK: ${WT_ALLOW_NONLOOPBACK_CALLBACK:-}
+      # W9 L1：B4 flags 落位槽（FLAGS-PRODUCTION-FREEZE §3.2）——生产值经
+      # .env/环境注入；缺省空 = 服务端 flag 默认值（与 bare 形态零差异）。
+      # WT_ALERT_WEBHOOK_URL 消费方=W9 L2 告警最小面（config Env 绑定）。
+      # 注意：-enable-query-retention 等纯 flag 项无 WT_* env 绑定（config.go
+      # 无 EnvEnableQueryRetention）——需开启时覆盖 command: 追加 flag（历史
+      # 运维实证：admin token 签发依赖该 flag）。
+      WT_ALERT_WEBHOOK_URL: ${WT_ALERT_WEBHOOK_URL:-}
     volumes:
       - wt-data:/data                                  # SQLite 库文件（持久化）
       - ./certs:/certs:ro                              # TLS 证书（只读挂载）
