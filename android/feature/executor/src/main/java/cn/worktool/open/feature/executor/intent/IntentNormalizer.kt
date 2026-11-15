@@ -626,7 +626,7 @@ class IntentNormalizer(
         extraText?.takeIf { it.isNotBlank() }
             ?: extraString(PayloadFields.EXTRA_TEXT_FIELD)?.takeIf { it.isNotBlank() }
 
-    /** selectList（501 群名名单，2026-11-04 会话 10 对齐原版）→ 非空字符串列表。 */
+    /** selectList（501 群名名单 / 206 拉人名单，2026-11-04 会话 10 对齐原版；Wave7 F4 统一取值）→ 空白过滤后的非空字符串列表。 */
     private fun selectList(bean: WeworkMessageBean): List<String> {
         val raw = bean.extras["selectList"] as? kotlinx.serialization.json.JsonArray
             ?: return emptyList()
@@ -729,8 +729,10 @@ class IntentNormalizer(
         }
         // 2026-11-15 W6C4 对齐：catalog Required=normalizer 必填口径——206 selectList
         // 缺失时此前静默建群不拉人（console/cron 面绕过 prevalidate），前置拒绝。
-        val members = bean.stringListExtra(PayloadFields.SELECT_LIST)
-        if (members.none { it.isNotBlank() }) {
+        // 2026-11-15 Wave7 F4：判空取值统一至 selectList()（501 同一取值器，已含
+        // 空白过滤）——Valid 路径 members 语义=过滤空白后的列表，与 501 一致。
+        val members = selectList(bean)
+        if (members.isEmpty()) {
             return invalid(bean.type, PayloadFields.SELECT_LIST, "必填且非空（206 拉人名单）")
         }
         val announcement = bean.extraString(PayloadFields.ANNOUNCEMENT)

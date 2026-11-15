@@ -254,6 +254,43 @@ class IntentNormalizerTest {
         assertEquals(listOf("成员甲、成员乙、成员丙、成员丁", "交付群"), intent.groupNames)
     }
 
+    /** Wave7 F6：501/206 selectList 空/全空白变体矩阵（F4 统一 selectList() 判空后两指令口径一致）。 */
+    @Test
+    fun `501与206-selectList空数组或全空白均Invalid`() {
+        // 501 空 selectList `[]`
+        val g501Empty = normalizer.normalize(
+            bean(MessageTypes.GET_GROUP_INFO, extras = mapOf("selectList" to JsonArray(emptyList()))),
+        ) as NormalizedIntent.Invalid
+        assertEquals("501 空数组应 Invalid", "selectList", g501Empty.field)
+
+        // 501 全空白 `[" "]`
+        val g501Blank = normalizer.normalize(
+            bean(
+                MessageTypes.GET_GROUP_INFO,
+                extras = mapOf("selectList" to JsonArray(listOf(JsonPrimitive(" ")))),
+            ),
+        ) as NormalizedIntent.Invalid
+        assertEquals("501 全空白应 Invalid", "selectList", g501Blank.field)
+
+        // 206 空数组（W6C4 必填口径变体补测）
+        val g206Empty = normalizer.normalize(
+            bean(206, extras = mapOf("groupName" to JsonPrimitive("客户交付群"), "selectList" to JsonArray(emptyList()))),
+        ) as NormalizedIntent.Invalid
+        assertEquals("206 空数组应 Invalid", "selectList", g206Empty.field)
+
+        // 206 全空白（F4 统一后=过滤空白判空，与 501 同口径）
+        val g206Blank = normalizer.normalize(
+            bean(
+                206,
+                extras = mapOf(
+                    "groupName" to JsonPrimitive("客户交付群"),
+                    "selectList" to JsonArray(listOf(JsonPrimitive(" "))),
+                ),
+            ),
+        ) as NormalizedIntent.Invalid
+        assertEquals("206 全空白应 Invalid", "selectList", g206Blank.field)
+    }
+
     @Test
     fun `509-filePath候选字段可选`() {
         val withPath = normalizer.normalize(
