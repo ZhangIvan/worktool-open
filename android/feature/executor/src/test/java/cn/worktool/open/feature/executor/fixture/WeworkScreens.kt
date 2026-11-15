@@ -171,10 +171,12 @@ class ChatFixture(
 
     val sendNode: FakeExecutorNode? =
         if (withSendButton) {
-            // 旧校准族 ith（G5 2026-11-12 复核沿用，待 live 复验）。
+            // 2026-11-15 W7C3b live 校准：发送钮=iu1 Button text='发送'（输入非空显形）；
+            // 旧校准 ith 实为消息文本节点（语义迁移至 CHAT_MESSAGE_TEXT）。
             fakeNode(
-                resId = "com.tencent.wework:id/ith",
-                cls = TEXT_VIEW,
+                text = "发送",
+                resId = "com.tencent.wework:id/iu1",
+                cls = "android.widget.Button",
                 clickable = sendClickable,
             )
         } else {

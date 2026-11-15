@@ -18,7 +18,7 @@ import cn.worktool.open.feature.executor.fake.fakeNode
  * 树形与 WeworkScreenRules 内置占位选择器一一对应（同 WeworkScreens.kt 口径）。
  */
 
-/** 富气泡聊天页：气泡行 = 发送人 TextView + 正文 TextView（chat_message_text）。 */
+/** 富气泡聊天页：气泡行 = 发送人 TextView + 正文 TextView（ith，CHAT_MESSAGE_TEXT）。 */
 class RichChatFixture(
     title: String,
     bubbles: List<Pair<String, String>> = emptyList(),
@@ -31,9 +31,9 @@ class RichChatFixture(
         clickable = true,
     )
 
-    /** 气泡正文节点（长按/定位锚点；定位主径=findByText，`ith` 已归发送按钮——G5 2026-11-12）。 */
+    /** 气泡正文节点（长按/定位锚点；定位主径=findByText，回退=CHAT_MESSAGE_TEXT 选择器 ith——W7C3b 2026-11-15）。 */
     val bubbleNodes: List<FakeExecutorNode> = bubbles.map { (sender, content) ->
-        fakeNode(text = content, cls = TEXT_VIEW, clickable = true)
+        fakeNode(text = content, resId = "com.tencent.wework:id/ith", cls = TEXT_VIEW, clickable = true)
     }
 
     private val messageList: FakeExecutorNode = fakeNode(cls = VIEW_GROUP, scrollable = true) {
@@ -55,9 +55,11 @@ class RichChatFixture(
         }
 
     val sendNode: FakeExecutorNode = fakeNode(
-        // 旧校准族 ith（G5 2026-11-12 复核沿用，待 live 复验）。
-        resId = "com.tencent.wework:id/ith",
-        cls = TEXT_VIEW,
+        // 2026-11-15 W7C3b live 校准：发送钮=iu1 Button text='发送'（输入非空显形）；
+        // 旧校准 ith 实为消息文本节点（语义迁移至 CHAT_MESSAGE_TEXT/气泡正文）。
+        text = "发送",
+        resId = "com.tencent.wework:id/iu1",
+        cls = "android.widget.Button",
         clickable = true,
     )
 

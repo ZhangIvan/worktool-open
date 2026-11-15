@@ -406,9 +406,12 @@ class BestEffortSessionTest {
             }
             override val contentDescription: String? = null
             override val viewIdResourceName get() = "com.tencent.wework:id/" + when(kind) {
-                "title" -> "o6j"; "input" -> "iu5"; "send" -> "ith"; else -> "other"
+                // W7C3b 2026-11-15 校准迁移：发送钮 ith→iu1（Button）；ith=消息文本（CHAT_MESSAGE_TEXT）。
+                "title" -> "o6j"; "input" -> "iu5"; "send" -> "iu1"; else -> "other"
             }
-            override val className get() = if(kind == "input") "android.widget.EditText" else "android.widget.TextView"
+            override val className get() = when(kind) {
+                "input" -> "android.widget.EditText"; "send" -> "android.widget.Button"; else -> "android.widget.TextView"
+            }
             override val isClickable get() = kind == "send"
             override val isScrollable = false
             override val isEditable get() = kind == "input"

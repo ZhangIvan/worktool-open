@@ -125,7 +125,7 @@ class PushExecutorsTest {
         assertTrue("发送后列表无该消息必须失败", !outcome.succeeded)
         assertEquals(ExecutorErrorCodes.VERIFY_FAILED, outcome.errorCode)
         assertTrue(outcome.reason.orEmpty().contains("发送结果未知"))
-        assertTrue("发送动作确实发生过", driver.actionLog.any { it.startsWith("click") && it.contains("com.tencent.wework:id/ith") })
+        assertTrue("发送动作确实发生过", driver.actionLog.any { it.startsWith("click") && it.contains("com.tencent.wework:id/iu1") })
         assertTrue("反例世界模型确认：列表确实没有该文件名", chat.messageTexts().none { it?.contains("logo.png") == true })
     }
 
