@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  W8 A3 lab 装配位（2026-11-15）：labDebug 构建经 -PworktoolLabCalibration=<version>
+  生成同名覆盖资源（GenerateLabSendCalibrationRes，见 app/build.gradle.kts）；本默认值
+  恒为空 = 全变体（含 release/labDebug 未带属性）零装配零注册，DEC-1 生产开关语义逐字不变。
+-->
+<resources>
+    <string name="wt_lab_send_calibration" translatable="false"></string>
+</resources>

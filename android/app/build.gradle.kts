@@ -189,11 +189,49 @@ val wtGenerateLabNetworkConfig = tasks.register<GenerateLabNetworkConfig>("wtGen
     outputDirectory.set(layout.buildDirectory.dir("generated/labRes"))
 }
 
+// W8 A3 lab 发送校准装配位（2026-11-15）：-PworktoolLabCalibration=<appVersion>（如
+// 5.0.13(84802)）→ labDebug 变体生成同名覆盖资源 wt_lab_send_calibration；未带属性
+// 或其他变体读 main 默认空串=零装配零注册（DEC-1 生产开关语义逐字不变）。
+// 生成 res 而非 BuildConfig：沿 GenerateLabNetworkConfig 先例（N2 自核——buildFeatures
+// 未启 buildConfig，generated res 无需动模块配置且天然变体隔离）。
+abstract class GenerateLabSendCalibrationRes : DefaultTask() {
+    @get:Input
+    abstract val calibrationVersion: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val dir = outputDirectory.dir("values").get().asFile
+        dir.mkdirs()
+        File(dir, "wt_lab_send_calibration.xml").writeText(
+            """
+            |<?xml version="1.0" encoding="utf-8"?>
+            |<resources>
+            |    <string name="wt_lab_send_calibration" translatable="false">${calibrationVersion.get()}</string>
+            |</resources>
+            """.trimMargin(),
+        )
+    }
+}
+
+val wtGenerateLabSendCalibrationRes = tasks.register<GenerateLabSendCalibrationRes>("wtGenerateLabSendCalibrationRes") {
+    calibrationVersion.set(providers.gradleProperty("worktoolLabCalibration")
+        .orElse(providers.environmentVariable("WORKTOOL_LAB_CALIBRATION"))
+        .orElse(""))
+    outputDirectory.set(layout.buildDirectory.dir("generated/labSendCalibrationRes"))
+}
+
 androidComponents {
     onVariants(selector().withBuildType("labDebug")) { variant ->
         variant.sources.res?.addGeneratedSourceDirectory(
             wtGenerateLabNetworkConfig,
             GenerateLabNetworkConfig::outputDirectory,
+        )
+        variant.sources.res?.addGeneratedSourceDirectory(
+            wtGenerateLabSendCalibrationRes,
+            GenerateLabSendCalibrationRes::outputDirectory,
         )
     }
 }

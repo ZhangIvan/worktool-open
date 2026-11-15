@@ -210,14 +210,94 @@ class AccessibilityTrustedTextUiTest {
     // ---- row states ----
 
     @Test
-    fun `calibrated failure indicator mints LOCAL_FAILED`() {
+    fun `calibrated failure indicator mints LOCAL_FAILED only after stable observations`() {
+        // W8 A2：一次性铸造被稳定门取代——W7 轨迹实证失败指示槽在成功路径也瞬态出现，
+        // 单次命中即永判 LOCAL_FAILED 会误伤健康发送。首拍=OBSERVED，连续第 2 拍才铸。
         val chat = world()
         chat.addRow("失败的历史消息", outgoing = true, failed = true)
         val (driver, _) = driverOf(chat)
         val ui = AccessibilityTrustedTextUi(driver, profile(), scope())
+        val first = ui.snapshot()
+        assertNotNull(first)
+        assertEquals("首次失败观察不得直接铸造 LOCAL_FAILED（瞬态防护）",
+            SendRowStateV2.OBSERVED, first!!.rows.single().state)
+        val second = ui.snapshot()
+        assertNotNull(second)
+        assertEquals("连续第二次失败观察铸造 LOCAL_FAILED（稳定门=stableObservations）",
+            SendRowStateV2.LOCAL_FAILED, second!!.rows.single().state)
+        val third = ui.snapshot()
+        assertEquals("LOCAL_FAILED 一经铸造保持永久", SendRowStateV2.LOCAL_FAILED, third!!.rows.single().state)
+    }
+
+    @Test
+    fun `failure indicator blip on success path never mints LOCAL_FAILED`() {
+        // W8 A2 反例：失败指示瞬态出现一拍后消失（成功路径 t+2s 状态槽实证形态）——
+        // 不得误判；随后照常 RENDERED。
+        val chat = world()
+        chat.addRow("历史", outgoing = true)
+        val (driver, _) = driverOf(chat)
+        val ui = AccessibilityTrustedTextUi(driver, profile(), scope())
+        assertNotNull(ui.snapshot()) // 第 1 拍：正常
+        val row = chat.list.children.last()
+        row.add(fakeNode(resId = res("fail"), cls = VIEW_GROUP, bounds = NodeRect(1000, 110, 1070, 190)))
+        val blip = ui.snapshot() // 第 2 拍：失败槽瞬态出现
+        assertNotNull(blip)
+        assertEquals("瞬态单拍失败指示不得铸造 LOCAL_FAILED", SendRowStateV2.OBSERVED, blip!!.rows.single().state)
+        (row.children.lastOrNull { it.viewIdResourceName == res("fail") })?.detachFromParent()
+        val after = ui.snapshot()
+        assertNotNull(after)
+        assertEquals("瞬态消失后恢复观察计数", SendRowStateV2.OBSERVED, after!!.rows.single().state)
+        val stabilized = ui.snapshot()
+        assertEquals("随后照常 RENDERED（失败从未铸造）", SendRowStateV2.RENDERED, stabilized!!.rows.single().state)
+    }
+
+    // ---- outgoing geometry post-filter (W8 A1) ----
+
+    @Test
+    fun `outgoing geometry rule rejects marker on the wrong side of the row`() {
+        // 出向=头像标记在行右半；标记出现在左半（入向形态）不得判出向——方向永不猜。
+        val chat = world()
+        chat.addRow("出向行-右侧标记", outgoing = true)
+        val incoming = fakeNode(resId = res("row"), cls = VIEW_GROUP, bounds = NodeRect(0, 400, 1080, 490))
+        incoming.add(fakeNode(text = "入向行", resId = res("text"), cls = TEXT_VIEW, bounds = NodeRect(200, 408, 900, 482)))
+        incoming.add(fakeNode(resId = res("out_marker"), cls = VIEW_GROUP, bounds = NodeRect(30, 408, 120, 482)))
+        chat.list.add(incoming)
+        val (driver, _) = driverOf(chat)
+        val ui = AccessibilityTrustedTextUi(driver, profile().copy(
+            outgoingGeometry = OutgoingGeometryRule(markerCenterInRightHalf = true)), scope())
         val snap = ui.snapshot()
         assertNotNull(snap)
-        assertEquals(SendRowStateV2.LOCAL_FAILED, snap!!.rows.single().state)
+        assertEquals("右侧标记判出向", true, snap!!.rows[0].outgoing)
+        assertEquals("左侧标记（入向形态）不判出向", false, snap.rows[1].outgoing)
+    }
+
+    @Test
+    fun `outgoing geometry rule treats empty bounds as no match`() {
+        val chat = world()
+        val row = fakeNode(resId = res("row"), cls = VIEW_GROUP, bounds = NodeRect(0, 110, 1080, 200))
+        row.add(fakeNode(text = "空bounds标记行", resId = res("text"), cls = TEXT_VIEW, bounds = NodeRect(10, 118, 880, 192)))
+        row.add(fakeNode(resId = res("out_marker"), cls = VIEW_GROUP, bounds = NodeRect(0, 0, 0, 0)))
+        chat.list.add(row)
+        val (driver, _) = driverOf(chat)
+        val ui = AccessibilityTrustedTextUi(driver, profile().copy(
+            outgoingGeometry = OutgoingGeometryRule(markerCenterInRightHalf = true)), scope())
+        val snap = ui.snapshot()
+        assertNotNull(snap)
+        assertEquals("空 bounds 标记不得判出向（fail-safe）", false, snap!!.rows.single().outgoing)
+    }
+
+    @Test
+    fun `null geometry rule keeps legacy presence semantics`() {
+        val chat = world()
+        val row = fakeNode(resId = res("row"), cls = VIEW_GROUP, bounds = NodeRect(0, 110, 1080, 200))
+        row.add(fakeNode(text = "左侧标记但无几何规则", resId = res("text"), cls = TEXT_VIEW, bounds = NodeRect(200, 118, 900, 192)))
+        row.add(fakeNode(resId = res("out_marker"), cls = VIEW_GROUP, bounds = NodeRect(30, 118, 120, 192)))
+        chat.list.add(row)
+        val (driver, _) = driverOf(chat)
+        val ui = AccessibilityTrustedTextUi(driver, profile().copy(outgoingGeometry = null), scope())
+        val snap = ui.snapshot()
+        assertNotNull(snap)
+        assertEquals("无几何规则=标记存在即出向（旧语义保留）", true, snap!!.rows.single().outgoing)
     }
 
     @Test

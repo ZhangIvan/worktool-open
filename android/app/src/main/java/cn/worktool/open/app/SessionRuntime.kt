@@ -374,6 +374,11 @@ class SessionRuntime(
             executorRegistries.create(bindings.withQueryOutputs(querySink, structured))
         val registry = executorRegistries.create(bindings)
         var consentController:RuntimeCaptureConsent?=null
+        // W8 A3 lab 装配位（2026-11-15）：labDebug + `-PworktoolLabCalibration=<version>`
+        // 构建 → 注册 reviewed lab 档案并翻开裁决开关（DEC-1 链实验位，G5
+        // RELIABLEMODE-DECISION「B lab 实验位」先例）；其余变体 flag 恒空串 →
+        // 无操作，生产开关语义逐字不变。须先于 trustedSendV2 装配执行。
+        LabSendCalibration.install(appContext.getString(cn.worktool.open.app.R.string.wt_lab_send_calibration))
         val l = DeviceSessionLoop(
             credentials = credentials,
             baseUrl = baseUrl,
@@ -390,7 +395,6 @@ class SessionRuntime(
             driverProvider = { AccessibilityUiDriver() },
             // 203 remains closed: no screen-only send authority is provisioned.
             screenEvidenceSend = null,
-            // W1 block 1c — TrustedSend V2 生产装配面（代码就绪 + 默认关）：
             // trustedSendV2SessionConfiguration 在用户裁决开关关闭（缺省）时恒返回
             // null → 203 阻断语义逐字不变；开关翻开前没有任何路径组装真实发送。
             trustedSendV2 = trustedSendV2SessionConfiguration(

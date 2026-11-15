@@ -26,9 +26,16 @@ import cn.worktool.open.feature.executor.runtime.UiDriver
  *  - [messageRow] resolves row nodes scoped to the list subtree (document order);
  *  - [rowTextNode] must resolve to exactly ONE distinct node inside each row subtree;
  *  - [outgoingMarker] matches nodes present ONLY inside outgoing message rows;
+ *    when [outgoingGeometry] is set, a marker match additionally requires the marker
+ *    node's geometry to satisfy the rule (2026-11-15 W8 A1: WeCom 5.0.13 direction is
+ *    geometry-only in the tree — the avatar node rides the row's trailing edge for
+ *    outgoing rows; MatchSpec alone cannot express that, so the adapter post-filters);
  *  - [failureIndicator] matches nodes present ONLY inside locally failed rows; it is
  *    REQUIRED to ever mint [SendRowStateV2.RENDERED] — without it LOCAL_SENT is
- *    unreachable by design;
+ *    unreachable by design. A transient match never mints LOCAL_FAILED directly:
+ *    the failed state requires [stableObservations] consecutive failed observations
+ *    (2026-11-15 W8 A2, mirroring the RENDERED side; W7 evidence: the status slot
+ *    blips on the success path too, so one-shot permanence would misjudge sends);
  *  - [chatInput] / [sendButton] must each resolve to exactly ONE distinct node.
  */
 data class CalibratedChatEvidenceProfile(
@@ -42,9 +49,23 @@ data class CalibratedChatEvidenceProfile(
     val chatInput: SelectorDef,
     val sendButton: SelectorDef,
     val evidenceRef: String,
+    /** Optional geometry post-filter for the outgoing direction (W8 A1). Null = marker
+     *  presence alone decides (legacy semantics, kept for profiles without evidence). */
+    val outgoingGeometry: OutgoingGeometryRule? = null,
 ) {
     init { require(appVersion.isNotBlank()) { "profile must name the calibrated app version" } }
 }
+
+/**
+ * Geometry post-filter applied to [CalibratedChatEvidenceProfile.outgoingMarker] matches
+ * inside a row subtree (W8 A1). WeCom 5.0.13 evidence (w7 dumps): outgoing rows carry the
+ * avatar marker on the row's trailing half; a marker hit on the wrong side (or with empty
+ * bounds anywhere) simply does not count — the adapter never *guesses* direction.
+ */
+data class OutgoingGeometryRule(
+    /** Require the marker node's center to sit in the row's right half (trailing edge). */
+    val markerCenterInRightHalf: Boolean = true,
+)
 
 /**
  * Profile registry. EMPTY by default: registering a chat-evidence profile is a reviewed
@@ -123,6 +144,7 @@ class AccessibilityTrustedTextUi(
         val outgoing: Boolean,
         val text: String,
         var consecutiveObservations: Int,
+        var consecutiveFailedObservations: Int = 0,
         var state: SendRowStateV2 = SendRowStateV2.OBSERVED,
     )
 
@@ -325,7 +347,7 @@ class AccessibilityTrustedTextUi(
             val rowText = textNodes.single().text ?: return failObservationNullable(
                 SendObservationFailure(SendFaultKind.TREE_BROKEN, "row text anchor carries no text"),
             )
-            val outgoing = engine.resolveAll(rowNode, profile.outgoingMarker).isNotEmpty()
+            val outgoing = isOutgoingRow(rowNode)
             val failed = profile.failureIndicator?.let {
                 engine.resolveAll(rowNode, it).isNotEmpty()
             } ?: false
@@ -348,6 +370,19 @@ class AccessibilityTrustedTextUi(
         return null
     }
 
+    /** Outgoing direction: marker presence, plus the profile's geometry rule when set (W8 A1).
+     *  Empty row/marker bounds or a marker on the wrong side of the row simply does not
+     *  count — direction is never guessed from presence alone when geometry is required. */
+    private fun isOutgoingRow(rowNode: cn.worktool.open.core.accessibility.tree.UiNode): Boolean {
+        val rule = profile.outgoingGeometry ?: return engine.resolveAll(rowNode, profile.outgoingMarker).isNotEmpty()
+        val rowBounds = rowNode.bounds
+        if (rowBounds.isEmpty) return false
+        return engine.resolveAll(rowNode, profile.outgoingMarker).any { marker ->
+            val b = marker.bounds
+            !b.isEmpty && (if (rule.markerCenterInRightHalf) b.centerX > rowBounds.centerX else b.centerX < rowBounds.centerX)
+        }
+    }
+
     /** Prefix continuity: the ledger may only grow at the tail; any other change is a
      *  permanent break (returns false and marks the session broken). */
     private fun applyContinuity(observed: Observation): Boolean {
@@ -360,9 +395,21 @@ class AccessibilityTrustedTextUi(
             if (tracked.outgoing != current.outgoing || tracked.text != current.text) return breakSession(
                 SendObservationFailure(SendFaultKind.TREE_BROKEN, "tracked row changed or reordered"),
             )
+            // W8 A2 stability gate: LOCAL_FAILED needs stableObservations consecutive failed
+            // observations (W7 trajectory evidence: the status slot blips on the success
+            // path too — t+0.3s absent, t+2s present on a delivered row; a one-shot mint
+            // would permanently misjudge healthy sends). Once LOCAL_FAILED, permanence is
+            // unchanged; a transient blip resets both streaks symmetrically.
             if (current.failed) {
-                if (tracked.state != SendRowStateV2.LOCAL_FAILED) tracked.state = SendRowStateV2.LOCAL_FAILED
+                tracked.consecutiveFailedObservations += 1
+                tracked.consecutiveObservations = 0
+                if (tracked.state != SendRowStateV2.LOCAL_FAILED &&
+                    tracked.consecutiveFailedObservations >= stableObservations
+                ) {
+                    tracked.state = SendRowStateV2.LOCAL_FAILED
+                }
             } else if (tracked.state != SendRowStateV2.LOCAL_FAILED) {
+                tracked.consecutiveFailedObservations = 0
                 tracked.consecutiveObservations += 1
                 if (profile.failureIndicator != null && tracked.consecutiveObservations >= stableObservations) {
                     tracked.state = SendRowStateV2.RENDERED
@@ -376,8 +423,11 @@ class AccessibilityTrustedTextUi(
                 sequence = minted,
                 outgoing = observed.rows[i].outgoing,
                 text = observed.rows[i].text,
-                consecutiveObservations = 1,
-                state = if (observed.rows[i].failed) SendRowStateV2.LOCAL_FAILED else SendRowStateV2.OBSERVED,
+                consecutiveObservations = if (observed.rows[i].failed) 0 else 1,
+                // W8 A2: the first observation never mints LOCAL_FAILED directly; the
+                // stability gate in applyContinuity decides on the next snapshots.
+                consecutiveFailedObservations = if (observed.rows[i].failed) 1 else 0,
+                state = SendRowStateV2.OBSERVED,
             )
         }
         return true
