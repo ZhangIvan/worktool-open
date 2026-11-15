@@ -72,12 +72,30 @@ class RecallMessageExecutor(
                 ChatFlowSteps.longPressMenu(driver, rules, timeouts, bubble, WeworkSelectorIds.CHAT_MENU_RECALL, "撤回"),
             )
         },
-        flow.guardedStep("verify-recall-$target", "校验撤回提示上屏") { driver ->
-            val appeared = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "撤回提示") { root ->
-                rules.findTextContains(root, "撤回了一条消息")
+        flow.guardedStep("verify-recall-$target", "校验撤回提示上屏（首撤说明弹窗关闭后复检）") { driver ->
+            // 2026-11-16 W9 live 实证（cmd 67ac9986 + w9-226-after-dialog-dismissed.xml）：
+            // 撤回已执行但**首次撤回说明弹窗**（「你可以撤回24小时内发送的消息…」+
+            // 「我知道了」）遮挡回验视野——awaitNode 只见弹窗不见提示 → 误判 VERIFY_FAILED。
+            // 修正轮询循环：提示未见且弹窗在 → 点「我知道了」关闭 → 继续等提示。
+            val deadline = timeouts.awaitNodeMs
+            var waited = 0L
+            var appeared: cn.worktool.open.core.accessibility.tree.UiNode? = null
+            while (appeared == null && waited < deadline) {
+                appeared = driver.currentRoot()?.let { rules.findTextContains(it, "撤回了一条消息") }
+                if (appeared == null) {
+                    driver.currentRoot()?.let { root ->
+                        rules.findByText(root, "我知道了")?.let { ack ->
+                            runCatching { driver.click(ack) } // 关闭说明弹窗（失败不阻断：下轮再试）
+                        }
+                    }
+                }
+                if (appeared == null) {
+                    driver.sleep(timeouts.pollMs)
+                    waited += timeouts.pollMs
+                }
             }
             if (appeared == null) {
-                flow.failTarget(ExecutorErrorCodes.VERIFY_FAILED, "撤回后未见系统撤回提示（可能超撤回时间窗）")
+                flow.failTarget(ExecutorErrorCodes.VERIFY_FAILED, "撤回后未见系统撤回提示（可能超撤回时间窗；说明弹窗已尝试关闭）")
             }
             StepOutcome.Success
         },
