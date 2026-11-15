@@ -171,6 +171,12 @@ class AccessibilityUiDriver(
     override fun click(node: UiNode): Boolean =
         ops()?.click(node) is cn.worktool.open.core.accessibility.ops.OpResult.Ok
 
+    // 2026-11-15 W7 审计 F2 修复：长按此前未覆写——真机 226 长按走基类单路径
+    // ACTION_LONG_CLICK，AtomicOperations 的手势回退（bounds 中心长按）未接线。
+    // 与 click/inputText 同型转发，恢复 ACTION+手势双路径。
+    override fun longClick(node: UiNode): Boolean =
+        ops()?.longClick(node) is cn.worktool.open.core.accessibility.ops.OpResult.Ok
+
     override fun inputText(node: UiNode, text: String): Boolean =
         ops()?.inputText(node, text) is cn.worktool.open.core.accessibility.ops.OpResult.Ok
 

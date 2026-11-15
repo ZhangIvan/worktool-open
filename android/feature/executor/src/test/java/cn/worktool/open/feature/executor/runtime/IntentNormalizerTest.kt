@@ -289,6 +289,22 @@ class IntentNormalizerTest {
             ),
         ) as NormalizedIntent.Invalid
         assertEquals("206 全空白应 Invalid", "selectList", g206Blank.field)
+
+        // W7 审计 F3：混合列表 Valid 正向断言——行为变化（members 过滤空白）显式锁定
+        val g206Mixed = normalizer.normalize(
+            bean(
+                206,
+                extras = mapOf(
+                    "groupName" to JsonPrimitive("客户交付群"),
+                    "selectList" to JsonArray(listOf(JsonPrimitive("张三"), JsonPrimitive(" "))),
+                ),
+            ),
+        ) as NormalizedIntent.Valid
+        assertEquals(
+            "206 混合列表 Valid 路径 members=过滤空白后的列表",
+            listOf("张三"),
+            (g206Mixed.intent as CommandIntent.InitGroup).members,
+        )
     }
 
     @Test
