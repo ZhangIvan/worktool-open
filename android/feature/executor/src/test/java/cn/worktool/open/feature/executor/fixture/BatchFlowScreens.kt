@@ -443,8 +443,7 @@ class MyCustomersFixture(
         if (withDeleteButton) fakeNode(text = "删除", cls = TEXT_VIEW, clickable = true) else null
 
     val listContainer: FakeExecutorNode? = fakeNode(
-        cls = VIEW_GROUP,
-        resId = "com.tencent.wework:id/my_customers_container",
+        cls = "androidx.recyclerview.widget.RecyclerView",
         scrollable = true,
     ) {
         pagesInternal.first().forEach { add(customerNode(it)) }
@@ -459,7 +458,7 @@ class MyCustomersFixture(
 
     private fun customerNode(name: String): FakeExecutorNode = fakeNode(
         text = name,
-        resId = "com.tencent.wework:id/my_customer_item",
+        resId = "com.tencent.wework:id/hlo",
         cls = TEXT_VIEW,
         clickable = true,
     )

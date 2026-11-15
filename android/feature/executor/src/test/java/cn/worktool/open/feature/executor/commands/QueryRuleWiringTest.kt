@@ -86,7 +86,7 @@ class QueryRuleWiringTest {
             507 -> {
                 val contacts = ContactsFixture(withNewFriendsEntry = false)
                 val fixture = MyCustomersFixture(names = listOf("synthetic-first"))
-                val itemId = if (custom) "synthetic:customer-item" else "com.tencent.wework:id/my_customer_item"
+                val itemId = if (custom) "synthetic:customer-item" else "com.tencent.wework:id/hlo"
                 val container = if (custom) {
                     fixture.listContainer!!.detachFromParent()
                     fakeNode(resId = "synthetic:customers", cls = VIEW_GROUP, scrollable = true) {

@@ -858,12 +858,14 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
                 resourceId = "com.tencent.wework:id/me_corp",
                 className = TEXT_VIEW,
             ),
+            // 2026-11-14 G4-CAL 校准修正（live 实证 FULL-PAGE-SET.json contacts 页）：
+            // 原占位符 my_customers_container/my_customer_item 在 WeCom 5.0.13 不存在。
+            // 实际结构：RecyclerView 为滚动容器；hlo=联系人名称 TextView（5 实例确认）。
             WeworkSelectorIds.MY_CUSTOMERS_LIST_CONTAINER to sel(
-                resourceId = "com.tencent.wework:id/my_customers_container",
-                className = VIEW_GROUP_PLACEHOLDER,
+                className = "androidx.recyclerview.widget.RecyclerView",
             ),
             WeworkSelectorIds.MY_CUSTOMERS_LIST_ITEM to sel(
-                resourceId = "com.tencent.wework:id/my_customer_item",
+                resourceId = "com.tencent.wework:id/hlo",
                 className = TEXT_VIEW,
             ),
             WeworkSelectorIds.GROUP_QRCODE_CONTENT to sel(
