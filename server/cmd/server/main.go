@@ -241,7 +241,10 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 	bgCtx, bgStop := context.WithCancel(ctx)
 	defer bgStop()
 	if cfg.EnableReliable != "" {
-		go runReliableWorker(bgCtx, hub, logger)
+		go runReliableWorker(bgCtx, logger, func(step context.Context) (recordErrs, fatal error) {
+			_, recordErrs, fatal = hub.StepReliableBatch(step, 32)
+			return recordErrs, fatal
+		})
 	}
 	go func() {
 		// B3（code review）：TTL 扫描器一次瞬时错误（如 SQLITE_BUSY）即 return
@@ -359,16 +362,25 @@ func callbackState(url string) string {
 // ---- 可靠执行面生产 worker（W11 Q2；仅 -enable-reliable 装配成功后启动）----
 
 // runReliableWorker 生产处理屏障：周期 tick 1s、批 32（与 controlled tick 同参）。
-// 记录级失败 = ProcessReliableBatch 内既有退避/HELD 语义（不变）；批级错误
-// （含毒丸 "reopen required"）= fail-stop：日志一条 + worker 退出，恢复 = 重启
-// 进程（毒丸语义保留不绕过），普通通道不受影响。不自动重放旧任务、不自动恢复
-// 未知结果；ctx 取消即退出。
-func runReliableWorker(ctx context.Context, hub *gateway.Hub, logger *log.Logger) {
+// 两类错误严格分离（W11 独立审计 F1 修复——原实现对任何非 nil 错误停机，会把
+// 记录级业务冲突也误伤为停摆）：
+//   - 记录级失败（step 返回 recordErrs）：已被 inbox 退避/HELD 持久吸收 ⇒ 记
+//     日志继续 tick（退避衰减 ⇒ 日志频率随之衰减），绝不停机；
+//   - 批级错误（step 返回 fatal，含毒丸 "reopen required"）= fail-stop：日志
+//     一条 + worker 退出，恢复 = 重启进程（毒丸语义保留不绕过），普通通道不受
+//     影响。不自动重放旧任务、不自动恢复未知结果；ctx 取消即退出。
+//
+// step 以函数注入便于直接测试（runReliableWorker 本体零 Hub 依赖）。
+func runReliableWorker(ctx context.Context, logger *log.Logger, step func(context.Context) (recordErrs, fatal error)) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
-		if _, err := hub.ProcessReliableBatch(ctx, 32); err != nil && ctx.Err() == nil {
-			logger.Printf("reliable worker stopped after batch error (fail-stop; restart process to recover): %v", err)
+		recordErrs, fatal := step(ctx)
+		if recordErrs != nil && ctx.Err() == nil {
+			logger.Printf("reliable batch record failures (durably backed off in inbox; worker continues): %v", recordErrs)
+		}
+		if fatal != nil && ctx.Err() == nil {
+			logger.Printf("reliable worker stopped after fatal batch error (fail-stop; restart process to recover): %v", fatal)
 			return
 		}
 		select {

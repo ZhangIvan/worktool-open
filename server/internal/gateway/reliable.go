@@ -347,22 +347,40 @@ func (h *Hub) validateReliable(ctx context.Context, tx *sql.Tx, e *wire.Reliable
 }
 
 // ProcessReliableBatch provides the neutral processing barrier used by the
-// production worker and tests alike. ACK existence is not a processing
+// controlled synthetic tick and tests. ACK existence is not a processing
 // barrier. At most limit records run; every failed record backs off, so later
-// due records cannot be starved by it.
+// due records cannot be starved by it. The returned error aggregates record
+// failures and batch faults without distinguishing them; production callers
+// that must distinguish use StepReliableBatch.
 func (h *Hub) ProcessReliableBatch(ctx context.Context, limit int) (int, error) {
+	n, recordErrs, fatal := h.StepReliableBatch(ctx, limit)
+	return n, errors.Join(recordErrs, fatal)
+}
+
+// StepReliableBatch runs one bounded worker step and separates the two error
+// classes the production worker treats differently (W11 独立审计 F1 修复):
+//   - recordErrs: failures of records that WERE processed (processed=true).
+//     The inbox already durably moved them to backoff/HELD; the worker logs
+//     and keeps ticking. Never a stop condition.
+//   - fatal: nothing could be processed (poisoned owner "reopen required",
+//     sweep/lock/transaction faults, disabled inbox, invalid limit). The
+//     worker stops (fail-stop; recovery = process restart).
+//
+// A ProcessOne commit error marks the owner poisoned and returns
+// (true, err): it is reported as recordErrs for this step and surfaces as
+// fatal on the next step — one bounded tick of lag, never silently ignored.
+func (h *Hub) StepReliableBatch(ctx context.Context, limit int) (n int, recordErrs, fatal error) {
 	if h.reliable == nil {
-		return 0, errors.New("reliable inbox disabled")
+		return 0, nil, errors.New("reliable inbox disabled")
 	}
 	if limit < 1 || limit > 64 {
-		return 0, errors.New("reliable batch limit must be 1..64")
+		return 0, nil, errors.New("reliable batch limit must be 1..64")
 	}
 	if h.queryRetention != nil {
 		if err := h.reliable.inbox.SweepSyntheticQueryRetention(ctx, h.Now().UTC()); err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 	}
-	n := 0
 	var failures error
 	for n < limit {
 		processed, err := h.reliable.inbox.ProcessOne(ctx, h.Now().UTC(), func(tx *sql.Tx, r sqlite.ReliableRecord) error {
@@ -462,12 +480,12 @@ func (h *Hub) ProcessReliableBatch(ctx context.Context, limit int) (int, error) 
 			return nil
 		})
 		if !processed {
-			return n, errors.Join(failures, err)
+			return n, failures, err
 		}
 		n++
 		failures = errors.Join(failures, err)
 	}
-	return n, failures
+	return n, failures, nil
 }
 
 // Serialize sequence allocation and the actual socket write across ACKs,
