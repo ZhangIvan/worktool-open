@@ -40,6 +40,7 @@ import (
 	"cn.worktool.open/server/internal/api"
 	"cn.worktool.open/server/internal/config"
 	"cn.worktool.open/server/internal/gateway"
+	"cn.worktool.open/server/internal/notify"
 	"cn.worktool.open/server/internal/scheduler"
 	"cn.worktool.open/server/internal/statemachine"
 	"cn.worktool.open/server/internal/store/sqlite"
@@ -178,6 +179,16 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 		return err
 	}
 	srv.Outbox = worker
+
+	// W9 L2 告警最小面：P0 探针失败 webhook（默认空=零行为——不构造通道零请求）。
+	if cfg.AlertWebhookURL != "" {
+		if wh := notify.NewWebhook(cfg.AlertWebhookURL); wh != nil {
+			srv.Alerts = notify.NewDedup(wh)
+			logger.Printf("notify: P0 alert webhook armed（readyz 状态翻转去重）")
+		} else {
+			return fmt.Errorf("config: -alert-webhook-url 非法（须 http/https 且带 host）: %q", cfg.AlertWebhookURL)
+		}
+	}
 
 	// 后台任务：ACK TTL 扫描（E17/E18）+ 调度泵 + 回调投递 + cron 定时调度（FR-38）
 	queryRetention = runtimeRetention

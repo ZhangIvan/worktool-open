@@ -9,6 +9,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"cn.worktool.open/server/internal/api/compat"
 	"cn.worktool.open/server/internal/gateway"
 	"cn.worktool.open/server/internal/httpx"
+	"cn.worktool.open/server/internal/notify"
 	"cn.worktool.open/server/internal/scheduler"
 	"cn.worktool.open/server/internal/statemachine"
 	"cn.worktool.open/server/internal/store/sqlite"
@@ -58,6 +60,9 @@ type Server struct {
 
 	QueryRetention *sqlite.QueryRetention // Explicit synthetic candidate only.
 	Outbox         *OutboxWorker
+
+	// Alerts P0 告警最小面（W9 L2；nil=零行为——flag 默认空装配形态）。
+	Alerts         *notify.Dedup
 
 	// pairGuard 为 POST /api/v2/pair 的 per-IP 防爆破闸（H-1，安全审计 TOP5：
 	// 5 次/分钟/IP + 连续 20 次失败封 15 分钟；NewServer 装配，勿手工置 nil）。
@@ -313,6 +318,13 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, map[string]any{
 		"status": readiness, "liveness": liveness, "readiness": readiness, "checks": checks,
 	})
+	// W9 L2：readyz 状态翻转观测（nil=零行为；Dedup down/up 各告一次——探针高频
+	// 轮询由去重器吸收）。ctx 用后台短窗（响应已写完，不占请求生命周期）。
+	if s.Alerts != nil {
+		actx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		s.Alerts.Observe(actx, "readyz", ready, fmt.Sprintf("db_ok=%v liveness=%s", dbErr == "", liveness), time.Now().UnixMilli())
+	}
 }
 
 // loopProbe 把单循环活性快照（lastTickMs, periodMs）折算为探针结论（nowMs 注入

@@ -40,6 +40,10 @@ const (
 	// 声明旗标。不设置时两开关互斥 guard 原样生效；设置后允许组合启动，组合面
 	// 的不兼容消费端在运行时逐项降级（带审计），不放宽任何归属校验。
 	EnvEnableCombinedD2Registry = "WT_ENABLE_COMBINED_D2_REGISTRY"
+
+	// W9 L2（告警最小面）：P0 探针失败 webhook（默认空=零行为——不构造通道、
+	// 不发任何请求；生产语义与 -callback-url 默认禁用同型）。
+	EnvAlertWebhookURL = "WT_ALERT_WEBHOOK_URL"
 )
 
 // Config 为服务端启动配置。
@@ -64,6 +68,9 @@ type Config struct {
 	DBPath string
 	// CallbackURL 为结果回调接收器（空 = 禁投递；默认仅允许 loopback）。
 	CallbackURL string
+
+	// AlertWebhookURL P0 告警 webhook（W9 L2；空 = 零行为）。
+	AlertWebhookURL string
 	// CallbackSecret 为回调 HMAC-SHA256 密钥。
 	CallbackSecret string
 	// AllowNonLoopbackCallback 显式放行非 loopback 回调接收器（默认 false，禁外网）。
@@ -166,6 +173,8 @@ func Load(argv []string, environ []string) (Config, error) {
 			cfg.DBPath = v
 		case EnvCallbackURL:
 			cfg.CallbackURL = v
+		case EnvAlertWebhookURL:
+			cfg.AlertWebhookURL = v
 		case EnvCallbackSecret:
 			cfg.CallbackSecret = v
 		case EnvAllowNonLoopbackCb:
@@ -201,6 +210,7 @@ func Load(argv []string, environ []string) (Config, error) {
 	fs.StringVar(&cfg.TLSKeyFile, "tls-key", cfg.TLSKeyFile, "TLS 私钥 PEM 路径；与 -tls-cert 同时设置即启用 TLS")
 	fs.StringVar(&cfg.DBPath, "db", cfg.DBPath, "SQLite 库文件路径（默认 worktool.db，嵌入式迁移）")
 	fs.StringVar(&cfg.CallbackURL, "callback-url", cfg.CallbackURL, "结果回调接收器 URL（默认空=禁投递；仅允许 loopback，禁外网）")
+	fs.StringVar(&cfg.AlertWebhookURL, "alert-webhook-url", cfg.AlertWebhookURL, "P0 告警 webhook URL（W9 L2 最小面；默认空=零行为——不构造通道不发请求）")
 	fs.StringVar(&cfg.CallbackSecret, "callback-secret", cfg.CallbackSecret, "回调 HMAC-SHA256 签名密钥")
 	fs.BoolVar(&cfg.AllowNonLoopbackCallback, "allow-nonloopback-callback", cfg.AllowNonLoopbackCallback, "显式放行非 loopback 回调接收器（默认 false；外网回调部署侧须 TLS）")
 	fs.StringVar(&cfg.AdminUIDir, "admin-ui", cfg.AdminUIDir, "管理台单页 UI 目录（默认空=仅 API；指向仓库 admin/ 即伺服 /admin/）")
