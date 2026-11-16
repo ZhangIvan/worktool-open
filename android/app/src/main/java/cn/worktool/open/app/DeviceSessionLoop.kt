@@ -545,14 +545,30 @@ class DeviceSessionLoop(
         }
     }
 
+    private fun reliableExecutionTimeCurrent(originalTs: Long, ttlMillis: Long): Boolean {
+        val now = clock()
+        if (now < originalTs) return false
+        // A negative subtraction result also rejects an unrepresentable elapsed duration.
+        return ttlMillis <= 0L || now - originalTs in 0L until ttlMillis
+    }
+
     /** Lifetime guard for a CAS already committed by executeReliableRecord; not a second journal. */
-    private inner class ClaimedTextAuthority(private val record: DurableCommand, private val mode: ReliableMode,
-        private val loopGeneration: Long, private val connectionGeneration: Long, private val configRevision: Long?) {
+    private inner class ClaimedTextAuthority(
+        private val record: DurableCommand,
+        private val mode: ReliableMode,
+        private val loopGeneration: Long,
+        private val connectionGeneration: Long,
+        private val configRevision: Long?,
+        private val originalTs: Long,
+        private val ttlMillis: Long,
+    ) {
         private var open = true
         private var consumed = false
         fun close() = synchronized(sendAuthorityLock) { open = false }
-        private fun valid() = configRevision != null && configurationVersion() == configRevision && open && !loopStopped && !pauseManager.isPaused() && mode.canSend() &&
-            loopGeneration == reliableResumeGeneration.get() && connectionGeneration == mode.executionGeneration
+        private fun valid() = configRevision != null && configurationVersion() == configRevision &&
+            open && !loopStopped && !pauseManager.isPaused() && mode.canSend() &&
+            loopGeneration == reliableResumeGeneration.get() && connectionGeneration == mode.executionGeneration &&
+            reliableExecutionTimeCurrent(originalTs, ttlMillis)
 
         fun bestEffort(intent: cn.worktool.open.feature.executor.intent.CommandIntent.SendText): cn.worktool.open.feature.executor.commands.BestEffortTextSend? {
             val config = bestEffortText ?: return null
@@ -709,10 +725,10 @@ class DeviceSessionLoop(
             configurationRevision = configRevision,
         )
         try {
-            if(ttl>0 && clock()-originalTs>ttl) reportResult(record.id,bean.type,EXEC_ERROR_SKIPPED_EXPIRED,"Expired before execution",null,0L,false,skippedExpired=true,epoch=record.epoch)
+            if(!reliableExecutionTimeCurrent(originalTs, ttl)) reportResult(record.id,bean.type,EXEC_ERROR_SKIPPED_EXPIRED,"Expired before execution",null,0L,false,skippedExpired=true,epoch=record.epoch)
             else {
                 // Mint only from this successful durable CAS, never from a STARTED lookup.
-                val authority = ClaimedTextAuthority(record, mode, loopGeneration, connectionGeneration, configRevision)
+                val authority = ClaimedTextAuthority(record, mode, loopGeneration, connectionGeneration, configRevision, originalTs, ttl)
                 try { executeCommand(ctx, authority) }
                 finally { authority.close() }
             }

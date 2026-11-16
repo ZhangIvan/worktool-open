@@ -231,7 +231,9 @@ class ReliableCommandSessionTest {
         var afterInput: () -> Unit = {}
         var afterSend: () -> Unit = {}
         var confirm = true
-        override fun snapshot() = view
+        var snapshots = 0
+        var afterSnapshot: () -> Unit = {}
+        override fun snapshot() = view.also { snapshots++; afterSnapshot() }
         override fun inputIfUnchanged(before: SendSnapshot, text: String): Boolean {
             beforeInput(); inputs++
             check(before == view)
@@ -249,6 +251,98 @@ class ReliableCommandSessionTest {
         override fun pause() = Unit
         fun config() = TrustedTextConfiguration(sendScope, this)
     }
+    private fun commandAt(createdAt: Long): WeworkMessageBean = bean().let {
+        it.copy(extras = it.extras + ("originalCreatedAt" to JsonPrimitive(createdAt)))
+    }
+
+    @Test fun reliable203RejectsExpiredOrNotYetCurrentBeforeReadingOrChangingUi() {
+        for ((ttl, age) in listOf(100L to 100L, 100L to 101L, 100L to -1L, 0L to -1L)) {
+            val store = Store(scope)
+            val ui = TextUi()
+            val command = commandAt(now - age)
+            val run = running(store, AtomicInteger(), registry = ExecutorRegistry.defaultP0(),
+                trusted = ui.config(), ttl = { ttl })
+            try {
+                deliver(run, beans = listOf(command))
+                assertEquals("ttl=$ttl age=$age", 0, ui.snapshots)
+                assertEquals(0, ui.inputs)
+                assertEquals(0, ui.sends)
+                val saved = store.incoming.values.single()
+                val result = codec.beans(store.resultForCommand(saved.id)!!.body.getValue("payload")).single()
+                assertEquals(101007, result.errorCode) // Existing wire outcome for an expired command.
+                assertFalse(result.metaJson.orEmpty().contains("LOCAL_SENT"))
+            } finally {
+                run.loop.stop()
+            }
+        }
+    }
+
+    @Test fun reliable203StillExecutesJustInsideTheOriginalLifetime() {
+        val ttl = 100L
+        val store = Store(scope)
+        val ui = TextUi()
+        val run = running(store, AtomicInteger(), registry = ExecutorRegistry.defaultP0(),
+            trusted = ui.config(), ttl = { ttl })
+        try {
+            deliver(run, beans = listOf(commandAt(now - ttl + 1)))
+            assertEquals(1, ui.inputs)
+            assertEquals(1, ui.sends)
+            val saved = store.incoming.values.single()
+            val result = codec.beans(store.resultForCommand(saved.id)!!.body.getValue("payload")).single()
+            assertTrue(result.metaJson.orEmpty().contains("LOCAL_SENT"))
+        } finally {
+            run.loop.stop()
+        }
+    }
+
+    @Test fun reliable203ExpiryAfterFirstSnapshotCannotReachInputOrSend() {
+        val ttl = 100L
+        val store = Store(scope)
+        val ui = TextUi()
+        val command = commandAt(now)
+        ui.afterSnapshot = { if (ui.snapshots == 1) now += ttl }
+        val run = running(store, AtomicInteger(), registry = ExecutorRegistry.defaultP0(),
+            trusted = ui.config(), ttl = { ttl })
+        try {
+            deliver(run, beans = listOf(command))
+            assertEquals(1, ui.snapshots)
+            assertEquals(0, ui.inputs)
+            assertEquals(0, ui.sends)
+            val saved = store.incoming.values.single()
+            assertEquals(CommandState.UNKNOWN, saved.state)
+            assertNull(store.resultForCommand(saved.id))
+        } finally {
+            run.loop.stop()
+        }
+    }
+
+    @Test fun reliable203ExpiryOrClockRollbackAfterInputRetainsUnknownWithoutReplay() {
+        for ((ttl, advance) in listOf(100L to 100L, 0L to -1L)) {
+            val store = Store(scope)
+            val ui = TextUi()
+            val command = commandAt(now)
+            ui.afterInput = { now += advance }
+            val run = running(store, AtomicInteger(), registry = ExecutorRegistry.defaultP0(),
+                trusted = ui.config(), ttl = { ttl })
+            try {
+                deliver(run, beans = listOf(command))
+                assertEquals(2, ui.snapshots)
+                assertEquals(1, ui.inputs)
+                assertEquals(0, ui.sends)
+                val saved = store.incoming.values.single()
+                assertEquals(CommandState.UNKNOWN, saved.state)
+                assertNull(store.resultForCommand(saved.id))
+                deliver(run, beans = listOf(command))
+                assertEquals(2, ui.snapshots)
+                assertEquals(1, ui.inputs)
+                assertEquals(0, ui.sends)
+                assertEquals(CommandState.UNKNOWN, store.incoming.values.single().state)
+            } finally {
+                run.loop.stop()
+            }
+        }
+    }
+
     @Test fun real203ThroughDurableClaimProducesQualifiedLocalResultAndNeverReplays() {
         val store = Store(scope); val ui = TextUi()
         ui.beforeInput = { assertEquals(CommandState.STARTED, store.incoming.values.single().state) }
