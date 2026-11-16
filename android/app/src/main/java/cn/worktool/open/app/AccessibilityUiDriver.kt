@@ -4,7 +4,6 @@
 package cn.worktool.open.app
 
 import android.view.accessibility.AccessibilityNodeInfo
-import android.view.accessibility.AccessibilityWindowInfo
 import cn.worktool.open.core.accessibility.WorkToolAccessibilityService
 import cn.worktool.open.core.accessibility.android.AndroidUiNode
 import cn.worktool.open.core.accessibility.ops.AtomicOperations
@@ -13,12 +12,10 @@ import cn.worktool.open.core.accessibility.tree.UiNode
 import cn.worktool.open.feature.executor.runtime.UiDriver
 import cn.worktool.open.feature.executor.runtime.QueryWindowDriverFactory
 import cn.worktool.open.feature.executor.runtime.QueryWindowGuard
-import cn.worktool.open.feature.executor.runtime.QueryWindowObservation
 import cn.worktool.open.feature.executor.runtime.QueryWindowRejected
 import cn.worktool.open.feature.executor.runtime.QueryWindowRejection
-import cn.worktool.open.feature.executor.runtime.QueryWindowPolicy
 import cn.worktool.open.feature.executor.runtime.ActiveWindowOwner
-import cn.worktool.open.feature.executor.runtime.QueryWindowFacts
+import cn.worktool.open.feature.executor.runtime.QueryWindowInventory
 
 /**
  * 真机 UiDriver（T3.4 执行回路接线）：把 T2.4 无障碍通道（服务根节点 + 原子操作库）
@@ -60,65 +57,28 @@ class AccessibilityUiDriver(
     }
 
     /** Query-only policy. Other commands retain currentRoot and AtomicOperations compatibility. */
-    override fun openQueryWindowDriver(): QueryWindowGuard = QueryWindowGuard(
-        timing = this,
-        observe = {
-            val s = queryRead(QueryWindowRejection.SERVICE_UNAVAILABLE) { service }
-                ?: throw QueryWindowRejected(QueryWindowRejection.SERVICE_UNAVAILABLE)
-            val active = queryRead(QueryWindowRejection.ACTIVE_ROOT_READ_FAILED) { s.rootInActiveWindow }
-                ?: throw QueryWindowRejected(QueryWindowRejection.ACTIVE_ROOT_MISSING)
-            val activeMetadata = queryRead(QueryWindowRejection.ACTIVE_ROOT_READ_FAILED) {
-                (active.packageName == WETARGET_PACKAGE) to active.windowId
-            }
-            // Read each platform property once. Never combine two window.root observations.
-            val windows = queryRead(QueryWindowRejection.WINDOWS_READ_FAILED) { s.windows.orEmpty() }
-            fun refuse(reason: QueryWindowRejection): Nothing {
-                val inventory = runCatching { windowRejectionInventory(windows,
-                    if (activeMetadata.first) ActiveWindowOwner.TARGET else ActiveWindowOwner.UNKNOWN,
-                    activeMetadata.second) }.getOrNull()
-                throw QueryWindowRejected(reason, inventory)
-            }
-            val foreground = queryRead(QueryWindowRejection.WINDOW_METADATA_READ_FAILED) {
-                windows.map { window ->
-                    WindowMetadata(window, window.isActive, window.isFocused)
-                }.filter { it.active || it.focused }
-            }
-            val selected = foreground.singleOrNull()
-            // Preserve short circuiting: an inactive/unfocused/foreign observation needs no type/root read.
-            val preliminary = QueryWindowFacts(activeMetadata.first, activeMetadata.second,
-                foreground.size, selected?.active == true, selected?.focused == true,
-                true, activeMetadata.second, false, false, null)
-            QueryWindowPolicy.rejection(preliminary)?.takeUnless { it == QueryWindowRejection.WINDOW_ROOT_MISSING }
-                ?.let { refuse(it) }
-            val windowMetadata = queryRead(QueryWindowRejection.WINDOW_METADATA_READ_FAILED) {
-                selected!!.window.type to selected.window.id
-            }
-            val initial = preliminary.copy(application = windowMetadata.first == AccessibilityWindowInfo.TYPE_APPLICATION,
-                windowId = windowMetadata.second)
-            QueryWindowPolicy.rejection(initial)?.takeUnless { it == QueryWindowRejection.WINDOW_ROOT_MISSING }
-                ?.let { refuse(it) }
-            val root = queryRead(QueryWindowRejection.WINDOW_ROOT_READ_FAILED) { selected!!.window.root }
-            val rootMetadata = queryRead(QueryWindowRejection.WINDOW_ROOT_READ_FAILED) {
-                (root?.packageName == WETARGET_PACKAGE) to root?.windowId
-            }
-            QueryWindowPolicy.rejection(initial.copy(rootPresent = root != null,
-                rootPackageMatches = rootMetadata.first, rootWindowId = rootMetadata.second))
-                ?.let { refuse(it) }
-            // Only the root whose active/focused identity was just validated may be used.
-            // Package, size and content anchors cannot authorize a different application window.
-            val choice = MainRootSelection.select(AndroidUiNode(active), activeMetadata.second,
-                listOf(MainRootSelection.Candidate(0, AndroidUiNode(root!!),
-                    windowMetadata.second, application = true, targetOwner = true)))
-            QueryWindowObservation(choice.root, choice.windowId)
-        },
+    override fun openQueryWindowDriver(): QueryWindowGuard = openQueryWindowDriver(
+        source = { service?.let(::AndroidWindowCaptureSource) },
+        asNode = ::AndroidUiNode,
+        inventory = { windows, owner, activeId, budget -> windowRejectionInventory(windows, owner, activeId, budget) },
         back = { service?.performGlobalAction(AccessibilityServiceHelper.GLOBAL_ACTION_BACK) == true },
     )
 
-    private data class WindowMetadata(val window: AccessibilityWindowInfo, val active: Boolean,
-        val focused: Boolean)
+    internal fun <W : Any, R : Any> openQueryWindowDriver(
+        source: () -> WindowCaptureSource<W, R>?,
+        asNode: (R) -> UiNode,
+        inventory: (List<W>, ActiveWindowOwner, Int, () -> Unit) -> QueryWindowInventory? = { _, _, _, _ -> null },
+        clock: () -> Long = System::nanoTime,
+        back: () -> Boolean = { false },
+    ): QueryWindowGuard = QueryWindowGuard(
+        timing = this,
+        observe = {
+            val current = source() ?: throw QueryWindowRejected(QueryWindowRejection.SERVICE_UNAVAILABLE)
+            observeQueryWindow(current, asNode, clock, inventory)
+        },
+        back = back,
+    )
 
-    private inline fun <T> queryRead(reason: QueryWindowRejection, block: () -> T): T = try { block() }
-        catch (_: Exception) { throw QueryWindowRejected(reason) }
 
     override fun currentRoot(): UiNode? {
         val s = service ?: return null

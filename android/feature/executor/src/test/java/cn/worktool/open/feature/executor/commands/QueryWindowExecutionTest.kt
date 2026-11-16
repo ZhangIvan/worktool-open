@@ -30,6 +30,44 @@ class QueryWindowExecutionTest {
         assertEquals(1,reads);assertEquals(0,actions)
         assertTrue(raw.results.isEmpty());assertTrue(structured.results.isEmpty())
     }
+    @Test fun actualRunnerReportsWindowContextRefusalWithoutSensitiveDetailsOrSideEffects() {
+        for (reason in listOf(QueryWindowRejection.WINDOW_CONTEXT_CHANGED, QueryWindowRejection.WINDOW_OBSERVATION_BUDGET)) {
+            for (initiallyTrusted in listOf(false, true)) {
+                val fake = FakeUiDriver()
+                var observations = 0
+                var actions = 0
+                fake.onAfterAction = { actions++ }
+                val driver = object : UiDriver by fake, QueryWindowDriverFactory {
+                    override fun openQueryWindowDriver() = QueryWindowGuard(fake, {
+                        observations++
+                        if (initiallyTrusted && observations == 1) {
+                            QueryWindowObservation(fakeNode(cls = VIEW_GROUP), 7)
+                        } else {
+                            throw QueryWindowRejected(reason).apply {
+                                initCause(IllegalStateException("private.package at [101,202,303,404]"))
+                            }
+                        }
+                    }, { error("must not navigate") })
+                }
+                val raw = RecordingQuerySink()
+                val structured = RecordingStructuredSink()
+                val report = CommandRunner(driver, FakePauseGate()).execute(CommandIntent.GetMyInfo(),
+                    ExecutorRegistry.defaultFullBatch(testBindings(querySink = raw, structured = structured)))
+                assertEquals(ExecutionStatus.FAILED, report.status)
+                val expectedCode = if (initiallyTrusted) ExecutorErrorCodes.STEP_ERROR
+                    else ExecutorErrorCodes.TARGET_APP_LAUNCH_FAILED
+                assertEquals(expectedCode, report.errorCode)
+                assertTrue(report.errorReason.orEmpty().contains(reason.name))
+                assertFalse(report.errorReason.orEmpty().contains("private.package"))
+                assertFalse(report.errorReason.orEmpty().contains("101,202"))
+                assertEquals(if (initiallyTrusted) 2 else 1, observations)
+                assertEquals(0, actions)
+                assertTrue(raw.results.isEmpty())
+                assertTrue(structured.results.isEmpty())
+            }
+        }
+    }
+
     private class Observed(val fake: FakeUiDriver, val rejectedLabel: String? = null) : UiDriver by fake, QueryWindowDriverFactory {
         var trusted = true
         var observations = 0

@@ -73,12 +73,16 @@ test('replacement probe exists only in LabDebug and requires system DUMP permiss
 test('read-only probe has no action, private text hash or arbitrary target channel',()=>{
  const dir=path.join(root,'android','app','src','labDebug','java','cn','worktool','open','app','lab');
  const source=fs.readFileSync(path.join(dir,'LabStructureSnapshotReceiver.kt'),'utf8');
- assert.doesNotMatch(source,/performAction\s*\(|dispatchGesture\s*\(|ACTION_SET_TEXT|ACTION_CLICK|MessageDigest|MessageDigest|sendReport\s*\(/);
+ const capture=code(fs.readFileSync(path.join(dir,'LabStructureCapture.kt'),'utf8'));
+ assert.match(code(source),/captureLabStructure\(AndroidWindowCaptureSource\(service\)/);
+ const shared=code(fs.readFileSync(path.join(root,'android','app','src','main','java','cn','worktool','open','app','WindowCaptureContext.kt'),'utf8'));
+ const surface=source+'\n'+capture+'\n'+shared;
+ assert.doesNotMatch(surface,/performAction\s*\(|dispatchGesture\s*\(|ACTION_SET_TEXT|ACTION_CLICK|MessageDigest|sendReport\s*\(/);
  assert.equal((source.match(/intent\.getStringExtra\(/g)||[]).length,1);
  assert.match(source,/intent\.getStringExtra\("nonce"\)/);
- assert.doesNotMatch(source,/interactiveRoots\s*\(/,'must not acquire roots from unrelated windows');
+ assert.doesNotMatch(surface,/interactiveRoots\s*\(/,'must not acquire roots from unrelated windows');
  assert.match(source,/android\.util\.AtomicFile/);
- assert.match(source,/QueryWindowPolicy\.rejection/);
+ assert.match(capture,/QueryWindowPolicy\.rejection/);
  assert.match(source,/armTimeout\(\)/);
 });
 
@@ -87,14 +91,18 @@ test('owner metadata stays private to Lab and cannot approve the rejected window
  const dir=path.join(root,'android','app','src','labDebug','java','cn','worktool','open','app','lab');
  const receiver=code(fs.readFileSync(path.join(dir,'LabStructureSnapshotReceiver.kt'),'utf8'));
  const model=code(fs.readFileSync(path.join(dir,'LabWindowOwnership.kt'),'utf8'));
- assert.match(receiver,/if\(applicationCount!=1\)/);
- assert.match(receiver,/throw StructureProbeRejected\("APPLICATION_WINDOW_AMBIGUOUS",inventory,ownership\)/);
+ const capture=code(fs.readFileSync(path.join(dir,'LabStructureCapture.kt'),'utf8'));
+ assert.match(capture,/if \(applicationCount != 1\) throw ambiguous\(windows, applicationCount, reads\)/);
+ assert.match(receiver,/ambiguous=\{\s*windows, count, reads -> windowAmbiguity\(service,windows,count,reads\)/);
+ assert.match(receiver,/return StructureProbeRejected\("APPLICATION_WINDOW_AMBIGUOUS",inventory,ownership\)/);
  assert.match(receiver,/code=="APPLICATION_WINDOW_AMBIGUOUS" && ownership!=null/);
  assert.match(receiver,/put\("acceptanceProof",false\)/);
  const refresh=receiver.slice(receiver.indexOf('override fun currentFacts()'),receiver.indexOf('override fun rootFacts()'));
  assert.match(refresh,/service\.windows/);assert.match(refresh,/matches\.singleOrNull\(\)/);
  assert.match(refresh,/WorkToolAccessibilityService\.instance === service/);
- assert.ok(receiver.indexOf('windows.size>LabWindowOwnership.WINDOW_LIMIT')<receiver.indexOf('val metadata=windows.map'));
+ const limit=capture.indexOf('if (windows.size > CAPTURE_WINDOW_LIMIT)');
+ const metadata=capture.indexOf('val types = windows.map');
+ assert.ok(limit>=0 && metadata>limit,'check the shared bound before reading window metadata');
  assert.doesNotMatch(model,/getChild|childCount|contentDescription|performAction|dispatchGesture|sendReport|https?:/);
  for(const f of appFiles.filter(f=>f.includes(`${path.sep}main${path.sep}`) && /\.(kt|java)$/.test(f))){
   const source=fs.readFileSync(f,'utf8');assert.doesNotMatch(source,/LabWindowOwnership|privatePackageName|OwnershipReport/,path.relative(root,f));

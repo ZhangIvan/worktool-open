@@ -11,10 +11,10 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import cn.worktool.open.core.accessibility.WorkToolAccessibilityService
 import cn.worktool.open.core.accessibility.android.AndroidUiNode
-import cn.worktool.open.feature.executor.runtime.QueryWindowFacts
-import cn.worktool.open.feature.executor.runtime.QueryWindowPolicy
 import org.json.JSONObject
 import org.json.JSONArray
+import cn.worktool.open.app.AndroidWindowCaptureSource
+import cn.worktool.open.app.WindowCaptureReads
 import cn.worktool.open.app.windowRejectionInventory
 import cn.worktool.open.feature.executor.runtime.ActiveWindowOwner
 import cn.worktool.open.feature.executor.runtime.QueryWindowInventory
@@ -121,10 +121,11 @@ class LabStructureSnapshotReceiver:BroadcastReceiver() {
                         val start=request.created;fun budget(){if(request.expired || now()-start !in 0..2000)throw StructureProbeRejected("TIMEOUT")
                             if(!g.current(ticket))throw StructureProbeRejected("SUPERSEDED")}
                         val service=WorkToolAccessibilityService.instance ?: throw StructureProbeRejected("SERVICE_UNAVAILABLE")
-                        val selected=selectedRoot(service,::budget)
-                        body=LabStructureProbeCore.snapshot(Node(selected.first),selected.second,::now,{g.current(ticket) && !request.expired},start)
-                        budget();if(WorkToolAccessibilityService.instance !== service)throw StructureProbeRejected("SERVICE_CHANGED")
-                        if(selectedRoot(service,::budget).second!=selected.second)throw StructureProbeRejected("WINDOW_CHANGED")
+                        body=captureLabStructure(AndroidWindowCaptureSource(service),::budget,
+                            ambiguous={ windows, count, reads -> windowAmbiguity(service,windows,count,reads) },
+                            snapshot={ root, id, checkpoint ->
+                                LabStructureProbeCore.snapshot(Node(root),id,::now,{checkpoint();true},start)
+                            })
                         budget();"OK"
                     } catch(e:StructureProbeRejected){body=null;inventory=e.inventory;ownership=e.ownership;e.code} catch(_:Exception){body=null;"READ_FAILED"}
                     completed.set(Completion(request,ticket,code,body,inventory,ownership));kick()
@@ -172,65 +173,46 @@ class LabStructureSnapshotReceiver:BroadcastReceiver() {
             val file=AtomicFile(File(dir,"result.json"));val output=file.startWrite()
             try { output.write(bytes);file.finishWrite(output) } catch(e:Exception){file.failWrite(output);throw e}
         }
-        private fun selectedRoot(service:WorkToolAccessibilityService,budget:()->Unit):Pair<AccessibilityNodeInfo,Int> {
-            budget();val windows=service.windows.orEmpty();budget()
-            if(windows.size>LabWindowOwnership.WINDOW_LIMIT)throw StructureProbeRejected("WINDOW_LIMIT")
-            val metadata=windows.map { w->budget();listOf(w.isActive,w.isFocused,w.type==AccessibilityWindowInfo.TYPE_APPLICATION) to w }
-            val applicationCount=metadata.count { it.first[2] }
-            if(applicationCount!=1) {
-                // Diagnostic-only root metadata. Never select a usable page or traverse children after rejection.
-                budget()
-                val activeRead=runCatching { service.rootInActiveWindow }
-                budget()
-                val active=activeRead.getOrNull()
-                val owner=runCatching {
-                    val packageName=active?.packageName?.toString()
-                    when {
-                        activeRead.isFailure -> ActiveWindowOwner.UNKNOWN
-                        active==null -> ActiveWindowOwner.MISSING
-                        packageName==null -> ActiveWindowOwner.UNKNOWN
-                        packageName==LabStructureProbeCore.PACKAGE -> ActiveWindowOwner.TARGET
-                        else -> ActiveWindowOwner.OTHER
-                    }
-                }.getOrDefault(ActiveWindowOwner.UNKNOWN)
-                val activeId=runCatching { active?.windowId }.getOrNull()
-                val inventory=windowRejectionInventory(windows,owner,activeId,budget,triggerApplications=applicationCount)
-                val ownership=LabWindowOwnership.inspect(windows.map { window -> object:OwnershipWindow {
-                    override fun facts()=ownerFacts(window)
-                    override fun currentFacts():OwnershipWindowFacts? {
-                        check(WorkToolAccessibilityService.instance === service)
-                        // Reacquire a new accessibility-window list, never reread the captured snapshot.
-                        val current=service.windows.orEmpty()
-                        if(current.size>LabWindowOwnership.WINDOW_LIMIT)return null
-                        val matches=current.filter { it.id==window.id }
-                        val found=matches.singleOrNull() ?: return null
-                        val facts=ownerFacts(found)
-                        check(WorkToolAccessibilityService.instance === service)
-                        return facts
-                    }
-                    override fun rootFacts():OwnershipRootFacts? {
-                        check(WorkToolAccessibilityService.instance === service)
-                        val root=window.root ?: return null
-                        try {
-                            val facts=OwnershipRootFacts(root.windowId,root.packageName?.toString())
-                            check(WorkToolAccessibilityService.instance === service)
-                            return facts
-                        } finally { root.recycle() }
-                    }
-                } },activeId,budget)
-                throw StructureProbeRejected("APPLICATION_WINDOW_AMBIGUOUS",inventory,ownership)
+        private fun windowAmbiguity(
+            service: WorkToolAccessibilityService,
+            windows: List<AccessibilityWindowInfo>,
+            applicationCount: Int,
+            reads: WindowCaptureReads<AccessibilityWindowInfo, AccessibilityNodeInfo>,
+        ): StructureProbeRejected {
+            // This path records a refusal. It never selects a usable page or traverses children.
+            val budget = reads::checkpoint
+            val activeRead = runCatching { reads.activeRoot()?.let(reads::rootFacts) }
+            budget()
+            val active = activeRead.getOrNull()
+            val owner = when {
+                activeRead.isFailure -> ActiveWindowOwner.UNKNOWN
+                active == null -> ActiveWindowOwner.MISSING
+                active.packageName == null -> ActiveWindowOwner.UNKNOWN
+                active.packageName == LabStructureProbeCore.PACKAGE -> ActiveWindowOwner.TARGET
+                else -> ActiveWindowOwner.OTHER
             }
-            val foreground=metadata.filter { it.first[0] || it.first[1] }
-            val selected=foreground.singleOrNull() ?: throw StructureProbeRejected("FOREGROUND_AMBIGUOUS")
-            val window=selected.second
-            if(!selected.first[0] || !selected.first[1] || !selected.first[2])throw StructureProbeRejected("FOREGROUND_INVALID")
-            val active=service.rootInActiveWindow ?: throw StructureProbeRejected("ACTIVE_ROOT_MISSING");budget()
-            if(active.packageName?.toString()!=LabStructureProbeCore.PACKAGE)throw StructureProbeRejected("FOREIGN_FOREGROUND")
-            val root=window.root ?: throw StructureProbeRejected("WINDOW_ROOT_MISSING");budget()
-            val facts=QueryWindowFacts(true,active.windowId,foreground.size,selected.first[0],selected.first[1],selected.first[2],window.id,
-                true,root.packageName?.toString()==LabStructureProbeCore.PACKAGE,root.windowId)
-            if(QueryWindowPolicy.rejection(facts)!=null)throw StructureProbeRejected("WINDOW_POLICY_REJECTED")
-            budget();return root to root.windowId
+            val activeId = active?.windowId
+            val inventory=windowRejectionInventory(windows,owner,activeId,budget,triggerApplications=applicationCount)
+            val ownership=LabWindowOwnership.inspect(windows.map { window -> object:OwnershipWindow {
+                override fun facts()=ownerFacts(window)
+                override fun currentFacts():OwnershipWindowFacts? {
+                    check(WorkToolAccessibilityService.instance === service)
+                    // Reacquire a new accessibility-window list, never reread the captured snapshot.
+                    val current=service.windows.orEmpty()
+                    if(current.size>LabWindowOwnership.WINDOW_LIMIT)return null
+                    val matches=current.filter { it.id==window.id }
+                    val found=matches.singleOrNull() ?: return null
+                    val facts=ownerFacts(found)
+                    check(WorkToolAccessibilityService.instance === service)
+                    return facts
+                }
+                override fun rootFacts(): OwnershipRootFacts? {
+                    val root = reads.root(window) ?: return null
+                    val facts = reads.rootFacts(root)
+                    return OwnershipRootFacts(facts.windowId, facts.packageName)
+                }
+            } },activeId,budget)
+            return StructureProbeRejected("APPLICATION_WINDOW_AMBIGUOUS",inventory,ownership)
         }
         private fun ownerFacts(window:AccessibilityWindowInfo):OwnershipWindowFacts {
             val bounds=Rect();window.getBoundsInScreen(bounds)
