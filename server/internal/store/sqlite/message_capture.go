@@ -380,6 +380,20 @@ func parseCaptureBody(raw json.RawMessage, now time.Time) (v captureBody, canoni
 	}
 	c := v.Capture
 	if c.GrantID != nil || c.CaptureMode != nil {
+		// encoding/json accepts case aliases for struct fields. Only the
+		// canonical new marker names may acquire a bounded grant.
+		var original struct {
+			Capture map[string]json.RawMessage `json:"capture"`
+		}
+		if json.Unmarshal(raw, &original) != nil || original.Capture["grantId"] == nil || original.Capture["captureMode"] == nil {
+			return v, nil, errors.New("MESSAGE_OBSERVATION_INVALID_CAPTURE_MODE")
+		}
+		for key := range original.Capture {
+			if (key != "grantId" && strings.EqualFold(key, "grantId")) ||
+				(key != "captureMode" && strings.EqualFold(key, "captureMode")) {
+				return v, nil, errors.New("MESSAGE_OBSERVATION_INVALID_CAPTURE_MODE")
+			}
+		}
 		var mode string
 		if json.Unmarshal(c.GrantID, &v.boundedGrant) != nil || json.Unmarshal(c.CaptureMode, &mode) != nil ||
 			!captureScopeNonce.MatchString(v.boundedGrant) || mode != CaptureSingleSnapshot {

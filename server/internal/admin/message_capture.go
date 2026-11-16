@@ -93,6 +93,21 @@ func (s *Server) handleCaptureGrantCreate(w http.ResponseWriter, r *http.Request
 		(&adminError{400, "INVALID_APPROVAL", "One explicit scoped approval required"}).write(w)
 		return
 	}
+	if req.CaptureMode != "" {
+		// The optional new field is explicit and case-sensitive even though
+		// the existing Go struct decoder accepts case aliases.
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil || fields["captureMode"] == nil {
+			(&adminError{400, "INVALID_APPROVAL", "Canonical captureMode field required"}).write(w)
+			return
+		}
+		for key := range fields {
+			if key != "captureMode" && strings.EqualFold(key, "captureMode") {
+				(&adminError{400, "INVALID_APPROVAL", "Canonical captureMode field required"}).write(w)
+				return
+			}
+		}
+	}
 	id, e := s.queryRetention.CreateCaptureGrant(r.Context(), req, "authenticated-admin", s.now().UTC())
 	if e != nil {
 		status := 409

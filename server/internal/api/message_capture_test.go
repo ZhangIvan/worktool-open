@@ -275,6 +275,27 @@ func TestCaptureRejectsUnknownOrMalformedModeBeforeGrantCreation(t *testing.T) {
 			t.Fatal("unsupported mode did not fail strict request decoding", response.Code)
 		}
 	}
+	delete(f.approval, "captureMode")
+	for _, fields := range []map[string]any{
+		{"CaptureMode": sqlite.CaptureSingleSnapshot},
+		{"CAPTUREMODE": sqlite.CaptureSingleSnapshot},
+		{"captureMode": sqlite.CaptureSingleSnapshot, "CaptureMode": sqlite.CaptureSingleSnapshot},
+	} {
+		for key, value := range fields {
+			f.approval[key] = value
+		}
+		raw, err := json.Marshal(f.approval)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := f.call(t, "POST", "/api/v1/admin/message-observations/grants", string(raw), f.token)
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("noncanonical mode key response = %d, want 400", response.Code)
+		}
+		for key := range fields {
+			delete(f.approval, key)
+		}
+	}
 	if count := passiveCount(t, f.db, "d2_message_capture_grants_v1"); count != "1" {
 		t.Fatal("malformed mode created a grant")
 	}
@@ -748,6 +769,10 @@ func TestCaptureReplacementRejectsPersistentGrantModeConfusion(t *testing.T) {
 		"missing-grant":           {"captureMode": sqlite.CaptureSingleSnapshot},
 		"null-grant":              {"grantId": nil, "captureMode": sqlite.CaptureSingleSnapshot},
 		"unknown-mode":            {"grantId": replacement.ID, "captureMode": "single_snapshot_v2"},
+		"grant-alias-upper":       {"GrantID": replacement.ID, "captureMode": sqlite.CaptureSingleSnapshot},
+		"grant-alias-title":       {"GrantId": replacement.ID, "captureMode": sqlite.CaptureSingleSnapshot},
+		"mode-alias":              {"grantId": replacement.ID, "CaptureMode": sqlite.CaptureSingleSnapshot},
+		"canonical-with-alias":    {"grantId": replacement.ID, "GrantId": replacement.ID, "captureMode": sqlite.CaptureSingleSnapshot, "CaptureMode": sqlite.CaptureSingleSnapshot},
 	} {
 		if duplicate, receipt, err := submit("invalid-"+name, markedCaptureBody(t, fields)); err == nil || receipt != nil || duplicate {
 			t.Fatal("unbound observation accepted", name)
