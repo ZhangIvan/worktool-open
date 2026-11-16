@@ -177,12 +177,13 @@ class BestEffortSessionTest {
             put("meta",codec.metaElement(FrameMeta(2,now,nonce,FrameAuth.hmacHex(token,"",id,1,now,nonce,FrameAuth.payloadDigestOfList(null)),1,id,"",1))) }.toString()
     }
     private fun bean()=WeworkMessageBean(203,roomType=1,extras=mapOf("targetRoom" to JsonPrimitive("synthetic room"),"receivedContent" to JsonPrimitive("synthetic message"),"epoch" to JsonPrimitive(1),"ts" to JsonPrimitive(now),"originalCreatedAt" to JsonPrimitive(now)))
-    private data class Running(val loop: DeviceSessionLoop,val wire: FakeTransport,val builder: FrameBuilder,val scheduler: ImmediateScheduler)
+    private data class Running(val loop: DeviceSessionLoop,val wire: FakeTransport,val builder: FrameBuilder,val scheduler: ImmediateScheduler, val journal: InMemoryJournalStore)
     private fun running(store: Store,effects: AtomicInteger,pause: PauseManager=NeverPausedPauseManager(), registry: ExecutorRegistry=ExecutorRegistry.of(CountingSendTextExecutor(effects)), trusted: TrustedTextConfiguration? = null, ui: UiDriver = StubDriver(), experimental: BestEffortTextConfiguration? = null, captureResponse:((Long,JsonObject?)->Unit)?=null, ordinary:Boolean=false, configVersion: () -> Long? = { 0L }, dryRun: () -> Boolean = { false }, events: MutableList<String> = mutableListOf(),
         ordinaryClaims: OrdinarySendClaimStore? = null, ordinaryReview: TrustedSendV2Configuration? = null): Running {
         val wire=FakeTransport();val mode=if(ordinary)null else ReliableMode(store);val scheduler=ImmediateScheduler()
+        val journal=InMemoryJournalStore()
         val loop=DeviceSessionLoop(DeviceCredentials(scope.deviceId,tokenHex,1,wsPath="/synthetic"),"https://example.invalid",crypto,
-            InMemoryJournalStore(),scheduler,{now},registry,{ui},pause,
+            journal,scheduler,{now},registry,{ui},pause,
             transportFactory=FakeTransport.Factory(wire),reliableMode=mode,retryCountProvider={5},trustedText=trusted,bestEffortText=experimental,configurationVersion=configVersion,dryRunGate=dryRun,onEvent={events.add(it)},
             executionQueueFactory={DirectCommandExecutionQueue()},onCaptureScopeResponse=captureResponse,
             ordinarySendClaims=ordinaryClaims,ordinaryTrustedSendV2=ordinaryReview)
@@ -191,7 +192,7 @@ class BestEffortSessionTest {
         val helloId=(codec.decode(wire.sent.first()) as WireMessage.Control).control.meta.eventId
         val ready=JsonObject(scope.fields()+mapOf("kind" to JsonPrimitive("reliable_ready"),"helloEventId" to JsonPrimitive(helloId)))
         if(!ordinary)wire.serverMessage(builder.build(3,encrypt=true,reliablePayload=JsonArray(listOf(ready))).text)
-        return Running(loop,wire,builder,scheduler)
+        return Running(loop,wire,builder,scheduler,journal)
     }
     @Test fun actualCaptureFactoryBodyCannotEnterGenericReportAdmission() {
         val bean = OriginalApkTextTreeProfileTest().actualProducerBean()
@@ -292,6 +293,104 @@ class BestEffortSessionTest {
         control.revoke();assertFalse(control.admit(generation,bean))
         val last=r.wire.sent.size;monotonic+=20000;r.scheduler.tick(1000);assertEquals(last,r.wire.sent.size)
         control.stop();r.loop.stop()
+    }
+
+    @Test fun matchingRenewalAtOriginalDeadlineCannotRestoreLocalApproval() {
+        verifyCaptureRenewal(arrival = 10_100L)
+    }
+
+    @Test fun matchingRenewalAfterOriginalDeadlineCannotRestoreLocalApproval() {
+        verifyCaptureRenewal(arrival = 10_101L)
+    }
+
+    @Test fun reviewWorkCannotCarryARenewalPastTheOriginalDeadline() {
+        verifyCaptureRenewal(arrival = 10_099L, finishReviewAt = 10_100L)
+    }
+
+    @Test fun matchingRenewalBeforeOriginalDeadlinePreservesLocalApproval() {
+        verifyCaptureRenewal(arrival = 10_099L, expectRenewed = true)
+    }
+
+    private fun verifyCaptureRenewal(
+        arrival: Long,
+        finishReviewAt: Long? = null,
+        expectRenewed: Boolean = false,
+    ) {
+        val response = Json.parseToJsonElement(
+            java.io.File("src/test/resources/capture-scope-actual-server-response.json").readText(Charsets.UTF_8)
+        ).jsonArray.single().jsonObject
+        now = response.getValue("serverTime").jsonPrimitive.long
+        val initialNonce = response.getValue("nonce").jsonPrimitive.content
+        val grant = response.getValue("scopes").jsonArray.single().jsonObject.getValue("grantId").jsonPrimitive.content
+        val renewalNonce = "e".repeat(32)
+        val explicitRefreshNonce = "f".repeat(32)
+        val nonces = listOf(initialNonce, renewalNonce, explicitRefreshNonce).iterator()
+        val review = "b".repeat(64)
+        var controller: RuntimeCaptureConsent? = null
+        val r = running(Store(scope), AtomicInteger(), registry = ExecutorRegistry.of(), ordinary = true,
+            captureResponse = { generation, body -> controller?.receive(generation, body) })
+        var monotonic = 100L
+        var advanceDuringReview = false
+        val consent = CaptureConsent("synthetic-renewal-identity", {
+            if (advanceDuringReview && finishReviewAt != null) monotonic = finishReviewAt
+            review
+        }, { now }, { monotonic }, nonces::next)
+        val control = RuntimeCaptureConsent(consent, r.loop, r.scheduler) { { review } }
+        controller = control
+        fun receive(nonce: String) {
+            val body = JsonArray(listOf(JsonObject(response + ("nonce" to JsonPrimitive(nonce)))))
+            r.wire.serverMessage(r.builder.build(2, commandId = "", encrypt = true, reliablePayload = body).text)
+        }
+        val bean = OriginalApkTextTreeProfileTest().actualProducerBean()
+        val generation = r.loop.captureScopeGeneration()!!
+        try {
+            control.begin()
+            r.scheduler.tick(0)
+            receive(initialNonce)
+            assertFalse(control.rows().single().approved)
+            var approved = false
+            control.decide(grant, true) { approved = it }
+            r.scheduler.tick(0)
+            assertTrue(approved)
+            assertTrue(consent.allowsBean(generation, bean))
+
+            monotonic = 5_100L
+            val beforeRenewal = r.wire.sent.size
+            r.scheduler.tick(1000)
+            assertEquals(beforeRenewal + 1, r.wire.sent.size)
+            monotonic = arrival
+            advanceDuringReview = true
+            receive(renewalNonce)
+            advanceDuringReview = false
+
+            val beforeAdmission = r.wire.sent.size
+            assertEquals(expectRenewed, control.admit(generation, bean))
+            assertEquals(beforeAdmission + if (expectRenewed) 1 else 0, r.wire.sent.size)
+            assertEquals(if (expectRenewed) 1 else 0, r.journal.captureReceipts(now).size)
+            if (expectRenewed) {
+                assertTrue(control.rows().single().approved)
+                assertTrue(consent.allowsBean(generation, bean))
+            } else {
+                assertFalse(consent.isActive())
+                assertTrue(control.rows().isEmpty())
+                assertFalse(consent.allowsBean(generation, bean))
+                r.scheduler.tick(1000)
+                assertEquals(beforeAdmission, r.wire.sent.size)
+
+                control.begin()
+                r.scheduler.tick(0)
+                receive(explicitRefreshNonce)
+                assertFalse(control.rows().single().approved)
+                assertFalse(consent.allowsBean(generation, bean))
+                val afterExplicitRefresh = r.wire.sent.size
+                assertFalse(control.admit(generation, bean))
+                assertEquals(afterExplicitRefresh, r.wire.sent.size)
+                assertTrue(r.journal.captureReceipts(now).isEmpty())
+            }
+        } finally {
+            control.stop()
+            r.loop.stop()
+        }
     }
 
     @Test fun actualServerResponseBytesRequireLocalConsentAndShareAtomicRevokeWireBoundary() {

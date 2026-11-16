@@ -79,7 +79,10 @@ internal class CaptureConsent(
     @Synchronized fun receive(current:Long,body:JsonObject?) {
         if(!active)return
         try {
-            check(current==generation && pending!=null && monotonic()-requestAt in 0 until 10000)
+            val receivedAt = monotonic()
+            val previousLeaseEnd = leaseEnd
+            check(previousLeaseEnd == 0L || receivedAt < previousLeaseEnd)
+            check(current==generation && pending!=null && receivedAt-requestAt in 0 until 10000)
             val b=body ?: error("Invalid frame")
             check(b.keys==setOf("type","request","nonce","status","serverTime","leaseExpiresAt","scopes"))
             check(b["type"]==JsonPrimitive(904) && b["request"]==JsonPrimitive("capture_scope_v1") && b["nonce"]==JsonPrimitive(pending))
@@ -96,11 +99,13 @@ internal class CaptureConsent(
             check(expires-server==10000L)
             val incoming=list.map { CaptureScope.parse(it,server) };check(incoming.map { it.id }.distinct().size==incoming.size)
             if(incoming.isEmpty()){approvals.clear();stop("服务器范围为空，已撤销本地读取资格");return}
-            scopes=incoming
             val validFingerprints=incoming.mapNotNull { scope->reviewFor(scope)?.let { scope.fingerprint(identity,it) } }.toSet()
+            val renewedLeaseEnd = requestAt + minOf(10_000L, incoming.minOf { it.expiresAt-server })
+            val reviewedAt = monotonic()
+            check(reviewedAt < renewedLeaseEnd && (previousLeaseEnd == 0L || reviewedAt < previousLeaseEnd))
+            scopes=incoming
             approvals.entries.removeAll { it.value.fingerprint !in validFingerprints }
-            leaseEnd=requestAt+minOf(10000L,incoming.minOf { it.expiresAt-server })
-            check(monotonic()<leaseEnd)
+            leaseEnd=renewedLeaseEnd
             status="范围已同步；仍需本机明确同意，显示标题类包含同名会话"
         } catch(_:Exception) { stop("范围响应无效或过期；已停止同步与采集") }
     }
