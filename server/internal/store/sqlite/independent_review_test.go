@@ -18,7 +18,7 @@ func TestIndependentReviewRejectNullList(t *testing.T) {
 func TestIndependentReviewRejectPartialMapping(t *testing.T) {
 	ctx := context.Background()
 	db, q, _ := queryRetentionFixture(t)
-	in, e := db.OpenSyntheticReliableInbox(ctx, DefaultReliableLimits())
+	in, e := db.OpenReliableInbox(ctx, DefaultReliableLimits())
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -32,7 +32,7 @@ func TestIndependentReviewRejectPartialMapping(t *testing.T) {
 func TestIndependentReviewExpiredNewEventNoRawBody(t *testing.T) {
 	ctx := context.Background()
 	db, q, now := queryRetentionFixture(t)
-	in, e := db.OpenSyntheticReliableInbox(ctx, DefaultReliableLimits())
+	in, e := db.OpenReliableInbox(ctx, DefaultReliableLimits())
 	if e != nil {
 		t.Fatal(e)
 	}

@@ -86,7 +86,7 @@ func controlledRetentionTick(ctx context.Context, hub *gateway.Hub) error {
 	if err := hub.SweepSyntheticQueryRetention(ctx); err != nil {
 		return err
 	}
-	_, err := hub.ProcessSyntheticReliableBatch(ctx, 32)
+	_, err := hub.ProcessReliableBatch(ctx, 32)
 	return err
 }
 

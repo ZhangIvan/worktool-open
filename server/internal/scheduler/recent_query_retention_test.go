@@ -37,7 +37,7 @@ func TestRecent505SchedulerTerminalRelease(t *testing.T) {
 				result.ErrorCode = 1
 			}
 			if route == "reliable-success" {
-				if _, e = f.db.OpenSyntheticReliableInbox(ctx, sqlite.DefaultReliableLimits()); e != nil {
+				if _, e = f.db.OpenReliableInbox(ctx, sqlite.DefaultReliableLimits()); e != nil {
 					t.Fatal(e)
 				}
 				tx, e := f.db.Tx(ctx)

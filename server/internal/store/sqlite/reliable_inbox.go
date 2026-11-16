@@ -12,8 +12,13 @@ import (
 	"time"
 )
 
-// ReliableInbox is an explicitly opened, synthetic-only candidate. There is no
-// production flag, startup worker, migration, import, retention or deletion path.
+// ReliableInbox is an explicitly opened candidate whose transactional kernel
+// serves both synthetic acceptance and production assembly: the production
+// entry is gateway Hub.EnableProductionReliable (cmd/server -enable-reliable),
+// while synthetic fixtures go through Hub.EnableSyntheticReliableIngest. This
+// package still provides no automatic worker, migration, import, retention or
+// deletion path: the production worker is started explicitly by cmd/server
+// after boot-time assembly, and synthetic loops are driven by tests.
 // The legacy schema gate still runs in Open before this extension is reachable.
 // Raw command payload leaves 16 KiB for stable timing/epoch and the receiver ledger wrapper.
 const ReliableMaxCommandPayloadBytes = 240 << 10
@@ -47,7 +52,12 @@ type ReliableRecord struct {
 	NextAttempt                                                 int64
 }
 
-func (db *DB) OpenSyntheticReliableInbox(ctx context.Context, limits ReliableLimits) (*ReliableInbox, error) {
+// OpenReliableInbox is the shared transactional kernel for the reliable plane.
+// It performs no identity assignment and no production policy; callers (the
+// synthetic fixture entry and the production assembly in the gateway) decide
+// how incarnations are resolved. Opening is explicit and fail-closed: partial
+// or unknown schema namespaces abort with no automatic migration.
+func (db *DB) OpenReliableInbox(ctx context.Context, limits ReliableLimits) (*ReliableInbox, error) {
 	if limits.MaxRows < 1 || limits.MaxDeviceRows < 1 || limits.MaxBytes < 1 || limits.MaxDeviceBytes < 1 || limits.MaxEventBytes < 1 || limits.MaxAttempts < 1 {
 		return nil, errors.New("invalid reliable limits")
 	}

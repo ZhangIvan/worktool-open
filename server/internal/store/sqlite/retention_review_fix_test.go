@@ -18,7 +18,7 @@ func TestRetentionFixAdmissionDeadlineMatrix(t *testing.T) {
 					ctx := context.Background()
 					db, q, now := queryRetentionFixture(t)
 					queryRetentionConfig(t, q, mode, true, now)
-					in, e := db.OpenSyntheticReliableInbox(ctx, DefaultReliableLimits())
+					in, e := db.OpenReliableInbox(ctx, DefaultReliableLimits())
 					if e != nil {
 						t.Fatal(e)
 					}
@@ -90,7 +90,7 @@ func TestRetentionFixDispositionSchemaAndAssembly(t *testing.T) {
 		t.Run(ddl[:min(35, len(ddl))], func(t *testing.T) {
 			ctx := context.Background()
 			db, q, _ := queryRetentionFixture(t)
-			in, e := db.OpenSyntheticReliableInbox(ctx, DefaultReliableLimits())
+			in, e := db.OpenReliableInbox(ctx, DefaultReliableLimits())
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -120,7 +120,7 @@ func TestRetentionFixDispositionSchemaAndAssembly(t *testing.T) {
 	}
 	ctx := context.Background()
 	db, q, _ := queryRetentionFixture(t)
-	in, e := db.OpenSyntheticReliableInbox(ctx, DefaultReliableLimits())
+	in, e := db.OpenReliableInbox(ctx, DefaultReliableLimits())
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -131,7 +131,7 @@ func TestRetentionFixDispositionSchemaAndAssembly(t *testing.T) {
 	if e = in.EnableSyntheticQueryRetention(ctx, q); e != nil {
 		t.Fatal(e)
 	}
-	next, e := db.OpenSyntheticReliableInbox(ctx, DefaultReliableLimits())
+	next, e := db.OpenReliableInbox(ctx, DefaultReliableLimits())
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -144,7 +144,7 @@ func TestRetentionFixCrossOwnerUncertainCommit(t *testing.T) {
 		t.Run(owner, func(t *testing.T) {
 			ctx := context.Background()
 			db, q, now := queryRetentionFixture(t)
-			in, e := db.OpenSyntheticReliableInbox(ctx, DefaultReliableLimits())
+			in, e := db.OpenReliableInbox(ctx, DefaultReliableLimits())
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -174,7 +174,7 @@ func TestRetentionFixCrossOwnerUncertainCommit(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			fresh, e := db.OpenSyntheticReliableInbox(ctx, DefaultReliableLimits())
+			fresh, e := db.OpenReliableInbox(ctx, DefaultReliableLimits())
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -214,7 +214,7 @@ func TestRetentionFixExpiryMaintenanceAtEntry(t *testing.T) {
 		t.Run(entry, func(t *testing.T) {
 			ctx := context.Background()
 			db, q, now := queryRetentionFixture(t)
-			in, e := db.OpenSyntheticReliableInbox(ctx, DefaultReliableLimits())
+			in, e := db.OpenReliableInbox(ctx, DefaultReliableLimits())
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -267,7 +267,7 @@ func TestRetentionFixSchemaCaseAndLiteralBoundaries(t *testing.T) {
 	ctx := context.Background()
 	t.Run("uppercase-disposition", func(t *testing.T) {
 		db, q, _ := queryRetentionFixture(t)
-		in, e := db.OpenSyntheticReliableInbox(ctx, DefaultReliableLimits())
+		in, e := db.OpenReliableInbox(ctx, DefaultReliableLimits())
 		if e != nil {
 			t.Fatal(e)
 		}

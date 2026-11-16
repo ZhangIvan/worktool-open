@@ -100,6 +100,24 @@ func pairingOwnerRealmTx(ctx context.Context, tx *sql.Tx) (string, error) {
 	return realm, nil
 }
 
+// PairingOwnerNamespacePresent reports whether the internal pairing-owner
+// namespace is fully present. Boot assembly of the production reliable plane
+// requires it: a negotiated pairing always writes both halves (recovery_pairings
+// assertions and pairing_owner_* provenance) atomically, so a missing or partial
+// namespace is a database anomaly and must fail closed rather than be repaired.
+func (db *DB) PairingOwnerNamespacePresent(ctx context.Context) (bool, error) {
+	var present bool
+	err := db.withTx(ctx, func(tx *sql.Tx) error {
+		var e error
+		present, e = pairingOwnerSchemaPresent(ctx, tx)
+		return e
+	})
+	if err != nil {
+		return false, err
+	}
+	return present, nil
+}
+
 // CurrentPairingOwnerTx verifies the persisted owner against current device
 // credentials. Missing ownership is legacy, never a request to create ownership.
 // A nil transaction opens a consistent read snapshot and performs no writes.

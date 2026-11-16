@@ -17,7 +17,7 @@ func reliableStore(t *testing.T) (*DB, *ReliableInbox) {
 		t.Fatal(e)
 	}
 	t.Cleanup(func() { db.Close() })
-	in, e := db.OpenSyntheticReliableInbox(context.Background(), DefaultReliableLimits())
+	in, e := db.OpenReliableInbox(context.Background(), DefaultReliableLimits())
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -79,7 +79,7 @@ func TestReliableStoreFileReopenAndDefaultDisabled(t *testing.T) {
 	if e != nil || rows[0][0] != "0" {
 		t.Fatal("default changed namespace", rows, e)
 	}
-	in, e := db.OpenSyntheticReliableInbox(ctx, DefaultReliableLimits())
+	in, e := db.OpenReliableInbox(ctx, DefaultReliableLimits())
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -99,7 +99,7 @@ func TestReliableStoreFileReopenAndDefaultDisabled(t *testing.T) {
 	if e != nil || rows[0][0] != "PENDING" || rows[0][1] != r.Payload || rows[0][2] != r.Receipt {
 		t.Fatal(rows, e)
 	}
-	in, e = db.OpenSyntheticReliableInbox(ctx, DefaultReliableLimits())
+	in, e = db.OpenReliableInbox(ctx, DefaultReliableLimits())
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -172,7 +172,7 @@ func TestReliableStoreRejectsWrongSchema(t *testing.T) {
 	if _, e = db.Exec(ctx, `CREATE TABLE reliable_inbox_v1(scope,device_id,event_id,identity,payload,receipt,state,attempts,next_attempt,created_at,last_error)`); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = db.OpenSyntheticReliableInbox(ctx, DefaultReliableLimits()); e == nil {
+	if _, e = db.OpenReliableInbox(ctx, DefaultReliableLimits()); e == nil {
 		t.Fatal("unknown shape accepted")
 	}
 }
@@ -189,7 +189,7 @@ func TestReliableStoreRejectsFileNoJournal(t *testing.T) {
 			if _, err = db.Exec(ctx, "PRAGMA journal_mode="+mode); err != nil {
 				t.Fatal(err)
 			}
-			if _, err = db.OpenSyntheticReliableInbox(ctx, DefaultReliableLimits()); err == nil {
+			if _, err = db.OpenReliableInbox(ctx, DefaultReliableLimits()); err == nil {
 				t.Fatal("unsafe file journal enabled")
 			}
 			rows, err := db.QueryDump(ctx, `SELECT count(*) FROM sqlite_master WHERE name LIKE 'reliable_%'`)
@@ -235,7 +235,7 @@ func TestReliableStoreRejectsFutureNamespaceAndCorruptRow(t *testing.T) {
 	if _, err := db.Exec(ctx, `CREATE TABLE reliable_inbox_v2(id INTEGER)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.OpenSyntheticReliableInbox(ctx, DefaultReliableLimits()); err == nil {
+	if _, err := db.OpenReliableInbox(ctx, DefaultReliableLimits()); err == nil {
 		t.Fatal("future reliable namespace accepted")
 	}
 }

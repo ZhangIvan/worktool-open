@@ -57,7 +57,7 @@ func TestIndependentD2PreservesUnboundNonQueryDrain(t *testing.T) {
 	if e != nil {
 		t.Fatal("valid non-D2 event was not admitted", e)
 	}
-	n, e := h.ProcessSyntheticReliableBatch(ctx, 1)
+	n, e := h.ProcessReliableBatch(ctx, 1)
 	if e != nil || n != 1 || calls != 1 {
 		t.Fatalf("NON_QUERY_DRAIN_REGRESSION: n=%d callback=%d err=%v", n, calls, e)
 	}

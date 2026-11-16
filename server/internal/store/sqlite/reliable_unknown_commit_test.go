@@ -65,7 +65,7 @@ func TestReliableUnknownSuccessfulCommitReopen(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			in, err := db.OpenSyntheticReliableInbox(ctx, DefaultReliableLimits())
+			in, err := db.OpenReliableInbox(ctx, DefaultReliableLimits())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -82,7 +82,7 @@ func TestReliableUnknownSuccessfulCommitReopen(t *testing.T) {
 			fail := &atomic.Bool{}
 			db.sql = sql.OpenDB(commitCleanupConnector{base: reliableUnknownDriver{base, fail}, dsn: path + "?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"})
 			db.sql.SetMaxOpenConns(1)
-			in, err = db.OpenSyntheticReliableInbox(ctx, DefaultReliableLimits())
+			in, err = db.OpenReliableInbox(ctx, DefaultReliableLimits())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -111,7 +111,7 @@ func TestReliableUnknownSuccessfulCommitReopen(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			in, err = db.OpenSyntheticReliableInbox(ctx, DefaultReliableLimits())
+			in, err = db.OpenReliableInbox(ctx, DefaultReliableLimits())
 			if err != nil {
 				t.Fatal(err)
 			}

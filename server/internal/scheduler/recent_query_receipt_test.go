@@ -27,7 +27,7 @@ func TestRecent505DirectReceiptBodyRejected(t *testing.T) {
 			if err = f.db.InsertCommand(ctx, nil, sqlite.Command{CommandID: "recent", Target: testTarget, CommandType: 505, Payload: `{}`, State: "running", CreatedAt: now}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err = f.db.OpenSyntheticReliableInbox(ctx, sqlite.DefaultReliableLimits()); err != nil {
+			if _, err = f.db.OpenReliableInbox(ctx, sqlite.DefaultReliableLimits()); err != nil {
 				t.Fatal(err)
 			}
 			r := &wire.ExecResult{Type: 505, ErrorCode: 0}

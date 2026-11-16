@@ -59,6 +59,14 @@ type Config struct {
 	// ControlledQueryRetentionSynthetic is ephemeral acceptance only, never production.
 	ControlledQueryRetentionSynthetic bool
 
+	// EnableReliable（W11 Q2 可靠执行面）：生产可靠面显式装配开关。空 = 默认
+	// 关闭（零装配零行为：不打开 reliable 库、不创建身份、不发 reliable_ready，
+	// 普通通道逐字不变）。非空时值必须等于库内 recovery_authority.realm
+	//（64 位小写 hex；启动装配时对库精确复验，标签不能冒充已认证 realm），
+	// 且必须同时 -enable-query-retention。与 -enable-robot-registry 组合沿用
+	// 既有 X11 规则，不新增例外。
+	EnableReliable string
+
 	// Listen 为 host:port 形式的监听地址。
 	Listen string
 	// TLSCertFile / TLSKeyFile 同时非空时视为启用 TLS。
@@ -219,6 +227,7 @@ func Load(argv []string, environ []string) (Config, error) {
 	fs.BoolVar(&cfg.EnableV1Compat, "enable-v1-compat", cfg.EnableV1Compat, "挂载 v1 兼容 WS 面 /webserver/wework/{robotId}（默认 false；弱鉴权面仅迁移期显式开启，H-2）")
 	fs.BoolVar(&cfg.EnableRobotRegistry, "enable-robot-registry", cfg.EnableRobotRegistry, "enable stable Admin robot registry and immutable ownership; persistent opt-in, no historical backfill")
 	fs.BoolVar(&cfg.EnableCombinedD2Registry, "enable-combined-d2-registry", cfg.EnableCombinedD2Registry, "(X11): explicitly declare D2 query retention combined with immutable robot registry; incompatible consumers degrade per-feature at runtime with audits; without this flag the combination is still rejected")
+	fs.StringVar(&cfg.EnableReliable, "enable-reliable", cfg.EnableReliable, "(W11 Q2) enable production reliable ingest plane; value must equal the database recovery authority realm (64 lowercase hex) and requires -enable-query-retention; empty (default) assembles nothing")
 	// 保留期 config 化（2026-11-05）：单位 = 秒；默认值 = 既有硬编码窗口。
 	var (
 		retentionOutboxDeliveredSec = int64(cfg.RetentionOutboxDelivered / time.Second)
@@ -283,6 +292,24 @@ func (c Config) Validate() error {
 	if c.EnableCombinedD2Registry && !(c.EnableQueryRetention && c.EnableRobotRegistry) {
 		return fmt.Errorf("config: -enable-combined-d2-registry requires both -enable-query-retention and -enable-robot-registry")
 	}
+	// W11 Q2（可靠执行面生产装配）：-enable-reliable 非空 = 显式开启。约束：
+	// (a) 必须同时 -enable-query-retention——retained 503/505/506/507 报文是
+	//     真实消费者的一部分，无 retention 这些类型必然被拒，宁可启动拒启也
+	//     不运行期半残；
+	// (b) 值必须为 64 位小写 hex（realm 形状）；启动装配时还需与库内
+	//     recovery_authority.realm 精确相等（EnableProductionReliable 复验，
+	//     标签不能冒充已认证 realm）；
+	// (c) 与 -enable-robot-registry 组合沿用既有 X11 互斥/显式声明规则——
+	//     reliable ⇒ query-retention，既有 guard 传递生效，不新增例外。
+	//     默认空 = 零装配零行为。
+	if c.EnableReliable != "" {
+		if !c.EnableQueryRetention {
+			return fmt.Errorf("config: -enable-reliable requires -enable-query-retention")
+		}
+		if !IsRealmHex64(c.EnableReliable) {
+			return fmt.Errorf("config: -enable-reliable must be a 64-character lowercase hex realm")
+		}
+	}
 	if c.EnableQueryRetention && (c.ControlledQueryRetentionSynthetic || c.EnableV1Compat) {
 		return fmt.Errorf("config: ordinary query retention cannot use synthetic or v1 compatibility mode")
 	}
@@ -334,4 +361,19 @@ func IsLoopbackHost(host string) bool {
 		return ip.IsLoopback()
 	}
 	return false
+}
+
+// IsRealmHex64 判定 s 是否为 64 位小写十六进制（recovery_authority.realm 的
+// 形状，crypto/rand 32 字节 hex）。大写/非 hex/长度不符均拒绝——与库内
+// newRecoveryIdentifier 的产出形态精确对齐，不放宽。
+func IsRealmHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }

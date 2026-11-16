@@ -226,9 +226,23 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 		}
 	}
 
+	// W11 Q2（可靠执行面生产装配）：-enable-reliable <realm> 显式开启，boot 期
+	// 单次装配（监听前、queryRetention 确定之后）。scope 必须 == 库内
+	// recovery_authority.realm（不等/缺 schema ⇒ 拒启 fail-closed）；身份只消费
+	// 既有配对权威（凭据围栏解析），零新登记。报告处理器 = api 既有事务感知
+	// handler（与合成模式同源）。装配失败 ⇒ 拒启；成功 ⇒ 显式启动生产 worker。
+	if cfg.EnableReliable != "" {
+		if err := hub.EnableProductionReliable(ctx, cfg.EnableReliable, sqlite.DefaultReliableLimits(), srv.HandleEventFrameItemsTx); err != nil {
+			return fmt.Errorf("boot: production reliable assembly: %w", err)
+		}
+	}
+
 	lifecycleErrors := make(chan error, 1)
 	bgCtx, bgStop := context.WithCancel(ctx)
 	defer bgStop()
+	if cfg.EnableReliable != "" {
+		go runReliableWorker(bgCtx, hub, logger)
+	}
 	go func() {
 		// B3（code review）：TTL 扫描器一次瞬时错误（如 SQLITE_BUSY）即 return
 		// 退出 goroutine → E17/E18/E19 全部静默停摆到重启。改为在 Scanner 循环内
@@ -340,6 +354,29 @@ func callbackState(url string) string {
 		return "disabled（默认禁外网）"
 	}
 	return url
+}
+
+// ---- 可靠执行面生产 worker（W11 Q2；仅 -enable-reliable 装配成功后启动）----
+
+// runReliableWorker 生产处理屏障：周期 tick 1s、批 32（与 controlled tick 同参）。
+// 记录级失败 = ProcessReliableBatch 内既有退避/HELD 语义（不变）；批级错误
+// （含毒丸 "reopen required"）= fail-stop：日志一条 + worker 退出，恢复 = 重启
+// 进程（毒丸语义保留不绕过），普通通道不受影响。不自动重放旧任务、不自动恢复
+// 未知结果；ctx 取消即退出。
+func runReliableWorker(ctx context.Context, hub *gateway.Hub, logger *log.Logger) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		if _, err := hub.ProcessReliableBatch(ctx, 32); err != nil && ctx.Err() == nil {
+			logger.Printf("reliable worker stopped after batch error (fail-stop; restart process to recover): %v", err)
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
 }
 
 // ---- 保留清理（服务端可观测与保留清理车道，2026-11-05；ScanQueuedTTL 同形态
