@@ -3,19 +3,26 @@
  */
 package cn.worktool.open.app
 
+import cn.worktool.open.core.accessibility.WorkToolAccessibilityService
 import cn.worktool.open.core.accessibility.rules.MatchSpec
 import cn.worktool.open.core.accessibility.rules.SelectorDef
 import cn.worktool.open.core.accessibility.tree.NodeRect
 import cn.worktool.open.core.accessibility.tree.ScrollDirection
 import cn.worktool.open.core.accessibility.tree.UiNode
+import cn.worktool.open.feature.executor.commands.AccessibilityTrustedTextUi
 import cn.worktool.open.feature.executor.commands.CalibratedChatEvidenceProfile
 import cn.worktool.open.feature.executor.commands.CalibratedChatEvidenceRegistry
+import cn.worktool.open.feature.executor.commands.SendFaultKind
 import cn.worktool.open.feature.executor.commands.SendScope
+import cn.worktool.open.feature.executor.commands.SendWindowWatch
 import cn.worktool.open.feature.executor.runtime.UiDriver
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -58,7 +65,8 @@ class TrustedSendV2AssemblyTest {
         override fun currentActiveRoot(): UiNode = root
         override fun currentRoot(): UiNode = root
         override fun click(node: UiNode) = true
-        override fun inputText(node: UiNode, text: String) = true
+        var inputs = 0
+        override fun inputText(node: UiNode, text: String): Boolean { inputs++; return true }
         override fun scroll(node: UiNode, direction: ScrollDirection) = true
         override fun goBack() = true
         override fun sleep(ms: Long) {}
@@ -117,7 +125,7 @@ class TrustedSendV2AssemblyTest {
             driverProvider = { StubDriver(boundTree()) },
             scopeFor = { room, version -> template(room).copy(appVersion = version) },
             installedTargetVersion = { VERSION },
-            watchProvider = { AccessibilityForeignWindowWatch() },
+            watchProvider = { error("disabled switch must not create a watch") },
         ))
     }
 
@@ -195,53 +203,184 @@ class TrustedSendV2AssemblyTest {
         assertEquals(2L, watch.observedIntrusions)
     }
 
-    @Test
-    fun `mount registers lifecycle listener at assembly and attaches when the service connects later`() {
-        val watch = RecordingWatch("com.example.synth")
-        val listeners = mutableListOf<(cn.worktool.open.core.accessibility.WorkToolAccessibilityService?) -> Unit>()
-        val attached = mutableListOf<Pair<cn.worktool.open.core.accessibility.WorkToolAccessibilityService,
-            cn.worktool.open.core.accessibility.event.AccessibilityEventSink>>()
-        val addListener: (((cn.worktool.open.core.accessibility.WorkToolAccessibilityService?) -> Unit) -> Unit) =
-            { listener -> listeners += listener }
-        val registerSink: ((cn.worktool.open.core.accessibility.WorkToolAccessibilityService,
-            cn.worktool.open.core.accessibility.event.AccessibilityEventSink) -> Unit) =
-            { service, sink -> attached += service to sink }
-        fun mountOnce() = AccessibilityForeignWindowWatchMount.mount(watch, addListener, registerSink)
+    private val foreground = listOf(SendWindowWatch.ForegroundWindowFacts(PKG, 5, active = true, focused = true))
 
-        // assembly frame: NO service yet — a listener is registered (not a silent no-op),
-        // nothing attaches, nothing throws.
-        mountOnce()
-        assertEquals(1, listeners.size)
-        listeners.single().invoke(null)
-        assertTrue(attached.isEmpty())
+    @Test fun lateConnectionReplacementAndStopOwnExactlyOneCurrentListenerAndSink() {
+        val watch = RecordingWatch(PKG)
+        val connections = SendWatchTestConnections()
+        val binding = connections.createBinding(watch)
+        binding.start()
+        binding.start()
+        val callback = connections.listeners.single()
+        assertEquals(1, connections.listenerAdds)
+        assertNull(watch.foreignIntrusionCount())
+        assertNull(watch.foregroundWindows())
 
-        // repeated mount of the same watch registers no second listener
-        mountOnce()
-        assertEquals(1, listeners.size)
+        val first = WorkToolAccessibilityService()
+        val second = WorkToolAccessibilityService()
+        connections.connection(first)
+        connections.connection(first)
+        assertEquals(1, connections.sinkAdds)
+        val oldSink = connections.sinks.single().second
+        oldSink.onAccessibilityEvent(windowEvent("com.other.foreign.app"))
+        assertEquals(1L, watch.foreignIntrusionCount())
 
-        // the service connects LATER: the watch attaches and takes effect on events
-        val serviceA = cn.worktool.open.core.accessibility.WorkToolAccessibilityService()
-        listeners.single().invoke(serviceA)
-        assertEquals(1, attached.size)
-        assertEquals(serviceA, attached.single().first)
-        val sink = attached.single().second
-        sink.onAccessibilityEvent(windowEvent("com.other.foreign.app"))
-        sink.onAccessibilityEvent(windowEvent("com.example.synth"))
-        assertEquals(listOf("com.other.foreign.app", "com.example.synth"), watch.dispatched)
+        connections.connection(second) // No intermediate null frame is required.
+        assertSame(second, connections.sinks.single().first)
+        assertEquals(1, connections.sinkRemoves)
+        assertEquals(2L, watch.foreignIntrusionCount())
+        callback(first)
+        oldSink.onAccessibilityEvent(windowEvent("late.other.app"))
+        assertEquals(2L, watch.foreignIntrusionCount())
+        assertEquals(listOf("com.other.foreign.app"), watch.dispatched)
 
-        // duplicate connect frames for the same instance never double-attach
-        listeners.single().invoke(serviceA)
-        assertEquals(1, attached.size)
+        val newSink = connections.sinks.single().second
+        newSink.onAccessibilityEvent(windowEvent("current.other.app"))
+        assertEquals(3L, watch.foreignIntrusionCount())
+        binding.close()
+        binding.close()
+        callback(second)
+        newSink.onAccessibilityEvent(windowEvent("late.again.app"))
+        binding.start()
+        assertEquals(1, connections.listenerRemoves)
+        assertEquals(2, connections.sinkRemoves)
+        assertTrue(connections.listeners.isEmpty() && connections.sinks.isEmpty())
+        assertNull(watch.foreignIntrusionCount())
+        assertNull(watch.foregroundWindows())
+        assertEquals(listOf("com.other.foreign.app", "current.other.app"), watch.dispatched)
+    }
 
-        // disconnect destroys the registration; a NEW service instance remounts once
-        listeners.single().invoke(null)
-        val serviceB = cn.worktool.open.core.accessibility.WorkToolAccessibilityService()
-        listeners.single().invoke(serviceB)
-        assertEquals(2, attached.size)
-        listeners.single().invoke(serviceB)
-        assertEquals(2, attached.size)
-        // the fresh mount also dispatches (late reconnect keeps the watch effective)
-        attached.last().second.onAccessibilityEvent(windowEvent("com.other.foreign.app"))
-        assertEquals(3, watch.dispatched.size)
+    @Test fun failedPartialRegistrationNeverPublishesHealthyZeroAndWaitsForNewConnection() {
+        val first = WorkToolAccessibilityService()
+        val second = WorkToolAccessibilityService()
+        val connections = SendWatchTestConnections(first)
+        val watch = AccessibilityForeignWindowWatch(PKG, readForeground = { foreground })
+        connections.onSinkAdded = { if (it === first) error("synthetic registration failure") }
+        val binding = connections.createBinding(watch)
+        try {
+            binding.start()
+            assertNull(watch.foreignIntrusionCount())
+            assertNull(watch.foregroundWindows())
+            assertTrue(connections.sinks.isEmpty())
+            assertEquals(1, connections.sinkRemoves)
+            connections.connection(first)
+            assertEquals(1, connections.sinkAdds)
+            connections.connection(second)
+            assertEquals(0L, watch.foreignIntrusionCount())
+            assertEquals(foreground, watch.foregroundWindows())
+            assertSame(second, connections.sinks.single().first)
+        } finally {
+            binding.close()
+        }
+    }
+
+    @Test fun stopAndReplacementDuringRegisterRollbackOnlyTheStaleAttachment() {
+        for (closeDuringAttach in listOf(true, false)) {
+            val first = WorkToolAccessibilityService()
+            val second = WorkToolAccessibilityService()
+            val connections = SendWatchTestConnections(first)
+            val watch = AccessibilityForeignWindowWatch(PKG, readForeground = { foreground })
+            val binding = connections.createBinding(watch)
+            connections.onSinkAdded = {
+                if (it === first) {
+                    if (closeDuringAttach) binding.close() else connections.connection(second)
+                }
+            }
+            binding.start()
+            assertEquals(1, connections.sinkRemoves)
+            if (closeDuringAttach) {
+                assertNull(watch.foreignIntrusionCount())
+                assertTrue(connections.sinks.isEmpty())
+                assertEquals(1, connections.listenerRemoves)
+            } else {
+                assertSame(second, connections.sinks.single().first)
+                assertEquals(foreground, watch.foregroundWindows())
+                assertEquals(0L, watch.foreignIntrusionCount())
+            }
+            binding.close()
+            assertTrue(connections.sinks.isEmpty() && connections.listeners.isEmpty())
+            assertEquals(1, connections.listenerRemoves)
+        }
+    }
+
+    @Test fun listenerFailureAfterSynchronousAttachCleansListenerAndSink() {
+        val service = WorkToolAccessibilityService()
+        val connections = SendWatchTestConnections(service)
+        val watch = AccessibilityForeignWindowWatch(PKG, readForeground = { foreground })
+        val binding = connections.createBinding(watch)
+        connections.onListenerAdded = { error("synthetic listener registration failure") }
+        assertThrows(IllegalStateException::class.java) { binding.start() }
+        assertEquals(1, connections.sinkAdds)
+        assertEquals(1, connections.sinkRemoves)
+        assertEquals(1, connections.listenerRemoves)
+        assertTrue(connections.listeners.isEmpty() && connections.sinks.isEmpty())
+        assertNull(watch.foreignIntrusionCount())
+        assertNull(watch.foregroundWindows())
+        binding.start()
+        binding.close()
+        assertEquals(1, connections.listenerAdds)
+        assertEquals(1, connections.listenerRemoves)
+    }
+
+    @Test fun foregroundReadFailsClosedOnReplacementOrPlatformError() {
+        for (replace in listOf(true, false)) {
+            val first = WorkToolAccessibilityService()
+            val second = WorkToolAccessibilityService()
+            val connections = SendWatchTestConnections(first)
+            var disrupt = false
+            val watch = AccessibilityForeignWindowWatch(PKG, readForeground = {
+                if (disrupt) {
+                    disrupt = false
+                    if (replace) connections.connection(second)
+                    else error("synthetic foreground read failure")
+                }
+                foreground
+            })
+            val binding = connections.createBinding(watch)
+            try {
+                binding.start()
+                assertEquals(foreground, watch.foregroundWindows())
+                disrupt = true
+                assertNull(watch.foregroundWindows())
+                assertEquals(foreground, watch.foregroundWindows())
+                assertEquals(if (replace) 1L else 0L, watch.foreignIntrusionCount())
+            } finally {
+                binding.close()
+            }
+        }
+    }
+
+    @Test fun actionGateRefusesReplacementBetweenCounterAndIdenticalForegroundFacts() {
+        val first = WorkToolAccessibilityService()
+        val second = WorkToolAccessibilityService()
+        val connections = SendWatchTestConnections(first)
+        val watch = AccessibilityForeignWindowWatch(PKG, readForeground = { foreground })
+        val binding = connections.createBinding(watch)
+        binding.start()
+        try {
+            var replaceAfterCounter = false
+            val switching = object : SendWindowWatch by watch {
+                override fun foreignIntrusionCount(): Long? {
+                    val count = watch.foreignIntrusionCount()
+                    if (replaceAfterCounter) {
+                        replaceAfterCounter = false
+                        connections.connection(second)
+                    }
+                    return count
+                }
+            }
+            val driver = StubDriver(boundTree())
+            val ui = AccessibilityTrustedTextUi(driver, registerSyntheticProfile(),
+                template("synthetic-room").copy(windowGeneration = "$PKG#5"), windowWatch = switching)
+            val before = checkNotNull(ui.snapshot())
+            replaceAfterCounter = true
+            assertFalse(ui.inputIfUnchanged(before, "synthetic text"))
+            assertEquals(0, driver.inputs)
+            assertSame(second, connections.sinks.single().first)
+            assertEquals(foreground, watch.foregroundWindows())
+            assertEquals(SendFaultKind.FOREIGN_WINDOW, ui.lastObservationFailure()?.kind)
+        } finally {
+            binding.close()
+        }
     }
 }

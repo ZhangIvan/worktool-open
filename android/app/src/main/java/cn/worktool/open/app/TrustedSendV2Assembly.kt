@@ -93,127 +93,6 @@ class TrustedSendV2Assembly(
     }
 }
 
-/**
- * W1 块 1b 的 Android 实现：基于无障碍事件的外来窗口哨兵。
- *
- * - `foreignIntrusionCount`：统计自进程启动以来观测到的外来窗口状态变化
- *   （TYPE_WINDOW_STATE_CHANGED 且包名 ≠ 受信目标包 ≠ 本应用包）。外来窗口在
- *   两个树轮询之间出现又消失也能被计数（事件驱动的计数器，不依赖树可观测）。
- * - `foregroundWindows`：当前 active/focused 应用窗口清单（服务 windows 快照）。
- * - 任一观测面不可得（服务未连接/框架异常）→ 返回 null；适配器按 fail-closed 处理。
- *
- * 只读哨兵：本类不执行任何动作、不上报任何窗口文本/标题——仅包名/计数。
- */
-internal open class AccessibilityForeignWindowWatch(
-    private val targetPackage: String = WETARGET_PACKAGE,
-    private val selfPackage: String? = null,
-) : SendWindowWatch {
-
-    private val intrusions = java.util.concurrent.atomic.AtomicLong(0L)
-    internal val observedIntrusions: Long get() = intrusions.get()
-
-    /** Event sink facet: call from the accessibility service event dispatch (open for test observation). */
-    open fun onEvent(event: cn.worktool.open.core.accessibility.event.AccessibilityEventSnapshot) {
-        if (event.eventType != WINDOW_STATE_CHANGED) return
-        val pkg = event.packageName
-        if (pkg != null && (pkg == targetPackage || pkg == selfPackage)) return
-        intrusions.incrementAndGet()
-    }
-
-    override fun foreignIntrusionCount(): Long? {
-        val service = cn.worktool.open.core.accessibility.WorkToolAccessibilityService.instance
-            ?: return null
-        return runCatching { service.windows.orEmpty().size }.getOrNull()?.let { observedIntrusions }
-    }
-
-    override fun foregroundWindows(): List<SendWindowWatch.ForegroundWindowFacts>? {
-        val service = cn.worktool.open.core.accessibility.WorkToolAccessibilityService.instance
-            ?: return null
-        return runCatching {
-            // A second active/focused window makes ownership ambiguous. Do not
-            // inspect a window root unless the metadata identifies one candidate.
-            val active = service.windows.orEmpty().singleOrNull { it.isActive || it.isFocused }
-                ?: return@runCatching emptyList()
-            listOf(SendWindowWatch.ForegroundWindowFacts(
-                packageName = active.root?.packageName?.toString(),
-                windowId = active.id,
-                active = active.isActive,
-                focused = active.isFocused,
-            ))
-        }.getOrNull()
-    }
-
-    private companion object {
-        /** android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED (32). */
-        const val WINDOW_STATE_CHANGED = 0x00000020
-    }
-}
-
-/**
- * 事件哨兵注册面（W6 LOW-1 修复：服务就绪回调挂接）。
- *
- * [mount] 经 [WorkToolAccessibilityService.addConnectionListener] 订阅服务生命周期：
- * - 装配时服务未连接 → **不再静默 no-op**：监听器立即登记，`addConnectionListener`
- *   会以当前（null）实例先行回调一次（无服务=零挂接，无副作用）；
- * - 服务**后连接**（onServiceConnected）→ 监听器收到非空实例 → 挂接事件 sink（watch 生效）；
- * - 服务断开/销毁（onDestroy，instance=null）→ 清除该 watch 的挂接登记；同一 watch
- *   在下一次连接的新服务实例上自动重挂（旧服务的 sink 列表随实例销毁废弃，无需摘除）。
- *
- * 幂等：同一 watch 只登记一个连接监听器；对同一服务实例只挂一次 sink；重复 mount
- * 同一 watch 无叠加计数。核心后动作门（[SendWindowWatch] 消费侧）保持不动。
- */
-internal object AccessibilityForeignWindowWatchMount {
-    /** Watches with a connection listener already registered (mount idempotence). */
-    private val listenerRegistered = java.util.Collections.synchronizedSet(HashSet<AccessibilityForeignWindowWatch>())
-
-    /** (watch, service-instance) pairs whose event sink is attached. */
-    private val mounted = java.util.Collections.synchronizedSet(
-        HashSet<Pair<AccessibilityForeignWindowWatch, cn.worktool.open.core.accessibility.WorkToolAccessibilityService>>(),
-    )
-
-    fun mount(watch: AccessibilityForeignWindowWatch) = mount(
-        watch,
-        addListener = { listener -> cn.worktool.open.core.accessibility.WorkToolAccessibilityService.addConnectionListener(listener) },
-        registerSink = { service, sink -> service.addEventSink(sink) },
-    )
-
-    /**
-     * Lifecycle mount with injectable edges (JVM test seam for the connect/disconnect
-     * frames). The listener body and attach/detach bookkeeping below are the production
-     * logic; only the two service touchpoints are injected.
-     */
-    internal fun mount(
-        watch: AccessibilityForeignWindowWatch,
-        addListener: (((cn.worktool.open.core.accessibility.WorkToolAccessibilityService?) -> Unit) -> Unit),
-        registerSink: (cn.worktool.open.core.accessibility.WorkToolAccessibilityService,
-            cn.worktool.open.core.accessibility.event.AccessibilityEventSink) -> Unit,
-    ) {
-        if (!listenerRegistered.add(watch)) return
-        addListener { service -> onServiceChanged(watch, service, registerSink) }
-    }
-
-    /** Connection frame: attach on a (new) non-null instance; clear pairs on disconnect. */
-    internal fun onServiceChanged(
-        watch: AccessibilityForeignWindowWatch,
-        service: cn.worktool.open.core.accessibility.WorkToolAccessibilityService?,
-        registerSink: (cn.worktool.open.core.accessibility.WorkToolAccessibilityService,
-            cn.worktool.open.core.accessibility.event.AccessibilityEventSink) -> Unit,
-    ) {
-        if (service == null) {
-            mounted.removeAll { it.first === watch }
-            return
-        }
-        if (!mounted.add(watch to service)) return
-        val sink = object : cn.worktool.open.core.accessibility.event.AccessibilityEventSink {
-            override fun onAccessibilityEvent(event: cn.worktool.open.core.accessibility.event.AccessibilityEventSnapshot) {
-                watch.onEvent(event)
-            }
-        }
-        runCatching { registerSink(service, sink) }
-            .onFailure { mounted.remove(watch to service) }
-    }
-}
-
 /** Session-level configuration carried into DeviceSessionLoop (mirrors TrustedTextConfiguration). */
 data class TrustedSendV2Configuration(
     /**
@@ -225,6 +104,7 @@ data class TrustedSendV2Configuration(
     /** Installed target (WeCom) version provider; package-manager-backed in production. */
     val installedTargetVersion: () -> String,
     val assembly: TrustedSendV2Assembly,
+    internal val openWindowWatch: (() -> AutoCloseable)? = null,
 )
 
 /**
@@ -237,10 +117,13 @@ internal fun trustedSendV2SessionConfiguration(
     scopeFor: (targetRoom: String, installedVersion: String) -> SendScope,
     installedTargetVersion: () -> String,
     watchProvider: () -> AccessibilityForeignWindowWatch,
+    bindingProvider: (AccessibilityForeignWindowWatch) -> AccessibilityForeignWindowWatchBinding =
+        { AccessibilityForeignWindowWatchBinding(it) },
 ): TrustedSendV2Configuration? {
     if (!TrustedSendV2EnableSwitch.enabled()) return null
     val watch = watchProvider()
-    AccessibilityForeignWindowWatchMount.mount(watch)
     return TrustedSendV2Configuration(scopeFor, installedTargetVersion,
-        TrustedSendV2Assembly(driverProvider(), watch))
+        TrustedSendV2Assembly(driverProvider(), watch),
+        openWindowWatch = { bindingProvider(watch).also { it.start() } },
+    )
 }

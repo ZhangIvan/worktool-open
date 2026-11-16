@@ -382,6 +382,114 @@ class ReliableCommandSessionTest {
         assertEquals(CommandState.UNKNOWN, store.incoming.values.single().state)
     }
 
+    @Test fun actualLoopWatchConfigurationIsLazyAndClosesBothSlotsOnStopOrStartupFailure() {
+        val old = TrustedSendV2EnableSwitch.explicitlyEnabledByUserAdjudication
+        TrustedSendV2EnableSwitch.explicitlyEnabledByUserAdjudication = true
+        try {
+            for ((shareConfiguration, failStart) in listOf(true to false, false to false, false to true)) {
+                val service = cn.worktool.open.core.accessibility.WorkToolAccessibilityService()
+                val connections = SendWatchTestConnections(service)
+                fun configuration() = trustedSendV2SessionConfiguration(
+                    driverProvider = { StubDriver() },
+                    scopeFor = { room, version -> SendScope(scope.deviceId, "synthetic", version, "", room) },
+                    installedTargetVersion = { "offline-version" },
+                    watchProvider = { AccessibilityForeignWindowWatch() },
+                    bindingProvider = connections::createBinding,
+                )!!
+                val reliable = configuration()
+                val ordinary = if (shareConfiguration) reliable else configuration()
+                val queue = if (failStart) object : CommandExecutionQueue {
+                    override fun start() { error("synthetic startup failure after watch attachment") }
+                    override fun submit(task: Runnable): Boolean = false
+                    override fun shutdown() = Unit
+                } else DirectCommandExecutionQueue()
+                val wire = FakeTransport()
+                fun newLoop() = DeviceSessionLoop(
+                    DeviceCredentials(scope.deviceId, tokenHex, 1, wsPath = "/synthetic"),
+                    "https://example.invalid", crypto,
+                    InMemoryJournalStore(), ImmediateScheduler(), { now }, ExecutorRegistry.defaultP0(),
+                    { StubDriver() }, NeverPausedPauseManager(),
+                    transportFactory = FakeTransport.Factory(wire), reliableMode = ReliableMode(Store(scope)),
+                    trustedSendV2 = reliable, ordinaryTrustedSendV2 = ordinary,
+                    executionQueueFactory = { queue },
+                )
+                assertEquals(0, connections.listenerAdds)
+                val neverStarted = newLoop()
+                neverStarted.prepareStart()
+                neverStarted.stop()
+                assertFalse(neverStarted.startPrepared())
+                assertEquals(0, connections.listenerAdds)
+                assertEquals(0, connections.sinkAdds)
+
+                val loop = newLoop()
+                val expected = if (shareConfiguration) 1 else 2
+                if (failStart) {
+                    assertThrows(IllegalStateException::class.java) { loop.start() }
+                    assertEquals(0, connections.sinks.size)
+                    assertEquals(expected, connections.listenerRemoves)
+                } else {
+                    loop.start()
+                    assertEquals(expected, connections.sinks.size)
+                    assertEquals(0, connections.listenerRemoves)
+                    assertFalse(loop.startPrepared())
+                }
+                loop.stop()
+                loop.stop()
+                assertEquals(expected, connections.listenerAdds)
+                assertEquals(expected, connections.sinkAdds)
+                assertEquals(expected, connections.listenerRemoves)
+                assertEquals(expected, connections.sinkRemoves)
+                assertTrue(connections.listeners.isEmpty() && connections.sinks.isEmpty())
+                assertFalse(loop.startPrepared())
+            }
+        } finally {
+            TrustedSendV2EnableSwitch.explicitlyEnabledByUserAdjudication = old
+        }
+    }
+
+    @Test fun reentrantLoopStopDuringWatchFactoryNeverStartsQueueOrTransport() {
+        val previous = TrustedSendV2EnableSwitch.explicitlyEnabledByUserAdjudication
+        TrustedSendV2EnableSwitch.explicitlyEnabledByUserAdjudication = true
+        try {
+            val connections = SendWatchTestConnections(cn.worktool.open.core.accessibility.WorkToolAccessibilityService())
+            var queueStarts = 0
+            val queue = object : CommandExecutionQueue {
+                override fun start() { queueStarts++ }
+                override fun submit(task: Runnable): Boolean = false
+                override fun shutdown() = Unit
+            }
+            val wire = FakeTransport()
+            val configuration = trustedSendV2SessionConfiguration(
+                driverProvider = { StubDriver() },
+                scopeFor = { room, version -> SendScope(scope.deviceId, "synthetic", version, "", room) },
+                installedTargetVersion = { "offline-version" },
+                watchProvider = { AccessibilityForeignWindowWatch() },
+                bindingProvider = connections::createBinding,
+            )!!
+            val loop = DeviceSessionLoop(
+                DeviceCredentials(scope.deviceId, tokenHex, 1, wsPath = "/synthetic"),
+                "https://example.invalid", crypto,
+                InMemoryJournalStore(), ImmediateScheduler(), { now }, ExecutorRegistry.defaultP0(),
+                { StubDriver() }, NeverPausedPauseManager(),
+                transportFactory = FakeTransport.Factory(wire), reliableMode = ReliableMode(Store(scope)),
+                trustedSendV2 = configuration, executionQueueFactory = { queue },
+            )
+            connections.onListenerAdded = loop::stop
+            loop.prepareStart()
+            assertFalse(loop.startPrepared())
+            assertEquals(1, connections.listenerAdds)
+            assertEquals(1, connections.listenerRemoves)
+            assertEquals(1, connections.sinkAdds)
+            assertEquals(1, connections.sinkRemoves)
+            assertEquals(0, queueStarts)
+            assertFalse(wire.open)
+            assertTrue(wire.sent.isEmpty())
+            assertFalse(loop.startPrepared())
+        } finally {
+            TrustedSendV2EnableSwitch.explicitlyEnabledByUserAdjudication = previous
+        }
+    }
+
     @Test fun fatalUiFailureAfterSendMustRemainUnknownNotCompletedFailure() {
         val store = Store(scope); val ui = TextUi()
         ui.afterSend = { throw Error("synthetic post-dispatch failure") }

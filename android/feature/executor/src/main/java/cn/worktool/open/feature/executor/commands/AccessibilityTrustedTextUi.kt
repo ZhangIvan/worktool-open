@@ -185,12 +185,12 @@ class AccessibilityTrustedTextUi(
         val watch = windowWatch ?: return
         val baseline = armedIntrusionBaseline ?: return
         val count = watch.foreignIntrusionCount()
-        if (count == null || count > baseline) {
+        if (count != baseline) {
             breakSession(
                 SendObservationFailure(
                     SendFaultKind.FOREIGN_WINDOW,
                     if (count == null) "window watch became unobservable between action and post-verification"
-                    else "foreign active/focused window observed between action and post-verification",
+                    else "window intrusion or observation binding changed before verification",
                 ),
             )
             return
@@ -203,6 +203,13 @@ class AccessibilityTrustedTextUi(
                     "foreground window inventory unobservable between action and post-verification",
                 ),
             )
+            return
+        }
+        // Both sources must belong to one uninterrupted observation. The service can
+        // reconnect between the counter and the foreground read with identical window facts.
+        if (watch.foreignIntrusionCount() != baseline) {
+            breakSession(SendObservationFailure(SendFaultKind.FOREIGN_WINDOW,
+                "window watch changed during foreground verification"))
             return
         }
         val window = windows.singleOrNull { it.active || it.focused }

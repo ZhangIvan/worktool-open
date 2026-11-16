@@ -330,6 +330,7 @@ class DeviceSessionLoop(
     private val startupLock = Any()
     private var retired = false
     private var started = false
+    private val sendWindowWatches = mutableListOf<AutoCloseable>()
 
     /** One-shot activation: a stop before/during preparation cannot be undone. */
     internal fun startPrepared(): Boolean = synchronized(startupLock) {
@@ -339,22 +340,44 @@ class DeviceSessionLoop(
             reliableResumeGeneration.incrementAndGet()
             loopStopped = false
         }
-        executionQueue.start()
-        session.start() // production transport connects asynchronously; no journal preparation here
-        if (reliableMode != null) scheduleReliableResume()
-        onEvent?.invoke("执行回路启动 deviceId=${credentials.deviceId}")
-        true
+        try {
+            if (TrustedSendV2EnableSwitch.enabled()) {
+                val configurations = if (ordinaryTrustedSendV2 === trustedSendV2) listOfNotNull(trustedSendV2)
+                    else listOfNotNull(trustedSendV2, ordinaryTrustedSendV2)
+                for (configuration in configurations) {
+                    // Local lifecycle only. Registration stays outside send and protocol locks.
+                    val watch = configuration.openWindowWatch?.invoke() ?: continue
+                    if (retired) {
+                        watch.close()
+                        return@synchronized false
+                    }
+                    sendWindowWatches.add(watch)
+                }
+            }
+            executionQueue.start()
+            session.start() // production transport connects asynchronously; no journal preparation here
+            if (reliableMode != null) scheduleReliableResume()
+            onEvent?.invoke("执行回路启动 deviceId=${credentials.deviceId}")
+            true
+        } catch (failure: Throwable) {
+            runCatching { stop() }
+            throw failure
+        }
     }
 
     internal fun logUploadAuthorization() =
         if (loopStopped) null else session.logUploadAuthorization()
 
     fun stop() {
-        synchronized(startupLock) { retired = true }
+        val watches = synchronized(startupLock) {
+            retired = true
+            sendWindowWatches.toList().also { sendWindowWatches.clear() }
+        }
         synchronized(sendAuthorityLock) {
             loopStopped=true
             reliableResumeGeneration.incrementAndGet()
         }
+        watches.forEach { runCatching { it.close() } }
         reliableResume?.cancel()
         executionQueue.shutdown() // 积压任务丢弃（不自动重跑；台账如实登记 UNKNOWN）
         session.stop()

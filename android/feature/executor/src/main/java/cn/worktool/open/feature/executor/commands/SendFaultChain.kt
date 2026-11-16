@@ -90,10 +90,9 @@ interface SendWindowWatch {
     )
 
     /**
-     * Monotonic count of foreign-window intrusions observed since process start (each
-     * counted once). "Foreign" = a window-state change to a package other than the
-     * trusted target, or a non-target application window currently active/focused.
-     * Null when the watch cannot observe right now.
+     * Monotonic count for this watch's lifetime. A foreign window-state change or
+     * interrupted service binding advances the count. Foreground facts independently
+     * report current visibility. Null when the watch has no valid attachment.
      */
     fun foreignIntrusionCount(): Long?
 
