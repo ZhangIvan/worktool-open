@@ -143,7 +143,7 @@ func TestReliableEncryptedAdmissionRecovery(t *testing.T) {
 	if _, err = a.db.Exec(ctx, `CREATE TRIGGER reliable_test_abort BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT,'synthetic fault'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := a.hub.ProcessSyntheticReliableBatch(ctx, 1); n != 1 || err == nil {
+	if n, err := a.hub.ProcessReliableBatch(ctx, 1); n != 1 || err == nil {
 		t.Fatalf("fault barrier n=%d err=%v", n, err)
 	}
 	if got := reliableCount(t, a, `SELECT count(*) FROM outbox WHERE command_id=?`, res.CommandID); got != "0" {
@@ -160,7 +160,7 @@ func TestReliableEncryptedAdmissionRecovery(t *testing.T) {
 	c, sid = openReliableSession(t, a, m, 2, 0, 0, 1)
 	sendReliable(t, c, sid, e, true)
 	a.hub.Now = func() time.Time { return time.Now().Add(3 * time.Second) }
-	if n, err := a.hub.ProcessSyntheticReliableBatch(ctx, 4); n != 1 || err != nil {
+	if n, err := a.hub.ProcessReliableBatch(ctx, 4); n != 1 || err != nil {
 		t.Fatalf("recovery barrier n=%d err=%v", n, err)
 	}
 	if got := reliableCount(t, a, `SELECT state FROM commands WHERE command_id=?`, res.CommandID); got != "succeeded" {
@@ -170,7 +170,7 @@ func TestReliableEncryptedAdmissionRecovery(t *testing.T) {
 		t.Fatal(got)
 	}
 	sendReliable(t, c, sid, e, true)
-	if n, err := a.hub.ProcessSyntheticReliableBatch(ctx, 4); n != 0 || err != nil {
+	if n, err := a.hub.ProcessReliableBatch(ctx, 4); n != 0 || err != nil {
 		t.Fatalf("duplicate processing n=%d err=%v", n, err)
 	}
 	if got := reliableCount(t, a, `SELECT count(*) FROM reliable_result_v1`); got != "1" {
@@ -185,7 +185,7 @@ func TestReliableAtomicReportBatchAndFairness(t *testing.T) {
 	if _, err := a.db.Exec(ctx, `CREATE TRIGGER reliable_test_second BEFORE INSERT ON outbox WHEN (SELECT count(*) FROM outbox)>0 BEGIN SELECT RAISE(ABORT,'second item'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := a.hub.ProcessSyntheticReliableBatch(ctx, 1); n != 1 || err == nil {
+	if n, err := a.hub.ProcessReliableBatch(ctx, 1); n != 1 || err == nil {
 		t.Fatalf("n=%d err=%v", n, err)
 	}
 	if got := reliableCount(t, a, `SELECT count(*) FROM outbox`); got != "0" {
@@ -193,14 +193,14 @@ func TestReliableAtomicReportBatchAndFairness(t *testing.T) {
 	}
 	other := reliableEvent(t, m, "", "report", `[{"type":301,"message":"later independent"}]`)
 	sendReliable(t, c, sid, other, true)
-	if n, err := a.hub.ProcessSyntheticReliableBatch(ctx, 4); n != 1 || err != nil {
+	if n, err := a.hub.ProcessReliableBatch(ctx, 4); n != 1 || err != nil {
 		t.Fatalf("later record starved n=%d err=%v", n, err)
 	}
 	if _, err := a.db.Exec(ctx, `DROP TRIGGER reliable_test_second`); err != nil {
 		t.Fatal(err)
 	}
 	a.hub.Now = func() time.Time { return time.Now().Add(3 * time.Second) }
-	if n, err := a.hub.ProcessSyntheticReliableBatch(ctx, 4); n != 1 || err != nil {
+	if n, err := a.hub.ProcessReliableBatch(ctx, 4); n != 1 || err != nil {
 		t.Fatalf("n=%d err=%v", n, err)
 	}
 	if got := reliableCount(t, a, `SELECT count(*) FROM outbox`); got != "3" {
@@ -260,7 +260,7 @@ func TestReliableTerminalConflictHeld(t *testing.T) {
 	for i, code := range []int{0, 1} {
 		e := reliableEvent(t, m, id, "result", fmt.Sprintf(`[{"type":203,"errorCode":%d,"timeCost":7}]`, code))
 		sendReliable(t, c, sid, e, true)
-		n, err := a.hub.ProcessSyntheticReliableBatch(ctx, 1)
+		n, err := a.hub.ProcessReliableBatch(ctx, 1)
 		if n != 1 || (i == 0 && err != nil) || (i == 1 && err == nil) {
 			t.Fatalf("i=%d n=%d err=%v", i, n, err)
 		}
@@ -281,7 +281,7 @@ func TestReliableActualEventCallbackAtomicity(t *testing.T) {
 	if _, err := a.db.Exec(ctx, `CREATE TRIGGER synthetic_api_audit BEFORE INSERT ON audit_log WHEN NEW.kind='event_callback' BEGIN SELECT RAISE(ABORT,'synthetic audit failure'); END;`); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := a.hub.ProcessSyntheticReliableBatch(ctx, 4); n != 1 || err == nil {
+	if n, err := a.hub.ProcessReliableBatch(ctx, 4); n != 1 || err == nil {
 		t.Fatal(n, err)
 	}
 	if got := reliableCount(t, a, `SELECT count(*) FROM outbox`); got != "0" {
@@ -291,7 +291,7 @@ func TestReliableActualEventCallbackAtomicity(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.hub.Now = func() time.Time { return time.Now().Add(3 * time.Second) }
-	if n, err := a.hub.ProcessSyntheticReliableBatch(ctx, 4); n != 1 || err != nil {
+	if n, err := a.hub.ProcessReliableBatch(ctx, 4); n != 1 || err != nil {
 		t.Fatal(n, err)
 	}
 	if got := reliableCount(t, a, `SELECT count(*) FROM outbox WHERE kind IN ('event_callback','query_result')`); got != "2" {
@@ -313,7 +313,7 @@ func TestReliableGatewayCommitFailureNoAck(t *testing.T) {
 	if got := reliableCount(t, a, `SELECT count(*) FROM reliable_inbox_v1`); got != "0" {
 		t.Fatal(got)
 	}
-	if _, err := a.hub.ProcessSyntheticReliableBatch(ctx, 1); err == nil {
+	if _, err := a.hub.ProcessReliableBatch(ctx, 1); err == nil {
 		t.Fatal("poisoned owner continued")
 	}
 }

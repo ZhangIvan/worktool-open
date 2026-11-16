@@ -147,6 +147,84 @@ AND d.token_hash=p.token_hash AND d.token_version=p.token_version AND d.status='
 	return &result, nil
 }
 
+// RecoveryAuthorityRealm reads the persisted single-row authority realm for
+// boot-time scope validation of the production reliable assembly. Boundary:
+// a missing or partial recovery schema and an absent/invalid authority row are
+// database anomalies and return an error (fail closed); no row is created or
+// repaired here. The realm exists only after a first negotiated pairing.
+func (db *DB) RecoveryAuthorityRealm(ctx context.Context) (string, error) {
+	present, err := recoverySchemaPresent(ctx, db.sql)
+	if err != nil {
+		return "", err
+	}
+	if !present {
+		return "", errors.New("recovery authority absent; no negotiated pairing exists in this database")
+	}
+	var realm string
+	err = db.sql.QueryRowContext(ctx, `SELECT realm FROM recovery_authority WHERE id=1 AND version=1`).Scan(&realm)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", errors.New("recovery authority row absent; no automatic creation")
+	}
+	if err != nil {
+		return "", err
+	}
+	if !validRecoveryIdentifier(realm) {
+		return "", errors.New("invalid recovery authority realm; no repair")
+	}
+	return realm, nil
+}
+
+// RecoveryIncarnationForDevice resolves the current negotiated pairing
+// incarnation by device only. Boundary: unlike RecoveryIdentityFor there is no
+// session token to fence staleness, so the query still requires the devices row
+// to be active and to carry the exact credential (token_hash/token_version)
+// recorded with the pairing assertion; re-pairing (new incarnation) and any
+// rotation without continuity therefore yield no identity ("", nil). It exists
+// only to re-verify retained reliable records against the current authority;
+// hello admission must use the credential-fenced RecoveryIdentityFor.
+func (db *DB) RecoveryIncarnationForDevice(ctx context.Context, deviceID string) (string, error) {
+	return recoveryIncarnationForDeviceQ(ctx, db.sql, deviceID)
+}
+
+// RecoveryIncarnationForDeviceTx is the transaction-joining variant used while
+// the caller already holds the reliable processing transaction: the pool has a
+// single connection, so opening an independent read inside that transaction
+// would self-deadlock, and joining also makes the ownership re-verification
+// atomic with the business effects it gates. A nil transaction opens its own
+// consistent read snapshot.
+func (db *DB) RecoveryIncarnationForDeviceTx(ctx context.Context, tx *sql.Tx, deviceID string) (string, error) {
+	if tx == nil {
+		return db.RecoveryIncarnationForDevice(ctx, deviceID)
+	}
+	return recoveryIncarnationForDeviceQ(ctx, tx, deviceID)
+}
+
+func recoveryIncarnationForDeviceQ(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, deviceID string) (string, error) {
+	present, err := recoverySchemaPresent(ctx, q)
+	if err != nil {
+		return "", err
+	}
+	if !present {
+		return "", nil
+	}
+	var incarnation string
+	err = q.QueryRowContext(ctx, `SELECT p.incarnation FROM recovery_pairings p JOIN devices d ON d.device_id=p.device_id
+WHERE p.device_id=? AND d.token_hash=p.token_hash AND d.token_version=p.token_version AND d.status='active'`, deviceID).
+		Scan(&incarnation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !validRecoveryIdentifier(incarnation) {
+		return "", errors.New("invalid recovery incarnation; no repair")
+	}
+	return incarnation, nil
+}
+
 // Called only inside the successful credential CAS transaction. An old or
 // unsupported path never gains identity by renewing. All changes roll back if
 // session insertion or commit fails.

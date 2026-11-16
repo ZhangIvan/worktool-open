@@ -30,7 +30,7 @@ func TestRetentionFixTerminalEntryMatrix(t *testing.T) {
 							}
 							f.svc.QueryRetention = q
 							ctx = queryPairFixture(t, f.db, testTarget, "synthetic", *f.now)
-							if _, e = f.db.OpenSyntheticReliableInbox(ctx, sqlite.DefaultReliableLimits()); e != nil {
+							if _, e = f.db.OpenReliableInbox(ctx, sqlite.DefaultReliableLimits()); e != nil {
 								t.Fatal(e)
 							}
 							if e = f.db.InsertCommand(ctx, nil, sqlite.Command{CommandID: "matrix", Target: testTarget, CommandType: 506, Payload: `{}`, State: "running", CreatedAt: now}); e != nil {

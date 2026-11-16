@@ -20,7 +20,7 @@ func TestIndependentReviewOrdinaryThenReliableConflict(t *testing.T) {
 	}
 	f.svc.QueryRetention = q
 	ctx = queryPairFixture(t, f.db, testTarget, "synthetic", *f.now)
-	if _, e = f.db.OpenSyntheticReliableInbox(ctx, sqlite.DefaultReliableLimits()); e != nil {
+	if _, e = f.db.OpenReliableInbox(ctx, sqlite.DefaultReliableLimits()); e != nil {
 		t.Fatal(e)
 	}
 	e = f.db.InsertCommand(ctx, nil, sqlite.Command{CommandID: "cross-route", Target: testTarget, CommandType: 506, Payload: `{}`, State: "running", CreatedAt: now})

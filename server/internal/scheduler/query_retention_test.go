@@ -37,7 +37,7 @@ func TestQueryRetentionSchedulerTerminalRelease(t *testing.T) {
 				result.ErrorCode = 1
 			}
 			if route == "reliable-success" {
-				if _, e = f.db.OpenSyntheticReliableInbox(ctx, sqlite.DefaultReliableLimits()); e != nil {
+				if _, e = f.db.OpenReliableInbox(ctx, sqlite.DefaultReliableLimits()); e != nil {
 					t.Fatal(e)
 				}
 				tx, e := f.db.Tx(ctx)
@@ -143,7 +143,7 @@ func TestQueryRetentionRealSubmitAndConflictingTerminal(t *testing.T) {
 				}
 			}
 			if kind == "reliable-conflict" {
-				if _, err = f.db.OpenSyntheticReliableInbox(ctx, sqlite.DefaultReliableLimits()); err != nil {
+				if _, err = f.db.OpenReliableInbox(ctx, sqlite.DefaultReliableLimits()); err != nil {
 					t.Fatal(err)
 				}
 			}

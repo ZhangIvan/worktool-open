@@ -161,7 +161,7 @@ func run(dir string, legacy bool) error {
 		if req.Limit == 0 {
 			req.Limit = 16
 		}
-		n, e := hub.ProcessSyntheticReliableBatch(r.Context(), req.Limit)
+		n, e := hub.ProcessReliableBatch(r.Context(), req.Limit)
 		message := ""
 		if e != nil {
 			message = e.Error()

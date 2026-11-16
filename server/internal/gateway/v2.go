@@ -473,8 +473,21 @@ func (h *Hub) serveV2(ctx context.Context, s *v2Session, conn *websocket.Conn) {
 		return
 	}
 	if h.reliable != nil && hello.Capabilities != nil && hello.Capabilities.ReliableIngest == wire.ReliableProtocol {
-		s.ReliableIncarnation = h.reliable.incarnations[s.DeviceID]
-		s.Reliable = s.ReliableIncarnation != "" && s.EncryptMax == 2
+		// Identity comes only from the assembled resolver: synthetic fixtures
+		// resolve a fixture map; production resolves the credential-fenced DB
+		// authority (tokenHash = sha256 of the authenticated session token).
+		// "No identity" is a legitimate legacy/un-negotiated device: the session
+		// continues as an ordinary session and no ready frame is sent. A
+		// resolver error is a DB fault: fail closed for reliable (logged once,
+		// Reliable stays false — never fabricate readiness) without
+		// interrupting the ordinary channel.
+		incarnation, resolveErr := h.reliable.resolve(ctx, s.DeviceID, sha256Hex(s.TokenHex), s.TokenVersion)
+		if resolveErr != nil {
+			h.Log.Printf("gateway: 可靠面身份解析失败（会话按普通通道继续，不发 ready）deviceId=%s: %v", s.DeviceID, resolveErr)
+		} else {
+			s.ReliableIncarnation = incarnation
+			s.Reliable = s.ReliableIncarnation != "" && s.EncryptMax == 2
+		}
 	}
 	s.InSeq = 1
 	s.OutSeq = hello.LastReceivedSeq // 下一帧 = +1（自持久确认点补发，spec §5.4.2）

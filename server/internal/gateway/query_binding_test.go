@@ -185,7 +185,7 @@ func TestReliableQuerySourceBinding(t *testing.T) {
 			if got := reliableCount(t, a, `SELECT count(*) FROM outbox WHERE kind='query_result'`); got != "0" {
 				t.Fatal("ACK is not processing", got)
 			}
-			if n, err := a.hub.ProcessSyntheticReliableBatch(ctx, 4); n != 1 || err != nil {
+			if n, err := a.hub.ProcessReliableBatch(ctx, 4); n != 1 || err != nil {
 				t.Fatal(n, err)
 			}
 			if got := reliableCount(t, a, `SELECT count(*) FROM outbox WHERE kind='query_result'`); got != "1" {

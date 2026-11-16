@@ -9,18 +9,34 @@ import (
 	"errors"
 	"fmt"
 	"github.com/gorilla/websocket"
+	"regexp"
 )
 
+// reliableRuntime is the immutable runtime published once at assembly time
+// (before serving sessions). Identity never comes from hello/event payloads:
+// both resolvers are injected at assembly. resolve performs the
+// credential-fenced lookup for hello admission (tokenHash = sha256 of the
+// session token, tokenVersion = the session credential); resolveRetained
+// re-verifies a retained record's incarnation binding against the current
+// authority without a session token, joining the caller's transaction when one
+// is held (the pool is single-connection: an independent read inside that
+// transaction would self-deadlock, and joining makes the re-verification
+// atomic with the effects it gates). Synthetic fixtures implement both as map
+// lookups; production assembly implements them as DB queries.
 type reliableRuntime struct {
-	inbox        *sqlite.ReliableInbox
-	scope        string
-	incarnations map[string]string
-	reports      func(context.Context, *sql.Tx, string, string, json.RawMessage) (int, error)
+	inbox           *sqlite.ReliableInbox
+	scope           string
+	resolve         func(ctx context.Context, deviceID, tokenHash string, tokenVersion int64) (string, error)
+	resolveRetained func(ctx context.Context, tx *sql.Tx, deviceID string) (string, error)
+	reports         func(context.Context, *sql.Tx, string, string, json.RawMessage) (int, error)
 }
 
-// EnableSyntheticReliableIngest must be called before serving sessions. There is
-// deliberately no production CLI/environment enable switch. Incarnations must
-// be assigned by the synthetic fixture, never copied from incoming hello/events.
+// EnableSyntheticReliableIngest must be called before serving sessions. It is
+// the synthetic fixture entry only: production assembly goes through
+// EnableProductionReliable, armed by cmd/server via -enable-reliable, and the
+// synthetic entry must never be reachable from a production CLI. Incarnations
+// must be assigned by the synthetic fixture, never copied from incoming
+// hello/events.
 func (h *Hub) EnableSyntheticReliableIngest(ctx context.Context, scope string, incarnations map[string]string, limits sqlite.ReliableLimits, reports func(context.Context, *sql.Tx, string, string, json.RawMessage) (int, error)) error {
 	if reports == nil {
 		return errors.New("complete reliable v1 requires transaction-aware report handler")
@@ -35,7 +51,13 @@ func (h *Hub) EnableSyntheticReliableIngest(ctx context.Context, scope string, i
 		}
 		copyMap[device] = incarnation
 	}
-	in, err := h.DB.OpenSyntheticReliableInbox(ctx, limits)
+	resolve := func(ctx context.Context, deviceID, _ string, _ int64) (string, error) {
+		return copyMap[deviceID], nil
+	}
+	resolveRetained := func(ctx context.Context, _ *sql.Tx, deviceID string) (string, error) {
+		return copyMap[deviceID], nil
+	}
+	in, err := h.DB.OpenReliableInbox(ctx, limits)
 	if err != nil {
 		return err
 	}
@@ -46,7 +68,83 @@ func (h *Hub) EnableSyntheticReliableIngest(ctx context.Context, scope string, i
 			return err
 		}
 	}
-	h.reliable = &reliableRuntime{inbox: in, scope: scope, incarnations: copyMap, reports: reports}
+	h.reliable = &reliableRuntime{inbox: in, scope: scope, resolve: resolve, resolveRetained: resolveRetained, reports: reports}
+	return nil
+}
+
+// reliableScopePattern is the realm shape of recovery_authority.realm
+// (crypto/rand 32 bytes, lowercase hex). A CLI scope is only a candidate label
+// until proven equal to the authenticated in-database realm.
+var reliableScopePattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// EnableProductionReliable is the production boot-time assembly (pre-serving,
+// single-shot, listener must not be up yet). It consumes the existing pairing
+// authority and never registers identity of its own:
+//  1. h.reliable must be nil (mutual exclusion with the synthetic entry, which
+//     occupies the same runtime slot); reports must be a real
+//     transaction-aware handler; scope must be 64-hex realm-shaped.
+//  2. The database must carry a complete recovery_authority whose realm equals
+//     scope exactly ("scope does not match authenticated recovery authority
+//     realm" otherwise). A missing/partial schema or a missing pairing_owner
+//     namespace fails closed: negotiated pairings always write both halves, so
+//     one half alone is a database anomaly, not a configuration choice.
+//  3. Incarnations are resolved per session through the credential-fenced
+//     RecoveryIdentityFor (sha256 of the session token + tokenVersion), and
+//     retained records are re-verified by device with the still-credential-
+//     joined RecoveryIncarnationForDeviceTx (inside the processing
+//     transaction).
+//
+// There is no automatic worker here: cmd/server starts the processing worker
+// explicitly after this call succeeds.
+func (h *Hub) EnableProductionReliable(ctx context.Context, scope string, limits sqlite.ReliableLimits, reports func(context.Context, *sql.Tx, string, string, json.RawMessage) (int, error)) error {
+	if h.reliable != nil {
+		return errors.New("reliable runtime already assembled")
+	}
+	if reports == nil {
+		return errors.New("production reliable requires transaction-aware report handler")
+	}
+	if !reliableScopePattern.MatchString(scope) {
+		return errors.New("production reliable scope must be a 64-hex realm")
+	}
+	realm, err := h.DB.RecoveryAuthorityRealm(ctx)
+	if err != nil {
+		return err
+	}
+	if realm != scope {
+		return errors.New("scope does not match authenticated recovery authority realm")
+	}
+	ownerPresent, err := h.DB.PairingOwnerNamespacePresent(ctx)
+	if err != nil {
+		return err
+	}
+	if !ownerPresent {
+		return errors.New("pairing owner namespace absent; negotiated pairing authority incomplete")
+	}
+	resolve := func(ctx context.Context, deviceID, tokenHash string, tokenVersion int64) (string, error) {
+		identity, err := h.DB.RecoveryIdentityFor(ctx, deviceID, tokenHash, tokenVersion)
+		if err != nil || identity == nil {
+			return "", err
+		}
+		if identity.Realm != scope {
+			return "", errors.New("recovery authority realm changed after assembly")
+		}
+		return identity.PairingIncarnation, nil
+	}
+	resolveRetained := func(ctx context.Context, tx *sql.Tx, deviceID string) (string, error) {
+		return h.DB.RecoveryIncarnationForDeviceTx(ctx, tx, deviceID)
+	}
+	in, err := h.DB.OpenReliableInbox(ctx, limits)
+	if err != nil {
+		return err
+	}
+	// Retention may be assembled first for ordinary authenticated sessions.
+	// Bind the inbox before publishing reliable availability in either order.
+	if h.queryRetention != nil {
+		if err := in.EnableSyntheticQueryRetention(ctx, h.queryRetention); err != nil {
+			return err
+		}
+	}
+	h.reliable = &reliableRuntime{inbox: in, scope: scope, resolve: resolve, resolveRetained: resolveRetained, reports: reports}
 	return nil
 }
 
@@ -248,10 +346,11 @@ func (h *Hub) validateReliable(ctx context.Context, tx *sql.Tx, e *wire.Reliable
 	return nil
 }
 
-// ProcessSyntheticReliableBatch provides the neutral processing barrier used by
-// tests. ACK existence is not a processing barrier. At most limit records run;
-// every failed record backs off, so later due records cannot be starved by it.
-func (h *Hub) ProcessSyntheticReliableBatch(ctx context.Context, limit int) (int, error) {
+// ProcessReliableBatch provides the neutral processing barrier used by the
+// production worker and tests alike. ACK existence is not a processing
+// barrier. At most limit records run; every failed record backs off, so later
+// due records cannot be starved by it.
+func (h *Hub) ProcessReliableBatch(ctx context.Context, limit int) (int, error) {
 	if h.reliable == nil {
 		return 0, errors.New("reliable inbox disabled")
 	}
@@ -293,7 +392,16 @@ func (h *Hub) ProcessSyntheticReliableBatch(ctx context.Context, limit int) (int
 				return errors.New("retained reliable record binding is corrupt")
 			}
 
-			if binding.Scope != h.reliable.scope || binding.PairingIncarnation != h.reliable.incarnations[binding.DeviceID] {
+			// Ownership re-verification through the assembled resolver against
+			// the current authority (synthetic map or production DB query, joined
+			// to this transaction). A drifted incarnation (re-pairing, credential
+			// break) rejects the record into the existing backoff/HELD path:
+			// never deleted, never replayed under a new identity.
+			incarnation, resolveErr := h.reliable.resolveRetained(ctx, tx, binding.DeviceID)
+			if resolveErr != nil {
+				return resolveErr
+			}
+			if binding.Scope != h.reliable.scope || binding.PairingIncarnation != incarnation {
 				return errors.New("retained event scope is no longer configured")
 			}
 			var items []json.RawMessage

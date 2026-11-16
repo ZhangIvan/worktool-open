@@ -277,7 +277,7 @@ func TestPairingOwnerReliableAdmissionAndDurableProcessing(t *testing.T) {
 					if scenario == "committed-then-repair" {
 						repairPairingTestDevice(t, a, old, true)
 					}
-					n, err := a.hub.ProcessSyntheticReliableBatch(context.Background(), 1)
+					n, err := a.hub.ProcessReliableBatch(context.Background(), 1)
 					if n != 1 || ((err == nil) != (scenario == "same-pair")) {
 						t.Fatalf("process n=%d err=%v", n, err)
 					}
@@ -332,7 +332,7 @@ func TestPairingOwnerReliableResultWithoutRetentionRemainsLegacy(t *testing.T) {
 	insertPairingTestQuery(t, a, m.deviceID, id, "execution_unknown")
 	e := reliableEvent(t, m, id, "result", `[{"type":506,"errorCode":0,"errorReason":"","timeCost":1}]`)
 	sendReliable(t, c, sid, e, true)
-	if n, err := a.hub.ProcessSyntheticReliableBatch(context.Background(), 1); n != 1 || err != nil {
+	if n, err := a.hub.ProcessReliableBatch(context.Background(), 1); n != 1 || err != nil {
 		t.Fatalf("legacy result processing n=%d err=%v", n, err)
 	}
 	if got := reliableCount(t, a, `SELECT state FROM commands WHERE command_id=?`, id); got != "succeeded" {
@@ -439,7 +439,7 @@ func TestPairingOwnerRetentionDoesNotBlockOrdinaryDurableReports(t *testing.T) {
 	if got := reliableCount(t, a, `SELECT count(*) FROM reliable_inbox_v1 WHERE state='PENDING'`); got != "4" {
 		t.Fatal("ordinary events were not committed before processing", got)
 	}
-	if n, err := a.hub.ProcessSyntheticReliableBatch(ctx, 8); n != 4 || err != nil {
+	if n, err := a.hub.ProcessReliableBatch(ctx, 8); n != 4 || err != nil {
 		t.Fatalf("ordinary durable drain n=%d err=%v", n, err)
 	}
 	if got := reliableCount(t, a, `SELECT count(*) FROM reliable_inbox_v1 WHERE state='DONE'`); got != "4" {
