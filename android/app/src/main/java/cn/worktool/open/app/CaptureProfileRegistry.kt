@@ -3,7 +3,6 @@
  */
 package cn.worktool.open.app
 
-import cn.worktool.open.core.accessibility.tree.UiNode
 
 /** Calibrated material has a source-reviewed binding. Synthetic fixtures cannot be selected. */
 internal sealed interface CaptureInstallOrigin {
@@ -311,14 +310,14 @@ internal class CaptureProfileRegistry(private val clock: () -> Long = System::cu
             clock: () -> Long,
             installedVersion: () -> TargetAppVersion?,
             authorization: (MessageCaptureApproval, MessageCalibrationIdentity) -> Boolean,
-            capture: () -> UiNode?,
+            capture: (Int) -> MessageCaptureWindowLease?,
         ): VerifiedMessageExtractor? {
             val (identity, approval) = profile
             val expectedVersion = TargetAppVersion(identity.versionName, identity.versionCode)
             val scoped = profile.copy(authorizationCurrent = { isCurrent() && authorization(approval, identity) })
-            return MessageCollectionProfiles(listOf(scoped), clock).create(identity, reviewRecordBytes) {
-                if (installedVersion() == expectedVersion && scoped.authorizationCurrent()) capture() else null
-            }
+            return MessageCollectionProfiles(listOf(scoped), clock).create(
+                identity, reviewRecordBytes, versionCurrent = { installedVersion() == expectedVersion }, capture = capture,
+            )
         }
     }
 

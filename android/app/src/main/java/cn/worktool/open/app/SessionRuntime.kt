@@ -4,6 +4,7 @@
 package cn.worktool.open.app
 
 import android.content.Context
+import cn.worktool.open.core.accessibility.android.AndroidUiNode
 import cn.worktool.open.core.protocol.DeviceCredentials
 import cn.worktool.open.core.protocol.transport.Scheduler
 import cn.worktool.open.core.protocol.transport.TransportListener
@@ -502,13 +503,18 @@ class SessionRuntime(
                     onServiceRetired = controller::revoke,
                 ) { service, serviceCurrent ->
                     fun activeBinding() = serviceCurrent() && startGate.valid(ticket)
-                    val calibratedExtractor = captureProfile?.extractor(
-                        clock, { installedTargetAppVersion(appContext) }, controller::allowed,
-                    ) { if (activeBinding()) service.rootNode() else null }
-                    ContinuousMessageCollection(extractor = calibratedExtractor,
-                        generation = { if (activeBinding()) l.observationGeneration() else null },
-                        admit = { generation, bean -> activeBinding() && controller.admit(generation, bean, serviceCurrent) },
-                        execute = { action -> messageCollectionWorker.execute { action() } })
+                    createRuntimeCaptureConsumer(
+                        profile = captureProfile,
+                        clock = clock,
+                        installedVersion = { installedTargetAppVersion(appContext) },
+                        authorized = controller::allowed,
+                        windowSource = AndroidWindowCaptureSource(service),
+                        asNode = ::AndroidUiNode,
+                        bindingCurrent = ::activeBinding,
+                        generation = l::observationGeneration,
+                        admit = { generation, bean -> controller.admit(generation, bean, serviceCurrent) },
+                        execute = { action -> messageCollectionWorker.execute { action() } },
+                    )
                 }.also { it.start() }
             }
             statusTracker.onSessionStarted()

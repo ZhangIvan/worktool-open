@@ -35,6 +35,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -181,6 +183,182 @@ class CaptureChainEndToEndTest {
         )
     }
 
+    private class CaptureWindows(private val takeRoot: () -> Node) : WindowCaptureSource<TestCaptureWindow, Node> {
+        override val serviceIdentity = Any()
+        var current = true
+        var collection = listOf(TestCaptureWindow())
+        var observations = 0
+        var selectedReads = 0
+        var beforeWindows: (Int) -> Unit = {}
+        var readRootFacts: (Node) -> CaptureRootFacts = { CaptureRootFacts(it.windowId, it.packageName) }
+        val releases = mutableListOf<Node>()
+        private var active: Node? = null
+
+        override fun isCurrentService() = current
+        override fun windows(): List<TestCaptureWindow> {
+            beforeWindows(++observations)
+            return collection
+        }
+        override fun flags(window: TestCaptureWindow) = CaptureWindowFlags(window.active, window.focused)
+        override fun type(window: TestCaptureWindow) = window.type
+        override fun id(window: TestCaptureWindow) = window.id
+        override fun geometry(window: TestCaptureWindow) = CaptureWindowGeometry(window.layer, window.bounds)
+        override fun activeRoot(): Node = takeRoot().also { active = it }
+        override fun root(window: TestCaptureWindow): Node? {
+            check(window.active && window.focused)
+            selectedReads++
+            return active
+        }
+        override fun rootFacts(root: Node) = readRootFacts(root)
+        override fun releaseRoot(root: Node) { releases.add(root) }
+    }
+
+    private fun runtimeCapture(
+        profile: CaptureProfileRegistry.ActiveCaptureProfile?,
+        source: CaptureWindows,
+        version: () -> TargetAppVersion? = { fixtureVersion },
+        authorized: (MessageCaptureApproval, MessageCalibrationIdentity) -> Boolean = { _, _ -> true },
+        bindingCurrent: () -> Boolean = { true },
+        generation: () -> Long? = { 1 },
+        time: () -> Long = { 0L },
+        admit: (Long, WeworkMessageBean) -> Boolean,
+    ) = createRuntimeCaptureConsumer(profile, { now }, version, authorized, source, { it },
+        bindingCurrent, generation, admit, { it() }, time)
+
+    @Test fun runtimeWindowLeaseWithholdsCaptureOnSameIdMetadataOrOwnerDrift() {
+        val active = activeProfile()
+        for (kind in listOf("layer", "bounds", "addition", "removal", "owner")) {
+            var bodies = 0
+            var submits = 0
+            val tree = syntheticTree(bodyRead = { bodies++ })
+            val primary = TestCaptureWindow()
+            val extra = TestCaptureWindow(id = 11, active = false, focused = false)
+            val source = CaptureWindows { tree }.apply {
+                collection = if (kind == "addition") listOf(primary) else listOf(primary, extra)
+                beforeWindows = { read ->
+                    if (read == 2) {
+                        collection = when (kind) {
+                            "layer" -> listOf(primary, extra.copy(layer = 9))
+                            "bounds" -> listOf(primary, extra.copy(bounds = NodeRect(1, 2, 3, 4)))
+                            "addition" -> listOf(primary, extra)
+                            "removal" -> listOf(primary)
+                            else -> collection
+                        }
+                        if (kind == "owner") readRootFacts = { CaptureRootFacts(it.windowId, "synthetic.other") }
+                    }
+                }
+            }
+            val consumer = runtimeCapture(active, source) { _, _ -> submits++; true }
+            consumer.onAccessibilityEvent(event())
+            assertEquals(kind, 0, submits)
+            assertTrue("$kind must reach the authorized body before detecting drift", bodies > 0)
+            assertEquals(kind, 2, source.observations)
+            assertEquals(kind, listOf(tree), source.releases)
+        }
+    }
+
+    @Test fun runtimeWindowLeaseGuardsBindingTimeAndPublicationAfterBodyRead() {
+        val wall = now
+        for (kind in listOf("service", "lease", "budget", "authorization", "expiry", "version", "generation")) {
+            now = wall
+            val active = activeProfile()
+            var submits = 0
+            var authorization = true
+            var binding = true
+            var clockNanos = 0L
+            var version = fixtureVersion
+            var generation = 1L
+            var bodies = 0
+            lateinit var source: CaptureWindows
+            val tree = syntheticTree(bodyRead = {
+                if (++bodies == 1) when (kind) {
+                    "service" -> source.current = false
+                    "lease" -> binding = false
+                    "budget" -> clockNanos = 2_000_000_001L
+                    "authorization" -> authorization = false
+                    "expiry" -> now = active.profile.approval.expiresAt
+                    "version" -> version = TargetAppVersion("synthetic.version-change", 1)
+                    "generation" -> generation++
+                }
+            })
+            source = CaptureWindows { tree }
+            val consumer = runtimeCapture(active, source, { version }, { _, _ -> authorization },
+                { binding }, { generation }, { clockNanos }) { _, _ -> submits++; true }
+            consumer.onAccessibilityEvent(event())
+            assertEquals(kind, 0, submits)
+            assertTrue(kind, bodies > 0)
+            assertEquals(kind, if (kind == "generation") 2 else 1, source.observations)
+            assertEquals(kind, listOf(tree), source.releases)
+        }
+        now = wall
+    }
+
+    @Test fun runtimeCaptureRefusesUnreadyOrInvalidEventsBeforeWindowAcquisition() {
+        val profile = activeProfile()
+        var reads = 0
+        var submits = 0
+        val source = CaptureWindows { reads++; syntheticTree() }
+        runtimeCapture(null, source) { _, _ -> submits++; true }.onAccessibilityEvent(event())
+        runtimeCapture(profile, source, authorized = { _, _ -> false }) { _, _ -> submits++; true }
+            .onAccessibilityEvent(event())
+        runtimeCapture(profile, source, version = { null }) { _, _ -> submits++; true }.onAccessibilityEvent(event())
+        val authorized = runtimeCapture(profile, source) { _, _ -> submits++; true }
+        authorized.onAccessibilityEvent(event().copy(eventType = -1))
+        authorized.onAccessibilityEvent(event().copy(windowId = null))
+        assertEquals(0, reads)
+        assertEquals(0, source.observations)
+        assertEquals(0, submits)
+    }
+
+    @Test fun runtimeCaptureRechecksVersionAndBudgetAfterConfirmation() {
+        for (failVersion in listOf(true, false)) {
+            var versionReads = 0
+            var time = 0L
+            var sends = 0
+            val profile = activeProfile()
+            val source = CaptureWindows { syntheticTree() }
+            val consumer = runtimeCapture(profile, source, version = {
+                if (++versionReads == 3) {
+                    if (failVersion) null else {
+                        time = 2_000_000_001L
+                        fixtureVersion
+                    }
+                } else fixtureVersion
+            }, time = { time }) { _, _ -> sends++; true }
+            consumer.onAccessibilityEvent(event())
+            assertEquals(3, versionReads)
+            assertEquals(2, source.observations)
+            assertEquals(2, source.releases.size)
+            assertEquals(0, sends)
+        }
+    }
+
+    @Test fun failedConfirmationCannotBeRetriedAndClosedLeaseCannotExposeTree() {
+        val tree = syntheticTree()
+        val source = CaptureWindows { tree }
+        val lease = openMessageCaptureWindow(source, { it }, { true }, 7, { 0L })!!
+        val root = lease.initialRoot
+        val child = root.childAt(0)!!
+        assertFalse(root.performAction(1))
+        source.beforeWindows = { if (it == 2) error("synthetic-private-exception") }
+        assertThrows(IllegalStateException::class.java) { lease.confirmRoot() }
+        assertThrows(IllegalStateException::class.java) { lease.confirmRoot() }
+        assertEquals(2, source.observations)
+        lease.close()
+        lease.close()
+        assertThrows(IllegalStateException::class.java) { root.className }
+        assertThrows(IllegalStateException::class.java) { child.childCount }
+        assertEquals(listOf(tree), source.releases)
+
+        val stable = CaptureWindows { tree }
+        val closed = openMessageCaptureWindow(stable, { it }, { true }, 7, { 0L })!!
+        val confirmedRoot = closed.confirmRoot()
+        assertFalse(confirmedRoot.performAction(1))
+        closed.close()
+        assertThrows(IllegalStateException::class.java) { confirmedRoot.childAt(0) }
+        assertEquals(listOf(tree), stable.releases)
+    }
+
     @Test fun approvedRowsIgnoreAnotherListAndRejectItsNestingBeforeBodyRead() {
         var foreignReads = 0
         var approvedReads = 0
@@ -194,7 +372,7 @@ class CaptureChainEndToEndTest {
             node("android.widget.FrameLayout", foreignBody),
         )
         var tree = syntheticTree(bodyRead = { approvedReads++ }).apply { children += foreignList }
-        val extractor = activeProfile().extractor({ now }, { fixtureVersion }, { _, _ -> true }) { tree }!!
+        val extractor = activeProfile().extractorWithTestRoots({ now }, { fixtureVersion }, { _, _ -> true }) { tree }!!
         assertEquals(101, extractor.extract(event()).single().type)
         assertTrue(approvedReads > 0)
         assertEquals(0, foreignReads)
@@ -359,9 +537,9 @@ class CaptureChainEndToEndTest {
         var bodyReads = 0
         var installedVersion = fixtureVersion
         var tree = syntheticTree(bodyRead = { bodyReads++ })
-        val extractor = active.extractor({ now }, { installedVersion }, { approved, installed ->
-            consent.allowed(1, approved, installed)
-        }) { treeReads++; tree }!!
+        val captureWindows = CaptureWindows { treeReads++; tree }.apply {
+            collection += TestCaptureWindow(id = 11, active = false, focused = false)
+        }
 
         // session loop + server transport
         val transport = FakeTransport()
@@ -374,11 +552,15 @@ class CaptureChainEndToEndTest {
 
         // observation gate: session generation + consent admit (SessionRuntime wiring shape)
         var admits = 0
-        val gate = ContinuousMessageCollection(
-            extractor = extractor,
-            generation = { loop.observationGeneration() },
-            admit = { gen, bean -> admits += 1; loop.admitLeasedObservation(gen, bean) { consent.allowsBean(gen, bean) } },
-        )
+        val gate = runtimeCapture(
+            active, captureWindows, { installedVersion },
+            authorized = { approved, installed -> consent.allowed(1, approved, installed) },
+            generation = loop::observationGeneration,
+        ) { gen, bean ->
+            assertEquals("aliased roots from this event released before publication", 1, captureWindows.releases.count { it === tree })
+            admits += 1
+            loop.admitLeasedObservation(gen, bean) { consent.allowsBean(gen, bean) }
+        }
 
         // --- block 2b: BEFORE consent+grant, events never read the tree ---
         gate.onAccessibilityEvent(event())
@@ -494,7 +676,7 @@ class CaptureChainEndToEndTest {
         assertTrue(consent.decide(g, grantId, true))
         var authorized = true
         var treeReads = 0
-        val extractor = active.extractor({ now }, { fixtureVersion }, { approved, installed ->
+        val extractor = active.extractorWithTestRoots({ now }, { fixtureVersion }, { approved, installed ->
             authorized && consent.allowed(1, approved, installed)
         }) {
             treeReads++

@@ -43,7 +43,7 @@ class OriginalApkTextTreeProfileTest {
     }
     @Test fun emptyPageCannotGenerateEmpty101() {
         val factory=MessageCollectionProfiles(listOf(profile()))
-        val extractor=factory.create(identity,review) { node("android.widget.FrameLayout",node("android.widget.ListView")) }!!
+        val extractor=factory.createWithTestRoots(identity,review) { node("android.widget.FrameLayout",node("android.widget.ListView")) }!!
         var sent=0
         val gate=ContinuousMessageCollection(extractor,{1},{_,_->sent++;true})
         gate.onAccessibilityEvent(event())
@@ -62,12 +62,12 @@ class OriginalApkTextTreeProfileTest {
     }
     @Test fun actualFactoryClosedProfileDoesNotCaptureAndExactApprovedFixtureUsesSameConsumer() {
         var captures=0
-        assertNull(MessageCollectionProfiles(emptyList()).create(identity,review) { captures++;tree() })
+        assertNull(MessageCollectionProfiles(emptyList()).createWithTestRoots(identity,review) { captures++;tree() })
         assertEquals(0,captures)
         val factory=MessageCollectionProfiles(listOf(profile()))
-        assertNull(factory.create(identity.copy(versionCode=2),review) { captures++;tree() })
-        assertNull(factory.create(identity.copy(assetSha256="b".repeat(64)),review) { captures++;tree() })
-        val extractor=factory.create(identity,review) { captures++;tree() }!!
+        assertNull(factory.createWithTestRoots(identity.copy(versionCode=2),review) { captures++;tree() })
+        assertNull(factory.createWithTestRoots(identity.copy(assetSha256="b".repeat(64)),review) { captures++;tree() })
+        val extractor=factory.createWithTestRoots(identity,review) { captures++;tree() }!!
         var sent=0
         val gate=ContinuousMessageCollection(extractor,{1},{_,bean ->
             sent++;assertEquals(101,bean.type);assertNull(bean.subMessageList);assertEquals("synthetic-text",bean.extras.getValue("messageList").jsonArray.single().jsonObject.getValue("itemMessageList").jsonArray.single().jsonObject.getValue("text").jsonPrimitive.content);true
@@ -77,14 +77,14 @@ class OriginalApkTextTreeProfileTest {
     }
     @Test fun eventOriginWindowAndChangedRoomRejectBody() {
         val factory=MessageCollectionProfiles(listOf(profile()))
-        val extractor=factory.create(identity,review) { tree() }!!
+        val extractor=factory.createWithTestRoots(identity,review) { tree() }!!
         assertTrue(runCatching { extractor.extract(event().copy(windowId=8)) }.isFailure)
         var read=0
-        val changed=MessageCollectionProfiles(listOf(profile { VerifiedRoom(if(read++==0)"synthetic-room" else "changed-room",1) })).create(identity,review) { tree() }!!
+        val changed=MessageCollectionProfiles(listOf(profile { VerifiedRoom(if(read++==0)"synthetic-room" else "changed-room",1) })).createWithTestRoots(identity,review) { tree() }!!
         assertTrue(runCatching { changed.extract(event()) }.isFailure)
     }
     internal fun actualProducerBean()=MessageCollectionProfiles(listOf(profile()),{1793664000000L})
-        .create(identity,review) { tree() }!!.extract(event()).single()
+        .createWithTestRoots(identity,review) { tree() }!!.extract(event()).single()
     @Test fun actualFactorySerializerFixtureMatchesOriginalOuterFieldsAndCaptureExtension() {
         val bean=actualProducerBean()
         val bytes=Json.encodeToString(WeworkMessageBeanSerializer,bean)
@@ -105,11 +105,11 @@ class OriginalApkTextTreeProfileTest {
     @Test fun missingEvidenceOrMissingScopeOptInCannotActivate() {
         val base=profile()
         var reads=0
-        assertNull(MessageCollectionProfiles(listOf(base)).create(identity) { reads++;tree() })
-        assertNull(MessageCollectionProfiles(listOf(base)).create(identity,"wrong".toByteArray()) { reads++;tree() })
+        assertNull(MessageCollectionProfiles(listOf(base)).createWithTestRoots(identity) { reads++;tree() })
+        assertNull(MessageCollectionProfiles(listOf(base)).createWithTestRoots(identity,"wrong".toByteArray()) { reads++;tree() })
         for(a in listOf(base.approval.copy(allowVisibleSnapshots=false),base.approval.copy(allowSameTitleRooms=false),
             base.approval.copy(scopeKind="unique_identity"),base.approval.copy(expiresAt=100))) {
-            val ex=MessageCollectionProfiles(listOf(base.copy(approval=a)),{100L}).create(identity,review) { reads++;tree() }!!
+            val ex=MessageCollectionProfiles(listOf(base.copy(approval=a)),{100L}).createWithTestRoots(identity,review) { reads++;tree() }!!
             assertTrue(ex.extract(event()).isEmpty())
         }
         assertEquals(0,reads)
@@ -117,11 +117,11 @@ class OriginalApkTextTreeProfileTest {
     @Test fun wrongTitleOrRevokedAuthorizationStopsBeforeBodyTraversal() {
         // A malformed root would throw in the parser; wrong title returns without traversing it.
         val base=profile { VerifiedRoom("another-title",1) }
-        val ex=MessageCollectionProfiles(listOf(base)).create(identity,review) { Node("unparseable") }!!
+        val ex=MessageCollectionProfiles(listOf(base)).createWithTestRoots(identity,review) { Node("unparseable") }!!
         assertTrue(ex.extract(event()).isEmpty())
         var current=true;var reads=0
         val revoked=MessageCollectionProfiles(listOf(profile().copy(authorizationCurrent={current})))
-            .create(identity,review) { reads++;tree() }!!
+            .createWithTestRoots(identity,review) { reads++;tree() }!!
         current=false;assertTrue(revoked.extract(event()).isEmpty());assertEquals(0,reads)
     }
 
@@ -129,19 +129,19 @@ class OriginalApkTextTreeProfileTest {
         val base=profile();var captures=0
         for(a in listOf(base.approval.copy(roomType=0),base.approval.copy(roomType=5),
             base.approval.copy(roomType=99),base.approval.copy(title="中".repeat(342)))) {
-            assertNull(MessageCollectionProfiles(listOf(base.copy(approval=a))).create(identity,review) { captures++;tree() })
+            assertNull(MessageCollectionProfiles(listOf(base.copy(approval=a))).createWithTestRoots(identity,review) { captures++;tree() })
         }
         val tooLong=identity.copy(versionName="中".repeat(43))
-        assertNull(MessageCollectionProfiles(listOf(base.copy(identity=tooLong))).create(tooLong,review) { captures++;tree() })
+        assertNull(MessageCollectionProfiles(listOf(base.copy(identity=tooLong))).createWithTestRoots(tooLong,review) { captures++;tree() })
         assertEquals(0,captures)
         for(type in 1..4) {
             assertNotNull(MessageCollectionProfiles(listOf(base.copy(approval=base.approval.copy(roomType=type))))
-                .create(identity,review) { captures++;tree() })
+                .createWithTestRoots(identity,review) { captures++;tree() })
         }
         assertEquals(0,captures)
     }
     @Test fun chineseNameBoundaryAndHeaderCountAreCheckedBeforeEmission() {
-        fun output(root:Node)=MessageCollectionProfiles(listOf(profile())).create(identity,review) { root }!!.extract(event())
+        fun output(root:Node)=MessageCollectionProfiles(listOf(profile())).createWithTestRoots(identity,review) { root }!!.extract(event())
         assertEquals(1,output(tree(senderText="中".repeat(1365))).size)
         assertTrue(runCatching { output(tree(senderText="中".repeat(1366))) }.isFailure)
         assertEquals(1,output(tree(headers=List(16){"header"})).size)
@@ -159,7 +159,7 @@ class OriginalApkTextTreeProfileTest {
         // Individually legal rows exceed either raw total, or Go canonical HTML escaping budget.
         for(root in listOf(manyRows("中".repeat(8192),6),manyRows("<".repeat(8192),3))) {
             var sent=0
-            val extractor=MessageCollectionProfiles(listOf(profile())).create(identity,review) { root }!!
+            val extractor=MessageCollectionProfiles(listOf(profile())).createWithTestRoots(identity,review) { root }!!
             val gate=ContinuousMessageCollection(extractor,{1},{_,_->sent++;true})
             gate.onAccessibilityEvent(event());assertEquals(0,sent)
             assertTrue(runCatching { extractor.extract(event()) }.isFailure)

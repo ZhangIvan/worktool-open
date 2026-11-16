@@ -238,7 +238,7 @@ class CaptureProfileRegistryTest {
         )) assertNull(active.reviewFor(scopeOf(mismatch)))
 
         var reads = 0
-        val extractor = active.extractor({ now }, { TargetAppVersion("5.0.13", 84802) }, { _, _ -> true }) {
+        val extractor = active.extractorWithTestRoots({ now }, { TargetAppVersion("5.0.13", 84802) }, { _, _ -> true }) {
             reads++
             null
         }!!

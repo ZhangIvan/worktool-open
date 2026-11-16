@@ -24,7 +24,12 @@ internal data class ApprovedMessageTextProfile(
 
 /** Binds a verified calibration to the consent gate before acquiring an accessibility tree. */
 internal class MessageCollectionProfiles(private val approved:List<ApprovedMessageTextProfile>, private val clock:()->Long=System::currentTimeMillis) {
-    fun create(identity:MessageCalibrationIdentity,reviewRecord:ByteArray?=null,capture:()->UiNode?):VerifiedMessageExtractor? {
+    fun create(
+        identity: MessageCalibrationIdentity,
+        reviewRecord: ByteArray? = null,
+        versionCurrent: () -> Boolean,
+        capture: (Int) -> MessageCaptureWindowLease?,
+    ): VerifiedMessageExtractor? {
         val profile=approved.singleOrNull { it.identity==identity } ?: return null
         val a=profile.approval
         val appVersion="${identity.versionName}(${identity.versionCode})"
@@ -43,62 +48,72 @@ internal class MessageCollectionProfiles(private val approved:List<ApprovedMessa
         // Revocation denies new admissions and final publication. An already admitted bounded
         // extraction can finish reading in memory; no lock is held across accessibility Binder reads.
         // We do not promise to interrupt an in-flight read or erase already-read memory immediately.
+        fun isCurrent() = allowed() && versionCurrent() && allowed()
         return VerifiedMessageExtractor { event ->
-            if(!allowed())return@VerifiedMessageExtractor emptyList() // no tree read before authorization
-            check(event.packageName=="com.tencent.wework" && event.className?.substringAfterLast('.') in ACTIVITIES)
-            val root=capture() ?: error("No active tree")
-            check(root.packageName=="com.tencent.wework" && root.windowId!=null && root.windowId==event.windowId)
             if (!allowed()) return@VerifiedMessageExtractor emptyList()
-            val observed=profile.readRoom(root) ?: error("Unverified conversation")
-            val room=observed.room
-            if(room.title!=a.title || room.roomType!=a.roomType || !allowed())
-                return@VerifiedMessageExtractor emptyList() // scope BEFORE any message body traversal
-            val messages=OriginalApkTextTreeProfile.parseVerifiedRows(observed.rows)
-            if(messages.isEmpty()) return@VerifiedMessageExtractor emptyList()
-            check(messages.size in 1..100)
-            var contentBytes=0
-            for(message in messages) {
-                val names=message.nameList ?: error("Missing sender names")
-                val items=message.itemMessageList ?: error("Missing text items")
-                check(message.sender==0 && message.textType==1 && names.size in 1..16 && items.size in 1..17)
-                check(names.all { it.isNotBlank() && withinUtf8(it,4096) })
-                check(items.withIndex().all { (i,item) ->
-                    item.feature==(if(i==items.lastIndex)2 else 0) &&
-                        item.text?.let { it.isNotBlank() && withinUtf8(it,32768) }==true
-                })
-                contentBytes+=names.sumOf { it.toByteArray(Charsets.UTF_8).size }+
-                    items.sumOf { it.text!!.toByteArray(Charsets.UTF_8).size }
-                check(contentBytes<=128*1024) // bound aggregate allocation before JSON materialization
+            check(event.eventType in EVENTS && event.packageName == WETARGET_PACKAGE &&
+                event.className?.substringAfterLast('.') in ACTIVITIES)
+            val eventWindowId = event.windowId?.takeIf { it >= 0 } ?: error("Unknown event window")
+            if (!isCurrent()) return@VerifiedMessageExtractor emptyList()
+            val lease = capture(eventWindowId) ?: error("No active tree")
+            lease.use {
+                val root = lease.initialRoot
+                check(root.packageName == WETARGET_PACKAGE && root.windowId == eventWindowId)
+                if (!allowed()) return@VerifiedMessageExtractor emptyList()
+                val observed=profile.readRoom(root) ?: error("Unverified conversation")
+                val room=observed.room
+                if(room.title!=a.title || room.roomType!=a.roomType || !allowed())
+                    return@VerifiedMessageExtractor emptyList() // scope BEFORE any message body traversal
+                val messages=OriginalApkTextTreeProfile.parseVerifiedRows(observed.rows)
+                if(messages.isEmpty()) return@VerifiedMessageExtractor emptyList()
+                check(messages.size in 1..100)
+                var contentBytes=0
+                for(message in messages) {
+                    val names=message.nameList ?: error("Missing sender names")
+                    val items=message.itemMessageList ?: error("Missing text items")
+                    check(message.sender==0 && message.textType==1 && names.size in 1..16 && items.size in 1..17)
+                    check(names.all { it.isNotBlank() && withinUtf8(it,4096) })
+                    check(items.withIndex().all { (i,item) ->
+                        item.feature==(if(i==items.lastIndex)2 else 0) &&
+                            item.text?.let { it.isNotBlank() && withinUtf8(it,32768) }==true
+                    })
+                    contentBytes+=names.sumOf { it.toByteArray(Charsets.UTF_8).size }+
+                        items.sumOf { it.text!!.toByteArray(Charsets.UTF_8).size }
+                    check(contentBytes<=128*1024) // bound aggregate allocation before JSON materialization
+                }
+                if (!isCurrent()) return@VerifiedMessageExtractor emptyList()
+                val after = lease.confirmRoot()
+                if (!allowed()) return@VerifiedMessageExtractor emptyList()
+                check(after.packageName==root.packageName && after.windowId==root.windowId && profile.readRoom(after)?.room==room) { "Window or room changed" }
+                if(!allowed())return@VerifiedMessageExtractor emptyList()
+                val bean=WeworkMessageBean(type=101,roomType=room.roomType,extras=mapOf(
+                    "titleList" to JsonArray(listOf(JsonPrimitive(room.title))),
+                    "messageList" to Json.encodeToJsonElement(ListSerializer(SubMessageBean.serializer()),messages),
+                    "capture" to buildJsonObject {
+                        put("version",1);put("semantics","visible_incoming_text_snapshot")
+                        put("scopeKind",a.scopeKind);put("profileId",a.profileId)
+                        put("profileHash",identity.assetSha256)
+                        put("appVersion",appVersion)
+                        put("observedAt",clock())
+                    }))
+                val wire=Json.encodeToString(WeworkMessageBeanSerializer,bean)
+                // Go's canonical JSON additionally escapes HTML characters and U+2028/U+2029.
+                // Check both byte budgets; never truncate a snapshot to fit the server contract.
+                check(withinUtf8(wire,128*1024))
+                val canonical=wire.replace("<","\\u003c").replace(">","\\u003e").replace("&","\\u0026")
+                    .replace("\u2028","\\u2028").replace("\u2029","\\u2029")
+                check(withinUtf8(canonical,128*1024))
+                if (!isCurrent()) return@VerifiedMessageExtractor emptyList()
+                lease.checkpoint()
+                listOf(bean)
             }
-            if (!allowed()) return@VerifiedMessageExtractor emptyList()
-            val after=capture() ?: error("Window disappeared")
-            if (!allowed()) return@VerifiedMessageExtractor emptyList()
-            check(after.packageName==root.packageName && after.windowId==root.windowId && profile.readRoom(after)?.room==room) { "Window or room changed" }
-            if(!allowed())return@VerifiedMessageExtractor emptyList()
-            val bean=WeworkMessageBean(type=101,roomType=room.roomType,extras=mapOf(
-                "titleList" to JsonArray(listOf(JsonPrimitive(room.title))),
-                "messageList" to Json.encodeToJsonElement(ListSerializer(SubMessageBean.serializer()),messages),
-                "capture" to buildJsonObject {
-                    put("version",1);put("semantics","visible_incoming_text_snapshot")
-                    put("scopeKind",a.scopeKind);put("profileId",a.profileId)
-                    put("profileHash",identity.assetSha256)
-                    put("appVersion",appVersion)
-                    put("observedAt",clock())
-                }))
-            val wire=Json.encodeToString(WeworkMessageBeanSerializer,bean)
-            // Go's canonical JSON additionally escapes HTML characters and U+2028/U+2029.
-            // Check both byte budgets; never truncate a snapshot to fit the server contract.
-            check(withinUtf8(wire,128*1024))
-            val canonical=wire.replace("<","\\u003c").replace(">","\\u003e").replace("&","\\u0026")
-                .replace("\u2028","\\u2028").replace("\u2029","\\u2029")
-            check(withinUtf8(canonical,128*1024))
-            listOf(bean)
         }
     }
     companion object {
         private fun withinUtf8(value:String,max:Int)=value.length<=max && value.toByteArray(Charsets.UTF_8).size<=max
         internal fun sha256(bytes:ByteArray)=java.security.MessageDigest.getInstance("SHA-256")
             .digest(bytes).joinToString("") { "%02x".format(it) }
+        private val EVENTS = setOf(32, 2048) // Window state/content events from the service subscription.
         private val ACTIVITIES=setOf("ExternalGroupMessageListActivity","ExternalWechatUserMessageListActivity","MessageListActivity")
     }
 }

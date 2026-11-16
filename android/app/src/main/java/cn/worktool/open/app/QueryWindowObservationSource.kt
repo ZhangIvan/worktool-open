@@ -13,7 +13,7 @@ import cn.worktool.open.feature.executor.runtime.QueryWindowPolicy
 import cn.worktool.open.feature.executor.runtime.QueryWindowRejected
 import cn.worktool.open.feature.executor.runtime.QueryWindowRejection
 
-private const val QUERY_WINDOW_BUDGET_NANOS = 2_000_000_000L
+internal const val WINDOW_OBSERVATION_BUDGET_NANOS = 2_000_000_000L
 
 internal fun <W : Any, R : Any> observeQueryWindow(
     source: WindowCaptureSource<W, R>,
@@ -23,7 +23,7 @@ internal fun <W : Any, R : Any> observeQueryWindow(
 ): QueryWindowObservation {
     val started = clock()
     WindowCaptureReads(source, {
-        if (clock() - started !in 0L..QUERY_WINDOW_BUDGET_NANOS) {
+        if (clock() - started !in 0L..WINDOW_OBSERVATION_BUDGET_NANOS) {
             throw QueryWindowRejected(QueryWindowRejection.WINDOW_OBSERVATION_BUDGET)
         }
     }, { throw QueryWindowRejected(QueryWindowRejection.WINDOW_CONTEXT_CHANGED) }).use { reads ->
@@ -32,26 +32,32 @@ internal fun <W : Any, R : Any> observeQueryWindow(
         if (!before.context.agreesWith(after.context)) {
             throw QueryWindowRejected(QueryWindowRejection.WINDOW_CONTEXT_CHANGED)
         }
-        val choice = reads.read {
-            MainRootSelection.select(asNode(after.active), after.windowId,
-                listOf(MainRootSelection.Candidate(0, asNode(after.selected), after.windowId,
-                    application = true, targetOwner = true)))
-        }
+        val root = selectQueryWindowRoot(reads, after, asNode)
         reads.keep(after.active)
-        return QueryWindowObservation(choice.root, choice.windowId)
+        return QueryWindowObservation(root, after.windowId)
     }
 }
 
-private data class QueryWindowEndpoint<R>(
+internal data class QueryWindowEndpoint<R>(
     val context: WindowCaptureContext,
     val active: R,
     val selected: R,
     val windowId: Int,
 )
 
-private fun <W : Any, R : Any> queryWindowEndpoint(
+internal fun <W : Any, R : Any> selectQueryWindowRoot(
     reads: WindowCaptureReads<W, R>,
-    inventory: (List<W>, ActiveWindowOwner, Int, () -> Unit) -> QueryWindowInventory?,
+    observed: QueryWindowEndpoint<R>,
+    asNode: (R) -> UiNode,
+): UiNode = reads.read {
+    MainRootSelection.select(asNode(observed.active), observed.windowId,
+        listOf(MainRootSelection.Candidate(0, asNode(observed.selected), observed.windowId,
+            application = true, targetOwner = true))).root
+}
+
+internal fun <W : Any, R : Any> queryWindowEndpoint(
+    reads: WindowCaptureReads<W, R>,
+    inventory: (List<W>, ActiveWindowOwner, Int, () -> Unit) -> QueryWindowInventory? = { _, _, _, _ -> null },
 ): QueryWindowEndpoint<R> {
     val active = queryRead(QueryWindowRejection.ACTIVE_ROOT_READ_FAILED) { reads.activeRoot() }
         ?: throw QueryWindowRejected(QueryWindowRejection.ACTIVE_ROOT_MISSING)
