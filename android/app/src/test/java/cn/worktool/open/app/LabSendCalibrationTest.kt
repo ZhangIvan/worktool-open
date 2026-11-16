@@ -47,9 +47,9 @@ class LabSendCalibrationTest {
     }
 
     @Test
-    fun `reviewed lab version registers profile and flips switch idempotently`() {
+    fun `reviewed lab version registers profile without adjudication`() {
         assertTrue(LabSendCalibration.install("5.0.13(84802)"))
-        assertTrue(TrustedSendV2EnableSwitch.enabled())
+        assertFalse(TrustedSendV2EnableSwitch.enabled())
         val profile = CalibratedChatEvidenceRegistry.lookup("5.0.13(84802)")
         assertTrue(profile != null)
         assertNull(CalibratedChatEvidenceRegistry.lookup("5.0.13"))

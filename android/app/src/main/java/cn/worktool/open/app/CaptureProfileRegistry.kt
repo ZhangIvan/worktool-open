@@ -23,7 +23,10 @@ internal sealed interface CaptureInstallOrigin {
     }
 }
 
-/** Attestation pinned by the reviewed app bundle to the exact descriptor, review and reader. */
+/**
+ * Metadata pins bundled by the app for the exact descriptor, review and reader.
+ * The reviewer label and timestamp are locally declared metadata.
+ */
 internal class CalibrationProvenanceSignOff private constructor(
     val signedBy: String,
     val signedAtMillis: Long,

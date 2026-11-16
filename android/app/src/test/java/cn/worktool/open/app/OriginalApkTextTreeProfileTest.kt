@@ -37,7 +37,10 @@ class OriginalApkTextTreeProfileTest {
     private fun profile(room:()->VerifiedRoom={VerifiedRoom("synthetic-room",1)})=ApprovedMessageTextProfile(
         identity,MessageCaptureApproval("synthetic-profile",MessageCollectionProfiles.sha256(review),
             "b".repeat(64),"c".repeat(64),"synthetic-room",1,0,Long.MAX_VALUE,
-            "display_title_class",true,true),{true}) { room() }
+            "display_title_class",true,true),{true}) { root ->
+        val rows = (root as Node).children.singleOrNull()?.children.orEmpty().toList()
+        RoomReadResult.Verified(room(), rows)
+    }
     @Test fun emptyPageCannotGenerateEmpty101() {
         val factory=MessageCollectionProfiles(listOf(profile()))
         val extractor=factory.create(identity,review) { node("android.widget.FrameLayout",node("android.widget.ListView")) }!!

@@ -90,10 +90,10 @@ class MessageRoomReaderTest {
 
     @Test fun positivePageVerifiesDisplayTitleClassWithoutForgingIdentity() {
         val spec = RoomPageStructure.SYNTHETIC_UNCALIBRATED
-        val result = MessageRoomReader.readRoom(page(), spec)
-        assertEquals(RoomReadResult.Verified(VerifiedRoom("synthetic-room-title", spec.roomType)), result)
+        val result = MessageRoomReader.readRoom(page(), spec) as RoomReadResult.Verified
+        assertEquals(VerifiedRoom("synthetic-room-title", spec.roomType), result.room)
         // 只读 display_title_class 文本：唯一性 id/contentDescription 必须被忽略；重复读取结果稳定。
-        assertEquals(MessageRoomReader.readRoom(page(), spec), result)
+        assertEquals((MessageRoomReader.readRoom(page(), spec) as RoomReadResult.Verified).room, result.room)
         assertEquals(
             VerifiedRoom("synthetic-room-title", 3),
             (MessageRoomReader.readRoom(page(), spec.copy(roomType = 3)) as RoomReadResult.Verified).room,

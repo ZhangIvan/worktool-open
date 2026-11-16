@@ -13,24 +13,6 @@ import cn.worktool.open.feature.executor.commands.SendWindowWatch
 import cn.worktool.open.feature.executor.commands.TrustedTextUiV2
 import cn.worktool.open.feature.executor.runtime.UiDriver
 
-/**
- * W1 block 1c — 生产装配面 for TrustedTextSend V2（V2 合同 §十.91：「不能永远只交空 adapter」，
- * 同时 203 关闭语义不动）。
- *
- * 装配是真实代码路径（非永远 null 的空 adapter），但默认保持阻断：组装一个生产
- * [TrustedTextV2Provision] 必须同时满足三个显式门：
- *  1. [TrustedSendV2EnableSwitch]——显式用户裁决开关（E-1 条款 + 平台残余风险的
- *     用户裁决；缺省 false，生产代码没有任何路径把它置 true）；
- *  2. [CalibratedChatEvidenceRegistry] 中存在与已安装企微版本匹配、经校准评审的
- *     chat-evidence profile（registry 缺省空 = 未校准 = 拒绝）；
- *  3. 块 1a 的实机身份核验链：[AccessibilitySendTargetEvidenceCollector] 对目标房间
- *     采集 BOUND 证据，[SendScopeIdentityChain.provisionScope] 只在绑定时铸造
- *     window-bound scope（配置复制的身份不足以启用手脚）。
- *
- * 任一门不满足 → 返回 null + 明确 blocked 原因（203 保持关闭，回执语义不变）。
- * LOCAL_SENT 始终只是本地证据，绝不宣称接收方送达；UNKNOWN 绝不触发自动重发。
- */
-
 /** Explicit per-session v2 trusted-send provision (mirrors [TrustedTextConfiguration]). */
 data class TrustedTextV2Provision(
     val scope: SendScope,
@@ -39,9 +21,7 @@ data class TrustedTextV2Provision(
 )
 
 /**
- * 用户裁决开关（W1 块 1c）。缺省 false；没有任何生产代码路径置 true——唯一例外是
- * labDebug+显式构建属性的实验位（[LabSendCalibration]，W8 A3：-PworktoolLabCalibration
- * 注入 reviewed lab 档案时随之翻开；release/未带属性变体零装配零翻转）。翻转它 = 用户
+ * 用户裁决开关（W1 块 1c）。缺省 false；没有任何生产代码路径置 true——Lab 校准表只提供界面结构。翻转它 = 用户
  * 对 TrustedTextSendV2 E-1 条款（同账号并发同文单行归因）与平台残余风险的显式裁决，
  * 不是构建默认值。203 的关闭语义在开关翻开之前保持逐字不变。
  */
@@ -56,13 +36,13 @@ internal object TrustedSendV2EnableSwitch {
 enum class TrustedSendV2BlockedReason {
     NOT_ADJUDICATED,
     NO_CALIBRATED_PROFILE,
-    IDENTITY_EVIDENCE_UNBOUND,
+    TITLE_WINDOW_EVIDENCE_UNBOUND,
+    ACCOUNT_AND_TARGET_EVIDENCE_UNAVAILABLE,
 }
 
-/**
- * 装配器：给定 UiDriver + 外来窗口哨兵 + 已安装企微版本，按三重门组装生产 provision。
- * 纯 Kotlin（依赖注入的 driver/watch），全矩阵 JVM 可测。
- */
+/** Only offline tests request the display-title/window observation. */
+enum class TrustedSendEvidenceRequirement { WINDOW_AND_DISPLAY_TITLE, ACCOUNT_AND_CONVERSATION }
+
 class TrustedSendV2Assembly(
     private val driver: UiDriver,
     private val windowWatch: SendWindowWatch?,
@@ -76,10 +56,17 @@ class TrustedSendV2Assembly(
         configured: SendScope,
         targetRoom: String,
         installedAppVersion: String,
+        requiredEvidence: TrustedSendEvidenceRequirement = TrustedSendEvidenceRequirement.ACCOUNT_AND_CONVERSATION,
         blocked: (TrustedSendV2BlockedReason) -> Unit = {},
     ): TrustedTextV2Provision? {
         if (!TrustedSendV2EnableSwitch.enabled()) {
             blocked(TrustedSendV2BlockedReason.NOT_ADJUDICATED)
+            return null
+        }
+        // This collector can only observe the window, display title and structure.
+        // An administrative SendScope cannot supply a stronger runtime observation.
+        if (requiredEvidence == TrustedSendEvidenceRequirement.ACCOUNT_AND_CONVERSATION) {
+            blocked(TrustedSendV2BlockedReason.ACCOUNT_AND_TARGET_EVIDENCE_UNAVAILABLE)
             return null
         }
         val profile: CalibratedChatEvidenceProfile =
@@ -88,12 +75,12 @@ class TrustedSendV2Assembly(
                     blocked(TrustedSendV2BlockedReason.NO_CALIBRATED_PROFILE)
                     return null
                 }
-        // 块 1a：实机身份核验链 —— 不猜选择器；证据非 BOUND 即拒绝。
+        // Offline structural observation of the window and display title.
         val collector = AccessibilitySendTargetEvidenceCollector(driver, profile, targetPackage = targetPackage)
         val evidence = collector.collect(targetRoom)
         val scope = SendScopeIdentityChain.provisionScope(configured, targetRoom, evidence)
             ?: run {
-                blocked(TrustedSendV2BlockedReason.IDENTITY_EVIDENCE_UNBOUND)
+                blocked(TrustedSendV2BlockedReason.TITLE_WINDOW_EVIDENCE_UNBOUND)
                 return null
             }
         val ui = AccessibilityTrustedTextUi(
@@ -231,10 +218,8 @@ internal object AccessibilityForeignWindowWatchMount {
 data class TrustedSendV2Configuration(
     /**
      * Per-command administrative scope template factory: (targetRoom, installedVersion)
-     * -> UNBOUND scope (blank windowGeneration; the evidence chain mints the observed
-     * window token at assembly time). device/account are administrative identity fields
-     * (single-account-device model) — NOT machine identity proof, which only the
-     * evidence chain provides.
+     * -> administrative scope request. Device/account fields originate from configuration.
+     * The installed UI must independently prove the current account and conversation.
      */
     val scopeFor: (targetRoom: String, installedVersion: String) -> SendScope,
     /** Installed target (WeCom) version provider; package-manager-backed in production. */

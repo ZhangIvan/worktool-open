@@ -129,28 +129,28 @@ class TrustedSendV2AssemblyTest {
         val absentVersion = "$VERSION-absent"
         val assembly = TrustedSendV2Assembly(StubDriver(boundTree()), windowWatch = null, targetPackage = PKG)
         assertNull(assembly.assemble(template("synthetic-room").copy(appVersion = absentVersion),
-            "synthetic-room", absentVersion) { blocked = it })
+            "synthetic-room", absentVersion, TrustedSendEvidenceRequirement.WINDOW_AND_DISPLAY_TITLE) { blocked = it })
         assertEquals(TrustedSendV2BlockedReason.NO_CALIBRATED_PROFILE, blocked)
     }
 
     @Test
-    fun `switch and profile still refuse without bound identity evidence`() {
+    fun `offline observation refuses a different display title`() {
         registerSyntheticProfile()
         TrustedSendV2EnableSwitch.explicitlyEnabledByUserAdjudication = true
         var blocked: TrustedSendV2BlockedReason? = null
         // tree shows a DIFFERENT room title: evidence chain cannot bind the target
         val assembly = TrustedSendV2Assembly(StubDriver(boundTree(title = "another-room")), windowWatch = null, targetPackage = PKG)
-        assertNull(assembly.assemble(template("synthetic-room"), "synthetic-room", VERSION) { blocked = it })
-        assertEquals(TrustedSendV2BlockedReason.IDENTITY_EVIDENCE_UNBOUND, blocked)
+        assertNull(assembly.assemble(template("synthetic-room"), "synthetic-room", VERSION, TrustedSendEvidenceRequirement.WINDOW_AND_DISPLAY_TITLE) { blocked = it })
+        assertEquals(TrustedSendV2BlockedReason.TITLE_WINDOW_EVIDENCE_UNBOUND, blocked)
     }
 
     @Test
-    fun `all three gates open provisions a window-bound adapter`() {
+    fun `offline observation provisions a structural window and title adapter`() {
         val profile = registerSyntheticProfile()
         TrustedSendV2EnableSwitch.explicitlyEnabledByUserAdjudication = true
         var blocked: TrustedSendV2BlockedReason? = null
         val assembly = TrustedSendV2Assembly(StubDriver(boundTree()), windowWatch = null, targetPackage = PKG)
-        val provision = assembly.assemble(template("synthetic-room"), "synthetic-room", VERSION) { blocked = it }
+        val provision = assembly.assemble(template("synthetic-room"), "synthetic-room", VERSION, TrustedSendEvidenceRequirement.WINDOW_AND_DISPLAY_TITLE) { blocked = it }
         assertNull(blocked)
         assertNotNull(provision)
         assertEquals("$PKG#5", provision!!.scope.windowGeneration)
@@ -163,7 +163,7 @@ class TrustedSendV2AssemblyTest {
         assertEquals("$PKG#5", snapshot.scope.windowGeneration)
         // watch-armed snapshot fails closed in JVM (no accessibility service): honest refusal
         val armed = TrustedSendV2Assembly(StubDriver(boundTree()), windowWatch = AccessibilityForeignWindowWatch(), targetPackage = PKG)
-        val armedProvision = armed.assemble(template("synthetic-room"), "synthetic-room", VERSION) { }
+        val armedProvision = armed.assemble(template("synthetic-room"), "synthetic-room", VERSION, TrustedSendEvidenceRequirement.WINDOW_AND_DISPLAY_TITLE) { }
         assertNotNull(armedProvision)
         assertNull(armedProvision!!.ui.snapshot()) // fail-closed: watch unobservable off-device
     }

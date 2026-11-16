@@ -95,7 +95,7 @@ class SendTargetEvidenceAndFaultChainTest {
         val (driver, _) = driverOf(WindowedRoot(chat.root, PKG, 7))
         val collector = AccessibilitySendTargetEvidenceCollector(driver, profile(), targetPackage = PKG)
         val evidence = collector.collect(intent.targetRoom)
-        assertEquals(TargetIdentityVerdict.BOUND, evidence.verdict)
+        assertEquals(TargetIdentityVerdict.WINDOW_AND_DISPLAY_TITLE_BOUND, evidence.verdict)
         val binding = evidence.binding!!
         assertEquals(PKG, binding.windowPackage)
         assertEquals(7, binding.windowId)

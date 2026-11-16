@@ -10,19 +10,13 @@ import cn.worktool.open.feature.executor.commands.CalibratedChatEvidenceRegistry
 import cn.worktool.open.feature.executor.commands.OutgoingGeometryRule
 
 /**
- * W8 A3 lab 装配位（2026-11-15，DEC-1 链的实验位——G5 RELIABLEMODE-DECISION「B lab 实验位」先例）：
+ * Historical lab selectors pinned to WeCom 5.0.13(84802). The lab build property
+ * registers these selectors only and leaves 203 closed.
  *
- * - **生产语义逐字不变**：release / 未带 `-PworktoolLabCalibration` 的 labDebug 读到的
- *   恒为空串 → [install] 无操作，[TrustedSendV2EnableSwitch] 保持 false，
- *   203 阻断路径原样；没有任何生产路径会走到这里注册档案。
- * - **labDebug + 显式属性**（如 `-PworktoolLabCalibration=5.0.13(84802)`）：装配
- *   reviewed lab 档案并翻开裁决开关——仅供实验设备上的受控发送验证（226/203 复试轮）。
- * - 档案证据：w7 取证（chat-chat-idle/typed、chat-traj 三态、chat-fail 三态、
- *   chat-incoming）——7 锚 EVIDENCED；outgoingMarker=j3b 头像+**行右半几何谓词**
- *   （A1 能力，INFERRED：全样本出向行头像恒在行尾，入向气泡样本为零，几何谓词
- *   保证「猜不中就不判」）；failureIndicator=null（W8 轨迹实证：iup 状态槽在
- *   成功路径 t+2s 也出现并驻留，非失败独占——N1 判据下不可铸造；
- *   LOCAL_SENT 不可达=设计内安全默认）。
+ * The W6/W7 dossier records reported title, list, row, draft and send controls.
+ * The trailing avatar rule is inferred from outgoing observations. The historical
+ * material lacks a verified received text bubble and an exclusive failure marker.
+ * Account and stable conversation identity require independent evidence.
  */
 internal object LabSendCalibration {
 
@@ -41,7 +35,7 @@ internal object LabSendCalibration {
             failureIndicator = null,
             chatInput = SelectorDef("lab.chat.input", MatchSpec(resourceId = "com.tencent.wework:id/iu5", className = "android.widget.EditText")),
             sendButton = SelectorDef("lab.chat.send", MatchSpec(resourceId = "com.tencent.wework:id/iu1", className = "android.widget.Button")),
-            evidenceRef = "w8/lab-profile-5_0_13-84802.md（versionCode=84802 钉版；w7 取证：chat-chat-idle/typed + chat-traj×3 + chat-fail×3 + chat-incoming；INFERRED 项与设计默认如 KDoc）",
+            evidenceRef = "docs/calib/chat-evidence-5_0_13-84802.json",
         )
         else -> null
     }
@@ -53,7 +47,6 @@ internal object LabSendCalibration {
         if (version !in CalibratedChatEvidenceRegistry.registeredVersions()) {
             CalibratedChatEvidenceRegistry.register(profile)
         }
-        TrustedSendV2EnableSwitch.explicitlyEnabledByUserAdjudication = true
         return true
     }
 }

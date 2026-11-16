@@ -58,10 +58,9 @@ class CaptureChainEndToEndTest {
     private fun sha256Hex(s: String) = java.security.MessageDigest.getInstance("SHA-256")
         .digest(s.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
 
-    private val descriptorHash = sha256Hex("e2e-synthetic-descriptor")
     private val grantId = "a".repeat(32)
 
-    private fun reviewBytes() = """
+    private fun reviewBytes(descriptorHash: String) = """
         {"version":1,"profileId":"e2e-profile","descriptorSha256":"$descriptorHash",
         "pageEvidenceSha256":"${sha256Hex("e2e-page")}","roomReaderEvidenceSha256":"${sha256Hex("e2e-room-reader")}",
         "installedVersion":{"versionName":"5.0.13","versionCode":84802},
@@ -71,20 +70,63 @@ class CaptureChainEndToEndTest {
     """.trim().toByteArray(Charsets.UTF_8)
 
     private val fixtureVersion = TargetAppVersion("5.0.13", 84802)
-    private val descriptor = "e2e-synthetic-descriptor".toByteArray()
+    private val descriptor = """
+        {"schemaVersion":1,"status":"reviewed-device-calibration",
+        "algorithm":"original-apk-received-text-subset-v1",
+        "sources":{"j2.w.A_F":"bfe637615089b42d8e3504db577938f6d6c90336e534cff3b2f7e28fd22f023b",
+        "r3.e0.z":"b2fa936809a41cae3655ca980190f37565a776c22e18d7eed3af8249ef2d73ba"},
+        "target":{"packageName":"com.tencent.wework","versionName":"5.0.13","versionCode":84802}}
+    """.trim().toByteArray(Charsets.UTF_8)
     private val reader = RoomPageStructure.SYNTHETIC_UNCALIBRATED.copy(titleDepth = 2, maxRows = 99)
 
-    private fun activeProfile(): CaptureProfileRegistry.ActiveCaptureProfile {
+    private fun loadProfile(
+        descriptor: ByteArray,
+        reader: RoomPageStructure = this.reader,
+        onReviewRead: () -> Unit = {},
+    ): CaptureProfileLoad {
+        val descriptorHash = MessageCollectionProfiles.sha256(descriptor)
+        val review = reviewBytes(descriptorHash)
         val signOff = CalibrationProvenanceSignOff.of(
             "e2e-profile", descriptorHash, "synthetic-e2e-signer", 1L, 1,
-            MessageCollectionProfiles.sha256(reviewBytes()), reader,
+            MessageCollectionProfiles.sha256(review), reader,
         )!!
         return BundledCaptureProfiles.load(
             BundledCaptureProfile(fixtureVersion, CaptureInstallOrigin.DeviceCalibrated(reader, signOff)),
             { fixtureVersion },
-            { name -> if (name == "message-text-original-profile.json") descriptor else reviewBytes() },
+            { name -> if (name == "message-text-original-profile.json") descriptor else {
+                onReviewRead()
+                review
+            } },
             { now },
-        ).profile!!
+        )
+    }
+
+    private fun activeProfile(): CaptureProfileRegistry.ActiveCaptureProfile = loadProfile(descriptor).profile!!
+
+    @Test fun bundleRefusesMatchingPinsOnDisabledOrUnrecognizedDescriptors() {
+        val disabled = java.io.File("src/main/assets/message-text-original-profile.json").readBytes()
+        val ready = descriptor.toString(Charsets.UTF_8)
+        val invalid = CaptureProfileAvailability.INVALID
+        var reviewReads = 0
+        val cases = listOf(
+            byteArrayOf(0xc3.toByte(), 0x28) to invalid,
+            disabled to CaptureProfileAvailability.UNREVIEWED_DESCRIPTOR,
+            ready.replace("reviewed-device-calibration", "unknown-status").toByteArray() to invalid,
+            ready.replace("original-apk-received-text-subset-v1", "different-algorithm").toByteArray() to invalid,
+            ready.replace("bfe637", "afe637").toByteArray() to invalid,
+            ready.replace("84802", "84803").toByteArray() to invalid,
+            ready.replace("com.tencent.wework", "com.tencent.other").toByteArray() to invalid,
+            ready.replace("{\"schemaVersion\":1", "{\"schemaVersion\":1,\"schemaVersion\":1").toByteArray() to invalid,
+        )
+        for ((bytes, expected) in cases) {
+            val load = loadProfile(bytes) { reviewReads++ }
+            assertEquals(expected, load.availability)
+            assertNull(load.profile)
+        }
+        assertEquals(invalid, loadProfile(descriptor, reader.copy(listClass = "other.List")) {
+            reviewReads++
+        }.availability)
+        assertEquals(0, reviewReads)
     }
 
     // ---- synthetic page tree (OriginalApkTextTreeProfile parse shape) ----
@@ -137,6 +179,33 @@ class CaptureChainEndToEndTest {
             node("android.widget.LinearLayout", textNode(title)),
             node("android.widget.ListView", row),
         )
+    }
+
+    @Test fun approvedRowsIgnoreAnotherListAndRejectItsNestingBeforeBodyRead() {
+        var foreignReads = 0
+        var approvedReads = 0
+        val foreignBody = object : Node("android.widget.TextView") {
+            override val text: String get() {
+                foreignReads++
+                error("Out-of-scope body was read")
+            }
+        }
+        val foreignList = node("androidx.recyclerview.widget.RecyclerView",
+            node("android.widget.FrameLayout", foreignBody),
+        )
+        var tree = syntheticTree(bodyRead = { approvedReads++ }).apply { children += foreignList }
+        val extractor = activeProfile().extractor({ now }, { fixtureVersion }, { _, _ -> true }) { tree }!!
+        assertEquals(101, extractor.extract(event()).single().type)
+        assertTrue(approvedReads > 0)
+        assertEquals(0, foreignReads)
+
+        approvedReads = 0
+        tree = syntheticTree(bodyRead = { approvedReads++ }).apply {
+            children.last().children.single().children += foreignList
+        }
+        assertTrue(runCatching { extractor.extract(event()) }.isFailure)
+        assertEquals(0, approvedReads)
+        assertEquals(0, foreignReads)
     }
 
     private fun event() = AccessibilityEventSnapshot(
@@ -325,7 +394,7 @@ class CaptureChainEndToEndTest {
             put("status", "ok"); put("serverTime", now); put("leaseExpiresAt", now + 10_000)
             put("scopes", JsonArray(listOf(buildJsonObject {
                 put("grantId", grantId); put("profileId", "e2e-profile")
-                put("profileHash", descriptorHash); put("appVersion", "5.0.13(84802)")
+                put("profileHash", active.profile.identity.assetSha256); put("appVersion", "5.0.13(84802)")
                 put("title", "synthetic-room"); put("roomType", 1)
                 put("scopeKind", "display_title_class")
                 put("allowVisibleSnapshots", true); put("allowSameTitleRooms", true)
@@ -386,7 +455,7 @@ class CaptureChainEndToEndTest {
             put("status", "ok"); put("serverTime", now); put("leaseExpiresAt", now + 10_000)
             put("scopes", JsonArray(listOf(buildJsonObject {
                 put("grantId", grantId); put("profileId", "e2e-profile")
-                put("profileHash", descriptorHash); put("appVersion", "5.0.13(84802)")
+                put("profileHash", active.profile.identity.assetSha256); put("appVersion", "5.0.13(84802)")
                 put("title", "synthetic-room"); put("roomType", 1)
                 put("scopeKind", "display_title_class")
                 put("allowVisibleSnapshots", true); put("allowSameTitleRooms", true)
@@ -415,7 +484,7 @@ class CaptureChainEndToEndTest {
             put("status", "ok"); put("serverTime", now); put("leaseExpiresAt", now + 10_000)
             put("scopes", JsonArray(listOf(buildJsonObject {
                 put("grantId", grantId); put("profileId", "e2e-profile")
-                put("profileHash", descriptorHash); put("appVersion", "5.0.13(84802)")
+                put("profileHash", active.profile.identity.assetSha256); put("appVersion", "5.0.13(84802)")
                 put("title", "synthetic-room"); put("roomType", 1)
                 put("scopeKind", "display_title_class")
                 put("allowVisibleSnapshots", true); put("allowSameTitleRooms", true)

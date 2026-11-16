@@ -1,6 +1,10 @@
 package cn.worktool.open.app
 
 import android.content.Context
+import cn.worktool.open.core.protocol.reliable.ReliableJson
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import java.nio.ByteBuffer
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 
@@ -14,6 +18,7 @@ internal enum class CaptureProfileAvailability(val diagnostic: String?) {
     READY(null),
     MISSING("缺少审核通过的采集校准材料；采集关闭"),
     VERSION_MISMATCH("已安装版本与审核材料不匹配；采集关闭"),
+    UNREVIEWED_DESCRIPTOR("采集描述档尚未完成实机校准；采集关闭"),
     INVALID("采集材料无效、已过期或不可读取；采集关闭"),
 }
 
@@ -43,11 +48,14 @@ internal object BundledCaptureProfiles {
         val invalid = CaptureProfileLoad(CaptureProfileAvailability.INVALID)
         return runCatching {
             if (installed() != bundle.version) return CaptureProfileLoad(CaptureProfileAvailability.VERSION_MISMATCH)
+            val descriptorBytes = loadAsset(descriptor)
+            val descriptorStatus = descriptorAvailability(descriptorBytes, bundle.version, bundle.origin.roomReaderSpec)
+            if (descriptorStatus != CaptureProfileAvailability.READY) return CaptureProfileLoad(descriptorStatus)
             val signOff = bundle.origin.signOff
             val registry = CaptureProfileRegistry(clock)
             val installedProfile = registry.install(CaptureProfileRegistry.InstallMaterial(
                 profileId = signOff.profileId,
-                descriptorBytes = loadAsset(descriptor),
+                descriptorBytes = descriptorBytes,
                 reviewRecordBytes = loadAsset(MessageCaptureReviewValidator.expectedFileName(signOff.profileId)),
                 origin = bundle.origin,
             ))
@@ -59,6 +67,37 @@ internal object BundledCaptureProfiles {
             if (TargetAppVersion(identity.versionName, identity.versionCode) != bundle.version) return invalid
             CaptureProfileLoad(CaptureProfileAvailability.READY, active)
         }.getOrDefault(invalid)
+    }
+
+    // Schema v1 belongs to this app's bundled review format. The source-method hashes
+    // identify the supported parser subset. Human review and its material pins are separate.
+    private fun descriptorAvailability(
+        bytes: ByteArray,
+        version: TargetAppVersion,
+        reader: RoomPageStructure,
+    ): CaptureProfileAvailability {
+        val invalid = CaptureProfileAvailability.INVALID
+        if (bytes.isEmpty() || bytes.size > maxAssetBytes) return invalid
+        val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+        val document = ReliableJson.parse(text) as? JsonObject ?: return invalid
+        if (document["status"] == JsonPrimitive("uncalibrated-production-disabled")) {
+            return CaptureProfileAvailability.UNREVIEWED_DESCRIPTOR
+        }
+        if (document.keys != setOf("schemaVersion", "status", "algorithm", "sources", "target")) return invalid
+        if (document["schemaVersion"] != JsonPrimitive(1) ||
+            document["status"] != JsonPrimitive("reviewed-device-calibration") ||
+            document["algorithm"] != JsonPrimitive(OriginalApkTextTreeProfile.algorithm)
+        ) return invalid
+        val sources = JsonObject(OriginalApkTextTreeProfile.sourceHashes.mapValues { JsonPrimitive(it.value) })
+        val target = JsonObject(mapOf(
+            "packageName" to JsonPrimitive(WETARGET_PACKAGE),
+            "versionName" to JsonPrimitive(version.name),
+            "versionCode" to JsonPrimitive(version.code),
+        ))
+        if (document["sources"] != sources || document["target"] != target) return invalid
+        if (reader.expectedPackageName != WETARGET_PACKAGE || !OriginalApkTextTreeProfile.supportsList(reader.listClass))
+            return invalid
+        return CaptureProfileAvailability.READY
     }
 
     private fun InputStream.readBounded(): ByteArray {

@@ -1,5 +1,5 @@
 {
-  "_comment": "W8 L2 档案终稿（2026-11-15）。WeCom 5.0.13(84802) 聊天页发送证据档案。lab 实验位消费（LabSendCalibration.kt 同值拷贝）；生产注册仍按 CalibratedChatEvidenceRegistry 复审纪律——本文件是证据账而非自动装载源。v1 解析器仅豁免 _ 前缀根键（test/calib README schema）。",
+  "_comment": "W8 L2 档案终稿（2026-11-15）。WeCom 5.0.13(84802) 聊天页发送证据档案。lab 实验位消费（LabSendCalibration.kt 同值拷贝）；本文件保留历史校准依据。Lab 只注册精确版本的结构选择器，203 仍关闭。v1 解析器仅豁免 _ 前缀根键（test/calib README schema）。",
   "profile": {
     "appVersion": "5.0.13(84802)",
     "chatTitle":      { "id": "lab.chat.title",      "match": { "resourceId": "com.tencent.wework:id/o6j", "className": "android.widget.TextView" } },
@@ -13,14 +13,14 @@
     "sendButton":     { "id": "lab.chat.send",       "match": { "resourceId": "com.tencent.wework:id/iu1", "className": "android.widget.Button" } }
   },
   "confidence": {
-    "chatTitle": "EVIDENCED — 3 会话 3 文件唯一命中（idle/fail '群聊(4)'、incoming '一周小结'）",
-    "messageList": "EVIDENCED — j62 ListView 两态唯一（IME 压缩仍唯一）",
-    "messageRow": "EVIDENCED — cyi 行可枚举（idle 2/fail 3/incoming 2）",
-    "rowTextNode": "EVIDENCED（限气泡行）— 气泡行 8/8 恰一 ith；系统卡片行 0 ith（仅限气泡会话使用）",
-    "outgoingMarker": "INFERRED+几何谓词 — 全样本出向行 j3b 恒在行右缘（[947..1052]/行宽 1080）；入向气泡样本为零（chat-incoming=系统卡片会话不构成）；几何谓词保证标记错侧不判出向（猜不中不判）",
-    "failureIndicator": "NOT_EVIDENCED（维持 null）— W8 轨迹定论：iup 状态槽在成功路径 t+0.3s 无→t+2s/10s 有并驻留（W7TRAJ 行）；飞行失败三态树字节同（失败态 a11y 不可见）；N1 判据=仅失败态树内独占节点可铸造，成功路径瞬态禁用→LOCAL_SENT 不可达=设计内安全默认",
-    "chatInput": "EVIDENCED — iu5 占位/激活/键盘三态（bounds 2248→1302 迁移）",
-    "sendButton": "EVIDENCED — iu1 输入非空显形（空 draft 被 its 替换）；W7FAILTEST 行出现反证发送生效"
+    "chatTitle": "HISTORICAL_STRUCTURE — 历史材料报告唯一显示标题节点；未识别企微账号或会话稳定标识",
+    "messageList": "HISTORICAL_STRUCTURE — j62 ListView 两态唯一（IME 压缩仍唯一）",
+    "messageRow": "HISTORICAL_STRUCTURE — cyi 行可枚举（idle 2/fail 3/incoming 2）",
+    "rowTextNode": "HISTORICAL_STRUCTURE（限气泡行）— 气泡行 8/8 恰一 ith；系统卡片行 0 ith（仅限气泡会话使用）",
+    "outgoingMarker": "INFERRED+几何谓词 — 全样本出向行 j3b 恒在行右缘（[947..1052]/行宽 1080）；入向气泡样本为零（chat-incoming=系统卡片会话不构成）；规则只检查头像位于行右半，现有样本未覆盖入向行误判",
+    "failureIndicator": "NOT_EVIDENCED（维持 null）— 历史轨迹报告：iup 状态槽在成功路径 t+0.3s 无→t+2s/10s 有并驻留（W7TRAJ 行）；飞行失败三态文件字节相同；这些样本未区分失败界面；N1 判据=仅失败态树内独占节点可铸造，成功路径瞬态禁用→LOCAL_SENT 不可达=设计内安全默认",
+    "chatInput": "HISTORICAL_STRUCTURE — iu5 占位/激活/键盘三态（bounds 2248→1302 迁移）",
+    "sendButton": "HISTORICAL_STRUCTURE — iu1 输入非空显形（空 draft 被 its 替换）；控件可见性不能证明发送结果"
   },
   "_provenance": {
     "evidenceFiles": [
@@ -28,16 +28,17 @@
       "scratch/2026-11-13-production-delivery-v2/w7/chat-traj-0300ms.xml（在线发送 t+0.3s：W7TRAJ 无 iup）",
       "scratch/2026-11-13-production-delivery-v2/w7/chat-traj-2s.xml（t+2s：W7TRAJ iup 出现——成功路径瞬态实证）",
       "scratch/2026-11-13-production-delivery-v2/w7/chat-traj-10s.xml（t+10s：iup 驻留）",
-      "scratch/2026-11-13-production-delivery-v2/w7/chat-fail-immediate.xml = chat-fail-30s.xml = chat-fail-after-online.xml（飞行失败三态 md5 同=624a3925…失败态 a11y 不可见）",
+      "scratch/2026-11-13-production-delivery-v2/w7/chat-fail-immediate.xml = chat-fail-30s.xml = chat-fail-after-online.xml（飞行失败三态 md5 同=624a3925…历史文件未暴露失败态特征）",
       "scratch/2026-11-13-production-delivery-v2/w7/chat-incoming.xml（企微团队系统卡片会话——入向气泡样本无效实证）",
       "scratch/2026-11-13-production-delivery-v2/w6/chat-typed.xml（iu5 激活态+iu1 显形）"
     ],
     "adapterCapability": "W8 L1 8335cde（A1 OutgoingGeometryRule/A2 稳定门/A3 lab 装配位）",
     "consumer": "android/app/src/main/java/cn/worktool/open/app/LabSendCalibration.kt（同值拷贝；labDebug+-PworktoolLabCalibration 装配）",
     "residualGaps": [
-      "入向气泡样本为零——outgoingMarker 定位 INFERRED；补证=群内他人消息 dump 后升 EVIDENCED（几何谓词下错侧不判，风险面=入向行被误判为非出向→归因拒绝→UNKNOWN，永不误归因）",
-      "failureIndicator 无失败态独占证据——失败态对 a11y 树不可见（三态字节同）；LOCAL_SENT 不可达维持设计默认；若未来版本暴露失败标记需重新取证+复审注册"
+      "出向标记仍为推断。缺少有效入向气泡与相同文本反例，无法确定误归因风险",
+      "failureIndicator 缺少失败独占证据。三个历史文件内容相同，无法支持 LOCAL_SENT。需重新核验候选版本和 App 自身观测通道"
     ],
+    "runtimeEvidenceGap": "历史文件存在。部分节点报告来自不同时段，当前候选 App 无障碍通道、真实账号和稳定会话标识待独立验证。",
     "reviewDiscipline": "生产注册仍须复审（CalibratedChatEvidenceRegistry KDoc）；本档案当前仅经 lab 实验位消费（DEC-1 链）；chat-*.xml 原文禁入公开仓（PII）"
   }
 }

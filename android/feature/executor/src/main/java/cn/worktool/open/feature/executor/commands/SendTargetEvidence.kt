@@ -9,27 +9,11 @@ import cn.worktool.open.feature.executor.runtime.UiDriver
 import java.security.MessageDigest
 
 /**
- * W1 block 1a — real-machine identity verification chain for trusted-send targets
- * (V2 contract §五.4: "目标唯一不是标题节点只有一个；account/targetId从配置复制不是实机身份核验").
- *
- * The configured [SendScope] (device/account/appVersion/windowGeneration/targetId) is
- * administrative input, NOT proof that the observed chat screen belongs to that target.
- * This file defines the evidence structure and collection seam that BINDS the configured
- * target to observed window/tree facts:
- *
- *  1. window binding — package + windowId of the ACTIVE window the anchors were resolved in;
- *  2. anchor binding — structural identity keys of the unique chat-title node and the unique
- *     message-list container resolved with the CALIBRATED profile selectors (never guessed:
- *     missing or ambiguous anchors are returned as verdicts, not "best match");
- *  3. title binding — the text observed at the title node must equal the configured
- *     targetRoom (a same-titled second node anywhere in the anchored subtree is ambiguity);
- *  4. digest — a structural digest over (1)-(3) so receipts/audit logs can reference the
- *     exact evidence without persisting message bodies.
- *
- * This chain proves "the configured target is bound to THIS observed window/tree" — it does
- * NOT prove action attribution (that is the observation ledger + E-1 clause in
- * [TrustedTextSendV2]) and does NOT invent stable platform identities (rowIds stay
- * adapter-minted observation ordinals).
+ * Structural observation of a window, its displayed title and unique calibrated anchors.
+ * The collector records package and window ID, title and list anchor keys, display-title
+ * equality and an audit digest that excludes message bodies. Account and conversation
+ * fields in [SendScope] come from configuration; stable WeCom identity and action
+ * attribution require additional evidence.
  */
 data class TargetBindingEvidence(
     /** Package of the active window the anchors were resolved in (never a fallback root). */
@@ -38,7 +22,7 @@ data class TargetBindingEvidence(
     val windowId: Int?,
     /** Structural identity key of the unique title anchor node. */
     val titleNodeKey: String,
-    /** Text observed at the title anchor (equals the configured targetRoom when BOUND). */
+    /** Text observed at the title anchor (equals the configured targetRoom when WINDOW_AND_DISPLAY_TITLE_BOUND). */
     val observedTitle: String,
     /** Structural identity key of the unique message-list container anchor. */
     val listContainerKey: String,
@@ -54,8 +38,8 @@ data class TargetBindingEvidence(
 
 /** Closed vocabulary; never carries platform strings beyond package names. */
 enum class TargetIdentityVerdict {
-    /** Configured target is bound to the observed window/tree (title matches, anchors unique). */
-    BOUND,
+    /** The display title matches and the observed window and anchors are unique. */
+    WINDOW_AND_DISPLAY_TITLE_BOUND,
 
     /** The title anchor resolved uniquely but its text differs from the configured target. */
     TITLE_MISMATCH,
@@ -76,19 +60,19 @@ enum class TargetIdentityVerdict {
     UNCALIBRATED,
 }
 
-/** Result of one collection pass: the verdict plus evidence only when BOUND. */
+/** Result of one collection pass: the verdict plus evidence only when WINDOW_AND_DISPLAY_TITLE_BOUND. */
 data class TargetIdentityEvidence(
     val verdict: TargetIdentityVerdict,
     val binding: TargetBindingEvidence?,
 ) {
-    init { require((verdict == TargetIdentityVerdict.BOUND) == (binding != null)) }
+    init { require((verdict == TargetIdentityVerdict.WINDOW_AND_DISPLAY_TITLE_BOUND) == (binding != null)) }
 }
 
 /**
  * Collection seam implemented by adapters that can observe the live accessibility tree.
  * Implementations MUST NOT guess selectors: anchors come from a calibrated
  * [CalibratedChatEvidenceProfile]; any missing/ambiguous anchor returns the matching
- * non-BOUND verdict with null binding and zero side effects.
+ * non-WINDOW_AND_DISPLAY_TITLE_BOUND verdict with null binding and zero side effects.
  */
 interface SendTargetEvidenceCollector {
     fun collect(targetRoom: String): TargetIdentityEvidence
@@ -146,7 +130,7 @@ class AccessibilitySendTargetEvidenceCollector(
             evidenceRef = profile.evidenceRef,
         )
         return TargetIdentityEvidence(
-            TargetIdentityVerdict.BOUND,
+            TargetIdentityVerdict.WINDOW_AND_DISPLAY_TITLE_BOUND,
             binding.copy(treeDigest = SendScopeIdentityChain.bindingDigest(binding)),
         )
     }
@@ -171,7 +155,7 @@ class AccessibilitySendTargetEvidenceCollector(
 
 /**
  * Derives and audits the scope-identity chain. A [SendScope] whose windowGeneration was
- * copied from configuration is NOT execution-ready evidence; only a BOUND verdict may
+ * copied from configuration is NOT execution-ready evidence; only a WINDOW_AND_DISPLAY_TITLE_BOUND verdict may
  * mint a window-bound scope, and the minted scope records the observed window token so
  * the v2 core's scope equality gate rejects any later drift.
  */
@@ -195,7 +179,7 @@ object SendScopeIdentityChain {
     /**
      * Provision a window-bound scope for ONE command targeting [targetRoom], from the
      * configured administrative identity + observed evidence. The configured template's
-     * [SendScope.windowGeneration] MUST be blank ("not yet bound") — only a BOUND verdict
+     * [SendScope.windowGeneration] MUST be blank ("not yet bound") — only a WINDOW_AND_DISPLAY_TITLE_BOUND verdict
      * mints the observed window token; every other verdict, a title mismatch, or a
      * pre-filled windowGeneration returns null (refuse, never fall back to configured
      * identity as evidence). device/account/appVersion/targetId stay administrative
@@ -207,7 +191,7 @@ object SendScopeIdentityChain {
         if (configured.windowGeneration.isNotBlank()) return null // templates must start unbound
         if (listOf(configured.device, configured.account, configured.appVersion, configured.targetId).any { it.isBlank() }) return null
         val binding = evidence.binding ?: return null
-        if (evidence.verdict != TargetIdentityVerdict.BOUND) return null
+        if (evidence.verdict != TargetIdentityVerdict.WINDOW_AND_DISPLAY_TITLE_BOUND) return null
         if (binding.observedTitle != targetRoom) return null
         if (binding.windowPackage.isBlank()) return null
         val windowId = binding.windowId?.takeIf { it >= 0 } ?: return null
@@ -219,7 +203,7 @@ object SendScopeIdentityChain {
     fun matchesEvidence(scope: SendScope, evidence: TargetIdentityEvidence): Boolean {
         val binding = evidence.binding ?: return false
         val windowId = binding.windowId?.takeIf { it >= 0 } ?: return false
-        return scope.valid() && evidence.verdict == TargetIdentityVerdict.BOUND &&
+        return scope.valid() && evidence.verdict == TargetIdentityVerdict.WINDOW_AND_DISPLAY_TITLE_BOUND &&
             scope.windowGeneration == "${binding.windowPackage}#$windowId" &&
             scope.targetId == binding.observedTitle
     }

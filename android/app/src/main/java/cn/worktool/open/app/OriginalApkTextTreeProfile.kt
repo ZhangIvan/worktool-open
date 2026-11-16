@@ -10,13 +10,27 @@ import cn.worktool.open.core.protocol.SubMessageBean
  * No navigation, waits, notification interpretation, media guesses or stable-message dedup.
  */
 internal object OriginalApkTextTreeProfile {
+    const val algorithm = "original-apk-received-text-subset-v1"
+    val sourceHashes: Map<String, String> = mapOf(
+        "j2.w.A_F" to "bfe637615089b42d8e3504db577938f6d6c90336e534cff3b2f7e28fd22f023b",
+        "r3.e0.z" to "b2fa936809a41cae3655ca980190f37565a776c22e18d7eed3af8249ef2d73ba",
+    )
+
+    fun supportsList(className: String?): Boolean =
+        className == "android.widget.ListView" || className == "androidx.recyclerview.widget.RecyclerView"
+
+    /** Source-subset test entry. Runtime consumes the rows chosen by MessageRoomReader. */
     fun parse(root: UiNode): List<SubMessageBean> {
         val nodes=descendants(root)
         check(nodes.none { it.className == "android.widget.ProgressBar" }) { "Loading tree" }
-        val lists=nodes.filter { it.className in setOf("android.widget.ListView","androidx.recyclerview.widget.RecyclerView") }
+        val lists=nodes.filter { supportsList(it.className) }
         val list=lists.singleOrNull() ?: error("Ambiguous message list")
-        check(list.childCount in 1..100) { "Unsupported row count" }
-        return (list.childCount-1 downTo 0).map { index -> parseRow(list.childAt(index) ?: error("Unreadable row")) }
+        return parseVerifiedRows(children(list))
+    }
+
+    fun parseVerifiedRows(rows: List<UiNode>): List<SubMessageBean> {
+        check(rows.size in 1..100) { "Unsupported row count" }
+        return rows.asReversed().map(::parseRow)
     }
     private fun parseRow(row:UiNode):SubMessageBean {
         val children=children(row)

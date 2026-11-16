@@ -81,7 +81,7 @@ class ReliableCommandSessionTest {
         }
     }
 
-    private class StubDriver : UiDriver {
+    private open class StubDriver : UiDriver {
         var now = 0L
         override fun currentRoot(): cn.worktool.open.core.accessibility.tree.UiNode? = null
         override fun click(node: cn.worktool.open.core.accessibility.tree.UiNode) = true
@@ -169,11 +169,11 @@ class ReliableCommandSessionTest {
     }
     private fun bean()=WeworkMessageBean(203,roomType=1,extras=mapOf("targetRoom" to JsonPrimitive("synthetic room"),"receivedContent" to JsonPrimitive("synthetic message"),"epoch" to JsonPrimitive(1),"ts" to JsonPrimitive(now),"originalCreatedAt" to JsonPrimitive(now)))
     private data class Running(val loop: DeviceSessionLoop,val wire: FakeTransport,val builder: FrameBuilder,val scheduler: ImmediateScheduler)
-    private fun running(store: Store,effects: AtomicInteger,pause: PauseManager=NeverPausedPauseManager(), registry: ExecutorRegistry=ExecutorRegistry.of(CountingSendTextExecutor(effects)), trusted: TrustedTextConfiguration? = null, screen: ScreenEvidenceSendConfiguration? = null, ordinary: Boolean = false, configVersion: () -> Long? = { 0L }, ttl: () -> Long? = { null }): Running {
+    private fun running(store: Store,effects: AtomicInteger,pause: PauseManager=NeverPausedPauseManager(), registry: ExecutorRegistry=ExecutorRegistry.of(CountingSendTextExecutor(effects)), trusted: TrustedTextConfiguration? = null, screen: ScreenEvidenceSendConfiguration? = null, ordinary: Boolean = false, configVersion: () -> Long? = { 0L }, ttl: () -> Long? = { null }, trustedV2: TrustedSendV2Configuration? = null, onEvent: ((String) -> Unit)? = null): Running {
         val wire=FakeTransport();val mode=if(ordinary)null else ReliableMode(store);val scheduler=ImmediateScheduler()
         val loop=DeviceSessionLoop(DeviceCredentials(scope.deviceId,tokenHex,1,wsPath="/synthetic"),"https://example.invalid",crypto,
             InMemoryJournalStore(),scheduler,{now},registry,{StubDriver()},pause,
-            transportFactory=FakeTransport.Factory(wire),reliableMode=mode,retryCountProvider={5},trustedText=trusted,screenEvidenceSend=screen,configurationVersion=configVersion,expiredTtlMillis=ttl,executionQueueFactory={DirectCommandExecutionQueue()})
+            transportFactory=FakeTransport.Factory(wire),reliableMode=mode,retryCountProvider={5},trustedText=trusted,trustedSendV2=trustedV2,screenEvidenceSend=screen,onEvent=onEvent,configurationVersion=configVersion,expiredTtlMillis=ttl,executionQueueFactory={DirectCommandExecutionQueue()})
         loop.start();wire.serverMessage(hello())
         val builder=FrameBuilder(codec,{token},{1},crypto,{now},SendSequencer().apply { next() })
         val helloId=(codec.decode(wire.sent.first()) as WireMessage.Control).control.meta.eventId
@@ -393,6 +393,38 @@ class ReliableCommandSessionTest {
     // ---- G5 屏证据适配器装配（用户裁决全功能交付）：durable claim 铸造语义 ----
 
     /** 适配器仅由 durable claim 铸造；无 UI 时如实 UNKNOWN，不虚构成功、不落终态。 */
+    @Test fun reliableAuthorityRefusesLabSelectorsBeforeAnyRootReadAndDoesNotFallBack() {
+        val version = "5.0.13(84802)"
+        assertTrue(LabSendCalibration.install(version))
+        val store = Store(scope)
+        val effects = AtomicInteger()
+        var reads = 0
+        val driver = object : StubDriver() {
+            override fun currentActiveRoot(): cn.worktool.open.core.accessibility.tree.UiNode? {
+                reads++
+                return null
+            }
+        }
+        val config = TrustedSendV2Configuration(
+            scopeFor = { room, installed -> SendScope(scope.deviceId, "configured-account", installed, "", room) },
+            installedTargetVersion = { version },
+            assembly = TrustedSendV2Assembly(driver, null),
+        )
+        TrustedSendV2EnableSwitch.explicitlyEnabledByUserAdjudication = true
+        try {
+            val events = mutableListOf<String>()
+            val run = running(store, effects, registry = ExecutorRegistry.defaultP0(), trustedV2 = config,
+                screen = ScreenEvidenceSendConfiguration(), onEvent = { events += it })
+            deliver(run)
+            assertTrue(events.any { it.contains("ACCOUNT_AND_TARGET_EVIDENCE_UNAVAILABLE") })
+            assertEquals(0, reads + effects.get())
+            assertFalse(store.resultForCommand(store.incoming.keys.single())?.body.toString().contains("LOCAL_SENT"))
+            run.loop.stop()
+        } finally {
+            TrustedSendV2EnableSwitch.explicitlyEnabledByUserAdjudication = false
+        }
+    }
+
     @Test fun screenEvidence203MintedThroughDurableClaimFailsHonestlyWithoutUi() {
         val store = Store(scope); val effects = AtomicInteger()
         val r = running(store, effects, screen = ScreenEvidenceSendConfiguration()) // canary=Counting 执行器

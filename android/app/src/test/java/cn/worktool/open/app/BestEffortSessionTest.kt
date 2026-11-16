@@ -651,6 +651,7 @@ class BestEffortSessionTest {
     }
 
     private class OrdinaryScreen(private val beforeMutation: () -> Unit) : UiDriver by StubDriver() {
+        var reads = 0
         var inputs = 0
         var clicks = 0
         var draft = ""
@@ -679,7 +680,7 @@ class BestEffortSessionTest {
             rows.map { text -> Entry("row", nodes = { listOf(Entry("text", { text }), Entry("out")) }) }
         })
         private val root = Entry("root", nodes = { listOf(title, input, send, list) })
-        override fun currentActiveRoot(): UiNode = root
+        override fun currentActiveRoot(): UiNode { reads++; return root }
         override fun inputText(node: UiNode, text: String): Boolean {
             beforeMutation()
             check(node.viewIdResourceName == "input")
@@ -715,7 +716,7 @@ class BestEffortSessionTest {
         )
     }
 
-    @Test fun ordinarySignedClaimGuardsFakeActionsAndSurvivesRestart() {
+    @Test fun ordinarySignedClaimRejectsAdministrativeIdentityAndSurvivesRestart() {
         val claims = OrdinaryClaims()
         val id = java.util.UUID.randomUUID().toString()
         val ui = OrdinaryScreen { assertNull(claims.rows.getValue(id).second) }
@@ -724,14 +725,13 @@ class BestEffortSessionTest {
             val review = ordinaryReview(ui)
             val r = running(Store(scope), AtomicInteger(), ui = ui, ordinary = true, ordinaryClaims = claims, ordinaryReview = review)
             deliverOrdinary(r, id)
-            assertEquals(OrdinarySendOutcome.LOCAL_SENT, claims.rows.getValue(id).second)
-            assertEquals(1, ui.inputs)
-            assertEquals(1, ui.clicks)
+            assertEquals(OrdinarySendOutcome.NOT_ATTEMPTED, claims.rows.getValue(id).second)
+            assertEquals(0, ui.reads + ui.inputs + ui.clicks)
             assertEquals(1, claims.starts)
             r.loop.stop()
             val restore = running(Store(scope), AtomicInteger(), ui = ui, ordinary = true, ordinaryClaims = claims, ordinaryReview = review)
             deliverOrdinary(restore, id)
-            assertEquals(1, ui.clicks)
+            assertEquals(0, ui.reads + ui.inputs + ui.clicks)
             assertEquals(1, claims.starts)
             restore.loop.stop()
         } finally {

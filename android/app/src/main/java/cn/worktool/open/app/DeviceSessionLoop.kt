@@ -621,10 +621,9 @@ class DeviceSessionLoop(
 
         /**
          * W1 block 1c — TrustedTextSend V2 mint. Same admission as the strict v1 path:
-         * only this successful durable CAS authorizes the attempt; the identity-evidence
-         * chain (block 1a) must re-bind the configured scope to the observed window for
-         * THIS intent's target, else null (203 blocked for this command, no fallback to
-         * a weaker sender). Authority loss mid-flight (session stop, pause, config change,
+         * the durable CAS gates the attempt. Assembly also requires independent evidence
+         * of the current WeCom account and conversation for this intent. Missing evidence
+         * blocks 203. Authority loss mid-flight (session stop, pause, config change,
          * accessibility unbind via snapshot null) resolves UNKNOWN with fault
          * classification, never success and never auto-retry.
          */
@@ -1141,7 +1140,8 @@ class DeviceSessionLoop(
             }
             when (result) {
                 OrdinarySendOutcome.LOCAL_SENT -> report(true, null)
-                OrdinarySendOutcome.NOT_ATTEMPTED -> report(false, "NOT_ATTEMPTED: reviewed send provision unavailable")
+                OrdinarySendOutcome.NOT_ATTEMPTED ->
+                    report(false, "NOT_ATTEMPTED: verified WeCom account and conversation evidence unavailable")
                 OrdinarySendOutcome.UNKNOWN -> onEvent?.invoke("Ordinary send execution UNKNOWN; no retry")
             }
         } catch (_: Exception) {

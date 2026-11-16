@@ -156,6 +156,8 @@ class SessionRuntime(
         java.util.concurrent.TimeUnit.SECONDS,java.util.concurrent.SynchronousQueue<Runnable>(),
         { runnable -> Thread(runnable,"worktool-calibrated-message").apply { isDaemon=true } },
         java.util.concurrent.ThreadPoolExecutor.AbortPolicy()).apply { allowCoreThreadTimeOut(true) }
+    fun trustedSendDiagnostic() = "可信发送关闭：缺少企微账号与目标会话的独立核验证据"
+
     fun messageCollectionDiagnostic(): String = synchronized(lock) {
         messageCollection?.diagnostic() ?: "未就绪：持续消息采集未启动"
     }
@@ -378,10 +380,7 @@ class SessionRuntime(
             executorRegistries.create(bindings.withQueryOutputs(querySink, structured))
         val registry = executorRegistries.create(bindings)
         var consentController:RuntimeCaptureConsent?=null
-        // W8 A3 lab 装配位（2026-11-15）：labDebug + `-PworktoolLabCalibration=<version>`
-        // 构建 → 注册 reviewed lab 档案并翻开裁决开关（DEC-1 链实验位，G5
-        // RELIABLEMODE-DECISION「B lab 实验位」先例）；其余变体 flag 恒空串 →
-        // 无操作，生产开关语义逐字不变。须先于 trustedSendV2 装配执行。
+        // Lab 校准属性只登记界面选择器。可信发送仍需用户裁决和独立账号、会话证据。
         LabSendCalibration.install(appContext.getString(cn.worktool.open.app.R.string.wt_lab_send_calibration))
         val l = DeviceSessionLoop(
             credentials = credentials,
@@ -401,14 +400,10 @@ class SessionRuntime(
             driverProvider = { AccessibilityUiDriver() },
             // 203 remains closed: no screen-only send authority is provisioned.
             screenEvidenceSend = null,
-            // trustedSendV2SessionConfiguration 在用户裁决开关关闭（缺省）时恒返回
-            // null → 203 阻断语义逐字不变；开关翻开前没有任何路径组装真实发送。
+            // 配对设备 ID 和显示标题只描述请求，逐指令装配必须独立核验当前企微账号和会话。
             trustedSendV2 = trustedSendV2SessionConfiguration(
                 driverProvider = { AccessibilityUiDriver() },
                 scopeFor = { targetRoom, installedVersion ->
-                    // 行政身份模板：device/account 为单账号设备模型下的配对身份
-                    // （非实机身份核验——核验由块 1a 证据链完成）；windowGeneration
-                    // 留空 = 未绑定，仅 BOUND 证据可铸造观测窗口令牌。
                     cn.worktool.open.feature.executor.commands.SendScope(
                         device = credentials.deviceId,
                         account = credentials.deviceId,

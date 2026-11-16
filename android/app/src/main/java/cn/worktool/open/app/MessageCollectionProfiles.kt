@@ -19,7 +19,7 @@ internal data class MessageCaptureApproval(
 internal data class ApprovedMessageTextProfile(
     val identity:MessageCalibrationIdentity, val approval:MessageCaptureApproval,
     val authorizationCurrent:()->Boolean = { false },
-    val readRoom:(UiNode)->VerifiedRoom?,
+    val readRoom:(UiNode)->RoomReadResult.Verified?,
 )
 
 /** Binds a verified calibration to the consent gate before acquiring an accessibility tree. */
@@ -49,10 +49,11 @@ internal class MessageCollectionProfiles(private val approved:List<ApprovedMessa
             val root=capture() ?: error("No active tree")
             check(root.packageName=="com.tencent.wework" && root.windowId!=null && root.windowId==event.windowId)
             if (!allowed()) return@VerifiedMessageExtractor emptyList()
-            val room=profile.readRoom(root) ?: error("Unverified conversation")
+            val observed=profile.readRoom(root) ?: error("Unverified conversation")
+            val room=observed.room
             if(room.title!=a.title || room.roomType!=a.roomType || !allowed())
                 return@VerifiedMessageExtractor emptyList() // scope BEFORE any message body traversal
-            val messages=OriginalApkTextTreeProfile.parse(root)
+            val messages=OriginalApkTextTreeProfile.parseVerifiedRows(observed.rows)
             if(messages.isEmpty()) return@VerifiedMessageExtractor emptyList()
             check(messages.size in 1..100)
             var contentBytes=0
@@ -72,7 +73,7 @@ internal class MessageCollectionProfiles(private val approved:List<ApprovedMessa
             if (!allowed()) return@VerifiedMessageExtractor emptyList()
             val after=capture() ?: error("Window disappeared")
             if (!allowed()) return@VerifiedMessageExtractor emptyList()
-            check(after.packageName==root.packageName && after.windowId==root.windowId && profile.readRoom(after)==room) { "Window or room changed" }
+            check(after.packageName==root.packageName && after.windowId==root.windowId && profile.readRoom(after)?.room==room) { "Window or room changed" }
             if(!allowed())return@VerifiedMessageExtractor emptyList()
             val bean=WeworkMessageBean(type=101,roomType=room.roomType,extras=mapOf(
                 "titleList" to JsonArray(listOf(JsonPrimitive(room.title))),

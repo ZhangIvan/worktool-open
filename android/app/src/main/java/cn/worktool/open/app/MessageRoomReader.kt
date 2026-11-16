@@ -8,7 +8,7 @@ import cn.worktool.open.core.accessibility.tree.UiNode
  * + 六类拒绝原因（[RoomReadRejection]）。
  *
  * 消费方式对齐 [MessageCollectionProfiles]：生产侧 `ApprovedMessageTextProfile.readRoom`
- * 形状为 `(UiNode)->VerifiedRoom?`（null=Unverified conversation），且在消息正文遍历前
+ * 形状为 `(UiNode)->RoomReadResult.Verified?`（null=Unverified conversation），且在消息正文遍历前
  * 被调用两次（事件窗校验后一次、发布前窗口/房间稳定性复查一次）。本骨架把 null 细化为
  * 六类拒绝（计划 D：自己/系统/媒体/加载/窗口切换/scope 不明），CALIBRATION-C 步骤 C 的
  * 真实脱敏树到达后仅替换 [RoomPageStructure] 中的结构常数，同一测试骨架复用。
@@ -43,7 +43,7 @@ internal enum class RoomReadRejection {
 
 /** readRoom 结果：Verified 携带 [VerifiedRoom]（仅显示标题类+roomType）；Rejected 携带六类原因与诊断细节。 */
 internal sealed interface RoomReadResult {
-    data class Verified(val room: VerifiedRoom) : RoomReadResult
+    data class Verified(val room: VerifiedRoom, val rows: List<UiNode>) : RoomReadResult
     data class Rejected(val reason: RoomReadRejection, val detail: String = "") : RoomReadResult
 }
 
@@ -148,9 +148,13 @@ internal object MessageRoomReader {
         val lists = nodes.filter { it.first.className == spec.listClass }
         if (lists.size != 1)
             return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "消息列表数目=${lists.size}")
-        val rows = children(lists.first().first)
-        if (rows.isEmpty() || rows.size > spec.maxRows)
-            return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "行数=${rows.size} 超出 1..${spec.maxRows}")
+        val list = lists.single().first
+        val rowCount = list.childCount
+        if (rowCount !in 1..spec.maxRows)
+            return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "行数=$rowCount 超出 1..${spec.maxRows}")
+        val rows = children(list)
+        if (rows.size != rowCount)
+            return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "消息行无法完整读取")
         val containers = nodes.filter {
             it.second == spec.titleDepth - 1 && it.first.className == spec.titleBarContainerClass
         }
@@ -178,11 +182,11 @@ internal object MessageRoomReader {
         if (expectedRoom != null && room != expectedRoom)
             return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "当前会话不在同意范围")
         for (row in rows) verifyRow(row, spec)?.let { return it }
-        return RoomReadResult.Verified(room)
+        return RoomReadResult.Verified(room, rows)
     }
 
     /**
-     * 适配 [MessageCollectionProfiles] 的 readRoom:(UiNode)->VerifiedRoom? 契约（拒绝折叠为 null）。
+     * 适配 [MessageCollectionProfiles] 的 readRoom:(UiNode)->RoomReadResult.Verified? 契约（拒绝折叠为 null）。
      * F-6 加固（独审）：默认 spec 为未校准合成常量，误入生产会静默读错结构——
      * 未校准 spec 显式抛错而非静默使用；生产接入必须显式传入 CALIBRATION-C/D
      * 批准的真实结构（经 review 校验器链），合成 spec 仅测试可用。
@@ -195,13 +199,13 @@ internal object MessageRoomReader {
     fun asApprovedReadRoom(
         spec: RoomPageStructure,
         expectedRoom: VerifiedRoom? = null,
-    ): (UiNode) -> VerifiedRoom? {
+    ): (UiNode) -> RoomReadResult.Verified? {
         require(spec != RoomPageStructure.SYNTHETIC_UNCALIBRATED) {
             "未校准合成 RoomPageStructure 禁止用于生产 readRoom（须传入 CALIBRATION-C/D 批准结构）"
         }
         // Rejecting a known synthetic value is not evidence of calibration. The caller must
         // independently bind real page/reader evidence and approval; production remains disabled.
-        return { root -> (readRoom(root, spec, expectedRoom = expectedRoom) as? RoomReadResult.Verified)?.room }
+        return { root -> readRoom(root, spec, expectedRoom = expectedRoom) as? RoomReadResult.Verified }
     }
 
     /** 行校验：返回 null=行合法；否则返回该行的拒绝（首违规行决定整页原因）。 */
@@ -212,7 +216,10 @@ internal object MessageRoomReader {
         val outer = outers.first()
         if (outer.childCount < 2 || outer.childAt(0)?.className != spec.inboundMarkerClass)
             return RoomReadResult.Rejected(RoomReadRejection.OUTGOING_ROW, "行首非入站标记")
-        if (descendants(row).none { it.className == spec.senderStructureClass })
+        val rowNodes = descendants(row)
+        if (rowNodes.any { OriginalApkTextTreeProfile.supportsList(it.className) })
+            return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "获准行内存在嵌套列表")
+        if (rowNodes.none { it.className == spec.senderStructureClass })
             return RoomReadResult.Rejected(RoomReadRejection.SYSTEM_ROW, "缺发送者结构")
         val body = atDepth(outer, spec.bodyDepth).filter { it.className == spec.bodyContainerClass }.singleOrNull()
             ?: return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "正文容器≠1")

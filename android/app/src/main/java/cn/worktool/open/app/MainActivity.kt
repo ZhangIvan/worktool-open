@@ -414,7 +414,8 @@ class MainActivity : Activity() {
             (!runtime.isRunning() || runtime.securityConfigurationDiagnostic() != null)
         stop.isEnabled = runtime.isStartingOrRunning()
         findViewById<TextView>(R.id.main_collection_status).text = listOfNotNull(
-            runtime.securityConfigurationDiagnostic(), runtime.messageCollectionDiagnostic()).joinToString("\n")
+            runtime.securityConfigurationDiagnostic(), runtime.trustedSendDiagnostic(),
+            runtime.messageCollectionDiagnostic()).joinToString("\n")
         val attempts = runtime.reconnectAttempts()
         if (runtime.isStarting()) {
             statusText.setText(R.string.main_status_starting)

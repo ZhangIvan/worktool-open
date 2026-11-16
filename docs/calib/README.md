@@ -87,7 +87,7 @@
       "version": 1,
       "signedBy": "<签署人标识（≤128 字节 UTF-8）>",
       "signedAtMillis": 0,
-      "binding": ["profileId", "descriptorSha256", "reviewRecordSha256"]
+      "binding": ["profileId", "descriptorSha256", "reviewRecordSha256", "roomReader"]
     }
   }
 }
@@ -103,24 +103,27 @@
 - `provenance.signOff.binding`：**必须含 `reviewRecordSha256`**（W6-L3 F1 强制前置，
   见 §3）；结构标记期（无真实签署）整个 `signOff`/`reviewRecord` 保持 `null`。
 
-## 3. 签署绑定面：reviewRecordBytes 纳入（W6-L3 F1 强制前置）
+## 3. 持续采集的内部描述档与材料绑定
 
-现行代码事实（`android/app/src/main/java/cn/worktool/open/app/CaptureProfileRegistry.kt`）：
+上节的校准记录模板用于离线归档。Android 实际加载的是独立的内部描述档 v1。
+该格式定义于本仓库，与原版 APK 的文件格式无关。字段如下。
 
-- `CalibrationProvenanceSignOff` 绑定面 = `profileId + descriptorSha256`
-  （`binds()` 仅比对这两项）；
-- `InstallMaterial` 已携带 `reviewRecordBytes` 且安装时独立校验
-  （`MessageCaptureReviewValidator` + 重算 descriptor 哈希），但**签署标记不覆盖
-  review record**——同 profileId + 同 descriptor 换装 review record 可通过绑定校验。
+- `schemaVersion` 为整数 `1`。
+- `status` 为 `reviewed-device-calibration`。现有资产的状态是
+  `uncalibrated-production-disabled`，加载器会拒绝激活。
+- `algorithm` 为 `original-apk-received-text-subset-v1`。
+- `sources` 恰好包含 `j2.w.A_F` 与 `r3.e0.z`，值须匹配当前解析器固定的方法哈希。
+- `target` 恰好包含 `packageName`、`versionName`、`versionCode`，
+  分别绑定企微包、审核材料版本和设备安装版本。字段错误、重复键、额外字段和无效 UTF-8 均拒绝。
 
-W6-L3 F1（DEC-2 裁决包生效条件，见
-`docs/delivery/DEC2-CALIB-STRUCTURE-RUNBOOK.md` §3 步骤 5）：DEC-2 落真实签署时，
-签署绑定面必须纳入 reviewRecordBytes（例如以 reviewRecordSha256 参与绑定比对），
-并补定向测试（同材料换 review record 必须被 `SIGNOFF_NOT_BOUND_TO_MATERIAL` 拒绝）。
-本 schema 的 `provenance.signOff.binding` 字段即为此预留：**binding 数组缺
-`reviewRecordSha256` 的 DEVICE_CALIBRATED 资产不得进入 ACTIVE**（结构标记期
-signOff 为 null，同样不得 ACTIVE——与现行「无签署的实机出身机制上不可 ACTIVE」
-同向）。
+`CaptureProfileRegistry` 将 `CalibrationProvenanceSignOff` 与 `profileId`、
+描述档 SHA-256、审核记录 SHA-256 和完整 `RoomPageStructure` 绑定。
+`signedBy` 与签署时间是应用随包声明的元数据。实机复核、材料保管和设备本机同意
+仍须分别完成。摘要仅绑定材料内容；当前没有经审核的生产 bundle。
+
+现有采集语义为 `display_title_class` 可见入向文本快照，范围包含现在和将来同名会话。
+采集前后校验包名、窗口、范围与授权。无障碍读取是分阶段观测，稳定账号、会话身份与消息去重
+均无实机证据。
 
 ## 4. 现有 503 资产迁移示例
 
