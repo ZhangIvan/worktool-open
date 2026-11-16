@@ -47,14 +47,23 @@ class PairingClient(
         }
     }
 
-    /** 发起配对。403 = 配对码无效/过期/已用（PAIRING_CODE_INVALID）；400 = 公钥格式非法。 */
-    fun pair(request: PairRequest): PairResponse {
+    /**
+     * 发起配对。403 = 配对码无效/过期/已用（PAIRING_CODE_INVALID）；400 = 公钥格式非法。
+     *
+     * [negotiateRecoveryBinding]=true（Lab 协商式配对装配位驱动）：请求附
+     * `X-WorkTool-Recovery-Binding: 1`，响应可携 [PairResponse.recoveryBinding] 身份断言
+     * （字段出现性=协商性；schema 校验前剥离该协商扩展字段）。false = 行为逐字节不变
+     * （无头；响应含该字段仍按未知字段拒收）。
+     */
+    fun pair(request: PairRequest, negotiateRecoveryBinding: Boolean = false): PairResponse {
         PairSchemas.validateRequest(request).takeIf { it.isNotEmpty() }?.let {
             throw PairingException("本地配对请求校验失败: ${it.joinToString("; ")}")
         }
         val body = json.encodeToString(JsonElement.serializer(), request.toJsonElement())
-        val element = execute("$baseUrl/api/v2/pair", body)
-        val violations = PairSchemas.validateResponse(element)
+        val element = execute("$baseUrl/api/v2/pair", body, negotiateRecoveryBinding)
+        val violations = PairSchemas.validateResponse(
+            if (negotiateRecoveryBinding) JsonObject(element.filterKeys { it != "recoveryBinding" }) else element,
+        )
         if (violations.isNotEmpty()) {
             throw PairingException("配对响应校验失败: ${violations.joinToString("; ")}")
         }
@@ -121,9 +130,12 @@ class PairingClient(
         return PairResponse.fromJsonElement(element)
     }
 
-    private fun execute(url: String, bodyJson: String): JsonObject {
+    private fun execute(url: String, bodyJson: String, negotiateRecoveryBinding: Boolean = false): JsonObject {
         val request = Request.Builder()
             .url(url)
+            .apply {
+                if (negotiateRecoveryBinding) header(RECOVERY_BINDING_HEADER, "1")
+            }
             .post(bodyJson.toRequestBody("application/json".toMediaType()))
             .build()
         client.newCall(request).execute().use { response ->

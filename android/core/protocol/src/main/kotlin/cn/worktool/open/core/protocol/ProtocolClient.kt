@@ -119,6 +119,17 @@ object ProtocolClient {
         private val renegotiationSigner: ((deviceId: String, ts: Long, nonce: String) -> String)? = null,
         /** 传输层事件观察口（断连原因/会话重建留痕；诊断面，不参与控制流）。 */
         private val onTransportEvent: ((String) -> Unit)? = null,
+        /**
+         * 可靠面协商绑定（Wave11 §3.1，Lab 装配位驱动）：true 时重建/重协商 POST
+         * 附 `X-WorkTool-Recovery-Binding: 1`；false = 普通路径零改动（无头）。
+         */
+        private val recoveryBindingRequested: Boolean = false,
+        /**
+         * 重协商响应携 recoveryBinding 且 deviceId/tokenVersion 与本次换发后凭据
+         * 一致时的断言回调（持久化由调用方在凭据提交锁内完成）；不一致 ⇒ 丢弃+
+         * 事件行。null（缺省）= 零行为。
+         */
+        private val onRecoveryBinding: ((cn.worktool.open.core.protocol.pair.RecoveryBindingGrant) -> Unit)? = null,
         val reliableMode: ReliableMode? = null,
         private val captureBoundary:Any=Any(),
         private val persistRenewedCredentials: ((DeviceCredentials, DeviceCredentials) -> Unit)? = null,
@@ -678,7 +689,10 @@ object ProtocolClient {
                 val status = response.code
                 response.close()
                 var json = kotlinx.serialization.json.Json.parseToJsonElement(respBody).jsonObject
-                if (status == 201 && preProof != null) applyCredentialRotation(json)
+                if (status == 201) {
+                    if (preProof != null) applyCredentialRotation(json)
+                    deliverRecoveryBinding(json)
+                }
                 // 会话 21 自愈：服务端凭据失忆（重启/撤销）→ 401 RENEGOTIATION_REQUIRED
                 // → Ed25519 重协商换发（spec §5.5.1），换用新凭据继续建连。
                 if (status == 401 &&
@@ -698,6 +712,7 @@ object ProtocolClient {
                             // 属性引用读取即见新值；deviceId 不变）。生产装配在运行时生效前
                             // 经 persistRenewedCredentials 提交并回读持久化，失败停止会话。
                             applyCredentialRotation(json)
+                            deliverRecoveryBinding(json)
                         } else {
                             onTransportEvent?.invoke("重协商被拒（HTTP $retryStatus）→ fallback 重试")
                         }
@@ -744,6 +759,32 @@ object ProtocolClient {
             }
         }
 
+        /**
+         * 重建/重协商响应的 recoveryBinding 断言分派（Wave11 §3.1）：deviceId/tokenVersion
+         * 必须与**当前**（换发后）凭据一致才回调，否则丢弃+事件行；回调异常不撕裂重连
+         * （持久化失败由调用方记录）。onRecoveryBinding 未注入 = 零行为（普通路径）。
+         */
+        private fun deliverRecoveryBinding(json: kotlinx.serialization.json.JsonObject) {
+            if (!recoveryBindingRequested) return // 未协商：即使响应异常携带也不消费（零行为）
+            val callback = onRecoveryBinding ?: return
+            val raw = json["recoveryBinding"] ?: return
+            val grant = try {
+                cn.worktool.open.core.protocol.pair.RecoveryBindingGrant.fromJsonElement(raw)
+            } catch (e: Exception) {
+                onTransportEvent?.invoke("Recovery binding dropped: unparseable (${e.javaClass.simpleName})")
+                return
+            }
+            if (grant.deviceId != activeCredentials.deviceId || grant.tokenVersion != activeCredentials.tokenVersion) {
+                onTransportEvent?.invoke("Recovery binding dropped: credential mismatch")
+                return
+            }
+            try {
+                callback.invoke(grant)
+            } catch (e: Exception) {
+                onTransportEvent?.invoke("Recovery binding install failed: ${e.javaClass.simpleName}")
+            }
+        }
+
         /** POST /api/v2/device-sessions（[renegotiateProof] 非空 = 附 §5.5.1 重协商材料）。 */
         private fun postCreateSession(
             base: String,
@@ -763,6 +804,10 @@ object ProtocolClient {
             }
             val request = okhttp3.Request.Builder()
                 .url(base + "/api/v2/device-sessions")
+                .apply {
+                    if (recoveryBindingRequested) header(
+                        cn.worktool.open.core.protocol.pair.RECOVERY_BINDING_HEADER, "1")
+                }
                 .post(okhttp3.RequestBody.create(null, body))
                 .build()
             return httpClient.newCall(request).execute()

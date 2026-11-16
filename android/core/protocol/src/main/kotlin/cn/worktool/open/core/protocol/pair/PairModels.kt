@@ -6,6 +6,7 @@ package cn.worktool.open.core.protocol.pair
 import cn.worktool.open.core.protocol.EnvelopeDecodeException
 import cn.worktool.open.core.protocol.validation.PairRequestValidator
 import cn.worktool.open.core.protocol.validation.PairResponseValidator
+import cn.worktool.open.core.protocol.validation.Patterns
 import cn.worktool.open.core.protocol.validation.SchemaViolation
 import cn.worktool.open.core.protocol.validation.intOf
 import cn.worktool.open.core.protocol.validation.longOf
@@ -52,6 +53,54 @@ data class PairRequest(
     }
 }
 
+/**
+ * 协商式配对的可靠面身份断言（Wave11 RELIABLE-PLANE-DESIGN §1.1/§3.1）。
+ *
+ * 服务端仅在请求携 `X-WorkTool-Recovery-Binding: 1`（协商）时返回该字段——
+ * 字段出现性=协商性。realm=服务器 `recovery_authority.realm`（=客户端 ReliableScope.scope）；
+ * pairingIncarnation=配对代际（重配对换新、续约保留）；tokenVersion 与同响应凭据同源。
+ * 解析器校验字段集精确（多/缺字段一律拒收），形状校验在 init 强制。
+ */
+data class RecoveryBindingGrant(
+    val realm: String,
+    val deviceId: String,
+    val pairingIncarnation: String,
+    val tokenVersion: Int,
+) {
+    init {
+        require(Patterns.HEX64_LOWER.matches(realm)) { "recoveryBinding.realm 必须为 64 位小写 hex" }
+        require(Patterns.HEX64_LOWER.matches(pairingIncarnation)) { "recoveryBinding.pairingIncarnation 必须为 64 位小写 hex" }
+        require(Patterns.DEVICE_ID.matches(deviceId)) { "recoveryBinding.deviceId 形状非法" }
+        require(tokenVersion >= 1) { "recoveryBinding.tokenVersion 必须 >= 1" }
+    }
+
+    companion object {
+        private val FIELD_SET = setOf("realm", "deviceId", "pairingIncarnation", "tokenVersion")
+
+        fun fromJsonElement(element: JsonElement): RecoveryBindingGrant {
+            val obj = element as? JsonObject
+                ?: throw EnvelopeDecodeException("recoveryBinding 必须是 JSON 对象")
+            if (obj.keys != FIELD_SET) {
+                throw EnvelopeDecodeException("recoveryBinding 字段集不精确: ${obj.keys.sorted()}")
+            }
+            fun text(name: String): String =
+                obj.stringOf(name) ?: throw EnvelopeDecodeException("recoveryBinding 缺少 $name")
+            val tokenVersion = obj.intOf("tokenVersion")
+                ?: throw EnvelopeDecodeException("recoveryBinding.tokenVersion 必含")
+            return try {
+                RecoveryBindingGrant(
+                    realm = text("realm"),
+                    deviceId = text("deviceId"),
+                    pairingIncarnation = text("pairingIncarnation"),
+                    tokenVersion = tokenVersion,
+                )
+            } catch (e: IllegalArgumentException) {
+                throw EnvelopeDecodeException("recoveryBinding 形状非法: ${e.message}")
+            }
+        }
+    }
+}
+
 /** 配对响应（pair-response.schema.json，spec §5.1.3）。 */
 data class PairResponse(
     val deviceId: String,
@@ -64,6 +113,12 @@ data class PairResponse(
     val rotationIntervalDays: Int = 30,
     val issuedAt: Long,
     val wsPath: String,
+    /**
+     * 可靠面身份断言：仅协商式配对（请求头 `X-WorkTool-Recovery-Binding: 1`）时
+     * 服务端返回；非协商响应无此字段仍可解析（null）。解析容错保持：手工逐字段
+     * 读取不依赖 pairJson 的 ignoreUnknownKeys 配置。
+     */
+    val recoveryBinding: RecoveryBindingGrant? = null,
 ) {
     companion object {
         fun fromJsonElement(element: JsonElement): PairResponse {
@@ -83,6 +138,7 @@ data class PairResponse(
                 rotationIntervalDays = obj.intOf("rotationIntervalDays") ?: 30,
                 issuedAt = obj.longOf("issuedAt") ?: throw EnvelopeDecodeException("issuedAt 必含"),
                 wsPath = req("wsPath"),
+                recoveryBinding = obj["recoveryBinding"]?.let { RecoveryBindingGrant.fromJsonElement(it) },
             )
         }
     }
@@ -105,3 +161,6 @@ class PairingException(
 ) : Exception(message)
 
 internal val pairJson = Json { encodeDefaults = false; ignoreUnknownKeys = false }
+
+/** 协商式配对/重协商请求头（Wave11 §3.1：字段出现性=协商性）。 */
+const val RECOVERY_BINDING_HEADER = "X-WorkTool-Recovery-Binding"

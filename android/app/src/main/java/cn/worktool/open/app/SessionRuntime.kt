@@ -113,6 +113,13 @@ class SessionRuntime(
     private val appContext = context.applicationContext
     private val lock = Any()
     private var loop: DeviceSessionLoop? = null
+
+    /**
+     * 受控可靠面句柄（Wave11 §3.3）：随会话生命周期开关——start 装配、stop/替换/
+     * credential rotation 失效（close 仅释放 journal 文件锁 + mode 断连，不删文件，
+     * 历史保留）。重复 start：先 close 旧 handle 再 open 新的。
+     */
+    private var reliablePlane: cn.worktool.open.core.protocol.android.ControlledReliablePlane.ReliablePlaneHandle? = null
     private val eventBuffer = ArrayDeque<String>()
     private val lastOutcome = LinkedHashMap<Int, CommandCatalog.Row.Outcome>()
     private val timeFmt = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
@@ -251,6 +258,30 @@ class SessionRuntime(
         appendEvent("前台服务不可用，会话已停止；请返回应用检查系统限制后明确重试")
     }
 
+    /** 关闭并注销当前可靠面句柄（幂等；不删任何文件）。 */
+    private fun retireReliablePlane() {
+        val handle = synchronized(lock) {
+            val current = reliablePlane
+            reliablePlane = null
+            current
+        }
+        handle?.close() // journal.close() 释放文件锁 + mode.disconnect()
+    }
+
+    /**
+     * 换发响应的可靠面身份断言安装（Wave11 §3.1/§3.3）：凭据提交锁内持久化；
+     * 失败 ⇒ 状态行（绑定缺席=可靠面缺席，不撕裂换发）。
+     */
+    private fun installRenewedRecoveryBinding(grant: cn.worktool.open.core.protocol.pair.RecoveryBindingGrant) {
+        try {
+            CredentialCommitAuthority.commit {
+                cn.worktool.open.core.protocol.android.ControlledReliablePlane.install(appContext, grant)
+            }
+        } catch (error: Exception) {
+            appendEvent("可靠面身份随换发安装失败 error=${error.javaClass.simpleName}; 绑定缺席=可靠面缺席")
+        }
+    }
+
     private fun enqueueStart(ticket: Long, onNotStarted: () -> Unit = {}, pairedCrypto: PairedSessionCrypto? = null, load: () -> Pair<DeviceCredentials, String>?) {
         startGate.observe(ticket) { startupFailure = null }
         try { startupWorker.execute {
@@ -289,13 +320,16 @@ class SessionRuntime(
     private fun handleCredentialRevocation(ticket: Long, identity: SessionSigningIdentity) {
         // DeviceSessionLoop has already stopped its transport/queue before this callback.
         var retiredCapture:RuntimeCaptureConsent?=null
+        var retiredPlane: cn.worktool.open.core.protocol.android.ControlledReliablePlane.ReliablePlaneHandle? = null
         val revokedGeneration = startGate.retire(ticket) {
-            synchronized(lock) { retiredCapture=captureConsent;captureConsent=null; messageCollection?.stop(); messageCollection=null; loop = null; activeSigningIdentity = null }
+            synchronized(lock) { retiredCapture=captureConsent;captureConsent=null; messageCollection?.stop(); messageCollection=null; loop = null; activeSigningIdentity = null
+                retiredPlane = reliablePlane; reliablePlane = null }
             statusTracker.onSessionStopped()
             windowScheduler.stop()
             foreground?.stopRequested()
         } ?: return
         retiredCapture?.stop()
+        retiredPlane?.close()
         RecoveryReadOnlyRuntimeHolder.invalidate()
         Thread {
             try {
@@ -385,6 +419,27 @@ class SessionRuntime(
         var consentController:RuntimeCaptureConsent?=null
         // Lab 校准属性只登记界面选择器。可信发送仍需用户裁决和独立账号、会话证据。
         LabSendCalibration.install(appContext.getString(cn.worktool.open.app.R.string.wt_lab_send_calibration))
+        // Wave11 受控可靠面装配（§3.3）：仅 Lab 装配位开启（main 恒 false=零 IO 恒 null）；
+        // 身份库 owner 与凭据（deviceId/tokenVersion）+ 分区文件全匹配才构造。
+        // 重复 start：先 close 旧 handle 再 open 新的（历史保留，文件不删）。
+        retireReliablePlane()
+        val reliablePlaneAssembled = ReliablePlaneAssembly.assembled(appContext)
+        var reliablePlaneMode: cn.worktool.open.core.protocol.reliable.ReliableMode? = null
+        if (reliablePlaneAssembled) {
+            val handle = cn.worktool.open.core.protocol.android.ControlledReliablePlane.open(appContext, true, credentials)
+            if (handle == null) {
+                // 工厂只回 null（设计允许）：状态行给通用原因码——不假在线、不假可执行。
+                appendEvent("可靠面未装配：身份或分区不匹配")
+            } else {
+                synchronized(lock) { reliablePlane = handle }
+                val mode = handle.mode // 并发 stop 可能已 close ⇒ null（stop 胜出，不装配）
+                reliablePlaneMode = mode
+                if (mode != null) {
+                    // 公开仓卫生：日志只含 realm 前 8 hex，不内嵌完整 realm/incarnation。
+                    appendEvent("可靠面已装配（scope=${mode.scope.scope.take(8)}…）")
+                }
+            }
+        }
         val l = DeviceSessionLoop(
             credentials = credentials,
             baseUrl = baseUrl,
@@ -433,7 +488,12 @@ class SessionRuntime(
             persistRenewedCredentials = signingIdentity.rotationCommitter(
                 cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore(appContext),
             ),
-            onCredentialRotated = { _, _, _ -> consentController?.revoke();RecoveryReadOnlyRuntimeHolder.invalidate() },
+            onCredentialRotated = { _, _, _ ->
+                consentController?.revoke();RecoveryReadOnlyRuntimeHolder.invalidate()
+                // Wave11 §3.3：换发后旧可靠面句柄失效（journal 文件锁释放）；换发断言
+                // 到达后由新 start 经新 owner 指针重建。
+                retireReliablePlane()
+            },
             onCaptureScopeResponse = { generation, body -> consentController?.receive(generation,body) },
             onCredentialRevoked = { handleCredentialRevocation(ticket, signingIdentity) },
             onEvent = { line -> appendEvent(line) },
@@ -472,6 +532,10 @@ class SessionRuntime(
             // 同源解析：JCA 优先/回退种子持久化 → 公钥稳定）。签名失败由协议层
             // 捕获落事件日志并回退重试路径，不撕裂重连循环。
             renegotiationSigner = signer,
+            // Wave11 可靠面：Lab 装配位 ⇒ 协商绑定请求 + 换发断言回调（§3.3 接线）。
+            reliableMode = reliablePlaneMode,
+            recoveryBindingRequested = reliablePlaneAssembled,
+            onRecoveryBinding = ::installRenewedRecoveryBinding,
         )
         portHub.attach(l) // 端口解环：回路构造完成即挂（structured/report 经此转发）
         val consentIdentity=MessageCollectionProfiles.sha256((baseUrl+"\n"+credentials.deviceId+"\n"+
@@ -496,9 +560,10 @@ class SessionRuntime(
             freshReview
         }
         consentController = controller
-        l.prepareStart() // SQLite and key/package preparation stay off the UI/lifecycle lock.
         var previousCapture:RuntimeCaptureConsent?=null
-        val activated = try { CredentialCommitAuthority.withRevision(identityRevision) { startGate.activate(ticket) {
+        val activated = try {
+            l.prepareStart() // SQLite and key/package preparation stay off the UI/lifecycle lock.
+            CredentialCommitAuthority.withRevision(identityRevision) { startGate.activate(ticket) {
             check(securityConfiguration.version() != null) { "Security settings changed during startup" }
             synchronized(lock) {
                 loop = l; activeSigningIdentity = signingIdentity
@@ -535,6 +600,7 @@ class SessionRuntime(
             heartbeatIntervalMillis = credentials.heartbeatIntervalSeconds * 1000L
             windowScheduler.startWith(clock())
         } } } catch (error: Exception) {
+            retireReliablePlane() // 启动失败：句柄不残留（下次 start 亦可重建，幂等）
             if (synchronized(lock) { loop === l }) stop()
             throw error
         }
@@ -542,6 +608,7 @@ class SessionRuntime(
         if (!activated) {
             controller.stop()
             signingIdentity.invalidate()
+            retireReliablePlane()
             l.stop()
             return false
         }
@@ -600,15 +667,20 @@ class SessionRuntime(
         var detached: DeviceSessionLoop? = null
         var detachedCapture:RuntimeCaptureConsent?=null
         var identity: SessionSigningIdentity? = null
+        var detachedPlane: cn.worktool.open.core.protocol.android.ControlledReliablePlane.ReliablePlaneHandle? = null
         startGate.cancel {
             startupFailure = null
             synchronized(lock) {
                 detachedCapture=captureConsent;captureConsent=null; messageCollection?.stop(); messageCollection=null
                 detached = loop; loop = null
                 identity = activeSigningIdentity; activeSigningIdentity = null
+                detachedPlane = reliablePlane; reliablePlane = null
             }
         }
         detachedCapture?.stop()
+        // Wave11 §3.3：stop 失效可靠面句柄——journal 文件锁释放（支持下次 start 重开）、
+        // 历史与分区文件全保留（不删不清额度）。
+        detachedPlane?.close()
         try {
             identity?.invalidate()
             // FR-49 ③：正常停止落 marker（下次启动 301 previousExitReason 数据源）

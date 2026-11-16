@@ -89,7 +89,13 @@ interface ReliableJournal : AutoCloseable {
     fun recoverStarted() // STARTED -> UNKNOWN, never resumable
 }
 
-/** Explicit test-only wiring. Production runtime does not construct this class or open the new store. */
+/**
+ * Explicit wiring boundary. Production construction has exactly ONE entry:
+ * `ControlledReliablePlane.open` (core:protocol-android) — Lab 装配位（app 变体源集
+ * ReliablePlaneAssembly）+ 协商配对断言身份（ReliableIdentityStore owner 指针 →
+ * openPrepared 分区）双条件之下构造；身份/凭据任一失配 ⇒ 零构造。测试直构仍限
+ * 合成路径（synthetic journal / 合成端口注入），不经生成分区。
+ */
 class ReliableMode(val journal: ReliableJournal) {
     private val authorityEpoch = java.util.concurrent.atomic.AtomicLong()
     val executionGeneration: Long get() = authorityEpoch.get()
