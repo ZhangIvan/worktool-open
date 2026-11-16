@@ -91,8 +91,14 @@ test('only the reviewed registry can bind the room reader and validator',()=>{
  assert.match(active,/entries\.values\.singleOrNull \{ it\.state == State\.ACTIVE \} \?: return null/);
  assert.match(active,/entry\.activation \?: return null/);
  assert.match(active,/if \(!isCurrent\(entry, activation\)\) return null/);
- assert.match(approved,/if \(entry\.state != State\.ACTIVE \|\| entry\.activation !== activation\) return false/);
- assert.match(approved,/if \(now in entry\.approval\.validFrom until entry\.approval\.expiresAt\) return true/);
+ const currentStart=approved.indexOf('private fun isCurrent(');
+ const nextDeclaration=approved.indexOf('class ActiveCaptureProfile(',currentStart);
+ assert.ok(currentStart>use && nextDeclaration>currentStart);
+ const current=approved.slice(currentStart,nextDeclaration);
+ assert.match(current,/if \(entry\.state != State\.ACTIVE \|\| entry\.activation !== activation\) return false/);
+ assert.equal([...current.matchAll(/\bclock\(\)/g)].length,1);
+ assert.match(current,/val now = clock\(\)\s+val signOffCurrent = entry\.signOff\?\.let \{ it\.signedAtMillis <= now \} == true/);
+ assert.match(current,/if \(signOffCurrent && now in entry\.approval\.validFrom until entry\.approval\.expiresAt\) return true\s+entry\.state = State\.REVIEWED\s+entry\.activation = null\s+record\([^\n]+\)\s+return false/);
 });
 test('guards reject exported, disabled, explicit class and copied synthetic regressions',()=>{
  for(const exported of ['true','false'])assert.equal(manifestSafe(`<receiver android:name=".P0cSnapshotReceiver" android:exported="${exported}"/>`),false);
