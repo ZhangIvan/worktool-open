@@ -1,6 +1,7 @@
 package cn.worktool.open.app
 
 import kotlinx.serialization.json.*
+import java.io.File
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -86,6 +87,35 @@ class CaptureConsentTest {
         mono+=1000;assertTrue(c.rows(1).isEmpty())
         c.revokeAll();assertFalse(c.isActive());assertNull(c.tick(1))
     }
+    @Test fun boundedRepliesDifferOnlyInSpendStateAndReachConsentValidator() {
+        val fixtures = generateSequence(File(".").canonicalFile) { it.parentFile }
+            .map { File(it, "protocol/fixtures") }
+            .first { it.isDirectory }
+        fun load(path: String) = Json.parseToJsonElement(File(fixtures, path).readText()).jsonObject
+        val valid = load("capture-scope.reply.bounded.valid.json")
+        val missing = load("negative/capture-scope.reply.bounded.missing-spent.json")
+        val nonce = valid.getValue("nonce").jsonPrimitive.content
+        assertEquals(nonce, missing.getValue("nonce").jsonPrimitive.content)
+        val scopeWithoutSpent = missing.getValue("scopes").jsonArray.single().jsonObject
+        assertFalse(scopeWithoutSpent.containsKey("budgetSpent"))
+        val restored = JsonObject(scopeWithoutSpent + ("budgetSpent" to JsonPrimitive(false)))
+        assertEquals(valid, JsonObject(missing + ("scopes" to JsonArray(listOf(restored)))))
+        time = valid.getValue("serverTime").jsonPrimitive.long
+
+        val c = CaptureConsent("synthetic-device-pair-endpoint", { review }, { time }, { mono }, { nonce })
+        assertEquals(nonce, c.begin(1)?.second)
+        c.receive(1, valid)
+        assertTrue(c.isActive())
+        assertTrue(c.rows(1).single().singleSnapshot)
+        assertFalse(c.rows(1).single().serverSpent)
+        assertFalse(c.rows(1).single().approved)
+
+        assertEquals(nonce, c.begin(1)?.second)
+        c.receive(1, missing)
+        assertFalse(c.isActive())
+        assertTrue(c.rows(1).isEmpty())
+    }
+
     @Test fun singleSnapshotScopeRequiresCanonicalModeAndBooleanTogether() {
         val original = scope()
         val canonical = JsonPrimitive(CaptureScope.SINGLE_SNAPSHOT)

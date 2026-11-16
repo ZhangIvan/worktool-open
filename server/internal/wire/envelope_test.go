@@ -131,10 +131,28 @@ func TestNegativeFixturesRejected(t *testing.T) {
 				if err := ValidateHelloAckShape(&ack); err == nil {
 					t.Fatalf("反例 %s 被 ValidateHelloAckShape 放行", name)
 				}
-			case strings.HasPrefix(name, "capture-scope"): // W2-1/EX-15 capture_scope_v1 反例
-				// schema nonce 约束（capture-scope.schema.json ^[a-f0-9]{32}$）的本地
-				// 镜像；完整生产判据（唯一 JSON/未知字段/≤512B）由 sqlite
-				// TestCaptureScopeFixtureContract 以 ParseCaptureScopeRequest 锁定。
+			case name == "capture-scope.reply.bounded.missing-spent.json":
+				// Reply shape is checked by the capture-scope schema and Android
+				// decoder. Keep this fixture distinct from the bad nonce request.
+				var reply struct {
+					Nonce  string `json:"nonce"`
+					Scopes []struct {
+						Mode  string          `json:"captureMode"`
+						Spent json.RawMessage `json:"budgetSpent"`
+					} `json:"scopes"`
+				}
+				if err := json.Unmarshal(raw, &reply); err != nil {
+					t.Fatal(err)
+				}
+				if !noncePattern.MatchString(reply.Nonce) {
+					t.Fatal("bounded reply must reach budget validation with a valid nonce")
+				}
+				if len(reply.Scopes) != 1 || reply.Scopes[0].Mode != "single_snapshot_v1" || reply.Scopes[0].Spent != nil {
+					t.Fatal("bounded reply fixture must omit only its spend state")
+				}
+			case name == "capture-scope.request.bad-nonce.json":
+				// The SQLite capture scope fixture test also covers this nonce
+				// with the production ParseCaptureScopeRequest validator.
 				var body struct {
 					Nonce string `json:"nonce"`
 				}
