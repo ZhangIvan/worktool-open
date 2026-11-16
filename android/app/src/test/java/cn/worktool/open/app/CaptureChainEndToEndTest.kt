@@ -84,12 +84,13 @@ class CaptureChainEndToEndTest {
     private fun loadProfile(
         descriptor: ByteArray,
         reader: RoomPageStructure = this.reader,
+        signedAt: Long = 1L,
         onReviewRead: () -> Unit = {},
     ): CaptureProfileLoad {
         val descriptorHash = MessageCollectionProfiles.sha256(descriptor)
         val review = reviewBytes(descriptorHash)
         val signOff = CalibrationProvenanceSignOff.of(
-            "e2e-profile", descriptorHash, "synthetic-e2e-signer", 1L, 1,
+            "e2e-profile", descriptorHash, "synthetic-e2e-signer", signedAt, 1,
             MessageCollectionProfiles.sha256(review), reader,
         )!!
         return BundledCaptureProfiles.load(
@@ -103,7 +104,8 @@ class CaptureChainEndToEndTest {
         )
     }
 
-    private fun activeProfile(): CaptureProfileRegistry.ActiveCaptureProfile = loadProfile(descriptor).profile!!
+    private fun activeProfile(signedAt: Long = 1L): CaptureProfileRegistry.ActiveCaptureProfile =
+        loadProfile(descriptor, signedAt = signedAt).profile!!
 
     @Test fun bundleRefusesMatchingPinsOnDisabledOrUnrecognizedDescriptors() {
         val disabled = java.io.File("src/main/assets/message-text-original-profile.json").readBytes()
@@ -549,8 +551,9 @@ class CaptureChainEndToEndTest {
         private val calibrationReady: Boolean = true,
         private val budgetReady: Boolean = true,
         private val bounded: Boolean = true,
+        signedAt: Long = 1L,
     ) : AutoCloseable {
-        private val active = activeProfile()
+        private val active = activeProfile(signedAt)
         private val scheduler = ManualScheduler()
         private val sessionSequence = SendSequencer()
         private val transport = FakeTransport()
@@ -773,6 +776,49 @@ class CaptureChainEndToEndTest {
             assertEquals(0, fixture.attempts.get())
             assertEquals(4, fixture.rootReads.get())
             assertEquals(2, fixture.observations())
+        }
+    }
+
+    @Test fun captureCannotUsePreviouslySelectedCalibrationBeforeItsSigningTime() {
+        val original = now
+        val signedAt = original - 100L
+        try {
+            SingleCaptureFixture(signedAt = signedAt).use { fixture ->
+                assertTrue(fixture.approve(fixture.synchronize()))
+                now = signedAt - 1
+                fixture.receive()
+                assertEquals(0, fixture.attempts.get())
+                assertEquals(0, fixture.rootReads.get())
+                assertEquals(0, fixture.observations())
+                assertEquals(0, fixture.pendingReceipts())
+
+                now = original
+                fixture.receive()
+                assertEquals(0, fixture.attempts.get())
+                assertEquals(0, fixture.rootReads.get())
+                assertEquals(0, fixture.observations())
+                assertEquals(0, fixture.pendingReceipts())
+            }
+        } finally {
+            now = original
+        }
+    }
+
+    @Test fun captureAcceptsCurrentCalibrationAtItsSigningTime() {
+        val original = now
+        val signedAt = original - 100L
+        try {
+            SingleCaptureFixture(signedAt = signedAt).use { fixture ->
+                assertTrue(fixture.approve(fixture.synchronize()))
+                now = signedAt
+                fixture.receive()
+                assertEquals(1, fixture.attempts.get())
+                assertEquals(2, fixture.rootReads.get())
+                assertEquals(1, fixture.observations())
+                assertEquals(1, fixture.pendingReceipts())
+            }
+        } finally {
+            now = original
         }
     }
 

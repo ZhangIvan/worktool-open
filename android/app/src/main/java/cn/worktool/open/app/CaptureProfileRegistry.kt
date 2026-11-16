@@ -282,10 +282,11 @@ internal class CaptureProfileRegistry(private val clock: () -> Long = System::cu
     private fun isCurrent(entry: Entry, activation: Any): Boolean {
         if (entry.state != State.ACTIVE || entry.activation !== activation) return false
         val now = clock()
-        if (now in entry.approval.validFrom until entry.approval.expiresAt) return true
+        val signOffCurrent = entry.signOff?.let { it.signedAtMillis <= now } == true
+        if (signOffCurrent && now in entry.approval.validFrom until entry.approval.expiresAt) return true
         entry.state = State.REVIEWED
         entry.activation = null
-        record(entry.approval.profileId, "validity-ended")
+        record(entry.approval.profileId, if (signOffCurrent) "validity-ended" else "signoff-not-current")
         return false
     }
 
