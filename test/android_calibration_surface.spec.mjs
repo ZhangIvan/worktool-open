@@ -29,19 +29,70 @@ test('temporary receiver implementation is absent from Android source variants',
  assert.ok(sources.length>0);
  for(const f of sources){assert.notEqual(path.basename(f).replace(/\.(kt|java)$/,''),'P0cSnapshotReceiver',path.relative(root,f));assert.ok(sourceSafe(fs.readFileSync(f,'utf8')),path.relative(root,f));}
 });
-test('production calibration registry remains empty and returns before package access',()=>{
- const f=path.join(root,'android','app','src','main','java','cn','worktool','open','app','MessageCollectionProfiles.kt');
- const src=code(fs.readFileSync(f,'utf8'));
- assert.match(src,/private\s+val\s+PRODUCTION_APPROVALS\s*=\s*emptyList<ApprovedMessageTextProfile>\(\)/);
- assert.equal((src.match(/\bPRODUCTION_APPROVALS\s*=/g)||[]).length,1);
- const start=src.indexOf('private fun reviewedProductionProfile');assert.ok(start>=0);
- const method=src.slice(start);const empty=method.search(/if\s*\(PRODUCTION_APPROVALS\.isEmpty\(\)\)\s*return null/);
- const packageRead=method.indexOf('context.packageManager');assert.ok(empty>=0 && packageRead>empty,'empty registry must stop before querying installed app');
+
+test('empty reviewed bundle keeps production calibration off before target or asset access',()=>{
+ const app=path.join(root,'android','app','src','main');
+ const java=path.join(app,'java','cn','worktool','open','app');
+ const src=code(fs.readFileSync(path.join(java,'BundledCaptureProfiles.kt'),'utf8'));
+ const descriptor=JSON.parse(fs.readFileSync(path.join(app,'assets','message-text-original-profile.json'),'utf8'));
+ assert.equal(descriptor.status,'uncalibrated-production-disabled');
+ assert.match(src,/private val reviewed:\s*BundledCaptureProfile\?\s*=\s*null/);
+ assert.equal((src.match(/\breviewed\s*(?::\s*BundledCaptureProfile\?)?\s*=/g)||[]).length,1);
+ assert.match(src,/fun load\(context:\s*Context,\s*clock:\s*\(\)\s*->\s*Long\):\s*CaptureProfileLoad\s*=\s*load\(reviewed,/);
+ const start=src.indexOf('internal fun load(');
+ assert.ok(start>=0);
+ const loader=src.slice(start);
+ const empty=loader.search(/bundle\s*\?:\s*return CaptureProfileLoad\(CaptureProfileAvailability\.MISSING\)/);
+ const installed=loader.indexOf('installed()');
+ const asset=loader.indexOf('loadAsset(descriptor)');
+ assert.ok(empty>=0 && installed>empty && asset>installed,'empty bundle must stop before target or asset access');
 });
-test('offline P1 reader and review validator have no production consumer',()=>{
- const definitions=new Set(['MessageRoomReader.kt','MessageCaptureReviewValidator.kt']);
+test('only the reviewed registry can bind the room reader and validator',()=>{
+ const java=path.join(root,'android','app','src','main','java','cn','worktool','open','app');
+ const registry=path.join(java,'CaptureProfileRegistry.kt');
+ const definitions=new Set(['MessageRoomReader.kt','MessageCaptureReviewValidator.kt'].map(name=>path.join(java,name)));
  const candidates=appFiles.filter(f=>/\.(kt|java)$/.test(f) && !/(?:^|[\\/])(?:test|androidTest|testFixtures)(?:[\\/])/.test(f));
- for(const f of candidates){if(definitions.has(path.basename(f)))continue;assert.ok(!syntheticConsumer(fs.readFileSync(f,'utf8')),path.relative(root,f));}
+ const uses=[
+  /\bMessageCaptureReviewValidator\s*\.\s*validate\(\s*reviewBytes\s*\)/,
+  /\broomReader\s*==\s*RoomPageStructure\s*\.\s*SYNTHETIC_UNCALIBRATED\s*\)\s*return InstallResult\.Rejected\(Rejection\.SYNTHETIC_SPEC_FOR_REAL_PROVENANCE\)/,
+  /\bMessageRoomReader\s*\.\s*asApprovedReadRoom\(\s*entry\.roomReaderSpec,\s*VerifiedRoom\(entry\.approval\.title,\s*entry\.approval\.roomType\),\s*\)/,
+ ];
+ for(const f of candidates){
+  if(definitions.has(f))continue;
+  let src=code(fs.readFileSync(f,'utf8'));
+  if(f===registry){
+   for(const allowed of uses){
+    assert.match(src,allowed);
+    src=src.replace(allowed,'');
+   }
+  }
+  assert.ok(!syntheticConsumer(src),path.relative(root,f));
+ }
+
+ const approved=code(fs.readFileSync(registry,'utf8'));
+ const installStart=approved.indexOf('fun install(');
+ const reviewStart=approved.indexOf('fun review(',installStart);
+ assert.ok(installStart>=0 && reviewStart>installStart);
+ assert.match(approved.slice(installStart,reviewStart),/val validation = MessageCaptureReviewValidator\.validate\(reviewBytes\)/);
+ const selectStart=approved.indexOf('fun select(');
+ const activate=approved.indexOf('entry.state = State.ACTIVE',selectStart);
+ assert.ok(selectStart>=0 && activate>selectStart);
+ const authorization=approved.slice(selectStart,activate);
+ assert.match(authorization,/if \(entry\.state != State\.REVIEWED\) return false/);
+ assert.match(authorization,/if \(entry\.provenance != Provenance\.DEVICE_CALIBRATED\) \{[\s\S]*?return false\s*\}/);
+ assert.match(authorization,/if \(signOff == null \|\| !signOff\.binds\(\s*entry\.approval\.profileId,\s*entry\.identity\.assetSha256,\s*entry\.approval\.reviewRecordSha256,\s*entry\.roomReaderSpec,\s*\)\s*\) \{[\s\S]*?return false\s*\}/);
+ assert.match(authorization,/if \(!\(entry\.approval\.validFrom <= now && now < entry\.approval\.expiresAt\)\) \{[\s\S]*?return false\s*\}/);
+ assert.match(authorization,/if \(signOff\.signedAtMillis > now\) \{[\s\S]*?return false\s*\}/);
+
+ const activeStart=approved.indexOf('fun activeProfile(');
+ const use=approved.indexOf('MessageRoomReader.asApprovedReadRoom(',activeStart);
+ assert.ok(activeStart>activate && use>activeStart);
+ const active=approved.slice(activeStart,use);
+ assert.match(active,/entries\.values\.singleOrNull \{ it\.state == State\.ACTIVE \} \?: return null/);
+ assert.match(active,/entry\.activation \?: return null/);
+ assert.match(active,/if \(!isCurrent\(entry, activation\)\) return null/);
+ assert.match(approved,/if \(entry\.state != State\.ACTIVE \|\| entry\.activation !== activation\) return false/);
+ assert.match(approved,/if \(now in entry\.approval\.validFrom until entry\.approval\.expiresAt\) return true/);
 });
 test('guards reject exported, disabled, explicit class and copied synthetic regressions',()=>{
  for(const exported of ['true','false'])assert.equal(manifestSafe(`<receiver android:name=".P0cSnapshotReceiver" android:exported="${exported}"/>`),false);
