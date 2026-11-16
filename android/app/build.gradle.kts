@@ -110,6 +110,12 @@ android {
         getByName("labDebug") {
             assets.srcDir(layout.buildDirectory.dir("generated/labAssets"))
         }
+        // Wave11 可靠面装配位（2026-11-16）：Kotlin/AGP 源集叠加式，同 FQN 双源集 =
+        // Redeclaration——非 Lab 恒关形态（src/reliablePlaneOff，编译期 false 不读资源）
+        // 以目录粒度挂到 debug/release；labDebug 用 src/labDebug 同名文件（res 驱动）。
+        // main 源集不含本类；未来新增 buildType 若未挂任一形态=编译期响亮失败（不静默回退）。
+        getByName("debug") { java.srcDir("src/reliablePlaneOff/java") }
+        getByName("release") { java.srcDir("src/reliablePlaneOff/java") }
     }
 }
 
@@ -223,6 +229,40 @@ val wtGenerateLabSendCalibrationRes = tasks.register<GenerateLabSendCalibrationR
     outputDirectory.set(layout.buildDirectory.dir("generated/labSendCalibrationRes"))
 }
 
+// Wave11 受控可靠面装配位（2026-11-16）：-PworktoolLabReliablePlane=1（或环境变量
+// WORKTOOL_LAB_RELIABLE_PLANE）→ labDebug 变体生成 wt_lab_reliable_plane（非空=on）；
+// 未带属性或其他变体 = main 源集的 ReliablePlaneAssembly 恒关实现（编译期 false，
+// 资源覆盖/环境变量无法翻转非 Lab 拒绝）。沿 GenerateLabSendCalibrationRes 先例：
+// generated res + 变体隔离；main res 不需要默认值（main 不读该资源）。
+abstract class GenerateLabReliablePlaneRes : DefaultTask() {
+    @get:Input
+    abstract val planeEnabled: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val dir = outputDirectory.dir("values").get().asFile
+        dir.mkdirs()
+        File(dir, "wt_lab_reliable_plane.xml").writeText(
+            """
+            |<?xml version="1.0" encoding="utf-8"?>
+            |<resources>
+            |    <string name="wt_lab_reliable_plane" translatable="false">${planeEnabled.get()}</string>
+            |</resources>
+            """.trimMargin(),
+        )
+    }
+}
+
+val wtGenerateLabReliablePlaneRes = tasks.register<GenerateLabReliablePlaneRes>("wtGenerateLabReliablePlaneRes") {
+    planeEnabled.set(providers.gradleProperty("worktoolLabReliablePlane")
+        .orElse(providers.environmentVariable("WORKTOOL_LAB_RELIABLE_PLANE"))
+        .orElse(""))
+    outputDirectory.set(layout.buildDirectory.dir("generated/labReliablePlaneRes"))
+}
+
 androidComponents {
     onVariants(selector().withBuildType("labDebug")) { variant ->
         variant.sources.res?.addGeneratedSourceDirectory(
@@ -232,6 +272,10 @@ androidComponents {
         variant.sources.res?.addGeneratedSourceDirectory(
             wtGenerateLabSendCalibrationRes,
             GenerateLabSendCalibrationRes::outputDirectory,
+        )
+        variant.sources.res?.addGeneratedSourceDirectory(
+            wtGenerateLabReliablePlaneRes,
+            GenerateLabReliablePlaneRes::outputDirectory,
         )
     }
 }

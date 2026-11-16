@@ -236,7 +236,9 @@ class PairingActivity : Activity() {
             val deviceId = "wt-" + (androidId ?: "unknown").lowercase(Locale.US).take(16)
             val deviceName = "WorkTool ${Build.MANUFACTURER} ${Build.MODEL}".take(64)
 
-            // 4. 配对（一次性配对码 + 双公钥）
+            // 4. 配对（一次性配对码 + 双公钥）；Wave11：Lab 装配位开启时协商可靠面绑定
+            //    （附 X-WorkTool-Recovery-Binding: 1）；非 Lab 恒 false = 行为逐字不变。
+            val negotiateRecoveryBinding = ReliablePlaneAssembly.assembled(this)
             val response = PairingClient(baseUrl).pair(
                 PairRequest(
                     pairingCode = code,
@@ -245,6 +247,7 @@ class PairingActivity : Activity() {
                     ed25519PublicKeyHex = signingKey.publicHex,
                     x25519EphemeralPublicKeyHex = Hex.encode(X25519.publicRaw(ephemeralPair.public)),
                 ),
+                negotiateRecoveryBinding = negotiateRecoveryBinding,
             )
 
             // 5. 凭据加密落盘 + 地址持久化 → 立即拉起会话（SP-1 ①）→ 成功页
@@ -264,6 +267,18 @@ class PairingActivity : Activity() {
             cn.worktool.open.app.persistPairedCredentials(AndroidKeystoreCredentialStore(this), credentials) {
                 AppSettings(this).serverAddress = baseUrl
                 check(AppSettings(this).serverAddress == baseUrl) { "Paired endpoint commit unconfirmed" }
+                // Wave11 §3.1：协商配对的身份断言在凭据持久化之后、同一提交锁内安装；
+                // install 失败 ⇒ 状态行+继续普通配对结果（绑定缺席=可靠面缺席，不回滚配对）。
+                response.recoveryBinding?.let { grant ->
+                    try {
+                        cn.worktool.open.core.protocol.android.ControlledReliablePlane.install(applicationContext, grant)
+                    } catch (error: Exception) {
+                        runCatching {
+                            SessionRuntimeHolder.get(applicationContext).appendDeviceSideEvent(
+                                "可靠面身份安装失败 error=${error.javaClass.simpleName}; 绑定缺席=可靠面缺席")
+                        }
+                    }
+                }
             }
             mainHandler.post {
                 // 配对成功只提交后台会话启动；在线仍以已验签hello_ack为准
