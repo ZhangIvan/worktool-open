@@ -318,12 +318,16 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, map[string]any{
 		"status": readiness, "liveness": liveness, "readiness": readiness, "checks": checks,
 	})
-	// W9 L2：readyz 状态翻转观测（nil=零行为；Dedup down/up 各告一次——探针高频
-	// 轮询由去重器吸收）。ctx 用后台短窗（响应已写完，不占请求生命周期）。
+	// W9 L2（审计 F1 修正）：readyz 状态翻转观测异步化——writeJSON 无显式 Flush，
+	// 小响应须待 handler 返回才刷出，同步 Observe 在翻转沿（服务刚 down）会把
+	// readyz 响应阻塞至 webhook 超时（~5s）。移入 goroutine+独立短窗 ctx：
+	// 响应路径零等待；nil=零行为（Dedup 吸收稳态轮询）。
 	if s.Alerts != nil {
-		actx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		defer cancel()
-		s.Alerts.Observe(actx, "readyz", ready, fmt.Sprintf("db_ok=%v liveness=%s", dbErr == "", liveness), time.Now().UnixMilli())
+		go func() {
+			actx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			s.Alerts.Observe(actx, "readyz", ready, fmt.Sprintf("db_ok=%v liveness=%s", dbErr == "", liveness), time.Now().UnixMilli())
+		}()
 	}
 }
 

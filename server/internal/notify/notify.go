@@ -1,4 +1,4 @@
-// Package notify 实现服务端告警最小面（W9 L2；ALERTING-DESIGN Phase 0.5）。
+// Package notify 实现服务端告警最小面（W9 L2；=ALERTING-DESIGN Phase 1 的最小子集：仅 P0 探针事件，不含死信/boot P1）。
 //
 // 设计约束（与 ALERTING-DESIGN §P6 呈批口径一致——本包是最小面，不闭合 §9 红项）：
 //   - 仅 P0 级（探针失败）事件；P1/P2（队列积压/证书到期）留设计不入本面；

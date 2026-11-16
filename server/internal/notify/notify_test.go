@@ -36,7 +36,7 @@ func (t *recordingTransport) count() int {
 
 // 诚实边界：allowedHost 无注入缝（逐次真解析），公网正向发送路径不可离线测
 // ——本包断言=构造校验+环回/私有字面 IP 拒绝路径+Dedup 矩阵；2xx 发送面留
-// P6 首次实跑覆盖（ALERTING-DESIGN §7.1 口径）。
+// P6 首次实跑覆盖（ALERTING-DESIGN §7 评审要点 1 口径）。
 func TestNewWebhookRejectsNonHTTP(t *testing.T) {
 	for _, u := range []string{"", "ftp://example.com", "not a url", "http://"} {
 		if got := NewWebhook(u); got != nil {
