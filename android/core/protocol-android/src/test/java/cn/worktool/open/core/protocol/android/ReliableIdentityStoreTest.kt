@@ -65,7 +65,7 @@ class ReliableIdentityStoreTest {
     private val device = "synthetic-device"
 
     private fun grant(version: Int = 1, deviceId: String = device, realm: String = this.realm,
-        incarnation: String = this.incarnation) = RecoveryBindingGrant(realm, deviceId, incarnation, version)
+        incarnation: String = this.incarnation) = RecoveryBindingGrant(realm, deviceId, incarnation, version, version - 1)
 
     private fun store(rows: MemoryRows = MemoryRows()): Pair<ReliableIdentityStore, FilePreparer> {
         val preparer = FilePreparer(temporary.newFolder())

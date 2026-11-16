@@ -14,6 +14,8 @@ import cn.worktool.open.core.protocol.validation.stringOf
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -66,33 +68,42 @@ data class RecoveryBindingGrant(
     val deviceId: String,
     val pairingIncarnation: String,
     val tokenVersion: Int,
+    val previousTokenVersion: Int,
 ) {
     init {
         require(Patterns.HEX64_LOWER.matches(realm)) { "recoveryBinding.realm 必须为 64 位小写 hex" }
         require(Patterns.HEX64_LOWER.matches(pairingIncarnation)) { "recoveryBinding.pairingIncarnation 必须为 64 位小写 hex" }
         require(Patterns.DEVICE_ID.matches(deviceId)) { "recoveryBinding.deviceId 形状非法" }
-        require(tokenVersion >= 1) { "recoveryBinding.tokenVersion 必须 >= 1" }
+        require(tokenVersion > 0 && previousTokenVersion == tokenVersion - 1) {
+            "recoveryBinding tokenVersion continuity mismatch"
+        }
     }
 
     companion object {
-        private val FIELD_SET = setOf("realm", "deviceId", "pairingIncarnation", "tokenVersion")
+        private val FIELD_SET = setOf(
+            "version", "realm", "deviceId", "pairingIncarnation", "tokenVersion", "previousTokenVersion",
+        )
 
         fun fromJsonElement(element: JsonElement): RecoveryBindingGrant {
             val obj = element as? JsonObject
                 ?: throw EnvelopeDecodeException("recoveryBinding 必须是 JSON 对象")
             if (obj.keys != FIELD_SET) {
-                throw EnvelopeDecodeException("recoveryBinding 字段集不精确: ${obj.keys.sorted()}")
+                throw EnvelopeDecodeException("recoveryBinding 字段集不精确")
             }
             fun text(name: String): String =
-                obj.stringOf(name) ?: throw EnvelopeDecodeException("recoveryBinding 缺少 $name")
-            val tokenVersion = obj.intOf("tokenVersion")
-                ?: throw EnvelopeDecodeException("recoveryBinding.tokenVersion 必含")
+                (obj[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    ?: throw EnvelopeDecodeException("recoveryBinding.$name 必须为字符串")
+            fun number(name: String): Int =
+                (obj[name] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+                    ?: throw EnvelopeDecodeException("recoveryBinding.$name 必须为整数")
+            if (number("version") != 1) throw EnvelopeDecodeException("recoveryBinding version unsupported")
             return try {
                 RecoveryBindingGrant(
                     realm = text("realm"),
                     deviceId = text("deviceId"),
                     pairingIncarnation = text("pairingIncarnation"),
-                    tokenVersion = tokenVersion,
+                    tokenVersion = number("tokenVersion"),
+                    previousTokenVersion = number("previousTokenVersion"),
                 )
             } catch (e: IllegalArgumentException) {
                 throw EnvelopeDecodeException("recoveryBinding 形状非法: ${e.message}")
@@ -139,7 +150,14 @@ data class PairResponse(
                 issuedAt = obj.longOf("issuedAt") ?: throw EnvelopeDecodeException("issuedAt 必含"),
                 wsPath = req("wsPath"),
                 recoveryBinding = obj["recoveryBinding"]?.let { RecoveryBindingGrant.fromJsonElement(it) },
-            )
+            ).also { response ->
+                response.recoveryBinding?.let { grant ->
+                    if (grant.deviceId != response.deviceId || grant.tokenVersion != response.tokenVersion ||
+                        grant.previousTokenVersion != 0) {
+                        throw EnvelopeDecodeException("recoveryBinding does not bind the initial pairing response")
+                    }
+                }
+            }
         }
     }
 }

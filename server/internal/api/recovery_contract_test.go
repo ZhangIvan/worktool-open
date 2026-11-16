@@ -11,6 +11,8 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -122,6 +124,23 @@ func TestRecoveryHTTPPairNegotiationAndAuthenticatedRenewal(t *testing.T) {
 	current, err := db.RecoveryIdentityFor(context.Background(), paired.DeviceID, sha256Hex(out.DeviceToken), 2)
 	if err != nil || current == nil || *current != *out.RecoveryBinding {
 		t.Fatal("renew assertion not durable")
+	}
+	if exportDir := os.Getenv("WT_RECOVERY_HTTP_FIXTURES"); exportDir != "" {
+		exportRecoveryHTTPFixture(t, exportDir, "pair.json", w.Body.Bytes())
+		exportRecoveryHTTPFixture(t, exportDir, "renew.json", renew.Body.Bytes())
+	}
+}
+
+func exportRecoveryHTTPFixture(t *testing.T, dir, name string, body []byte) {
+	t.Helper()
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := f.Write(body)
+	closeErr := f.Close()
+	if writeErr != nil || closeErr != nil {
+		t.Fatalf("export response: write=%v close=%v", writeErr, closeErr)
 	}
 }
 

@@ -18,6 +18,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.TimeUnit
+import java.io.File
+import okio.Buffer
+import org.junit.Assume.assumeNotNull
 
 /**
  * Wave11 §3.1 ProtocolClient 换发绑定（MockWebServer loopback 夹具）：
@@ -63,9 +66,10 @@ class ProtocolClientRecoveryBindingTest {
         onBinding: ((cn.worktool.open.core.protocol.pair.RecoveryBindingGrant) -> Unit)?,
         events: MutableList<String> = mutableListOf(),
         scheduler: ManualScheduler = ManualScheduler(),
-    ): ProtocolClient.V2Session = ProtocolClient.V2Session(
-        credentials = DeviceCredentials(device, oldTokenHex, 1,
+        credentials: DeviceCredentials = DeviceCredentials(device, oldTokenHex, 1,
             sessionId = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", wsPath = null),
+    ): ProtocolClient.V2Session = ProtocolClient.V2Session(
+        credentials = credentials,
         baseUrl = baseUrl,
         sessionCrypto = null,
         journal = null,
@@ -84,13 +88,47 @@ class ProtocolClientRecoveryBindingTest {
 
     private fun renegotiatedBody(tokenVersion: Int = 2, bindingVersion: Int? = 2): String {
         val binding = bindingVersion?.let {
-            ""","recoveryBinding":{"realm":"$realm","deviceId":"$device",""" +
-                """"pairingIncarnation":"$incarnation","tokenVersion":$it}"""
+            ""","recoveryBinding":{"version":1,"realm":"$realm","deviceId":"$device",""" +
+                """"pairingIncarnation":"$incarnation","previousTokenVersion":${it - 1},"tokenVersion":$it}"""
         } ?: ""
         return """{"sessionId":"9f8e7d6c-5b4a-4938-8271-0fedcba98765",""" +
             """"wsPath":"/api/v2/device-sessions/9f8e7d6c-5b4a-4938-8271-0fedcba98765",""" +
             """"serverX25519PublicKey":"$serverPubHex","credentialRotated":true,""" +
             """"deviceToken":"$newTokenHex","tokenVersion":$tokenVersion$binding}"""
+    }
+
+    @Test
+    fun goHTTPRenewalResponseDeliversTheAuthenticatedBinding() {
+        val directory = System.getenv("WT_RECOVERY_HTTP_FIXTURES")
+        assumeNotNull(directory)
+        val pair = Json.parseToJsonElement(File(requireNotNull(directory), "pair.json").readText()).jsonObject
+        val credentials = DeviceCredentials(
+            pair.getValue("deviceId").jsonPrimitive.content,
+            pair.getValue("deviceToken").jsonPrimitive.content,
+            pair.getValue("tokenVersion").jsonPrimitive.content.toInt(),
+            sessionId = pair.getValue("sessionId").jsonPrimitive.content,
+            wsPath = null,
+        )
+        val body = File(directory, "renew.json").readBytes()
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"RENEGOTIATION_REQUIRED"}"""))
+            server.enqueue(MockResponse().setResponseCode(201).setBody(Buffer().write(body)))
+            val received = mutableListOf<cn.worktool.open.core.protocol.pair.RecoveryBindingGrant>()
+            val current = session(server.url("/").toString(), RecordingTransport(), requested = true,
+                onBinding = { received.add(it) }, credentials = credentials)
+            try {
+                current.start()
+                assertEquals(2, server.requestCount)
+                assertEquals("1", server.takeRequest().getHeader(RECOVERY_BINDING_HEADER))
+                assertEquals("1", server.takeRequest().getHeader(RECOVERY_BINDING_HEADER))
+                assertEquals(1, received.size)
+                assertEquals(credentials.deviceId, received.single().deviceId)
+                assertEquals(2, received.single().tokenVersion)
+            } finally {
+                current.stop()
+            }
+        }
     }
 
     @Test

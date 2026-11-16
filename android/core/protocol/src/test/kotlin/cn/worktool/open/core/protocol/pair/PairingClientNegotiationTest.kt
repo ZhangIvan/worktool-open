@@ -11,6 +11,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.net.InetAddress
+import java.io.File
+import okio.Buffer
+import org.junit.Assume.assumeNotNull
 
 /**
  * Wave11 V9 协商面：PairingClient.pair 的协商头（X-WorkTool-Recovery-Binding: 1）
@@ -54,14 +57,33 @@ class PairingClientNegotiationTest {
 
     private fun responseBody(withBinding: Boolean, tokenVersion: Int = 1): String {
         val binding = if (withBinding) {
-            ""","recoveryBinding":{"realm":"$realm","deviceId":"$device",""" +
-                """"pairingIncarnation":"$incarnation","tokenVersion":$tokenVersion}"""
+            ""","recoveryBinding":{"version":1,"realm":"$realm","deviceId":"$device",""" +
+                """"pairingIncarnation":"$incarnation","previousTokenVersion":${tokenVersion - 1},"tokenVersion":$tokenVersion}"""
         } else ""
         return """{"deviceId":"$device","sessionId":"11111111-1111-4111-8111-111111111111",""" +
             """"deviceToken":"${"c".repeat(64)}","tokenVersion":$tokenVersion,""" +
             """"serverX25519PublicKey":"${"d".repeat(64)}","heartbeatIntervalSeconds":15,""" +
             """"sessionTimeoutSeconds":45,"rotationIntervalDays":30,"issuedAt":1700000000000,""" +
             """"wsPath":"/api/v2/device-sessions/11111111-1111-4111-8111-111111111111"$binding}"""
+    }
+
+    @Test
+    fun goHTTPPairResponseIsAcceptedWithoutReencoding() {
+        val directory = System.getenv("WT_RECOVERY_HTTP_FIXTURES")
+        assumeNotNull(directory)
+        val body = File(requireNotNull(directory), "pair.json").readBytes()
+        loopback { l ->
+            l.server.enqueue(MockResponse().setResponseCode(201).setBody(Buffer().write(body)))
+            val result = PairingClient(l.baseUrl).pair(
+                request().copy(deviceId = "synthetic-http-device"),
+                negotiateRecoveryBinding = true,
+            )
+            assertEquals("1", l.server.takeRequest().getHeader(RECOVERY_BINDING_HEADER))
+            val grant = requireNotNull(result.recoveryBinding)
+            assertEquals(result.deviceId, grant.deviceId)
+            assertEquals(result.tokenVersion, grant.tokenVersion)
+            assertEquals(1, grant.tokenVersion)
+        }
     }
 
     @Test

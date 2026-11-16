@@ -28,11 +28,15 @@ class RecoveryBindingGrantTest {
         deviceId: String = device,
         pairingIncarnation: String = incarnation,
         tokenVersion: Int = 1,
+        previousTokenVersion: Int = tokenVersion - 1,
+        version: Int = 1,
     ): JsonObject = buildJsonObject {
+        put("version", version)
         put("realm", realm)
         put("deviceId", deviceId)
         put("pairingIncarnation", pairingIncarnation)
         put("tokenVersion", tokenVersion)
+        put("previousTokenVersion", previousTokenVersion)
     }
 
     private fun pairResponseJson(binding: JsonObject? = grantJson()): String {
@@ -53,17 +57,18 @@ class RecoveryBindingGrantTest {
     }
 
     @Test
-    fun `正例-四字段精确解析`() {
+    fun `正例-六字段精确解析`() {
         val grant = RecoveryBindingGrant.fromJsonElement(grantJson(tokenVersion = 3))
         assertEquals(realm, grant.realm)
         assertEquals(device, grant.deviceId)
         assertEquals(incarnation, grant.pairingIncarnation)
         assertEquals(3, grant.tokenVersion)
+        assertEquals(2, grant.previousTokenVersion)
     }
 
     @Test
     fun `负例-字段缺失`() {
-        for (missing in listOf("realm", "deviceId", "pairingIncarnation", "tokenVersion")) {
+        for (missing in grantJson().keys) {
             val incomplete = JsonObject(grantJson().filterKeys { it != missing })
             assertThrows(cn.worktool.open.core.protocol.EnvelopeDecodeException::class.java) {
                 RecoveryBindingGrant.fromJsonElement(incomplete)
@@ -73,9 +78,30 @@ class RecoveryBindingGrantTest {
 
     @Test
     fun `负例-多余字段`() {
-        val extra = JsonObject(grantJson() + ("version" to kotlinx.serialization.json.JsonPrimitive(1)))
+        val extra = JsonObject(grantJson() + ("extra" to kotlinx.serialization.json.JsonPrimitive(1)))
         assertThrows(cn.worktool.open.core.protocol.EnvelopeDecodeException::class.java) {
             RecoveryBindingGrant.fromJsonElement(extra)
+        }
+    }
+
+    @Test
+    fun versionContinuityAndWireTypesAreRequired() {
+        val numericString = kotlinx.serialization.json.JsonPrimitive("1")
+        for (body in listOf(
+            grantJson(version = 2),
+            grantJson(tokenVersion = 2, previousTokenVersion = 0),
+            JsonObject(grantJson() + ("version" to numericString)),
+            JsonObject(grantJson() + ("tokenVersion" to numericString)),
+            JsonObject(grantJson() + ("previousTokenVersion" to numericString)),
+        )) {
+            assertThrows(cn.worktool.open.core.protocol.EnvelopeDecodeException::class.java) {
+                RecoveryBindingGrant.fromJsonElement(body)
+            }
+        }
+        for (binding in listOf(grantJson(deviceId = "other-device"), grantJson(tokenVersion = 2))) {
+            assertThrows(cn.worktool.open.core.protocol.EnvelopeDecodeException::class.java) {
+                PairResponse.fromJsonElement(Json.parseToJsonElement(pairResponseJson(binding)))
+            }
         }
     }
 

@@ -96,7 +96,7 @@ class ControlledReliablePlaneTest {
         val dir = temporary.newFolder()
         val preparer = FilePreparer(dir)
         return Harness(rows, preparer, dir).also {
-            it.store.install(RecoveryBindingGrant(realm, device, incarnation, 1))
+            it.store.install(RecoveryBindingGrant(realm, device, incarnation, 1, 0))
         }
     }
 
