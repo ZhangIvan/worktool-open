@@ -33,7 +33,18 @@ internal data class CaptureScope(val raw:JsonObject) {
         }
     }
 }
-internal data class CaptureConsentRow(val id:String,val title:String,val expiresAt:Long,val available:Boolean,val approved:Boolean,val profileId:String,val appVersion:String)
+internal data class CaptureConsentRow(
+    val id: String,
+    val title: String,
+    val expiresAt: Long,
+    val available: Boolean,
+    val approved: Boolean,
+    val profileId: String,
+    val appVersion: String,
+    internal val scopeFingerprint: String,
+    internal val reviewFingerprint: String?,
+    internal val decision: CaptureConsentDecision? = null,
+)
 
 /** Memory-only local consent. No network or disk work under this lock.
  * Lease expiration is anchored to request monotonic time, not response arrival. */
@@ -117,8 +128,27 @@ internal class CaptureConsent(
     @Synchronized fun rows(current:Long?):List<CaptureConsentRow> {
         if(!live(current))return emptyList()
         return scopes.map { s->val r=reviewFor(s);CaptureConsentRow(s.id,s.title,s.expiresAt,r!=null,
-            r!=null && approvals[s.id]==Approval(s.fingerprint(identity,r),s.expiresAt),s.string("profileId"),s.string("appVersion")) }
+            r!=null && approvals[s.id]==Approval(s.fingerprint(identity,r),s.expiresAt),s.string("profileId"),s.string("appVersion"),
+            s.fingerprint(identity, ""), r) }
     }
+
+    private fun decisionScope(current: Long?, id: String, fingerprint: String): CaptureScope? =
+        if (!live(current)) null else scopes.singleOrNull { it.id == id && it.fingerprint(identity, "") == fingerprint }
+
+    @Synchronized fun decisionMatches(current: Long?, id: String, fingerprint: String, review: String?): Boolean {
+        val scope = decisionScope(current, id, fingerprint) ?: return false
+        return review == null || runCatching { reviewFor(scope) == review }.getOrDefault(false)
+    }
+
+    @Synchronized fun decisionApplied(
+        current: Long?, id: String, fingerprint: String, review: String?, allow: Boolean,
+    ): Boolean {
+        val scope = decisionScope(current, id, fingerprint) ?: return false
+        if (!allow) return approvals[id] == null
+        if (review == null || !runCatching { reviewFor(scope) == review }.getOrDefault(false)) return false
+        return approvals[id] == Approval(scope.fingerprint(identity, review), scope.expiresAt)
+    }
+
     /** Explicit local action; never persisted or carried across disconnect/stop/restart. */
     @Synchronized fun decide(current:Long?,id:String,allow:Boolean,freshReview:(CaptureScope)->String?=reviewFor):Boolean {
         val scope=scopes.singleOrNull { it.id==id } ?: return false

@@ -5,6 +5,19 @@ import cn.worktool.open.core.protocol.transport.Scheduler
 import cn.worktool.open.core.protocol.transport.Cancellable
 import kotlinx.serialization.json.JsonObject
 
+internal sealed interface CaptureConsentDecision
+
+internal fun dispatchCaptureConsentDecision(
+    current: () -> RuntimeCaptureConsent?,
+    row: CaptureConsentRow,
+    allow: Boolean,
+    result: (Boolean) -> Unit,
+) {
+    val controller = current()
+    if (controller == null) result(false)
+    else controller.decide(row.decision, allow, { current() === controller }, result)
+}
+
 /** Lock order: protocol -> capture boundary -> consent. State mutations only take boundary -> consent.
  * Never acquire protocol or perform calibration I/O while holding the capture boundary. */
 internal class RuntimeCaptureConsent(
@@ -12,6 +25,16 @@ internal class RuntimeCaptureConsent(
     private val profileUnavailable: String? = null,
     private val refreshReview:()->((CaptureScope)->String?),
 ) {
+    private inner class Decision(
+        val epoch: Long,
+        val generation: Long,
+        val id: String,
+        val scope: String,
+        val review: String?,
+    ) : CaptureConsentDecision {
+        val owner = this@RuntimeCaptureConsent
+    }
+
     private var stopped=false // all access under capture boundary
     private var epoch=0L
     private var decisionEpoch=0L
@@ -63,27 +86,69 @@ internal class RuntimeCaptureConsent(
         if(!stopped)consent.receive(generation,body)
     }
     fun rows():List<CaptureConsentRow> {
-        val generation=loop.captureScopeGeneration()
-        return loop.withCaptureBoundary { consent.rows(generation) }
+        val generation = loop.captureScopeGeneration() ?: return emptyList()
+        return loop.withCaptureBoundary {
+            if (stopped) emptyList()
+            else consent.rows(generation).map { row ->
+                row.copy(decision = Decision(epoch, generation, row.id, row.scopeFingerprint, row.reviewFingerprint))
+            }
+        }
     }
     fun diagnostic():String {
         profileUnavailable?.let { return it }
         val generation=loop.captureScopeGeneration()
         return loop.withCaptureBoundary { consent.diagnostic(generation) }
     }
-    fun decide(id:String,allow:Boolean,result:(Boolean)->Unit) {
-        val generation=loop.captureScopeGeneration()
-        val ticket=loop.withCaptureBoundary {
-            decisionEpoch++
-            if(!allow) { Triple(epoch,decisionEpoch,!stopped && consent.decide(generation,id,false)) }
-            else Triple(epoch,decisionEpoch,false)
+    private fun owns(handle: Decision, generation: Long?): Boolean =
+        !stopped && handle.owner === this && handle.epoch == epoch && handle.generation == generation
+
+    private fun mayDecide(handle: Decision, generation: Long?, allow: Boolean): Boolean =
+        owns(handle, generation) && (!allow || handle.review != null) &&
+            consent.decisionMatches(generation, handle.id, handle.scope, handle.review.takeIf { allow })
+
+    fun decisionApplied(
+        decision: CaptureConsentDecision?, allow: Boolean, controllerCurrent: () -> Boolean,
+    ): Boolean {
+        val handle = decision as? Decision ?: return false
+        val generation = loop.captureScopeGeneration()
+        return loop.withCaptureBoundary {
+            controllerCurrent() && owns(handle, generation) &&
+                consent.decisionApplied(generation, handle.id, handle.scope, handle.review, allow)
         }
-        if(!allow){result(ticket.third);return}
+    }
+
+    fun decide(
+        decision: CaptureConsentDecision?, allow: Boolean, controllerCurrent: () -> Boolean, result: (Boolean) -> Unit,
+    ) {
+        val handle = decision as? Decision ?: return result(false)
+        if (handle.owner !== this) return result(false)
+        val generation = loop.captureScopeGeneration()
+        if (!allow) {
+            val revoked = loop.withCaptureBoundary {
+                if (!controllerCurrent() || !mayDecide(handle, generation, allow = false)) false
+                else {
+                    decisionEpoch++
+                    consent.decide(generation, handle.id, false)
+                }
+            }
+            result(revoked)
+            return
+        }
+        val ticket = loop.withCaptureBoundary {
+            if (!controllerCurrent() || !mayDecide(handle, generation, allow = true)) null else ++decisionEpoch
+        } ?: return result(false)
         scheduler.schedule(0) {
-            val fresh=runCatching { refreshReview() }.getOrNull() // package/assets checked outside all locks
-            val current=loop.captureScopeGeneration()
-            val accepted=loop.withCaptureBoundary {
-                !stopped && ticket.first==epoch && ticket.second==decisionEpoch && fresh!=null && consent.decide(current,id,true,fresh)
+            val before = loop.captureScopeGeneration()
+            val live = loop.withCaptureBoundary {
+                controllerCurrent() && ticket == decisionEpoch && mayDecide(handle, before, allow = true)
+            }
+            if (!live) return@schedule result(false)
+            val fresh = runCatching { refreshReview() }.getOrNull() // package/assets checked outside all locks
+            val after = loop.captureScopeGeneration()
+            val accepted = loop.withCaptureBoundary {
+                controllerCurrent() && ticket == decisionEpoch && fresh != null &&
+                    mayDecide(handle, after, allow = true) &&
+                    consent.decide(after, handle.id, true) { scope -> fresh(scope).takeIf { it == handle.review } }
             }
             result(accepted)
         }

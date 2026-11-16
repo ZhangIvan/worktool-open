@@ -142,14 +142,16 @@ class SessionRuntime(
 
     /** 会话是否在跑（主界面状态卡 not_started 判定）。 */
     private var messageCollection: MessageCollectionSubscription? = null
-    private var captureConsent:RuntimeCaptureConsent?=null
-    private fun currentCaptureConsent()=synchronized(lock){captureConsent}
+    @Volatile private var captureConsent: RuntimeCaptureConsent? = null
+    private fun currentCaptureConsent() = captureConsent
     internal fun captureRows()=currentCaptureConsent()?.rows().orEmpty()
     internal fun captureStatus()=currentCaptureConsent()?.diagnostic() ?: "尚无运行会话；采集关闭"
     internal fun refreshCaptureScopes() { currentCaptureConsent()?.begin() }
-    internal fun decideCaptureScope(id:String,allow:Boolean,result:(Boolean)->Unit={}) {
-        val current=synchronized(lock){captureConsent}
-        if(current==null)result(false) else current.decide(id,allow,result)
+    internal fun decideCaptureScope(row: CaptureConsentRow, allow: Boolean, result: (Boolean) -> Unit = {}) =
+        dispatchCaptureConsentDecision(::currentCaptureConsent, row, allow, result)
+    internal fun captureDecisionApplied(row: CaptureConsentRow, allow: Boolean): Boolean {
+        val controller = currentCaptureConsent() ?: return false
+        return controller.decisionApplied(row.decision, allow) { currentCaptureConsent() === controller }
     }
     internal fun revokeCaptureConsent() { currentCaptureConsent()?.revoke() }
 

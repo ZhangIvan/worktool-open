@@ -239,7 +239,7 @@ class BestEffortSessionTest {
         val consent=CaptureConsent("synthetic-bound-pair",{"b".repeat(64)},{now},{monotonic},{"d".repeat(32)})
         var rejectDuringReview=false
         val control=RuntimeCaptureConsent(consent,r.loop,r.scheduler) {
-            if(rejectDuringReview)controller?.decide("e".repeat(32),false){}
+            if(rejectDuringReview)controller?.decideCurrent("e".repeat(32),false){}
             val resolver:(CaptureScope)->String?={"b".repeat(64)}
             resolver
         }
@@ -276,10 +276,10 @@ class BestEffortSessionTest {
         assertEquals(wireBeforeGate,r.wire.sent.size);assertEquals(generation,r.loop.captureScopeGeneration())
         assertFalse(control.admit(generation,bean))
         var approved=true;rejectDuringReview=true
-        control.decide("e".repeat(32),true){approved=it};r.scheduler.tick(0)
+        control.decideCurrent("e".repeat(32),true){approved=it};r.scheduler.tick(0)
         assertFalse(approved);assertFalse(control.rows().single().approved)
         rejectDuringReview=false
-        control.decide("e".repeat(32),true){approved=it};r.scheduler.tick(0);assertTrue(approved)
+        control.decideCurrent("e".repeat(32),true){approved=it};r.scheduler.tick(0);assertTrue(approved)
         assertTrue(control.admit(generation,bean))
         val observation=(codec.decode(r.wire.sent.last()) as WireMessage.V2).frame
         assertEquals(2,observation.socketType);assertEquals(2,observation.encryptType)
@@ -293,6 +293,115 @@ class BestEffortSessionTest {
         control.revoke();assertFalse(control.admit(generation,bean))
         val last=r.wire.sent.size;monotonic+=20000;r.scheduler.tick(1000);assertEquals(last,r.wire.sent.size)
         control.stop();r.loop.stop()
+    }
+
+    private fun RuntimeCaptureConsent.decideCurrent(id: String, allow: Boolean, result: (Boolean) -> Unit) {
+        dispatchCaptureConsentDecision({ this }, rows().single { it.id == id }, allow, result)
+    }
+
+    private inner class CapturePromptSession : AutoCloseable {
+        private val response = Json.parseToJsonElement(
+            java.io.File("src/test/resources/capture-scope-actual-server-response.json").readText(Charsets.UTF_8)
+        ).jsonArray.single().jsonObject
+        private lateinit var controller: RuntimeCaptureConsent
+        private val r = running(Store(scope), AtomicInteger(), registry = ExecutorRegistry.of(), ordinary = true,
+            captureResponse = { generation, body -> controller.receive(generation, body) })
+        private var nonceCounter = 0
+        private var pendingNonce = ""
+        val control get() = controller
+
+        init {
+            now = response.getValue("serverTime").jsonPrimitive.long
+            val consent = CaptureConsent("synthetic-prompt-owner", { "b".repeat(64) }, { now }, { 100L }) {
+                (++nonceCounter).toString(16).padStart(32, '0').also { pendingNonce = it }
+            }
+            controller = RuntimeCaptureConsent(consent, r.loop, r.scheduler) { { "b".repeat(64) } }
+        }
+
+        fun prompt(): CaptureConsentRow {
+            control.begin()
+            tick()
+            val reply = JsonArray(listOf(JsonObject(response + ("nonce" to JsonPrimitive(pendingNonce)))))
+            r.wire.serverMessage(r.builder.build(2, commandId = "", encrypt = true, reliablePayload = reply).text)
+            return control.rows().single()
+        }
+
+        fun tick() = r.scheduler.tick(0)
+        override fun close() {
+            control.stop()
+            r.loop.stop()
+        }
+    }
+
+    @Test fun captureScopeDialogCannotApproveReplacementController() {
+        CapturePromptSession().use { previous ->
+            val stale = previous.prompt()
+            CapturePromptSession().use { current ->
+                val fresh = current.prompt()
+                assertEquals(stale.id, fresh.id)
+                assertEquals(stale.title, fresh.title)
+                var accepted: Boolean? = null
+                dispatchCaptureConsentDecision({ current.control }, stale, true) { accepted = it }
+                current.tick()
+                assertEquals(false, accepted)
+                assertFalse(current.control.rows().single().approved)
+            }
+        }
+    }
+
+    @Test fun captureScopeDialogCannotRevokeReplacementController() {
+        CapturePromptSession().use { previous ->
+            val stale = previous.prompt()
+            CapturePromptSession().use { current ->
+                val fresh = current.prompt()
+                var accepted: Boolean? = null
+                dispatchCaptureConsentDecision({ current.control }, fresh, true) { accepted = it }
+                current.tick()
+                assertEquals(true, accepted)
+                assertTrue(current.control.rows().single().approved)
+                dispatchCaptureConsentDecision({ current.control }, stale, false) { accepted = it }
+                assertEquals(false, accepted)
+                assertTrue(current.control.rows().single().approved)
+                dispatchCaptureConsentDecision({ current.control }, fresh, false) { accepted = it }
+                assertEquals(true, accepted)
+                assertFalse(current.control.rows().single().approved)
+            }
+        }
+    }
+
+    @Test fun refreshingSameCaptureScopeRetiresOldDialog() {
+        CapturePromptSession().use { session ->
+            val stale = session.prompt()
+            val fresh = session.prompt()
+            assertEquals(stale.id, fresh.id)
+            var accepted: Boolean? = null
+            dispatchCaptureConsentDecision({ session.control }, stale, true) { accepted = it }
+            session.tick()
+            assertEquals(false, accepted)
+            assertFalse(session.control.rows().single().approved)
+            dispatchCaptureConsentDecision({ session.control }, fresh, true) { accepted = it }
+            session.tick()
+            assertEquals(true, accepted)
+            assertTrue(session.control.rows().single().approved)
+        }
+    }
+
+    @Test fun delayedCaptureDecisionCannotMutateRetiredController() {
+        CapturePromptSession().use { previous ->
+            val pending = previous.prompt()
+            var active = previous.control
+            var accepted: Boolean? = null
+            dispatchCaptureConsentDecision({ active }, pending, true) { accepted = it }
+            assertNull(accepted)
+            CapturePromptSession().use { current ->
+                current.prompt()
+                active = current.control
+                previous.tick()
+                assertEquals(false, accepted)
+                assertFalse(previous.control.rows().single().approved)
+                assertFalse(current.control.rows().single().approved)
+            }
+        }
     }
 
     @Test fun matchingRenewalAtOriginalDeadlineCannotRestoreLocalApproval() {
@@ -349,7 +458,7 @@ class BestEffortSessionTest {
             receive(initialNonce)
             assertFalse(control.rows().single().approved)
             var approved = false
-            control.decide(grant, true) { approved = it }
+            control.decideCurrent(grant, true) { approved = it }
             r.scheduler.tick(0)
             assertTrue(approved)
             assertTrue(consent.allowsBean(generation, bean))
@@ -416,15 +525,15 @@ class BestEffortSessionTest {
         assertEquals(1,control.rows().size);assertFalse(control.rows().single().approved)
         // Pause within the actual decision check->write call; later refusal must win in lock order.
         blockDecision=true
-        control.decide(grant,true){}
+        control.decideCurrent(grant,true){}
         val approveThread=Thread { r.scheduler.tick(0) }.apply { isDaemon=true;start() }
         assertTrue(checked.await(2,java.util.concurrent.TimeUnit.SECONDS))
         val rejected=java.util.concurrent.CountDownLatch(1)
-        val rejectThread=Thread { control.decide(grant,false){};rejected.countDown() }.apply { isDaemon=true;start() }
+        val rejectThread=Thread { control.decideCurrent(grant,false){};rejected.countDown() }.apply { isDaemon=true;start() }
         assertFalse(rejected.await(100,java.util.concurrent.TimeUnit.MILLISECONDS))
         release.countDown();approveThread.join(2000);rejectThread.join(2000)
         assertEquals(0L,rejected.count);assertFalse(control.rows().single().approved)
-        blockDecision=false;control.decide(grant,true){};r.scheduler.tick(0);assertTrue(control.rows().single().approved)
+        blockDecision=false;control.decideCurrent(grant,true){};r.scheduler.tick(0);assertTrue(control.rows().single().approved)
         val generation=r.loop.captureScopeGeneration()!!;val bean=OriginalApkTextTreeProfileTest().actualProducerBean()
         val authorizing=java.util.concurrent.CountDownLatch(1);val allowWire=java.util.concurrent.CountDownLatch(1)
         val revoked=java.util.concurrent.CountDownLatch(1);var sent=false

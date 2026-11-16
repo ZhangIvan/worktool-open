@@ -845,17 +845,29 @@ class MainActivity : Activity() {
         val builder=AlertDialog.Builder(this).setTitle(row.title)
             .setMessage("范围：所有当前或未来显示此标题的会话，可能包含同名会话；只读可见收到的纯文本快照，首批可能是旧消息。\n有效至：$expires\n版本：${row.appVersion}\n校准档案：${row.profileId}\n授权记录：${row.id}\n"+
                 if(row.available)"同意不会持久保存，断线或停止即清除。" else "缺少匹配的已审校准资产/版本及范围记录，当前不能同意。")
-            .setNegativeButton("拒绝 / 撤销") { _,_->runtime.decideCaptureScope(row.id,false);showCaptureConsent() }
+            .setNegativeButton("拒绝 / 撤销") { _, _ -> applyCaptureDecision(row, allow = false) }
             .setNeutralButton("返回") { _,_->showCaptureConsent() }
-        if(row.available)builder.setPositiveButton("明确同意此范围") { _,_->
-            runtime.decideCaptureScope(row.id,true) { ok -> mainHandler.post {
-                if(!isFinishing && !isDestroyed) {
-                    Toast.makeText(this,if(ok && runtime.captureRows().any { it.id==row.id && it.approved })"已同意当前范围" else "范围、校准或租约已失效，未启用",Toast.LENGTH_LONG).show()
-                    showCaptureConsent()
-                }
-            } }
+        if (row.available) builder.setPositiveButton("明确同意此范围") { _, _ ->
+            applyCaptureDecision(row, allow = true)
         }
         builder.show()
+    }
+
+    private fun applyCaptureDecision(row: CaptureConsentRow, allow: Boolean) {
+        runtime.decideCaptureScope(row, allow) { accepted ->
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                val applied = accepted && runtime.captureDecisionApplied(row, allow)
+                val message = when {
+                    applied && allow -> "已同意当前范围"
+                    applied -> "已拒绝或撤销当前范围的本机同意"
+                    allow -> "界面所示范围、校准或租约已失效，未启用"
+                    else -> "该范围已变化或失效，请查看当前范围状态"
+                }
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                showCaptureConsent()
+            }
+        }
     }
 
     /** U1 运行时段设置区：总开关 + 双 TimePicker（默认 8:00–22:00，跨零点支持）。 */
