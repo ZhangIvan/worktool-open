@@ -3,6 +3,8 @@ package gateway_test
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -227,5 +229,51 @@ func TestOrdinarySendAuthorityAdmissionRollbackCapacityAndIDReuse(t *testing.T) 
 				t.Fatal("failure left partial admission or lost witnesses")
 			}
 		})
+	}
+}
+
+func TestOrdinarySendAuthorityMissingProvenanceRollsBack(t *testing.T) {
+	a, m, req, now := ordinarySendFixture(t)
+	ctx := context.Background()
+	// In-memory fixture simulates a legacy device with a registered robot and
+	// valid API token but without the fresh-pair durable provenance row.
+	if _, err := a.db.Exec(ctx, "DELETE FROM pairing_owner_devices_v1 WHERE device_id=?", m.deviceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := a.db.CurrentPairingOwnerTx(ctx, nil, m.deviceID); err != nil || found {
+		t.Fatalf("fixture retained pairing provenance or failed lookup: found=%t err=%v", found, err)
+	}
+	const rawToken = "synthetic-legacy-authority-openapi"
+	const robot = "synthetic-send-owner"
+	if err := a.db.InsertAPIToken(ctx, sha256Hex(rawToken), robot, "default", now); err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequest(http.MethodPost, a.httpSrv.URL+"/openapi/v1/robots/"+robot+"/commands", strings.NewReader(req.Payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+rawToken)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Idempotency-Key", "synthetic-missing-owner")
+	response, err := a.httpSrv.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusForbidden || !strings.Contains(string(raw), "immutable command ownership unavailable") {
+		t.Errorf("status=%d response=%s", response.StatusCode, raw)
+	}
+	if n := reliableCount(t, a, "SELECT count(*) FROM commands"); n != "0" {
+		t.Errorf("unproven ordinary send command committed: %s", n)
+	}
+	if n := reliableCount(t, a, "SELECT count(*) FROM command_robot_owner_candidate"); n != "0" {
+		t.Errorf("unproven ordinary send owner committed: %s", n)
+	}
+	if n := reliableCount(t, a, "SELECT count(*) FROM sqlite_master WHERE name='ordinary_send_authority_v1'"); n != "0" {
+		t.Errorf("unproven ordinary send initialized authority storage: %s", n)
 	}
 }

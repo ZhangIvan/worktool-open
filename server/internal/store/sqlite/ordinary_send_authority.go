@@ -84,9 +84,12 @@ func (db *DB) InsertOrdinarySendAuthority(ctx context.Context, tx *sql.Tx, cmd C
 		return errors.New("ordinary send authority admission unavailable")
 	}
 	pairing, owner, ok, err := db.ordinarySendOwner(ctx, tx, cmd)
-	if err != nil || !ok {
+	if err != nil {
 		return err
-	} // no authority for legacy ownership
+	}
+	if !ok {
+		return ErrCommandRobotOwnerCandidate
+	}
 	digest, err := wire.OrdinarySendPayloadDigest([]byte(cmd.Payload))
 	if err != nil {
 		return err
