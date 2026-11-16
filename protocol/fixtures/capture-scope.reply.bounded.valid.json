@@ -1,0 +1,25 @@
+{
+  "type": 904,
+  "request": "capture_scope_v1",
+  "nonce": "5c1f9a7b3e2d4c6f8a0b2d4e6f8a0c2e",
+  "status": "ok",
+  "serverTime": 1793659572338,
+  "leaseExpiresAt": 1793659582338,
+  "scopes": [
+    {
+      "grantId": "grant-0001",
+      "profileId": "profile-0001",
+      "profileHash": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "appVersion": "0.1.0-test",
+      "title": "交付群（测试合成）",
+      "roomType": 1,
+      "scopeKind": "message_capture",
+      "allowVisibleSnapshots": true,
+      "allowSameTitleRooms": true,
+      "approvedAt": 1793573172338,
+      "expiresAt": 1793918772338,
+      "captureMode": "single_snapshot_v1",
+      "budgetSpent": false
+    }
+  ]
+}

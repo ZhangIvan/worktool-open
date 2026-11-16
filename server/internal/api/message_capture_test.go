@@ -11,9 +11,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -42,6 +45,10 @@ func (f *captureFixture) call(t *testing.T, method, path, body, token string) *h
 }
 func newCaptureFixture(t *testing.T) *captureFixture {
 	t.Helper()
+	return newCaptureFixtureWithMode(t, "", nil)
+}
+func newCaptureFixtureWithMode(t *testing.T, mode string, r *receiver) *captureFixture {
+	t.Helper()
 	s, db := newEventsServer(t)
 	q, e := db.OpenRuntimeQueryRetention(context.Background(), true, "", "")
 	if e != nil {
@@ -52,7 +59,9 @@ func newCaptureFixture(t *testing.T) *captureFixture {
 	}
 	s.EnableQueryRetention(q)
 	ctx := wire.WithAuthenticatedPayloadEncryption(queryPairFixture(t, db, "capture-device", "capture-robot", time.Now()), true)
-	r := newReceiver(t, "capture-secret", 0)
+	if r == nil {
+		r = newReceiver(t, "capture-secret", 0)
+	}
 	bindRobotCallback(t, db, "capture-robot", 11, r.srv.URL+"/callback")
 	w, e := NewOutboxWorker(db, OutboxConfig{CallbackSecret: "capture-secret"}, testLogger{t})
 	if e != nil {
@@ -74,6 +83,12 @@ func newCaptureFixture(t *testing.T) *captureFixture {
 	var info map[string]any
 	json.Unmarshal(res.Body.Bytes(), &info)
 	f.approval = map[string]any{"target": "capture-device", "policy": sqlite.CapturePolicy, "allowVisibleSnapshots": true, "scopeKind": "display_title_class", "allowSameTitleRooms": true, "approvalRef": "local-offline-approval", "validUntil": time.Now().Add(time.Hour).UnixMilli(), "expectedOwner": info["expectedOwner"], "expectedCallback": info["expectedCallback"], "profileId": "local-profile", "profileHash": strings.Repeat("a", 64), "appVersion": "5.0.13(84802)", "roomType": 1, "title": "private-title"}
+	if mode != "" {
+		f.approval["captureMode"] = mode
+		if !strings.Contains(res.Body.String(), sqlite.CaptureSingleSnapshot) {
+			t.Fatal("bounded mode is not advertised by the current context")
+		}
+	}
 	raw, _ := json.Marshal(f.approval)
 	res = f.call(t, "POST", "/api/v1/admin/message-observations/grants", string(raw), token)
 	if res.Code != 201 {
@@ -81,6 +96,9 @@ func newCaptureFixture(t *testing.T) *captureFixture {
 	}
 	json.Unmarshal(res.Body.Bytes(), &info)
 	f.grant = info["grantId"].(string)
+	if mode != "" && (info["captureMode"] != mode || info["budgetSpent"] != false) {
+		t.Fatal("bounded approval metadata mismatch")
+	}
 	return f
 }
 func captureBodyFixture() json.RawMessage {
@@ -244,6 +262,24 @@ func TestCaptureRefuseMissingScopeAndDuplicateApprovalKeys(t *testing.T) {
 		t.Fatal("duplicate approval accepted", res.Code)
 	}
 }
+func TestCaptureRejectsUnknownOrMalformedModeBeforeGrantCreation(t *testing.T) {
+	f := newCaptureFixture(t)
+	for _, mode := range []any{"", "continuous", "single_snapshot_v2", nil, true} {
+		f.approval["captureMode"] = mode
+		raw, err := json.Marshal(f.approval)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := f.call(t, "POST", "/api/v1/admin/message-observations/grants", string(raw), f.token)
+		if response.Code != http.StatusBadRequest {
+			t.Fatal("unsupported mode did not fail strict request decoding", response.Code)
+		}
+	}
+	if count := passiveCount(t, f.db, "d2_message_capture_grants_v1"); count != "1" {
+		t.Fatal("malformed mode created a grant")
+	}
+}
+
 func TestCaptureRevocationOwnerReceiverCloseExpiry(t *testing.T) {
 	for _, mode := range []string{"revoke", "owner", "receiver", "flag", "policy", "expiry", "conflict", "rollback"} {
 		t.Run(mode, func(t *testing.T) {
@@ -474,5 +510,270 @@ func TestCaptureGlobalDisableRequiresNewScope(t *testing.T) {
 	grants, e := f.q.CaptureGrants(f.ctx, "capture-device", time.Now())
 	if e != nil || len(grants) != 1 || grants[0]["revoked"] != true {
 		t.Fatal("scope not revoked", e)
+	}
+}
+
+func TestCaptureSingleSnapshotConcurrentAdmissionAndResume(t *testing.T) {
+	f := newCaptureFixtureWithMode(t, sqlite.CaptureSingleSnapshot, nil)
+	raw := markedCaptureBody(t, map[string]any{"grantId": f.grant, "captureMode": sqlite.CaptureSingleSnapshot})
+	now := time.Now()
+	type result struct {
+		event   string
+		err     error
+		receipt *sqlite.CaptureAdmissionReceipt
+	}
+	results := make(chan result, 2)
+	start := make(chan struct{})
+	for _, event := range []string{"bounded-first", "bounded-second"} {
+		go func(event string) {
+			<-start
+			_, _, receipt, err := f.q.AdmitCapture(f.ctx, "capture-device", event, raw, now)
+			results <- result{event, err, receipt}
+		}(event)
+	}
+	close(start)
+	var winner string
+	for range 2 {
+		got := <-results
+		if got.err == nil {
+			if winner != "" || got.receipt == nil || got.receipt.EventID != got.event {
+				t.Fatal("more than one admission or missing receipt")
+			}
+			winner = got.event
+		} else if !errors.Is(got.err, sqlite.ErrCaptureApproval) || got.receipt != nil {
+			t.Fatal(got.err)
+		}
+	}
+	if winner == "" || passiveCount(t, f.db, "d2_message_capture_observations_v1") != "1" {
+		t.Fatal("exactly one observation did not commit")
+	}
+	scopes, err := f.q.CaptureScopes(f.ctx, "capture-device", now)
+	if err != nil || len(scopes) != 1 || scopes[0].CaptureMode != sqlite.CaptureSingleSnapshot ||
+		scopes[0].BudgetSpent == nil || !*scopes[0].BudgetSpent {
+		t.Fatal("signed scope source did not reflect the durable spent grant", err)
+	}
+	duplicate, conflict, receipt, err := f.q.AdmitCapture(f.ctx, "capture-device", winner, raw, now)
+	if err != nil || !duplicate || conflict || receipt == nil {
+		t.Fatal("duplicate disposition changed", err)
+	}
+	permit, ok, err := f.q.AcquireCapture(f.ctx, "capture-device", winner, now)
+	if err != nil || !ok || !permit.CaptureSingleAttempt || permit.Sequence != 1 {
+		t.Fatal("first permit unavailable", err)
+	}
+	if _, ok, err = f.q.AcquireCapture(f.ctx, "capture-device", winner, now); err != nil || ok {
+		t.Fatal("duplicate worker obtained second permit", err)
+	}
+	reopened, err := f.db.OpenRuntimeQueryRetention(f.ctx, true, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = reopened.ConfigureCapture(f.ctx, true, sqlite.CapturePolicy); err != nil {
+		t.Fatal(err)
+	}
+	if err = reopened.RecoverInflight(f.ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	f.w.QueryRetention = reopened
+	if err = f.w.DeliverDue(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if f.r.attempts() != 0 {
+		t.Fatal("reserved pre-crash delivery was sent after restart")
+	}
+	rows, err := f.db.QueryDump(f.ctx, `SELECT delivery_state,permit FROM d2_message_capture_observations_v1`)
+	if err != nil || len(rows) != 1 || rows[0][0] != "delivery_unknown" || rows[0][1] != "1" {
+		t.Fatal("restart lost the attempt state", err)
+	}
+	if _, _, receipt, err = reopened.AdmitCapture(f.ctx, "capture-device", "after-reopen", raw, now); !errors.Is(err, sqlite.ErrCaptureApproval) || receipt != nil {
+		t.Fatal("reopening restored observation budget", err)
+	}
+}
+
+type captureFailedTransport struct{ calls *int }
+
+func (transport captureFailedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	*transport.calls++
+	if req.GetBody != nil {
+		return nil, errors.New("replayable request")
+	}
+	return nil, io.ErrUnexpectedEOF
+}
+
+func TestCaptureSingleSnapshotHTTPFailureIsNotRetriedOrRedirected(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		status    int
+		wantState string
+	}{
+		{"success", 200, "delivered"},
+		{"bad-status", 500, "failed"},
+		{"redirect", 307, "failed"},
+		{"network-unknown", 0, "delivery_unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits atomic.Int32
+			var redirects atomic.Int32
+			sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				redirects.Add(1)
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer sink.Close()
+			receiverURL := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				if tc.status == 307 {
+					w.Header().Set("Location", sink.URL)
+				}
+				w.WriteHeader(tc.status)
+			}))
+			defer receiverURL.Close()
+			f := newCaptureFixtureWithMode(t, sqlite.CaptureSingleSnapshot, &receiver{srv: receiverURL})
+			f.w.client = &http.Client{} // Default client would follow a 307 with a replayable body.
+			transportCalls := 0
+			if tc.status == 0 {
+				f.w.client.Transport = captureFailedTransport{calls: &transportCalls}
+			}
+			now := time.Now()
+			f.w.now = func() time.Time { return now }
+			if _, _, receipt, err := f.q.AdmitCapture(f.ctx, "capture-device", "bounded-http",
+				markedCaptureBody(t, map[string]any{"grantId": f.grant, "captureMode": sqlite.CaptureSingleSnapshot}), now); err != nil || receipt == nil {
+				t.Fatal("bounded observation failed", err)
+			}
+			if err := f.w.DeliverDue(f.ctx); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(2 * time.Minute)
+			if err := f.w.DeliverDue(f.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if int(hits.Load())+transportCalls != 1 || redirects.Load() != 0 {
+				t.Fatal("bounded delivery attempted again or followed redirect", hits.Load(), transportCalls, redirects.Load())
+			}
+			rows, err := f.db.QueryDump(f.ctx, `SELECT delivery_state,permit,http_status FROM d2_message_capture_observations_v1`)
+			if err != nil || len(rows) != 1 || rows[0][0] != tc.wantState || rows[0][1] != "1" ||
+				rows[0][2] != strconv.Itoa(tc.status) {
+				t.Fatal("wrong bounded delivery disposition", rows, err)
+			}
+			r := f.call(t, "GET", "/api/v1/admin/message-observations/grants?target=capture-device", "", f.token)
+			var grants struct {
+				Items []map[string]any `json:"items"`
+			}
+			if r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), &grants) != nil || len(grants.Items) != 1 ||
+				grants.Items[0]["captureMode"] != sqlite.CaptureSingleSnapshot || grants.Items[0]["budgetSpent"] != true {
+				t.Fatal("admin did not report the spent bounded grant", r.Code)
+			}
+		})
+	}
+}
+
+func TestCaptureContinuousGrantStillRetries(t *testing.T) {
+	sink := newReceiver(t, "capture-secret", 1)
+	f := newCaptureFixtureWithMode(t, "", sink)
+	now := time.Now()
+	f.w.now = func() time.Time { return now }
+	if _, _, _, err := f.q.AdmitCapture(f.ctx, "capture-device", "continuous-retry", captureBodyFixture(), now); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.w.DeliverDue(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Minute)
+	if err := f.w.DeliverDue(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if sink.attempts() != 2 {
+		t.Fatal("continuous callback retry was lost")
+	}
+}
+
+func markedCaptureBody(t *testing.T, fields map[string]any) json.RawMessage {
+	t.Helper()
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(captureBodyFixture(), &body); err != nil {
+		t.Fatal(err)
+	}
+	var capture map[string]any
+	if err := json.Unmarshal(body["capture"], &capture); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range fields {
+		capture[key] = value
+	}
+	body["capture"], _ = json.Marshal(capture)
+	result, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func TestCaptureReplacementRejectsPersistentGrantModeConfusion(t *testing.T) {
+	f := newCaptureFixture(t)
+	legacy, err := f.q.CaptureScopes(f.ctx, "capture-device", time.Now())
+	if err != nil || len(legacy) != 1 || legacy[0].GrantID != f.grant ||
+		legacy[0].CaptureMode != "" || legacy[0].BudgetSpent != nil {
+		t.Fatal("expected prior continuous scope", err)
+	}
+	if r := f.call(t, "DELETE", "/api/v1/admin/message-observations/grants/"+f.grant, "", f.token); r.Code != http.StatusOK {
+		t.Fatal("legacy grant revoke failed", r.Code)
+	}
+	f.approval["captureMode"] = sqlite.CaptureSingleSnapshot
+	f.approval["approvalRef"] = "isolated-bounded-replacement"
+	approval, _ := json.Marshal(f.approval)
+	response := f.call(t, "POST", "/api/v1/admin/message-observations/grants", string(approval), f.token)
+	var replacement struct {
+		ID    string `json:"grantId"`
+		Mode  string `json:"captureMode"`
+		Spent *bool  `json:"budgetSpent"`
+	}
+	if response.Code != http.StatusCreated || json.Unmarshal(response.Body.Bytes(), &replacement) != nil ||
+		replacement.ID == "" || replacement.ID == f.grant || replacement.Mode != sqlite.CaptureSingleSnapshot ||
+		replacement.Spent == nil || *replacement.Spent {
+		t.Fatal("distinct bounded grant unavailable", response.Code)
+	}
+	submit := func(event string, raw json.RawMessage) (bool, *sqlite.CaptureAdmissionReceipt, error) {
+		list := append([]byte("["), raw...)
+		list = append(list, ']')
+		handled, duplicate, conflict, receipt, err := f.s.HandleOrdinaryPassiveFrame(f.ctx, "capture-device", "", event, "synthetic-transport-digest", list)
+		if !handled || conflict {
+			t.Fatal("unexpected bounded route disposition", handled, conflict)
+		}
+		return duplicate, receipt, err
+	}
+	// A previously issued continuous scope has no bounded marker. Simulate
+	// its payload format during the replacement, without relying on UI identity.
+	for name, fields := range map[string]map[string]any{
+		"prior-continuous-format": nil,
+		"wrong-grant":             {"grantId": f.grant, "captureMode": sqlite.CaptureSingleSnapshot},
+		"missing-mode":            {"grantId": replacement.ID},
+		"missing-grant":           {"captureMode": sqlite.CaptureSingleSnapshot},
+		"null-grant":              {"grantId": nil, "captureMode": sqlite.CaptureSingleSnapshot},
+		"unknown-mode":            {"grantId": replacement.ID, "captureMode": "single_snapshot_v2"},
+	} {
+		if duplicate, receipt, err := submit("invalid-"+name, markedCaptureBody(t, fields)); err == nil || receipt != nil || duplicate {
+			t.Fatal("unbound observation accepted", name)
+		}
+	}
+	current, err := f.q.CaptureScopes(f.ctx, "capture-device", time.Now())
+	if err != nil || len(current) != 1 || current[0].BudgetSpent == nil || *current[0].BudgetSpent ||
+		passiveCount(t, f.db, "d2_message_capture_observations_v1") != "0" {
+		t.Fatal("invalid markers depleted the replacement grant", err)
+	}
+	raw := markedCaptureBody(t, map[string]any{"grantId": replacement.ID, "captureMode": sqlite.CaptureSingleSnapshot})
+	for i := 0; i < 2; i++ {
+		duplicate, receipt, err := submit("bound-event", raw)
+		if err != nil || receipt == nil || duplicate != (i == 1) {
+			t.Fatal("valid exact grant or idempotent duplicate rejected", err)
+		}
+	}
+	if _, receipt, err := submit("second-event", raw); !errors.Is(err, sqlite.ErrCaptureApproval) || receipt != nil {
+		t.Fatal("different event refilled a spent grant", err)
+	}
+	for range 2 {
+		if err := f.w.DeliverDue(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f.r.attempts() != 1 || passiveCount(t, f.db, "d2_message_capture_observations_v1") != "1" {
+		t.Fatal("duplicate observation caused another callback")
 	}
 }

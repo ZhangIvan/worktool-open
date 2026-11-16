@@ -86,6 +86,32 @@ class CaptureConsentTest {
         mono+=1000;assertTrue(c.rows(1).isEmpty())
         c.revokeAll();assertFalse(c.isActive());assertNull(c.tick(1))
     }
+    @Test fun singleSnapshotScopeRequiresCanonicalModeAndBooleanTogether() {
+        val original = scope()
+        val canonical = JsonPrimitive(CaptureScope.SINGLE_SNAPSHOT)
+        fun modified(vararg fields: Pair<String, JsonPrimitive>) = JsonObject(original + fields)
+        for (invalid in listOf(
+            modified("captureMode" to canonical),
+            modified("budgetSpent" to JsonPrimitive(false)),
+            modified("captureMode" to JsonPrimitive("unknown"), "budgetSpent" to JsonPrimitive(false)),
+            modified("captureMode" to canonical, "budgetSpent" to JsonPrimitive("false")),
+        )) {
+            val capture = consent()
+            val request = capture.begin(1)!!
+            capture.receive(1, reply(request.second, listOf(invalid)))
+            assertFalse(capture.isActive())
+            assertTrue(capture.rows(1).isEmpty())
+        }
+        for (valid in listOf(original, modified("captureMode" to canonical, "budgetSpent" to JsonPrimitive(false)))) {
+            val capture = consent()
+            val request = capture.begin(1)!!
+            capture.receive(1, reply(request.second, listOf(valid)))
+            assertTrue(capture.isActive())
+            assertTrue(capture.decide(1, id, true))
+            assertEquals(valid !== original, capture.rows(1).single().singleSnapshot)
+        }
+    }
+
     @Test fun retiredRequestCannotCloseReplacementAndPendingGateIsSingleUse() {
         val c=consent();val old=c.begin(1)!!;val replacement=c.begin(1)!!
         assertFalse(c.pendingMatches(1,old.second));assertTrue(c.pendingMatches(1,replacement.second))

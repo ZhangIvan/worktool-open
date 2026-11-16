@@ -4,6 +4,7 @@ import cn.worktool.open.core.protocol.WeworkMessageBean
 import cn.worktool.open.core.protocol.transport.Scheduler
 import cn.worktool.open.core.protocol.transport.Cancellable
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 internal sealed interface CaptureConsentDecision
 
@@ -23,6 +24,7 @@ internal fun dispatchCaptureConsentDecision(
 internal class RuntimeCaptureConsent(
     private val consent:CaptureConsent,private val loop:DeviceSessionLoop,private val scheduler:Scheduler,
     private val profileUnavailable: String? = null,
+    private val attemptBudget: CaptureAttemptBudget? = null,
     private val refreshReview:()->((CaptureScope)->String?),
 ) {
     private inner class Decision(
@@ -31,6 +33,7 @@ internal class RuntimeCaptureConsent(
         val id: String,
         val scope: String,
         val review: String?,
+        val singleSnapshot: Boolean,
     ) : CaptureConsentDecision {
         val owner = this@RuntimeCaptureConsent
     }
@@ -90,7 +93,14 @@ internal class RuntimeCaptureConsent(
         return loop.withCaptureBoundary {
             if (stopped) emptyList()
             else consent.rows(generation).map { row ->
-                row.copy(decision = Decision(epoch, generation, row.id, row.scopeFingerprint, row.reviewFingerprint))
+                val local = if (row.singleSnapshot) budgetStatus(row.id) else null
+                val available = row.available && (local == null || local == CaptureAttemptBudget.Status.AVAILABLE)
+                row.copy(
+                    available = available,
+                    approved = row.approved && available,
+                    localBudget = local,
+                    decision = Decision(epoch, generation, row.id, row.scopeFingerprint, row.reviewFingerprint, row.singleSnapshot),
+                )
             }
         }
     }
@@ -102,8 +112,12 @@ internal class RuntimeCaptureConsent(
     private fun owns(handle: Decision, generation: Long?): Boolean =
         !stopped && handle.owner === this && handle.epoch == epoch && handle.generation == generation
 
+    private fun budgetStatus(id: String): CaptureAttemptBudget.Status =
+        attemptBudget?.status(id) ?: CaptureAttemptBudget.Status.UNKNOWN
+
     private fun mayDecide(handle: Decision, generation: Long?, allow: Boolean): Boolean =
-        owns(handle, generation) && (!allow || handle.review != null) &&
+        owns(handle, generation) && (!allow || (handle.review != null &&
+            (!handle.singleSnapshot || budgetStatus(handle.id) == CaptureAttemptBudget.Status.AVAILABLE))) &&
             consent.decisionMatches(generation, handle.id, handle.scope, handle.review.takeIf { allow })
 
     fun decisionApplied(
@@ -112,7 +126,7 @@ internal class RuntimeCaptureConsent(
         val handle = decision as? Decision ?: return false
         val generation = loop.captureScopeGeneration()
         return loop.withCaptureBoundary {
-            controllerCurrent() && owns(handle, generation) &&
+            controllerCurrent() && mayDecide(handle, generation, allow) &&
                 consent.decisionApplied(generation, handle.id, handle.scope, handle.review, allow)
         }
     }
@@ -161,10 +175,59 @@ internal class RuntimeCaptureConsent(
         val generation=loop.captureScopeGeneration()
         return loop.withCaptureBoundary { !stopped && consent.allowed(generation,a,i) }
     }
+    fun openAttempt(
+        generation: Long,
+        approval: MessageCaptureApproval,
+        identity: MessageCalibrationIdentity,
+        bindingCurrent: () -> Boolean,
+    ): CaptureObservationAttempt? {
+        if (!bindingCurrent() || loop.observationGeneration() != generation) return null
+        val captured = loop.withCaptureBoundary {
+            if (stopped || !bindingCurrent()) null
+            else consent.approvedScope(generation, approval, identity)?.let { epoch to it }
+        } ?: return null
+        val (captureEpoch, scope) = captured
+        if (scope.singleSnapshot &&
+            attemptBudget?.claim(scope.id, consent.subjectDigest(scope, approval), scope.expiresAt) != true
+        ) return null
+
+        fun stillAuthorized(): Boolean = !stopped && bindingCurrent() && epoch == captureEpoch &&
+            consent.approvedScope(generation, approval, identity) == scope
+
+        val attempt = CaptureObservationAttempt(
+            current = {
+                loop.observationGeneration() == generation && loop.withCaptureBoundary { stillAuthorized() }
+            },
+            publish = { bean ->
+                if (!scope.singleSnapshot) admit(generation, bean) { stillAuthorized() }
+                else publishBounded(generation, bean, scope, ::stillAuthorized)
+            },
+        )
+        return attempt.takeIf { it.current() }
+    }
+
+    private fun publishBounded(
+        generation: Long,
+        bean: WeworkMessageBean,
+        scope: CaptureScope,
+        stillAuthorized: () -> Boolean,
+    ): Boolean {
+        val header = bean.extras["capture"] as? JsonObject ?: return false
+        if ("grantId" in header || "captureMode" in header) return false
+        val marked = bean.copy(extras = bean.extras + ("capture" to JsonObject(header + mapOf(
+            "grantId" to JsonPrimitive(scope.id),
+            "captureMode" to JsonPrimitive(CaptureScope.SINGLE_SNAPSHOT),
+        ))))
+        if (!MessageCollectionProfiles.wireFits(marked)) return false
+        return loop.admitLeasedObservation(generation, marked) {
+            stillAuthorized() && consent.allowsBean(generation, marked, scope)
+        }
+    }
+
     fun admit(generation: Long, bean: WeworkMessageBean, bindingCurrent: () -> Boolean = { true }) =
         loop.admitLeasedObservation(generation, bean) {
             bindingCurrent() && !stopped && consent.allowsBean(generation, bean)
-    }
+        }
     fun stop() {
         val old=loop.withCaptureBoundary { stopped=true;epoch++;decisionEpoch++;taskGeneration++;consent.stop("会话已停止，本机同意已清除");task.getAndSet(null) }
         old?.cancel()

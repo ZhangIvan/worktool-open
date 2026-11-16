@@ -28,6 +28,7 @@ internal class MessageCollectionProfiles(private val approved:List<ApprovedMessa
         identity: MessageCalibrationIdentity,
         reviewRecord: ByteArray? = null,
         versionCurrent: () -> Boolean,
+        openAttempt: (Long) -> CaptureObservationAttempt?,
         capture: (Int) -> MessageCaptureWindowLease?,
     ): VerifiedMessageExtractor? {
         val profile=approved.singleOrNull { it.identity==identity } ?: return null
@@ -49,23 +50,26 @@ internal class MessageCollectionProfiles(private val approved:List<ApprovedMessa
         // extraction can finish reading in memory; no lock is held across accessibility Binder reads.
         // We do not promise to interrupt an in-flight read or erase already-read memory immediately.
         fun isCurrent() = allowed() && versionCurrent() && allowed()
-        return VerifiedMessageExtractor { event ->
-            if (!allowed()) return@VerifiedMessageExtractor emptyList()
+        return VerifiedMessageExtractor { event, generation ->
+            if (!allowed()) return@VerifiedMessageExtractor null
             check(event.eventType in EVENTS && event.packageName == WETARGET_PACKAGE &&
                 event.className?.substringAfterLast('.') in ACTIVITIES)
             val eventWindowId = event.windowId?.takeIf { it >= 0 } ?: error("Unknown event window")
-            if (!isCurrent()) return@VerifiedMessageExtractor emptyList()
+            if (!isCurrent()) return@VerifiedMessageExtractor null
+            val attempt = openAttempt(generation) ?: return@VerifiedMessageExtractor null
+            fun admitted() = allowed() && attempt.current()
+            if (!isCurrent() || !admitted()) return@VerifiedMessageExtractor null
             val lease = capture(eventWindowId) ?: error("No active tree")
             lease.use {
                 val root = lease.initialRoot
                 check(root.packageName == WETARGET_PACKAGE && root.windowId == eventWindowId)
-                if (!allowed()) return@VerifiedMessageExtractor emptyList()
+                if (!admitted()) return@VerifiedMessageExtractor null
                 val observed=profile.readRoom(root) ?: error("Unverified conversation")
                 val room=observed.room
-                if(room.title!=a.title || room.roomType!=a.roomType || !allowed())
-                    return@VerifiedMessageExtractor emptyList() // scope BEFORE any message body traversal
+                if(room.title!=a.title || room.roomType!=a.roomType || !admitted())
+                    return@VerifiedMessageExtractor null // scope BEFORE any message body traversal
                 val messages=OriginalApkTextTreeProfile.parseVerifiedRows(observed.rows)
-                if(messages.isEmpty()) return@VerifiedMessageExtractor emptyList()
+                if(messages.isEmpty()) return@VerifiedMessageExtractor null
                 check(messages.size in 1..100)
                 var contentBytes=0
                 for(message in messages) {
@@ -81,11 +85,11 @@ internal class MessageCollectionProfiles(private val approved:List<ApprovedMessa
                         items.sumOf { it.text!!.toByteArray(Charsets.UTF_8).size }
                     check(contentBytes<=128*1024) // bound aggregate allocation before JSON materialization
                 }
-                if (!isCurrent()) return@VerifiedMessageExtractor emptyList()
+                if (!isCurrent() || !attempt.current()) return@VerifiedMessageExtractor null
                 val after = lease.confirmRoot()
-                if (!allowed()) return@VerifiedMessageExtractor emptyList()
+                if (!admitted()) return@VerifiedMessageExtractor null
                 check(after.packageName==root.packageName && after.windowId==root.windowId && profile.readRoom(after)?.room==room) { "Window or room changed" }
-                if(!allowed())return@VerifiedMessageExtractor emptyList()
+                if(!admitted())return@VerifiedMessageExtractor null
                 val bean=WeworkMessageBean(type=101,roomType=room.roomType,extras=mapOf(
                     "titleList" to JsonArray(listOf(JsonPrimitive(room.title))),
                     "messageList" to Json.encodeToJsonElement(ListSerializer(SubMessageBean.serializer()),messages),
@@ -96,20 +100,23 @@ internal class MessageCollectionProfiles(private val approved:List<ApprovedMessa
                         put("appVersion",appVersion)
                         put("observedAt",clock())
                     }))
-                val wire=Json.encodeToString(WeworkMessageBeanSerializer,bean)
-                // Go's canonical JSON additionally escapes HTML characters and U+2028/U+2029.
-                // Check both byte budgets; never truncate a snapshot to fit the server contract.
-                check(withinUtf8(wire,128*1024))
-                val canonical=wire.replace("<","\\u003c").replace(">","\\u003e").replace("&","\\u0026")
-                    .replace("\u2028","\\u2028").replace("\u2029","\\u2029")
-                check(withinUtf8(canonical,128*1024))
-                if (!isCurrent()) return@VerifiedMessageExtractor emptyList()
+                check(wireFits(bean))
+                if (!isCurrent() || !attempt.current()) return@VerifiedMessageExtractor null
                 lease.checkpoint()
-                listOf(bean)
+                VerifiedMessageObservation(bean, attempt)
             }
         }
     }
     companion object {
+        internal fun wireFits(bean: WeworkMessageBean): Boolean {
+            val wire = Json.encodeToString(WeworkMessageBeanSerializer, bean)
+            if (!withinUtf8(wire, 128 * 1024)) return false
+            // Go also escapes HTML characters and U+2028/U+2029.
+            val canonical = wire.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+                .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+            return withinUtf8(canonical, 128 * 1024)
+        }
+
         private fun withinUtf8(value:String,max:Int)=value.length<=max && value.toByteArray(Charsets.UTF_8).size<=max
         internal fun sha256(bytes:ByteArray)=java.security.MessageDigest.getInstance("SHA-256")
             .digest(bytes).joinToString("") { "%02x".format(it) }

@@ -23,6 +23,8 @@ type CaptureScope struct {
 	AllowSameTitleRooms   bool   `json:"allowSameTitleRooms"`
 	ApprovedAt            int64  `json:"approvedAt"`
 	ExpiresAt             int64  `json:"expiresAt"`
+	CaptureMode           string `json:"captureMode,omitempty"`
+	BudgetSpent           *bool  `json:"budgetSpent,omitempty"`
 }
 
 var captureScopeNonce = regexp.MustCompile(`^[a-f0-9]{32}$`)
@@ -80,15 +82,20 @@ func (q *QueryRetention) CaptureScopes(ctx context.Context, target string, now t
 		if !found || current != expected {
 			return ErrCaptureApproval
 		}
-		rows, e := tx.QueryContext(ctx, `SELECT id,profile_id,profile_hash,app_version,title,room_type,scope_kind,approved_at,valid_until FROM d2_message_capture_grants_v1 WHERE target=? AND realm=? AND incarnation=? AND robot=? AND revoked=0 AND valid_until>? ORDER BY id LIMIT 17`, target, current.Realm, current.Incarnation, current.RobotID, now.UnixMilli())
+		rows, e := tx.QueryContext(ctx, `SELECT id,profile_id,profile_hash,app_version,title,room_type,scope_kind,approved_at,valid_until,capture_mode,spent_event FROM d2_message_capture_grants_v1 WHERE target=? AND realm=? AND incarnation=? AND robot=? AND revoked=0 AND valid_until>? ORDER BY id LIMIT 17`, target, current.Realm, current.Incarnation, current.RobotID, now.UnixMilli())
 		if e != nil {
 			return e
 		}
 		for rows.Next() {
 			var v CaptureScope
-			if e = rows.Scan(&v.GrantID, &v.ProfileID, &v.ProfileHash, &v.AppVersion, &v.Title, &v.RoomType, &v.ScopeKind, &v.ApprovedAt, &v.ExpiresAt); e != nil {
+			var spentEvent string
+			if e = rows.Scan(&v.GrantID, &v.ProfileID, &v.ProfileHash, &v.AppVersion, &v.Title, &v.RoomType, &v.ScopeKind, &v.ApprovedAt, &v.ExpiresAt, &v.CaptureMode, &spentEvent); e != nil {
 				rows.Close()
 				return e
+			}
+			if v.CaptureMode == CaptureSingleSnapshot {
+				spent := spentEvent != ""
+				v.BudgetSpent = &spent
 			}
 			v.AllowVisibleSnapshots = true
 			v.AllowSameTitleRooms = true

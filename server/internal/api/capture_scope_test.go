@@ -64,7 +64,7 @@ func TestCaptureScopeOverCapRejectsWholeSnapshot(t *testing.T) {
 	f := newCaptureFixture(t)
 	// Deliberately corrupted/older over-cap database cannot yield a truncated consent list.
 	for i := 0; i < 16; i++ {
-		_, e := f.db.Exec(f.ctx, `INSERT INTO d2_message_capture_grants_v1 SELECT id||?,target,realm,incarnation,robot,callback_id,callback_version,recipient,profile_id,profile_hash,app_version,room_type,title,approved_at,valid_until,approval_ref||?,scope_kind,allow_same_title,revoked FROM d2_message_capture_grants_v1 WHERE id=?`, fmt.Sprint(i), fmt.Sprint(i), f.grant)
+		_, e := f.db.Exec(f.ctx, `INSERT INTO d2_message_capture_grants_v1(id,target,realm,incarnation,robot,callback_id,callback_version,recipient,profile_id,profile_hash,app_version,room_type,title,approved_at,valid_until,approval_ref,scope_kind,allow_same_title,revoked) SELECT id||?,target,realm,incarnation,robot,callback_id,callback_version,recipient,profile_id,profile_hash,app_version,room_type,title,approved_at,valid_until,approval_ref||?,scope_kind,allow_same_title,revoked FROM d2_message_capture_grants_v1 WHERE id=?`, fmt.Sprint(i), fmt.Sprint(i), f.grant)
 		if e != nil {
 			t.Fatal(e)
 		}

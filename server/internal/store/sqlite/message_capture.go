@@ -14,14 +14,63 @@ import (
 )
 
 const CapturePolicy = "incoming-text-snapshot-24h-v1"
+const CaptureSingleSnapshot = "single_snapshot_v1"
+
+type captureGrantMode string
+
+func (mode *captureGrantMode) UnmarshalJSON(data []byte) error {
+	var value string
+	if err := json.Unmarshal(data, &value); err != nil || value != CaptureSingleSnapshot {
+		return errors.New("unknown capture mode")
+	}
+	*mode = captureGrantMode(value)
+	return nil
+}
+
 const captureConfigDDL = `CREATE TABLE d2_message_capture_config_v1(id INTEGER PRIMARY KEY CHECK(id=1),cohort_start INTEGER NOT NULL,policy TEXT NOT NULL)`
-const captureGrantDDL = `CREATE TABLE d2_message_capture_grants_v1(id TEXT PRIMARY KEY,target TEXT NOT NULL,realm TEXT NOT NULL,incarnation TEXT NOT NULL,robot TEXT NOT NULL,callback_id INTEGER NOT NULL,callback_version INTEGER NOT NULL,recipient TEXT NOT NULL,profile_id TEXT NOT NULL,profile_hash TEXT NOT NULL,app_version TEXT NOT NULL,room_type INTEGER NOT NULL,title TEXT NOT NULL,approved_at INTEGER NOT NULL,valid_until INTEGER NOT NULL,approval_ref TEXT NOT NULL,scope_kind TEXT NOT NULL CHECK(scope_kind='display_title_class'),allow_same_title INTEGER NOT NULL CHECK(allow_same_title=1),revoked INTEGER NOT NULL DEFAULT 0,UNIQUE(target,approval_ref))`
+const captureGrantFields = `CREATE TABLE d2_message_capture_grants_v1(id TEXT PRIMARY KEY,target TEXT NOT NULL,realm TEXT NOT NULL,incarnation TEXT NOT NULL,robot TEXT NOT NULL,callback_id INTEGER NOT NULL,callback_version INTEGER NOT NULL,recipient TEXT NOT NULL,profile_id TEXT NOT NULL,profile_hash TEXT NOT NULL,app_version TEXT NOT NULL,room_type INTEGER NOT NULL,title TEXT NOT NULL,approved_at INTEGER NOT NULL,valid_until INTEGER NOT NULL,approval_ref TEXT NOT NULL,scope_kind TEXT NOT NULL CHECK(scope_kind='display_title_class'),allow_same_title INTEGER NOT NULL CHECK(allow_same_title=1),revoked INTEGER NOT NULL DEFAULT 0`
+const captureGrantUnique = `,UNIQUE(target,approval_ref))`
+const captureModeColumn = `capture_mode TEXT NOT NULL DEFAULT '' CHECK(capture_mode IN ('','` + CaptureSingleSnapshot + `'))`
+const captureSpentColumn = `spent_event TEXT NOT NULL DEFAULT '' CHECK(spent_event='' OR capture_mode='` + CaptureSingleSnapshot + `')`
+const captureGrantLegacyDDL = captureGrantFields + captureGrantUnique
+const captureGrantDDL = captureGrantFields + ", " + captureModeColumn + ", " + captureSpentColumn + captureGrantUnique
 const captureObservationDDL = `CREATE TABLE d2_message_capture_observations_v1(target TEXT NOT NULL,event_id TEXT NOT NULL,grant_id TEXT NOT NULL,digest TEXT NOT NULL,body TEXT NOT NULL,observed_at INTEGER NOT NULL,received_at INTEGER NOT NULL,body_expires INTEGER NOT NULL,message_count INTEGER NOT NULL,data_state TEXT NOT NULL,delivery_state TEXT NOT NULL,policy_version INTEGER NOT NULL,permit INTEGER NOT NULL DEFAULT 0,permit_version INTEGER NOT NULL DEFAULT 0,http_status INTEGER NOT NULL DEFAULT 0,next_attempt INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(target,event_id),FOREIGN KEY(grant_id) REFERENCES d2_message_capture_grants_v1(id))`
 
 var ErrCaptureDisabled = errors.New("MESSAGE_OBSERVATION_DISABLED")
 var ErrCaptureApproval = errors.New("MESSAGE_OBSERVATION_SCOPE_APPROVAL_REQUIRED")
 var captureToken = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
 var captureHash = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+// A partially migrated schema is never interpreted as unbounded capture.
+func captureSchemaVersionTx(ctx context.Context, tx *sql.Tx, runtimeDDL string) (int, error) {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name GLOB 'd2_message_capture_*' OR (tbl_name GLOB 'd2_message_capture_*' AND sql IS NOT NULL)`).Scan(&n); err != nil {
+		return 0, err
+	}
+	if runtimeDDL == d2RuntimeSchema && n == 0 {
+		return 0, nil
+	}
+	version, grant := 2, captureGrantDDL
+	if runtimeDDL == d2RuntimeLegacyCaptureSchema {
+		version, grant = 1, captureGrantLegacyDDL
+	} else if runtimeDDL != d2RuntimeCaptureSchema {
+		return 0, errors.New("unsupported D2 runtime metadata schema")
+	}
+	if n != 3 {
+		return 0, errors.New("missing or unexpected capture schema objects")
+	}
+	for _, ddl := range []string{captureConfigDDL, grant, captureObservationDDL} {
+		name := strings.Split(strings.Fields(ddl)[2], "(")[0]
+		var got string
+		if err := tx.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type='table' AND name=?`, name).Scan(&got); err != nil {
+			return 0, err
+		}
+		if got != ddl {
+			return 0, errors.New("unknown capture schema")
+		}
+	}
+	return version, nil
+}
 
 // Optional clock is an assembly/test dependency; no HTTP or CLI input can set it.
 func (q *QueryRetention) ConfigureCapture(ctx context.Context, enabled bool, policy string, clock ...time.Time) error {
@@ -39,47 +88,36 @@ func (q *QueryRetention) ConfigureCapture(ctx context.Context, enabled bool, pol
 		return errors.New("explicit incoming-text-snapshot-24h-v1 policy required")
 	}
 	e := q.transaction(ctx, func(tx *sql.Tx) error {
-		var n int
-		if e := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name GLOB 'd2_message_capture_*' OR (tbl_name GLOB 'd2_message_capture_*' AND sql IS NOT NULL)`).Scan(&n); e != nil {
-			return e
-		}
 		var runtimeDDL string
-		runtimeErr := tx.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE name='d2_runtime_v1'`).Scan(&runtimeDDL)
-		if runtimeErr != nil && !errors.Is(runtimeErr, sql.ErrNoRows) {
+		runtimeErr := tx.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type='table' AND name='d2_runtime_v1'`).Scan(&runtimeDDL)
+		if errors.Is(runtimeErr, sql.ErrNoRows) && !enabled {
+			_, err := captureSchemaVersionTx(ctx, tx, d2RuntimeSchema)
+			return err
+		}
+		if runtimeErr != nil {
 			return runtimeErr
 		}
-		if n == 0 && runtimeDDL == d2RuntimeCaptureSchema {
-			return errors.New("capture policy metadata missing; no reinitialization")
+		version, err := captureSchemaVersionTx(ctx, tx, runtimeDDL)
+		if err != nil {
+			return err
 		}
-		if n > 0 && runtimeDDL != d2RuntimeCaptureSchema {
-			return errors.New("capture runtime downgrade fence missing")
-		}
-		if n == 0 && !enabled {
-			return nil
-		}
-		if n != 0 && n != 3 {
-			return errors.New("unknown capture namespace")
-		}
-		for _, ddl := range []string{captureConfigDDL, captureGrantDDL, captureObservationDDL} {
-			name := strings.Split(strings.Fields(ddl)[2], "(")[0]
-			if n == 0 {
-				if _, e := tx.ExecContext(ctx, ddl); e != nil {
-					return e
+		if version == 0 {
+			if !enabled {
+				return nil
+			}
+			for _, ddl := range []string{captureConfigDDL, captureGrantDDL, captureObservationDDL} {
+				if _, err = tx.ExecContext(ctx, ddl); err != nil {
+					return err
 				}
-			} else {
-				var got string
-				if e := tx.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE name=?`, name).Scan(&got); e != nil {
-					return e
-				}
-				if got != ddl {
-					return errors.New("unknown capture schema")
+			}
+		} else if version == 1 {
+			for _, column := range []string{captureModeColumn, captureSpentColumn} {
+				if _, err = tx.ExecContext(ctx, "ALTER TABLE d2_message_capture_grants_v1 ADD COLUMN "+column); err != nil {
+					return err
 				}
 			}
 		}
-		if n == 0 {
-			if runtimeDDL != d2RuntimeSchema {
-				return errors.New("capture requires persistent ordinary D2 runtime")
-			}
+		if version < 2 {
 			var objects int
 			if e := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE tbl_name='d2_runtime_v1' AND sql IS NOT NULL`).Scan(&objects); e != nil {
 				return e
@@ -114,13 +152,16 @@ func (q *QueryRetention) ConfigureCapture(ctx context.Context, enabled bool, pol
 					return errors.New("capture fence refuses incoming runtime foreign keys")
 				}
 			}
-			for _, statement := range []string{`CREATE TEMP TABLE capture_runtime_copy AS SELECT * FROM d2_runtime_v1`, `DROP TABLE d2_runtime_v1`, d2RuntimeCaptureSchema, `INSERT INTO d2_runtime_v1 SELECT * FROM capture_runtime_copy`, `DROP TABLE capture_runtime_copy`} {
+			for _, statement := range []string{`CREATE TEMP TABLE capture_runtime_copy AS SELECT * FROM d2_runtime_v1`, `DROP TABLE d2_runtime_v1`, d2RuntimeCaptureSchema, `INSERT INTO d2_runtime_v1(id,cohort_start,digest_key) SELECT id,cohort_start,digest_key FROM capture_runtime_copy`, `DROP TABLE capture_runtime_copy`} {
 				if _, e = tx.ExecContext(ctx, statement); e != nil {
 					return e
 				}
 			}
 		}
-		if n == 0 {
+		if _, err := captureSchemaVersionTx(ctx, tx, d2RuntimeCaptureSchema); err != nil {
+			return err
+		}
+		if version == 0 {
 			if _, e := tx.ExecContext(ctx, `INSERT INTO d2_message_capture_config_v1(id,cohort_start,policy)VALUES(1,?,?)`, now.UnixMilli(), CapturePolicy); e != nil {
 				return e
 			}
@@ -149,13 +190,14 @@ func (q *QueryRetention) ConfigureCapture(ctx context.Context, enabled bool, pol
 }
 
 type CaptureGrantRequest struct {
-	ScopeKind      string `json:"scopeKind"`
-	AllowSameTitle bool   `json:"allowSameTitleRooms"`
-	Target         string `json:"target"`
-	Policy         string `json:"policy"`
-	Allow          bool   `json:"allowVisibleSnapshots"`
-	ApprovalRef    string `json:"approvalRef"`
-	ValidUntil     int64  `json:"validUntil"`
+	CaptureMode    captureGrantMode `json:"captureMode,omitempty"`
+	ScopeKind      string           `json:"scopeKind"`
+	AllowSameTitle bool             `json:"allowSameTitleRooms"`
+	Target         string           `json:"target"`
+	Policy         string           `json:"policy"`
+	Allow          bool             `json:"allowVisibleSnapshots"`
+	ApprovalRef    string           `json:"approvalRef"`
+	ValidUntil     int64            `json:"validUntil"`
 	ExpectedOwner  struct {
 		Realm       string `json:"realm"`
 		Incarnation string `json:"incarnation"`
@@ -175,6 +217,9 @@ type CaptureGrantRequest struct {
 func (q *QueryRetention) CreateCaptureGrant(ctx context.Context, r CaptureGrantRequest, actor string, now time.Time) (id string, err error) {
 	if !q.captureEnabled {
 		return "", ErrCaptureDisabled
+	}
+	if r.CaptureMode != "" && r.CaptureMode != CaptureSingleSnapshot {
+		return "", errors.New("unknown capture mode")
 	}
 	if !r.AllowSameTitle || r.ScopeKind != "display_title_class" || !r.Allow || r.Policy != CapturePolicy || !captureToken.MatchString(r.ProfileID) || !captureHash.MatchString(r.ProfileHash) || r.AppVersion == "" || len(r.AppVersion) > 128 || r.Target == "" || len(r.Target) > 256 || strings.TrimSpace(r.Title) == "" || len(r.Title) > 1024 || r.RoomType < 1 || r.RoomType > 4 || !captureToken.MatchString(r.ApprovalRef) || r.ValidUntil <= now.UnixMilli() || r.ValidUntil > now.Add(24*time.Hour).UnixMilli() || actor == "" {
 		return "", errors.New("invalid explicit capture approval")
@@ -232,10 +277,14 @@ func (q *QueryRetention) CreateCaptureGrant(ctx context.Context, r CaptureGrantR
 		if n >= 16 {
 			return ErrQueryRetentionFull
 		}
-		if _, e = tx.ExecContext(ctx, `INSERT INTO d2_message_capture_grants_v1(id,target,realm,incarnation,robot,callback_id,callback_version,recipient,profile_id,profile_hash,app_version,room_type,title,approved_at,valid_until,approval_ref,scope_kind,allow_same_title)VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, r.Target, owner.Realm, owner.Incarnation, owner.RobotID, cid, ver, url, r.ProfileID, r.ProfileHash, r.AppVersion, r.RoomType, r.Title, now.UnixMilli(), r.ValidUntil, r.ApprovalRef, r.ScopeKind, r.AllowSameTitle); e != nil {
+		if _, e = tx.ExecContext(ctx, `INSERT INTO d2_message_capture_grants_v1(id,target,realm,incarnation,robot,callback_id,callback_version,recipient,profile_id,profile_hash,app_version,room_type,title,approved_at,valid_until,approval_ref,scope_kind,allow_same_title,capture_mode)VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, r.Target, owner.Realm, owner.Incarnation, owner.RobotID, cid, ver, url, r.ProfileID, r.ProfileHash, r.AppVersion, r.RoomType, r.Title, now.UnixMilli(), r.ValidUntil, r.ApprovalRef, r.ScopeKind, r.AllowSameTitle, string(r.CaptureMode)); e != nil {
 			return e
 		}
-		detail, _ := json.Marshal(map[string]any{"operation": "approve-visible-snapshot", "policy": CapturePolicy, "actorScope": "admin", "approvalRef": r.ApprovalRef})
+		audit := map[string]any{"operation": "approve-visible-snapshot", "policy": CapturePolicy, "actorScope": "admin", "approvalRef": r.ApprovalRef}
+		if r.CaptureMode == CaptureSingleSnapshot {
+			audit["captureMode"] = CaptureSingleSnapshot
+		}
+		detail, _ := json.Marshal(audit)
 		return q.db.InsertAudit(ctx, tx, "message_observation_grant", id, string(detail), now)
 	})
 	if err != nil {
@@ -292,13 +341,15 @@ func (q *QueryRetention) captureRouteTx(ctx context.Context, tx *sql.Tx, id stri
 }
 
 type captureHeader struct {
-	ScopeKind   string `json:"scopeKind"`
-	Version     int    `json:"version"`
-	Semantics   string `json:"semantics"`
-	ProfileID   string `json:"profileId"`
-	ProfileHash string `json:"profileHash"`
-	AppVersion  string `json:"appVersion"`
-	ObservedAt  int64  `json:"observedAt"`
+	ScopeKind   string          `json:"scopeKind"`
+	Version     int             `json:"version"`
+	Semantics   string          `json:"semantics"`
+	ProfileID   string          `json:"profileId"`
+	ProfileHash string          `json:"profileHash"`
+	AppVersion  string          `json:"appVersion"`
+	ObservedAt  int64           `json:"observedAt"`
+	GrantID     json.RawMessage `json:"grantId,omitempty"`
+	CaptureMode json.RawMessage `json:"captureMode,omitempty"`
 }
 type capturedText struct {
 	Sender   *int     `json:"sender"`
@@ -310,11 +361,12 @@ type capturedText struct {
 	} `json:"itemMessageList"`
 }
 type captureBody struct {
-	Type     int            `json:"type"`
-	RoomType int            `json:"roomType"`
-	Titles   []string       `json:"titleList"`
-	Messages []capturedText `json:"messageList"`
-	Capture  captureHeader  `json:"capture"`
+	Type         int            `json:"type"`
+	RoomType     int            `json:"roomType"`
+	Titles       []string       `json:"titleList"`
+	Messages     []capturedText `json:"messageList"`
+	Capture      captureHeader  `json:"capture"`
+	boundedGrant string
 }
 
 func parseCaptureBody(raw json.RawMessage, now time.Time) (v captureBody, canonical []byte, err error) {
@@ -327,6 +379,13 @@ func parseCaptureBody(raw json.RawMessage, now time.Time) (v captureBody, canoni
 		return v, nil, errors.New("MESSAGE_OBSERVATION_INVALID_SHAPE")
 	}
 	c := v.Capture
+	if c.GrantID != nil || c.CaptureMode != nil {
+		var mode string
+		if json.Unmarshal(c.GrantID, &v.boundedGrant) != nil || json.Unmarshal(c.CaptureMode, &mode) != nil ||
+			!captureScopeNonce.MatchString(v.boundedGrant) || mode != CaptureSingleSnapshot {
+			return v, nil, errors.New("MESSAGE_OBSERVATION_INVALID_CAPTURE_MODE")
+		}
+	}
 	if v.Type != 101 || v.RoomType < 1 || v.RoomType > 4 || len(v.Titles) != 1 || strings.TrimSpace(v.Titles[0]) == "" || len(v.Titles[0]) > 1024 || len(v.Messages) < 1 || len(v.Messages) > 100 || c.Version != 1 || c.ScopeKind != "display_title_class" || c.Semantics != "visible_incoming_text_snapshot" || !captureToken.MatchString(c.ProfileID) || !captureHash.MatchString(c.ProfileHash) || c.AppVersion == "" || len(c.AppVersion) > 128 || c.ObservedAt < now.Add(-5*time.Minute).UnixMilli() || c.ObservedAt > now.Add(30*time.Second).UnixMilli() {
 		return v, nil, errors.New("MESSAGE_OBSERVATION_INVALID_SCOPE")
 	}
@@ -458,16 +517,20 @@ func (q *QueryRetention) AdmitCapture(ctx context.Context, target, event string,
 		if !errors.Is(e, sql.ErrNoRows) {
 			return e
 		}
-		var grant string
-		var approved, until int64
-		rows, e := tx.QueryContext(ctx, `SELECT id,approved_at,valid_until FROM d2_message_capture_grants_v1 WHERE target=? AND realm=? AND incarnation=? AND robot=? AND profile_id=? AND profile_hash=? AND app_version=? AND room_type=? AND title=? AND revoked=0 AND valid_until>? AND approved_at<=? AND valid_until>?`, target, expected.Realm, expected.Incarnation, expected.RobotID, v.Capture.ProfileID, v.Capture.ProfileHash, v.Capture.AppVersion, v.RoomType, v.Titles[0], now.UnixMilli(), v.Capture.ObservedAt, v.Capture.ObservedAt)
+		var grant, mode, spentEvent string
+		var until int64
+		wantMode := ""
+		if v.boundedGrant != "" {
+			wantMode = CaptureSingleSnapshot
+		}
+		rows, e := tx.QueryContext(ctx, `SELECT id,valid_until,capture_mode,spent_event FROM d2_message_capture_grants_v1 WHERE target=? AND realm=? AND incarnation=? AND robot=? AND profile_id=? AND profile_hash=? AND app_version=? AND room_type=? AND title=? AND revoked=0 AND valid_until>? AND approved_at<=? AND valid_until>? AND capture_mode=? AND (?='' OR id=?)`, target, expected.Realm, expected.Incarnation, expected.RobotID, v.Capture.ProfileID, v.Capture.ProfileHash, v.Capture.AppVersion, v.RoomType, v.Titles[0], now.UnixMilli(), v.Capture.ObservedAt, v.Capture.ObservedAt, wantMode, v.boundedGrant, v.boundedGrant)
 		if e != nil {
 			return e
 		}
 		n := 0
 		for rows.Next() {
 			n++
-			if e = rows.Scan(&grant, &approved, &until); e != nil {
+			if e = rows.Scan(&grant, &until, &mode, &spentEvent); e != nil {
 				rows.Close()
 				return e
 			}
@@ -477,7 +540,7 @@ func (q *QueryRetention) AdmitCapture(ctx context.Context, target, event string,
 		if e != nil {
 			return e
 		}
-		if n != 1 {
+		if n != 1 || (mode == CaptureSingleSnapshot && spentEvent != "") {
 			return ErrCaptureApproval
 		}
 		url, e := q.captureRouteTx(ctx, tx, grant, now)
@@ -524,6 +587,15 @@ func (q *QueryRetention) AdmitCapture(ctx context.Context, target, event string,
 		expires := now.Add(24 * time.Hour).UnixMilli()
 		if until < expires {
 			expires = until
+		}
+		if mode == CaptureSingleSnapshot {
+			updated, e := tx.ExecContext(ctx, `UPDATE d2_message_capture_grants_v1 SET spent_event=? WHERE id=? AND capture_mode=? AND spent_event=''`, event, grant, CaptureSingleSnapshot)
+			if e != nil {
+				return e
+			}
+			if n, e := updated.RowsAffected(); e != nil || n != 1 {
+				return ErrCaptureApproval
+			}
 		}
 		_, e = tx.ExecContext(ctx, `INSERT INTO d2_message_capture_observations_v1(target,event_id,grant_id,digest,body,observed_at,received_at,body_expires,message_count,data_state,delivery_state,policy_version)VALUES(?,?,?,?,?,?,?,?,?,'observed','pending',?)`, target, event, grant, digest, string(raw), v.Capture.ObservedAt, now.UnixMilli(), expires, len(v.Messages), cfg.Version)
 		if e == nil {
@@ -804,6 +876,7 @@ func (q *QueryRetention) CaptureApprovalContext(ctx context.Context, target stri
 		out["expectedOwner"] = map[string]any{"realm": owner.Realm, "incarnation": owner.Incarnation, "robotId": owner.RobotID}
 		out["expectedCallback"] = map[string]any{"id": id, "version": version}
 		out["maxValidUntil"] = now.Add(24 * time.Hour).UnixMilli()
+		out["supportedCaptureModes"] = []string{CaptureSingleSnapshot}
 		return nil
 	})
 	return
@@ -847,9 +920,9 @@ func (q *QueryRetention) AcquireCapture(ctx context.Context, target, event strin
 		if !cfg.Enabled {
 			return nil
 		}
-		var body, grant, state, data string
+		var body, grant, state, data, mode, spentEvent string
 		var sequence, next int64
-		e = tx.QueryRowContext(ctx, `SELECT body,grant_id,delivery_state,data_state,permit,next_attempt FROM d2_message_capture_observations_v1 WHERE target=? AND event_id=?`, target, event).Scan(&body, &grant, &state, &data, &sequence, &next)
+		e = tx.QueryRowContext(ctx, `SELECT o.body,o.grant_id,o.delivery_state,o.data_state,o.permit,o.next_attempt,g.capture_mode,g.spent_event FROM d2_message_capture_observations_v1 o JOIN d2_message_capture_grants_v1 g ON g.id=o.grant_id WHERE o.target=? AND o.event_id=?`, target, event).Scan(&body, &grant, &state, &data, &sequence, &next, &mode, &spentEvent)
 		// PendingCapture is a bounded hint, not a lease. Maintenance may purge
 		// an expired tombstone after selection (including a suspended worker).
 		// Missing work grants no permit and must not abort the remaining batch.
@@ -860,6 +933,10 @@ func (q *QueryRetention) AcquireCapture(ctx context.Context, target, event strin
 			return e
 		}
 		if body == "" || data != "observed" || (state != "pending" && state != "retry") || next > now.UnixMilli() {
+			return nil
+		}
+		single := mode == CaptureSingleSnapshot
+		if single && (spentEvent != event || sequence != 0) {
 			return nil
 		}
 		url, e := q.captureRouteTx(ctx, tx, grant, now)
@@ -873,7 +950,7 @@ func (q *QueryRetention) AcquireCapture(ctx context.Context, target, event strin
 		if e != nil {
 			return e
 		}
-		p = QuerySendPermit{CaptureEventID: event, Target: target, RecipientURL: url, Body: json.RawMessage(body), Version: cfg.Version, Sequence: sequence + 1}
+		p = QuerySendPermit{CaptureEventID: event, CaptureSingleAttempt: single, Target: target, RecipientURL: url, Body: json.RawMessage(body), Version: cfg.Version, Sequence: sequence + 1}
 		ok = true
 		return nil
 	})
@@ -888,9 +965,9 @@ func (q *QueryRetention) completeCapture(ctx context.Context, p QuerySendPermit,
 		return errors.New("invalid capture permit completion")
 	}
 	return q.transaction(ctx, func(tx *sql.Tx) error {
-		var state, grant string
+		var state, grant, mode string
 		var seq, version, expiry int64
-		if e := tx.QueryRowContext(ctx, `SELECT delivery_state,grant_id,permit,permit_version,body_expires FROM d2_message_capture_observations_v1 WHERE target=? AND event_id=?`, p.Target, p.CaptureEventID).Scan(&state, &grant, &seq, &version, &expiry); e != nil {
+		if e := tx.QueryRowContext(ctx, `SELECT o.delivery_state,o.grant_id,o.permit,o.permit_version,o.body_expires,g.capture_mode FROM d2_message_capture_observations_v1 o JOIN d2_message_capture_grants_v1 g ON g.id=o.grant_id WHERE o.target=? AND o.event_id=?`, p.Target, p.CaptureEventID).Scan(&state, &grant, &seq, &version, &expiry, &mode); e != nil {
 			return e
 		}
 		if state != "inflight" || seq != p.Sequence || version != p.Version {
@@ -909,7 +986,9 @@ func (q *QueryRetention) completeCapture(ctx context.Context, p QuerySendPermit,
 			state = "delivered"
 		} else if url == "" || url != p.RecipientURL || !cfg.Enabled || cfg.LastDisabledVersion > p.Version {
 			state = "suppressed"
-		} else if retry && expiry > now.UnixMilli() {
+		} else if mode == CaptureSingleSnapshot && status == 0 {
+			state = "delivery_unknown"
+		} else if mode != CaptureSingleSnapshot && retry && expiry > now.UnixMilli() {
 			state = "retry"
 		}
 		if _, e = tx.ExecContext(ctx, `UPDATE d2_message_capture_observations_v1 SET delivery_state=?,http_status=?,next_attempt=? WHERE target=? AND event_id=?`, state, status, next.UnixMilli(), p.Target, p.CaptureEventID); e != nil {
@@ -956,19 +1035,24 @@ func (q *QueryRetention) CaptureGrants(ctx context.Context, target string, now t
 		if e := q.sweepCaptureTx(ctx, tx, now); e != nil {
 			return e
 		}
-		rows, e := tx.QueryContext(ctx, `SELECT id,profile_id,app_version,approved_at,valid_until,approval_ref,revoked FROM d2_message_capture_grants_v1 WHERE target=? ORDER BY approved_at DESC,id LIMIT 1000`, target)
+		rows, e := tx.QueryContext(ctx, `SELECT id,profile_id,app_version,approved_at,valid_until,approval_ref,revoked,capture_mode,spent_event FROM d2_message_capture_grants_v1 WHERE target=? ORDER BY approved_at DESC,id LIMIT 1000`, target)
 		if e != nil {
 			return e
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var id, profile, app, ref string
+			var id, profile, app, ref, mode, spentEvent string
 			var approved, until int64
 			var revoked bool
-			if e = rows.Scan(&id, &profile, &app, &approved, &until, &ref, &revoked); e != nil {
+			if e = rows.Scan(&id, &profile, &app, &approved, &until, &ref, &revoked, &mode, &spentEvent); e != nil {
 				return e
 			}
-			out = append(out, map[string]any{"grantId": id, "target": target, "profileId": profile, "appVersion": app, "approvedAt": approved, "validUntil": until, "approvalRef": ref, "revoked": revoked, "scopeKind": "display_title_class", "allowVisibleSnapshots": true, "allowSameTitleRooms": true})
+			row := map[string]any{"grantId": id, "target": target, "profileId": profile, "appVersion": app, "approvalRef": ref, "approvedAt": approved, "validUntil": until, "revoked": revoked, "scopeKind": "display_title_class", "allowVisibleSnapshots": true, "allowSameTitleRooms": true}
+			if mode == CaptureSingleSnapshot {
+				row["captureMode"] = CaptureSingleSnapshot
+				row["budgetSpent"] = spentEvent != ""
+			}
+			out = append(out, row)
 		}
 		return rows.Err()
 	})

@@ -1,7 +1,6 @@
 package cn.worktool.open.app
 
 import cn.worktool.open.core.accessibility.tree.UiNode
-import cn.worktool.open.core.protocol.WeworkMessageBean
 import cn.worktool.open.feature.executor.runtime.QueryWindowRejected
 import cn.worktool.open.feature.executor.runtime.QueryWindowRejection
 import java.io.Closeable
@@ -17,21 +16,20 @@ internal fun <W : Any, R : Any> createRuntimeCaptureConsumer(
     clock: () -> Long,
     installedVersion: () -> TargetAppVersion?,
     authorized: (MessageCaptureApproval, MessageCalibrationIdentity) -> Boolean,
+    openAttempt: (Long, MessageCaptureApproval, MessageCalibrationIdentity) -> CaptureObservationAttempt?,
     windowSource: WindowCaptureSource<W, R>,
     asNode: (R) -> UiNode,
     bindingCurrent: () -> Boolean,
     generation: () -> Long?,
-    admit: (Long, WeworkMessageBean) -> Boolean,
     execute: (() -> Unit) -> Unit,
     monotonicClock: () -> Long = System::nanoTime,
 ): ContinuousMessageCollection {
-    val extractor = profile?.extractor(clock, installedVersion, authorized) { eventWindowId ->
+    val extractor = profile?.extractor(clock, installedVersion, authorized, openAttempt) { eventWindowId ->
         openMessageCaptureWindow(windowSource, asNode, bindingCurrent, eventWindowId, monotonicClock)
     }
     return ContinuousMessageCollection(
         extractor = extractor,
         generation = { if (bindingCurrent()) generation() else null },
-        admit = { observed, bean -> bindingCurrent() && admit(observed, bean) },
         execute = execute,
     )
 }

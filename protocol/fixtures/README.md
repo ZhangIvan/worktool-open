@@ -24,6 +24,8 @@
 | `control-payload.904-replay.json` | 同上 | 904 端→云 journal 补报（entries 形状 = Go scheduler.JournalEntry） |
 | `control-payload.904-request.json` | 同上 | 904 云→端补报请求（Go sendJournalRequest 现产形态基准） |
 | `capture-scope.request.valid.json` | `../schema/capture-scope.schema.json` | capture_scope_v1 端→云请求载荷单元（spec §5.7.4 v1.3.0/EX-15 冻结；Go `gateway/capture_scope.go`+`sqlite.ParseCaptureScopeRequest` 形状基准；nonce=测试合成值。信封级承载约束（encryptType=2/commandId 空/单项目等）由实现校验，schema 不表达） |
+| `capture-scope.reply.bounded.valid.json` | `../schema/capture-scope.schema.json` | 一次快照验收范围，模式与服务端耗尽状态成对 |
+| `negative/capture-scope.reply.bounded.missing-spent.json` | 同上 | 只携模式、缺耗尽状态，拒绝 |
 | `capture-scope.reply.valid.json` | 同上 | capture_scope_v1 云→端应答载荷单元（status=ok、leaseExpiresAt=serverTime+10000ms 不变式示例；scopes 元素形状=Go `sqlite.CaptureScope`；值全部测试合成） |
 | `hmac-vector.json` | —（数据文件） | **金标准向量**：deviceTokenTest（伪造）+ 每帧 seq/inputString/payloadDigest/期望 hmac（输入式 `commandId\|eventId\|seq\|ts\|nonce\|payloadDigest`，AUD-03 C-9）；`negative[]` 为篡改 seq 必败反例。L1/L2 实现须逐字节复算一致 |
 | `admin-command-examples.json` | —（数据文件） | 管理台指令目录 52 条 example 的**跨语言交换夹具**（2026-11-05 契约冻结车道，docs/16 §指令字段契约冻结）：单一事实源=server/internal/admin/catalog.go（字节级同源，同步由 Go TestCatalogExamplesFixtureInSync 锁定）；消费=Kotlin CatalogExampleContractTest（每条 example 经端侧 IntentNormalizer 断言可消费）。全部为测试合成值 |

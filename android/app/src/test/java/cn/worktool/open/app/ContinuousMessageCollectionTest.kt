@@ -15,7 +15,7 @@ class ContinuousMessageCollectionTest {
     }
     @Test fun noSessionNoExtractionAndOldObservationNeverReplayedAfterReconnect() {
         var connection: Long?=null;var extracts=0;var sends=0
-        val gate=ContinuousMessageCollection(VerifiedMessageExtractor { extracts++;listOf(WeworkMessageBean(type=101)) },{connection},{_,_->sends++;true})
+        val gate=ContinuousMessageCollection(VerifiedMessageExtractor { _, _ -> extracts++;testObservation(WeworkMessageBean(type=101)) },{connection},{_,_->sends++;true})
         gate.onAccessibilityEvent(event());assertEquals(0,extracts)
         connection=2;assertEquals(0,sends) // no queue or reconnect flush
         gate.onAccessibilityEvent(event());assertEquals(1,sends)
@@ -23,7 +23,7 @@ class ContinuousMessageCollectionTest {
     }
     @Test fun connectionChangeDuringExtractionDiscardsObservation() {
         var connection:Long?=1;var sends=0
-        val gate=ContinuousMessageCollection(VerifiedMessageExtractor { connection=2;listOf(WeworkMessageBean(type=101)) },{connection},{_,_->sends++;true})
+        val gate=ContinuousMessageCollection(VerifiedMessageExtractor { _, _ -> connection=2;testObservation(WeworkMessageBean(type=101)) },{connection},{_,_->sends++;true})
         gate.onAccessibilityEvent(event());assertEquals(0,sends)
     }
     @Test fun productionRuntimeAndServiceActuallyRegisterOnlyClosedProfilePath() {
@@ -81,11 +81,11 @@ class ContinuousMessageCollectionTest {
         ) { service, current ->
             guards[service] = current
             ContinuousMessageCollection(
-                VerifiedMessageExtractor {
+                VerifiedMessageExtractor { _, _ ->
                     if (service === a) switchService()
-                    if (!current() || !allowed) return@VerifiedMessageExtractor emptyList()
+                    if (!current() || !allowed) return@VerifiedMessageExtractor null
                     if (service === b) replacementReads++
-                    listOf(WeworkMessageBean(type = 101))
+                    testObservation(WeworkMessageBean(type = 101))
                 },
                 { if (current()) 1L else null },
                 { _, _ -> published++; true },

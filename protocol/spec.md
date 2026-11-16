@@ -358,6 +358,12 @@ W-M3R 真机回归暴露的三方不一致（Go 产 hello_ack / python 收 / Kot
 - **应答（云→端）**：经当前会话签名帧 socketType=2 直发（不走指令派发）：`[{type:904, request:"capture_scope_v1", nonce(回显), status, serverTime, leaseExpiresAt, scopes}]`。`status` ∈ `ok`|`disabled`|`unavailable`（ok=授权范围查询成功；disabled=采集功能关闭；unavailable=存储错误/授权校验失败，此时 scopes 恒空数组）；`leaseExpiresAt`=`serverTime+10000`ms（仅 ok），非 ok 时=`serverTime`；`scopes` ≤16 项，元素形状=`sqlite.CaptureScope`（grantId/profileId/profileHash/appVersion/title/roomType/scopeKind/allowVisibleSnapshots(恒 true)/allowSameTitleRooms(恒 true)/approvedAt/expiresAt，全部必含）。
 - **端侧消费**（`DeviceSessionLoop`，bean 规范化**之前**按原始 JSON 识别）：任一顶层项 `request=="capture_scope_v1"` 即捕获 captureScopeGeneration；body 仅在「非重复确认帧 且 socketType=2 且 encryptType=2 且 meta.commandId 空 且单项」时接受，否则只记代次不带 body。
 
+#### 5.7.5 可选的一次快照验收模式
+
+管理员只能在 context 明确声明支持后选择 `single_snapshot_v1`。此时条目同时携带 `captureMode` 和布尔值 `budgetSpent`。布尔值只表示服务端是否已经接纳该授权唯一的新观察。连续模式省略两个字段，保留原报文。旧 App 会严格拒绝含新字段的范围响应，未知模式或字段不完整也关闭范围。
+
+本机在通过独立校准、版本、事件和明确范围同意后，在首次取根前用持久元数据占用一次窗口快照。空结果、失败和不明状态均消耗该次机会。一次性发布凭证把冻结的授权 ID 和固定模式写入 101 的 `capture.grantId`、`capture.captureMode`。两字段成对出现，授权 ID 必须为 32 位小写十六进制。服务端仅将未标记观察匹配连续授权，将已标记观察匹配同 ID 的一次授权，再于入库的同一事务占额。标记是回执关联的一部分，不能独立证明实际本机读取、账号或目标身份。回调许可先持久占用，再最多尝试一次 HTTP。重连探针只读对账，入库回执只证明接纳。可见快照可能包含旧内容或多条入向，仍按同名的显示标题类限权。
+
 ## 6. 执行状态机
 
 - **唯一权威边集 = `state-transitions.csv`**（种子 18 条 = T2.1 16 条 + E17/E18 ACK TTL 到期对账边【AUD-03 C-10】，表驱动；docs/02 §5.1：计划文档禁止复述边表防漂移，本文不复述）。终态判定与策略参数 = `state-policy.json`。

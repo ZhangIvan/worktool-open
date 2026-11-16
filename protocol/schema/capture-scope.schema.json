@@ -49,7 +49,13 @@
               "allowVisibleSnapshots": {"type": "boolean"},
               "allowSameTitleRooms": {"type": "boolean"},
               "approvedAt": {"type": "integer", "description": "Unix 毫秒"},
-              "expiresAt": {"type": "integer", "description": "Unix 毫秒（有效期）"}
+              "expiresAt": {"type": "integer", "description": "Unix 毫秒（有效期）"},
+              "captureMode": {"const": "single_snapshot_v1", "description": "显式选择的一次验收模式"},
+              "budgetSpent": {"type": "boolean", "description": "服务端是否已接纳此授权唯一观察"}
+            },
+            "dependencies": {
+              "captureMode": ["budgetSpent"],
+              "budgetSpent": ["captureMode"]
             },
             "additionalProperties": false
           }

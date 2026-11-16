@@ -9,14 +9,22 @@ internal data class CaptureScope(val raw:JsonObject) {
     val title get()=raw.getValue("title").jsonPrimitive.content
     val roomType get()=raw.getValue("roomType").jsonPrimitive.int
     val expiresAt get()=raw.getValue("expiresAt").jsonPrimitive.long
+    val singleSnapshot get() = raw["captureMode"] == JsonPrimitive(SINGLE_SNAPSHOT)
+    val serverSpent get() = raw["budgetSpent"] == JsonPrimitive(true)
     fun string(key:String)=raw.getValue(key).jsonPrimitive.content
     fun fingerprint(identity:String,review:String)=MessageCollectionProfiles.sha256(
         (identity+"\n"+review+"\n"+JsonObject(raw.toSortedMap()).toString()).toByteArray(Charsets.UTF_8))
     companion object {
         private val fields=setOf("grantId","profileId","profileHash","appVersion","title","roomType","scopeKind",
             "allowVisibleSnapshots","allowSameTitleRooms","approvedAt","expiresAt")
+        const val SINGLE_SNAPSHOT = "single_snapshot_v1"
+        private val budgetFields = setOf("captureMode", "budgetSpent")
         fun parse(value:JsonElement,serverTime:Long):CaptureScope {
-            val o=value.jsonObject;check(o.keys==fields)
+            val o = value.jsonObject
+            if (o.keys != fields) {
+                check(o.keys == fields + budgetFields && o["captureMode"] == JsonPrimitive(SINGLE_SNAPSHOT))
+                check(o["budgetSpent"] == JsonPrimitive(false) || o["budgetSpent"] == JsonPrimitive(true))
+            }
             fun str(k:String):String { val p=o.getValue(k).jsonPrimitive;check(p.isString);return p.content }
             check(Regex("[0-9a-f]{32}").matches(str("grantId")))
             check(Regex("[A-Za-z0-9_.:-]{1,128}").matches(str("profileId")))
@@ -43,6 +51,9 @@ internal data class CaptureConsentRow(
     val appVersion: String,
     internal val scopeFingerprint: String,
     internal val reviewFingerprint: String?,
+    val singleSnapshot: Boolean = false,
+    val serverSpent: Boolean = false,
+    val localBudget: CaptureAttemptBudget.Status? = null,
     internal val decision: CaptureConsentDecision? = null,
 )
 
@@ -110,7 +121,8 @@ internal class CaptureConsent(
             check(expires-server==10000L)
             val incoming=list.map { CaptureScope.parse(it,server) };check(incoming.map { it.id }.distinct().size==incoming.size)
             if(incoming.isEmpty()){approvals.clear();stop("服务器范围为空，已撤销本地读取资格");return}
-            val validFingerprints=incoming.mapNotNull { scope->reviewFor(scope)?.let { scope.fingerprint(identity,it) } }.toSet()
+            val validFingerprints = incoming.filterNot { it.serverSpent }
+                .mapNotNull { scope -> reviewFor(scope)?.let { scope.fingerprint(identity, it) } }.toSet()
             val renewedLeaseEnd = requestAt + minOf(10_000L, incoming.minOf { it.expiresAt-server })
             val reviewedAt = monotonic()
             check(reviewedAt < renewedLeaseEnd && (previousLeaseEnd == 0L || reviewedAt < previousLeaseEnd))
@@ -127,9 +139,15 @@ internal class CaptureConsent(
     }
     @Synchronized fun rows(current:Long?):List<CaptureConsentRow> {
         if(!live(current))return emptyList()
-        return scopes.map { s->val r=reviewFor(s);CaptureConsentRow(s.id,s.title,s.expiresAt,r!=null,
-            r!=null && approvals[s.id]==Approval(s.fingerprint(identity,r),s.expiresAt),s.string("profileId"),s.string("appVersion"),
-            s.fingerprint(identity, ""), r) }
+        return scopes.map { scope ->
+            val review = reviewFor(scope)
+            CaptureConsentRow(
+                scope.id, scope.title, scope.expiresAt, review != null && !scope.serverSpent,
+                review != null && !scope.serverSpent && approved(scope, review),
+                scope.string("profileId"), scope.string("appVersion"), scope.fingerprint(identity, ""), review,
+                singleSnapshot = scope.singleSnapshot, serverSpent = scope.serverSpent,
+            )
+        }
     }
 
     private fun decisionScope(current: Long?, id: String, fingerprint: String): CaptureScope? =
@@ -137,7 +155,7 @@ internal class CaptureConsent(
 
     @Synchronized fun decisionMatches(current: Long?, id: String, fingerprint: String, review: String?): Boolean {
         val scope = decisionScope(current, id, fingerprint) ?: return false
-        return review == null || runCatching { reviewFor(scope) == review }.getOrDefault(false)
+        return review == null || (!scope.serverSpent && runCatching { reviewFor(scope) == review }.getOrDefault(false))
     }
 
     @Synchronized fun decisionApplied(
@@ -145,14 +163,15 @@ internal class CaptureConsent(
     ): Boolean {
         val scope = decisionScope(current, id, fingerprint) ?: return false
         if (!allow) return approvals[id] == null
-        if (review == null || !runCatching { reviewFor(scope) == review }.getOrDefault(false)) return false
-        return approvals[id] == Approval(scope.fingerprint(identity, review), scope.expiresAt)
+        if (review == null || scope.serverSpent || !runCatching { reviewFor(scope) == review }.getOrDefault(false)) return false
+        return approved(scope, review)
     }
 
     /** Explicit local action; never persisted or carried across disconnect/stop/restart. */
     @Synchronized fun decide(current:Long?,id:String,allow:Boolean,freshReview:(CaptureScope)->String?=reviewFor):Boolean {
         val scope=scopes.singleOrNull { it.id==id } ?: return false
         if(!allow) { approvals.remove(id);return true }
+        if (scope.serverSpent) return false
         val review=reviewFor(scope) ?: return false
         val fp=scope.fingerprint(identity,review)
         if(!live(current) || freshReview(scope)!=review)return false
@@ -160,18 +179,45 @@ internal class CaptureConsent(
         return true
     }
     @Synchronized fun revokeAll() { approvals.clear();stop("本机已撤销所有采集同意") }
-    @Synchronized fun allowed(current:Long?,a:MessageCaptureApproval,i:MessageCalibrationIdentity):Boolean {
-        if(!live(current))return false
-        val matches=scopes.filter { it.string("profileId")==a.profileId && it.string("profileHash")==i.assetSha256 &&
-            it.string("appVersion")=="${i.versionName}(${i.versionCode})" && it.title==a.title && it.roomType==a.roomType }
-        return matches.singleOrNull()?.let { s->reviewFor(s)?.let { r->r==a.reviewRecordSha256 && approvals[s.id]==Approval(s.fingerprint(identity,r),s.expiresAt) } }==true
+    private fun approved(scope: CaptureScope, review: String): Boolean =
+        approvals[scope.id] == Approval(scope.fingerprint(identity, review), scope.expiresAt)
+
+    @Synchronized fun allowed(current: Long?, a: MessageCaptureApproval, i: MessageCalibrationIdentity): Boolean =
+        approvedScope(current, a, i) != null
+
+    @Synchronized fun approvedScope(
+        current: Long?, a: MessageCaptureApproval, i: MessageCalibrationIdentity,
+    ): CaptureScope? {
+        if (!live(current)) return null
+        return scopes.singleOrNull {
+            it.string("profileId") == a.profileId && it.string("profileHash") == i.assetSha256 &&
+                it.string("appVersion") == "${i.versionName}(${i.versionCode})" && it.title == a.title && it.roomType == a.roomType
+        }?.takeIf { scope ->
+            !scope.serverSpent && reviewFor(scope)?.let { it == a.reviewRecordSha256 && approved(scope, it) } == true
+        }
     }
-    @Synchronized fun allowsBean(current:Long?,bean:WeworkMessageBean):Boolean {
-        if(!live(current))return false
-        val c=bean.extras["capture"] as? JsonObject ?: return false
-        val title=(bean.extras["titleList"] as? JsonArray)?.singleOrNull()?.jsonPrimitive?.content ?: return false
-        return scopes.singleOrNull { it.title==title && it.roomType==bean.roomType &&
-            it.raw["profileId"]==c["profileId"] && it.raw["profileHash"]==c["profileHash"] && it.raw["appVersion"]==c["appVersion"] }
-            ?.let { s->reviewFor(s)?.let { approvals[s.id]==Approval(s.fingerprint(identity,it),s.expiresAt) } }==true
+
+    fun subjectDigest(scope: CaptureScope, approval: MessageCaptureApproval): String =
+        scope.fingerprint(identity, approval.reviewRecordSha256)
+
+    @Synchronized fun allowsBean(
+        current: Long?, bean: WeworkMessageBean, attemptedScope: CaptureScope? = null,
+    ): Boolean {
+        if (!live(current)) return false
+        val capture = bean.extras["capture"] as? JsonObject ?: return false
+        val title = (bean.extras["titleList"] as? JsonArray)?.singleOrNull()?.jsonPrimitive?.content ?: return false
+        val scope = scopes.singleOrNull {
+            it.title == title && it.roomType == bean.roomType &&
+                it.raw["profileId"] == capture["profileId"] && it.raw["profileHash"] == capture["profileHash"] &&
+                it.raw["appVersion"] == capture["appVersion"]
+        } ?: return false
+        if (scope.serverSpent) return false
+        if (scope.singleSnapshot) {
+            if (scope != attemptedScope || capture["grantId"] != JsonPrimitive(scope.id) ||
+                capture["captureMode"] != JsonPrimitive(CaptureScope.SINGLE_SNAPSHOT)) return false
+        } else if ("grantId" in capture || "captureMode" in capture) {
+            return false
+        }
+        return reviewFor(scope)?.let { approved(scope, it) } == true
     }
 }

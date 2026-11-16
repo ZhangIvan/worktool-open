@@ -222,8 +222,10 @@ class CaptureChainEndToEndTest {
         generation: () -> Long? = { 1 },
         time: () -> Long = { 0L },
         admit: (Long, WeworkMessageBean) -> Boolean,
-    ) = createRuntimeCaptureConsumer(profile, { now }, version, authorized, source, { it },
-        bindingCurrent, generation, admit, { it() }, time)
+    ) = createRuntimeCaptureConsumer(profile, { now }, version, authorized,
+        { observed, approval, identity ->
+            CaptureObservationAttempt({ bindingCurrent() && authorized(approval, identity) }) { admit(observed, it) }
+        }, source, { it }, bindingCurrent, generation, { it() }, time)
 
     @Test fun runtimeWindowLeaseWithholdsCaptureOnSameIdMetadataOrOwnerDrift() {
         val active = activeProfile()
@@ -318,7 +320,7 @@ class CaptureChainEndToEndTest {
             val profile = activeProfile()
             val source = CaptureWindows { syntheticTree() }
             val consumer = runtimeCapture(profile, source, version = {
-                if (++versionReads == 3) {
+                if (++versionReads == 4) {
                     if (failVersion) null else {
                         time = 2_000_000_001L
                         fixtureVersion
@@ -326,7 +328,7 @@ class CaptureChainEndToEndTest {
                 } else fixtureVersion
             }, time = { time }) { _, _ -> sends++; true }
             consumer.onAccessibilityEvent(event())
-            assertEquals(3, versionReads)
+            assertEquals(4, versionReads)
             assertEquals(2, source.observations)
             assertEquals(2, source.releases.size)
             assertEquals(0, sends)
@@ -431,6 +433,18 @@ class CaptureChainEndToEndTest {
                 }
             }
         }
+        fun runCurrent() {
+            while (true) {
+                val run = synchronized(lock) {
+                    val next = tasks.peek()?.takeIf { it.first <= virtualNow } ?: return
+                    tasks.remove()
+                    val action = bodies.remove(next.second)
+                    if (cancelled.remove(next.second)) null else action
+                }
+                run?.invoke()
+            }
+        }
+
     }
 
     private class StubDriver : UiDriver {
@@ -443,11 +457,11 @@ class CaptureChainEndToEndTest {
         override fun nowMillis(): Long = 0L
     }
 
-    private fun helloAckText(): String {
+    private fun helloAckText(sequencer: SendSequencer = serverSequencer): String {
         val digest = FrameAuth.payloadDigestOfList(null)
         val eventId = java.util.UUID.randomUUID().toString()
         val nonce = Hex.encode(ByteArray(16) { (it + (helloAckCount++)).toByte() })
-        val seq = serverSequencer.next()
+        val seq = sequencer.next()
         val hmac = FrameAuth.hmacHex(token, "", eventId, seq, now, nonce, digest)
         return Json.encodeToString(
             kotlinx.serialization.json.JsonElement.serializer(),
@@ -478,7 +492,12 @@ class CaptureChainEndToEndTest {
         ).text
     }
 
-    private fun newLoop(transport: FakeTransport, journal: cn.worktool.open.core.protocol.delivery.JournalStore): DeviceSessionLoop {
+    private fun newLoop(
+        transport: FakeTransport,
+        journal: cn.worktool.open.core.protocol.delivery.JournalStore,
+        scheduler: Scheduler = ManualScheduler(),
+        captureResponse: ((Long, JsonObject?) -> Unit)? = null,
+    ): DeviceSessionLoop {
         val credentials = DeviceCredentials(
             deviceId = "device-e2e", deviceTokenHex = tokenHex, tokenVersion = 1,
             wsPath = "/api/v2/device-sessions/capture-e2e",
@@ -488,7 +507,7 @@ class CaptureChainEndToEndTest {
             baseUrl = "wss://example.com",
             sessionCrypto = crypto,
             journal = journal,
-            scheduler = ManualScheduler(),
+            scheduler = scheduler,
             clock = { now },
             registry = cn.worktool.open.feature.executor.exec.ExecutorRegistry.of(),
             driverProvider = { StubDriver() },
@@ -498,6 +517,7 @@ class CaptureChainEndToEndTest {
             },
             executionQueueFactory = { DirectCommandExecutionQueue() },
             onEvent = { },
+            onCaptureScopeResponse = captureResponse,
         )
     }
 
@@ -520,6 +540,240 @@ class CaptureChainEndToEndTest {
             f["encryptType"]?.jsonPrimitive?.content == "2" &&
             f["encryptedList"] != null &&
             runCatching { decryptedSingleBean(f).type == 101 }.getOrDefault(false)
+    }
+
+    private inner class SingleCaptureFixture(
+        val consumed: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet(),
+        private val persistEffect: (SingleCaptureFixture) -> Unit = {},
+        private val clearMessages: Boolean = false,
+        private val calibrationReady: Boolean = true,
+        private val budgetReady: Boolean = true,
+        private val bounded: Boolean = true,
+    ) : AutoCloseable {
+        private val active = activeProfile()
+        private val scheduler = ManualScheduler()
+        private val sessionSequence = SendSequencer()
+        private val transport = FakeTransport()
+        private val audit = InMemoryJournalStore()
+        private lateinit var controller: RuntimeCaptureConsent
+        private val loop = newLoop(transport, audit, scheduler) { generation, body -> controller.receive(generation, body) }
+        private var nonce = ""
+        private var seq = 0
+        @Volatile private var attempt: CaptureObservationAttempt? = null
+        var installed: TargetAppVersion? = fixtureVersion
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        val rootReads = java.util.concurrent.atomic.AtomicInteger()
+        private val room = syntheticTree().also {
+            if (clearMessages) it.children.last().children.clear()
+        }
+        private val source = CaptureWindows { rootReads.incrementAndGet(); room }
+        private val budget = CaptureAttemptBudget(consumed.toSet()) { id, fingerprint, expires ->
+            attempts.incrementAndGet()
+            assertEquals(grantId, id)
+            assertEquals(64, fingerprint.length)
+            assertTrue(expires > now)
+            val first = consumed.add(id)
+            persistEffect(this)
+            first
+        }
+        private val consumer = createRuntimeCaptureConsumer(
+            if (calibrationReady) active else null, { now }, { installed }, { approval, identity ->
+                controller.allowed(approval, identity)
+            }, { generation, approval, identity ->
+                controller.openAttempt(generation, approval, identity) { true }?.also { attempt = it }
+            }, source, { it }, { true }, loop::observationGeneration, { it() }, { 0L },
+        )
+
+        init {
+            val state = CaptureConsent("synthetic-single-pair", active::reviewFor, { now }, { monotonic }) {
+                (++seq).toString(16).padStart(32, '0').also { nonce = it }
+            }
+            controller = RuntimeCaptureConsent(state, loop, scheduler, attemptBudget = budget.takeIf { budgetReady }) { active::reviewFor }
+            loop.start()
+            transport.serverMessage(helloAckText(sessionSequence))
+        }
+
+        fun synchronize(spent: Boolean = false): CaptureConsentRow {
+            controller.begin()
+            scheduler.runCurrent()
+            val response = buildJsonObject {
+                put("type", 904); put("request", "capture_scope_v1"); put("nonce", nonce)
+                put("status", "ok"); put("serverTime", now); put("leaseExpiresAt", now + 10_000)
+                put("scopes", JsonArray(listOf(buildJsonObject {
+                    put("grantId", grantId); put("profileId", "e2e-profile")
+                    put("profileHash", active.profile.identity.assetSha256); put("appVersion", fixtureVersion.toString())
+                    put("title", "synthetic-room"); put("roomType", 1); put("scopeKind", "display_title_class")
+                    put("allowVisibleSnapshots", true); put("allowSameTitleRooms", true)
+                    put("approvedAt", now - 1_000); put("expiresAt", now + 10_000)
+                    if (bounded) {
+                        put("captureMode", CaptureScope.SINGLE_SNAPSHOT); put("budgetSpent", spent)
+                    }
+                })))
+            }
+            val builder = FrameBuilder(codec, { token }, { 1 }, crypto, { now }, sessionSequence)
+            transport.serverMessage(builder.build(2, commandId = "", encrypt = true,
+                reliablePayload = JsonArray(listOf(response))).text)
+            return controller.rows().single()
+        }
+
+        fun approve(row: CaptureConsentRow): Boolean {
+            var approved = false
+            dispatchCaptureConsentDecision({ controller }, row, true) { approved = it }
+            scheduler.runCurrent()
+            return approved
+        }
+
+        fun legacyAdmit(): Boolean = controller.admit(loop.observationGeneration()!!,
+            OriginalApkTextTreeProfileTest().actualProducerBean().let { original ->
+                val supplied = original.extras.getValue("capture").jsonObject
+                original.copy(extras = original.extras + ("capture" to JsonObject(supplied + mapOf(
+                    "profileId" to JsonPrimitive("e2e-profile"),
+                    "profileHash" to JsonPrimitive(active.profile.identity.assetSha256),
+                    "appVersion" to JsonPrimitive(fixtureVersion.toString()),
+                ))))
+            })
+
+        fun receive() = consumer.onAccessibilityEvent(event())
+        fun revoke() = controller.revoke()
+        fun stop() = controller.stop()
+        fun observations() = observationFrames(transport).size
+
+        fun exportBoundedProducer() {
+            val frame = observationFrames(transport).single()
+            val meta = frame.getValue("meta").jsonObject
+            val item = crypto.decryptList(
+                frame.getValue("encryptedList").jsonPrimitive.content,
+                meta.getValue("seq").jsonPrimitive.content.toLong(),
+                meta.getValue("eventId").jsonPrimitive.content,
+                meta.getValue("ts").jsonPrimitive.content.toLong(),
+            ).let { it as JsonArray }.single().jsonObject
+            val header = item.getValue("capture").jsonObject
+            assertEquals(JsonPrimitive(grantId), header["grantId"])
+            assertEquals(JsonPrimitive(CaptureScope.SINGLE_SNAPSHOT), header["captureMode"])
+            val raw = item.toString()
+            assertEquals(audit.captureReceipts(now).single().payloadDigest, CaptureReceiptV1.payloadDigestOf(raw))
+            val exported = java.io.File("build/contract-fixtures/capture101-bounded-producer.json")
+            checkNotNull(exported.parentFile).mkdirs()
+            exported.writeText(raw, Charsets.UTF_8)
+        }
+
+        fun resubmitObservation() = checkNotNull(attempt).submit(decryptedSingleBean(observationFrames(transport).single()))
+        fun pendingReceipts() = audit.captureReceipts(now).size
+
+        override fun close() {
+            consumer.close()
+            controller.stop()
+            loop.stop()
+        }
+    }
+
+    @Test fun boundedCaptureSharesDurableGrantAndAllowsOnlyOneConcurrentReadAndPublication() {
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val shared = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        SingleCaptureFixture(shared, persistEffect = {
+            started.countDown()
+            check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        }).use { fixture ->
+            val row = fixture.synchronize()
+            fixture.receive()
+            assertEquals(0, fixture.attempts.get())
+            assertEquals(0, fixture.rootReads.get())
+            assertTrue(fixture.approve(row))
+            assertFalse(fixture.legacyAdmit())
+            val first = Thread(fixture::receive).apply { isDaemon = true; start() }
+            try {
+                assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                fixture.receive()
+                assertEquals(1, fixture.attempts.get())
+                assertEquals(0, fixture.rootReads.get())
+            } finally {
+                release.countDown()
+                first.join(5_000)
+            }
+            assertFalse(first.isAlive)
+            assertEquals(2, fixture.rootReads.get()) // two endpoint reads for one attempt
+            assertEquals(1, fixture.observations())
+            assertEquals(1, fixture.pendingReceipts())
+            assertFalse(fixture.resubmitObservation())
+            assertEquals(1, fixture.observations())
+            fixture.exportBoundedProducer()
+            val reissued = fixture.synchronize()
+            assertEquals(CaptureAttemptBudget.Status.SPENT, reissued.localBudget)
+            assertFalse(fixture.approve(reissued))
+            fixture.receive()
+            assertEquals(1, fixture.observations())
+            assertEquals(1, fixture.attempts.get())
+        }
+        SingleCaptureFixture(shared).use { reopened ->
+            val row = reopened.synchronize()
+            assertFalse(reopened.approve(row))
+            reopened.receive()
+            assertEquals(CaptureAttemptBudget.Status.SPENT, row.localBudget)
+            assertEquals(0, reopened.attempts.get())
+            assertEquals(0, reopened.rootReads.get())
+            assertEquals(0, reopened.observations())
+        }
+    }
+
+    @Test fun boundedCaptureStopsAfterEmptyOrLostAuthorityWithoutReclaiming() {
+        for (fault in listOf("empty", "version", "revoke", "stop", "unknown")) {
+            SingleCaptureFixture(clearMessages = fault == "empty", persistEffect = { fixture ->
+                when (fault) {
+                    "version" -> fixture.installed = null
+                    "revoke" -> fixture.revoke()
+                    "stop" -> fixture.stop()
+                    "unknown" -> error("synthetic commit returned unknown")
+                }
+            }).use { fixture ->
+                assertTrue(fixture.approve(fixture.synchronize()))
+                fixture.receive()
+                fixture.receive()
+                assertEquals(fault, 1, fixture.attempts.get())
+                assertEquals(fault, if (fault == "empty") 1 else 0, fixture.rootReads.get())
+                assertEquals(fault, 0, fixture.observations())
+                assertEquals(fault, 0, fixture.pendingReceipts())
+                assertEquals(setOf(grantId), fixture.consumed)
+            }
+        }
+    }
+
+    @Test fun boundedUncalibratedOrAlreadySpentByServerCannotStart() {
+        SingleCaptureFixture(calibrationReady = false).use { fixture ->
+            fixture.synchronize()
+            fixture.receive()
+            assertEquals(0, fixture.attempts.get())
+            assertEquals(0, fixture.rootReads.get())
+        }
+        SingleCaptureFixture().use { fixture ->
+            val row = fixture.synchronize(spent = true)
+            assertTrue(row.serverSpent)
+            assertFalse(fixture.approve(row))
+            fixture.receive()
+            assertEquals(0, fixture.attempts.get())
+            assertEquals(0, fixture.rootReads.get())
+            assertEquals(0, fixture.observations())
+        }
+    }
+
+    @Test fun unavailableLocalBudgetBlocksBoundedButDoesNotBlockContinuous() {
+        SingleCaptureFixture(budgetReady = false).use { fixture ->
+            val row = fixture.synchronize()
+            assertEquals(CaptureAttemptBudget.Status.UNKNOWN, row.localBudget)
+            assertFalse(fixture.approve(row))
+            repeat(2) { fixture.receive() }
+            assertEquals(0, fixture.rootReads.get())
+            assertEquals(0, fixture.observations())
+        }
+        SingleCaptureFixture(budgetReady = false, bounded = false).use { fixture ->
+            val row = fixture.synchronize()
+            assertNull(row.localBudget)
+            assertTrue(fixture.approve(row))
+            repeat(2) { fixture.receive() }
+            assertEquals(0, fixture.attempts.get())
+            assertEquals(4, fixture.rootReads.get())
+            assertEquals(2, fixture.observations())
+        }
     }
 
     // ---- the full chain ----

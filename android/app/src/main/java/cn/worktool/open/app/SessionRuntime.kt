@@ -480,7 +480,13 @@ class SessionRuntime(
         val captureProfile = captureLoad.profile
         val reviewFor: (CaptureScope) -> String? = { scope -> captureProfile?.reviewFor(scope) }
         val captureState = CaptureConsent(consentIdentity, reviewFor, clock, { android.os.SystemClock.elapsedRealtime() })
-        val controller = RuntimeCaptureConsent(captureState, l, Scheduler.shared(), captureLoad.availability.diagnostic) {
+        val attemptBudget = if (captureProfile?.isCurrent?.invoke() == true) runCatching {
+            val store = cn.worktool.open.core.protocol.android.SqliteCaptureAttemptStore(appContext)
+            CaptureAttemptBudget(store.spentGrantIds(), store::claim)
+        }.getOrNull() else null
+        val controller = RuntimeCaptureConsent(
+            captureState, l, Scheduler.shared(), captureLoad.availability.diagnostic, attemptBudget,
+        ) {
             // Read package metadata on the worker before deciding, outside capture/protocol locks.
             val installed = installedTargetAppVersion(appContext)
             val freshReview: (CaptureScope) -> String? = { scope ->
@@ -510,11 +516,15 @@ class SessionRuntime(
                         clock = clock,
                         installedVersion = { installedTargetAppVersion(appContext) },
                         authorized = controller::allowed,
+                        openAttempt = { generation, approval, identity ->
+                            if (!activeBinding()) null else controller.openAttempt(generation, approval, identity) {
+                                serviceCurrent() && currentCaptureConsent() === controller
+                            }
+                        },
                         windowSource = AndroidWindowCaptureSource(service),
                         asNode = ::AndroidUiNode,
                         bindingCurrent = ::activeBinding,
                         generation = l::observationGeneration,
-                        admit = { generation, bean -> controller.admit(generation, bean, serviceCurrent) },
                         execute = { action -> messageCollectionWorker.execute { action() } },
                     )
                 }.also { it.start() }

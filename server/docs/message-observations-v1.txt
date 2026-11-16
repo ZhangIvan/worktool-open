@@ -58,3 +58,27 @@ Old server / new App: marker and probe both unanswered; rows simply expire on th
 
 Verification and outstanding conditions:
 The459-byte fixture in gateway/testdata is copied byte-for-byte from Android actual factory+serializer output at9a1bc6e. Signed WS->SQL->HTTP uses that exact payload; only injectable server business clocks align its fixed observedAt, transport clocks remain real. Receiver JSON is semantically equal and signature/event header checked. Synthetic grant creation uses the real authenticated API, not hand-inserted grants. Tests cover defaults, schema/key preservation, old-binary refusal, grant auth/CAS/same-title consent/duplicate keys, explicit body access, event vs semantic duplicates, rollback/conflict/revoke/owner/receiver/TTL/capacity/restart uncertainty, malicious callback reply and malformed-log canaries. PASS is offline only. Real calibrated device observation, actual scope authorization, callback deployment, client consent synchronization and business acceptance are NOT_RUN; no complete continuous collection claim.
+
+Explicit single_snapshot_v1 acceptance mode:
+- Ready grant context lists supportedCaptureModes. The create request may include
+  captureMode="single_snapshot_v1"; absence preserves continuous collection.
+  Bounded create and list responses include captureMode and budgetSpent together.
+  Only marked 101 frames can match bounded grants. capture.grantId and
+  capture.captureMode must appear together and match the exact grant.
+  Unmarked old lease observations can match only continuous grants.
+  These fields do not prove the installed App or a stable account identity.
+- The SQLite grant binds one committed observation event. Identical-event receipt
+  semantics stay unchanged. Another event may not replace that observation, even
+  after revoke, failure, restart or a renewed scope. Spent status is independent
+  of revocation and says nothing about HTTP delivery.
+- A single persisted callback permit is reserved before the first HTTP attempt.
+  There is no retry or redirect for this mode. A crash or uncertain network result
+  can leave delivery unknown. Continuous capture retains its existing retry policy.
+- A downgraded server rejects the new runtime schema. Known legacy capture
+  tables migrate atomically, preserving existing grants, keys and observations
+  as continuous. Preserve a consistent database/configuration backup with its
+  matching binary. Do not restore or reissue an already consumed authorization.
+- App attempts are separately persisted without private content. Database loss,
+  uninstall/data clearing or rollback outside normal supported recovery cannot
+  preserve those attempts; retire the old grant before any newly authorized run.
+  The mode limits snapshot attempts, not the number or freshness of messages.

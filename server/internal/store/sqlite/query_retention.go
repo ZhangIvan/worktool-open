@@ -64,6 +64,7 @@ type QueryRetentionRecord struct {
 }
 type QuerySendPermit struct {
 	CaptureEventID        string
+	CaptureSingleAttempt  bool
 	ItemIndex             *int
 	CommandID, Target     string
 	RobotID, RecipientURL string

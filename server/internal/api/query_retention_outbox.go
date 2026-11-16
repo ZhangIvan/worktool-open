@@ -102,8 +102,16 @@ func (w *OutboxWorker) deliverQueryPermit(ctx context.Context, permit sqlite.Que
 		req.Header.Set("X-WT-Timestamp", strconv.FormatInt(ts, 10))
 		req.Header.Set("X-WT-Signature", Sign(w.cfg.CallbackSecret, ts, permit.Body))
 		req.Header.Set("X-WT-Delivery-Attempt", strconv.FormatInt(permit.Sequence, 10))
+		client := w.client
+		if permit.CaptureSingleAttempt {
+			// The reserved attempt must not replay the body through a redirect or transport retry.
+			req.GetBody = nil
+			single := *client
+			single.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			client = &single
+		}
 		var resp *http.Response
-		resp, err = w.client.Do(req)
+		resp, err = client.Do(req)
 		if resp != nil {
 			status = resp.StatusCode
 			resp.Body.Close()

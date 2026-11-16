@@ -102,7 +102,12 @@ func (s *Server) handleCaptureGrantCreate(w http.ResponseWriter, r *http.Request
 		(&adminError{status, "CAPTURE_APPROVAL_REJECTED", "Approval not applied; verify policy, current identity and receiver"}).write(w)
 		return
 	}
-	writeJSON(w, 201, map[string]any{"grantId": id, "target": req.Target, "validUntil": req.ValidUntil, "policy": sqlite.CapturePolicy, "scopeKind": "display_title_class", "allowSameTitleRooms": true, "allowVisibleSnapshots": true})
+	out := map[string]any{"grantId": id, "target": req.Target, "validUntil": req.ValidUntil, "policy": sqlite.CapturePolicy, "scopeKind": "display_title_class", "allowSameTitleRooms": true, "allowVisibleSnapshots": true}
+	if req.CaptureMode == sqlite.CaptureSingleSnapshot {
+		out["captureMode"] = sqlite.CaptureSingleSnapshot
+		out["budgetSpent"] = false
+	}
+	writeJSON(w, 201, out)
 }
 func (s *Server) handleCaptureGrantRevoke(w http.ResponseWriter, r *http.Request) {
 	if !s.requireQueryRetention(w, r) {

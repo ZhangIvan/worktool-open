@@ -661,6 +661,7 @@ CONTROL_FIXTURES_POSITIVE = [
     # W2-1/EX-15（spec v1.3.0 §5.7.4）：capture_scope_v1 直达加密控制交换冻结面
     ("capture-scope.request.valid.json", "capture-scope.schema.json"),
     ("capture-scope.reply.valid.json", "capture-scope.schema.json"),
+    ("capture-scope.reply.bounded.valid.json", "capture-scope.schema.json"),
 ]
 CONTROL_FIXTURES_NEGATIVE = [
     ("session-hello-ack.bad-frozen.json", "session-hello-ack.schema.json"),
@@ -669,6 +670,7 @@ CONTROL_FIXTURES_NEGATIVE = [
     ("control-payload.903-extra-field.json", "control-payload.schema.json"),
     ("control-payload.904-empty.json", "control-payload.schema.json"),
     ("capture-scope.request.bad-nonce.json", "capture-scope.schema.json"),
+    ("capture-scope.reply.bounded.missing-spent.json", "capture-scope.schema.json"),
 ]
 
 

@@ -827,7 +827,14 @@ class MainActivity : Activity() {
             if(rows.isEmpty())addView(TextView(this@MainActivity).apply { text="\n暂无有效范围；缺少真实校准记录时无法启用。" })
             rows.forEach { row ->
                 addView(Button(this@MainActivity).apply {
-                    text=row.title+if(row.approved)" · 已同意" else if(row.available)" · 待同意" else " · 未校准，不可同意"
+                    text = row.title + when {
+                        row.serverSpent -> " · 服务端观察额度已用"
+                        row.localBudget == CaptureAttemptBudget.Status.SPENT -> " · 本机尝试已用"
+                        row.localBudget == CaptureAttemptBudget.Status.UNKNOWN -> " · 本机预算状态不明"
+                        row.approved -> " · 已同意"
+                        row.available -> " · 待同意"
+                        else -> " · 未校准，不可同意"
+                    }
                     setOnClickListener { showCaptureScope(row) }
                 })
             }
@@ -842,9 +849,15 @@ class MainActivity : Activity() {
     }
     private fun showCaptureScope(row:CaptureConsentRow) {
         val expires=java.text.DateFormat.getDateTimeInstance().format(java.util.Date(row.expiresAt))
+        val budget = if (!row.singleSnapshot) "" else "\nzcode 一次验收模式只允许一次有界可见快照尝试，可能含旧内容或多条入向，空结果或失败也耗额。服务端最多尝试一次回调。" +
+            "\n本机预算：${when (row.localBudget) {
+                CaptureAttemptBudget.Status.SPENT -> "已用"
+                CaptureAttemptBudget.Status.AVAILABLE -> "本机尚未记录使用，执行前会核验"
+                else -> "状态不明"
+            }}" + if (row.serverSpent) "；服务端观察额度已用" else "；服务器尚未接纳观察"
         val builder=AlertDialog.Builder(this).setTitle(row.title)
-            .setMessage("范围：所有当前或未来显示此标题的会话，可能包含同名会话；只读可见收到的纯文本快照，首批可能是旧消息。\n有效至：$expires\n版本：${row.appVersion}\n校准档案：${row.profileId}\n授权记录：${row.id}\n"+
-                if(row.available)"同意不会持久保存，断线或停止即清除。" else "缺少匹配的已审校准资产/版本及范围记录，当前不能同意。")
+            .setMessage("范围：所有当前或未来显示此标题的会话，可能包含同名会话；只读可见收到的纯文本快照，首批可能是旧消息。\n有效至：$expires\n版本：${row.appVersion}\n校准档案：${row.profileId}\n授权记录：${row.id}$budget\n"+
+                if(row.available)"同意不会持久保存，断线或停止即清除。" else "当前范围、校准或预算条件未满足，不能同意。")
             .setNegativeButton("拒绝 / 撤销") { _, _ -> applyCaptureDecision(row, allow = false) }
             .setNeutralButton("返回") { _,_->showCaptureConsent() }
         if (row.available) builder.setPositiveButton("明确同意此范围") { _, _ ->

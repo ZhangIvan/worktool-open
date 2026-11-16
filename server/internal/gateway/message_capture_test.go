@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -21,7 +22,20 @@ import (
 // Fixture bytes are exported by actual Android factory + codec, not reconstructed here.
 // Only server business clocks are aligned; signed transport continues using real time.
 func TestCaptureActualAndroidProducerSignedWSAndHTTP(t *testing.T) {
-	payload, e := os.ReadFile("testdata/capture101-actual-producer.json")
+	testCaptureActualAndroidProducerSignedWSAndHTTP(t, false)
+}
+
+func TestCaptureSingleSnapshotActualAndroidProducerSignedWSAndHTTP(t *testing.T) {
+	testCaptureActualAndroidProducerSignedWSAndHTTP(t, true)
+}
+
+func testCaptureActualAndroidProducerSignedWSAndHTTP(t *testing.T, bounded bool) {
+	t.Helper()
+	fixture := "testdata/capture101-actual-producer.json"
+	if bounded {
+		fixture = "testdata/capture101-bounded-producer.json"
+	}
+	payload, e := os.ReadFile(fixture)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -33,6 +47,8 @@ func TestCaptureActualAndroidProducerSignedWSAndHTTP(t *testing.T) {
 			Hash     string `json:"profileHash"`
 			Version  string `json:"appVersion"`
 			Observed int64  `json:"observedAt"`
+			GrantID  string `json:"grantId"`
+			Mode     string `json:"captureMode"`
 		} `json:"capture"`
 	}
 	if e = json.Unmarshal(payload, &body); e != nil {
@@ -96,9 +112,41 @@ func TestCaptureActualAndroidProducerSignedWSAndHTTP(t *testing.T) {
 	}
 	var info map[string]any
 	json.Unmarshal(r.Body.Bytes(), &info)
-	approval, _ := json.Marshal(map[string]any{"target": m.deviceID, "policy": sqlite.CapturePolicy, "allowVisibleSnapshots": true, "scopeKind": "display_title_class", "allowSameTitleRooms": true, "approvalRef": "synthetic-local-approval", "validUntil": now.Add(time.Hour).UnixMilli(), "expectedOwner": info["expectedOwner"], "expectedCallback": info["expectedCallback"], "profileId": body.Capture.Profile, "profileHash": body.Capture.Hash, "appVersion": body.Capture.Version, "roomType": body.RoomType, "title": body.Titles[0]})
+	approvalRequest := map[string]any{"target": m.deviceID, "policy": sqlite.CapturePolicy, "allowVisibleSnapshots": true, "scopeKind": "display_title_class", "allowSameTitleRooms": true, "approvalRef": "synthetic-local-approval", "validUntil": now.Add(time.Hour).UnixMilli(), "expectedOwner": info["expectedOwner"], "expectedCallback": info["expectedCallback"], "profileId": body.Capture.Profile, "profileHash": body.Capture.Hash, "appVersion": body.Capture.Version, "roomType": body.RoomType, "title": body.Titles[0]}
+	if bounded {
+		approvalRequest["captureMode"] = sqlite.CaptureSingleSnapshot
+	}
+	approval, _ := json.Marshal(approvalRequest)
 	if r = call("POST", "/api/v1/admin/message-observations/grants", approval); r.Code != 201 {
 		t.Fatal(r.Code, r.Body.String())
+	}
+	if bounded {
+		var created struct {
+			ID    string `json:"grantId"`
+			Mode  string `json:"captureMode"`
+			Spent *bool  `json:"budgetSpent"`
+		}
+		if json.Unmarshal(r.Body.Bytes(), &created) != nil || created.Mode != sqlite.CaptureSingleSnapshot ||
+			created.Spent == nil || *created.Spent || len(body.Capture.GrantID) != 32 || body.Capture.Mode != created.Mode {
+			t.Fatal("bounded fixture or initial grant metadata invalid")
+		}
+		// A fresh synthetic grant uses a random ID; rekey only that unused row
+		// to the fixed Android fixture ID to preserve every producer byte.
+		before, err := a.db.QueryDump(ctx, `SELECT target,realm,incarnation,robot,callback_id,callback_version,recipient,profile_id,profile_hash,app_version,room_type,title,approved_at,valid_until,approval_ref,scope_kind,allow_same_title,revoked,capture_mode,spent_event FROM d2_message_capture_grants_v1 WHERE id=?`, created.ID)
+		if err != nil || len(before) != 1 || before[0][19] != "" || reliableCount(t, a, `SELECT count(*) FROM d2_message_capture_observations_v1`) != "0" {
+			t.Fatal("fixture grant already consumed or absent", err)
+		}
+		changed, err := a.db.Exec(ctx, `UPDATE d2_message_capture_grants_v1 SET id=? WHERE id=? AND spent_event=''`, body.Capture.GrantID, created.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := changed.RowsAffected(); err != nil || n != 1 {
+			t.Fatal("failed to bind the fresh fixture grant", err)
+		}
+		after, err := a.db.QueryDump(ctx, `SELECT target,realm,incarnation,robot,callback_id,callback_version,recipient,profile_id,profile_hash,app_version,room_type,title,approved_at,valid_until,approval_ref,scope_kind,allow_same_title,revoked,capture_mode,spent_event FROM d2_message_capture_grants_v1 WHERE id=?`, body.Capture.GrantID)
+		if err != nil || !reflect.DeepEqual(before, after) {
+			t.Fatal("fixture binding changed scope fields", err)
+		}
 	}
 	c, sid := openPairingTestSession(t, a, m, 1)
 	event := wire.NewUUID()
@@ -152,6 +200,16 @@ func TestCaptureActualAndroidProducerSignedWSAndHTTP(t *testing.T) {
 		observation.DeliveryState != "delivered" || !observation.BodyAvailable ||
 		!bytes.Equal(payload, observation.Body) {
 		t.Fatal("admin explicit body did not return the delivered Android item bytes", r.Code)
+	}
+	if bounded {
+		r = call("GET", "/api/v1/admin/message-observations/grants?target="+m.deviceID, nil)
+		var grants struct {
+			Items []map[string]any `json:"items"`
+		}
+		if r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), &grants) != nil || len(grants.Items) != 1 ||
+			grants.Items[0]["captureMode"] != sqlite.CaptureSingleSnapshot || grants.Items[0]["budgetSpent"] != true {
+			t.Fatal("admin did not report the exact producer grant spent", r.Code)
+		}
 	}
 }
 func TestCaptureMalformedEnvelopeNeverLogsPrivateCanary(t *testing.T) {
