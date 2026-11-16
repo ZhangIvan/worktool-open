@@ -159,6 +159,10 @@ class FixtureSuiteTest {
             // APPROVE-MERGE；W2 CaptureReceiptProtocolTest 内嵌同字节常量，root 三方核验
             // BYTE-IDENTICAL——登记审计见 goal 交付目录 AUDIT-FINDINGS.json F09）
             "capture-receipt-golden.json",
+            // 2026-11-16 SOL 单快照预算轮（a0228fe/72f1bea）新增 bounded 两正一反
+            // 与 ordinary-send-authority golden；当时未跑本清单测试故漏登——
+            // Wave11 集成期（2026-11-17）补登同步（零生产行为变更）。
+            "capture-scope.reply.bounded.valid.json",
             "capture-scope.reply.valid.json",
             "capture-scope.request.valid.json",
             "command-envelope.encrypted.json",
@@ -172,6 +176,7 @@ class FixtureSuiteTest {
             "control-payload.904-request.json",
             "exec-callback.success.json",
             "hmac-vector.json",
+            "ordinary-send-authority-v1.json",
             "pair-request.valid.json",
             "pair-response.valid.json",
             "session-hello-ack.go-actual.json",
@@ -185,6 +190,7 @@ class FixtureSuiteTest {
             .filter { it.extension == "json" }.map { it.name }.toSet()
         assertEquals(
             setOf(
+                "capture-scope.reply.bounded.missing-spent.json",
                 "capture-scope.request.bad-nonce.json",
                 "command-envelope.encrypt-mismatch.json",
                 "command-envelope.missing-hmac.json",

@@ -99,8 +99,12 @@ class SessionCrypto private constructor(private val sessionKey: ByteArray) {
         val ordinaryAuthority = (parsed as? JsonArray)?.any {
             (it as? JsonObject)?.containsKey(cn.worktool.open.core.protocol.delivery.OrdinarySendAuthorityV1.FIELD) == true
         } == true
+        // fc191f3 冻结契约：capture_scope_v1 控制载荷解析失败一律给通用消息（不泄
+        // 位置/结构/原文细节）；e68c45e 扩 ordinaryAuthority 分支时意外丢包——
+        // Wave11 集成期恢复（SessionCryptoTest.WithoutPrivateErrorText 锁定）。
         return if (capture || ordinaryAuthority) {
-            cn.worktool.open.core.protocol.reliable.ReliableJson.parse(text)
+            try { cn.worktool.open.core.protocol.reliable.ReliableJson.parse(text) }
+            catch (_: Exception) { throw IllegalArgumentException("Invalid capture scope JSON") }
         } else parsed
     }
 }
