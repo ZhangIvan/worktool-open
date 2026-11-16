@@ -1,97 +1,35 @@
-# DEC-2 取证 runbook——聊天页+采集页脱敏结构采集（预备件，未授权不执行）
+# DEC-2 原授权群当前页结构取证
 
-状态：**PREPARED-NOT-AUTHORIZED**（WAVE4 L3 卡产物，2026-11-14）。
-本文件是 DEC-2（真实取证实捕）的操作预案：它本身不构成授权、不开启任何采集面；
-执行前置 = 用户对 DEC-2 的具体授权（WAVE4-MASTER-PLAN「仍待用户真批（T3）：DEC-2
-实捕执行」；EXECUTION-BASELINE G4-CALIBRATION 子门「单独获具体授权进入窗口处置与
-校准子批；失败停不重试」）。授权未落地前，本 runbook 中的任何命令都不得执行。
+本文说明 Lab 结构取证入口与留证要求。操作以用户当次给出的具体设备、会话、次数和影响范围为准。本文不授予设备访问、部署或采集启用权限。
 
-## 0. 目标与范围
+## 取证范围
 
-为 CALIBRATION-C/D/E（RoomPageStructure 真实结构常数替换，见
-`android/app/src/main/java/cn/worktool/open/app/MessageRoomReader.kt` 的
-TODO(CALIBRATION-C) 与 `CaptureProfileRegistry` 生命周期）补齐两块脱敏结构证据：
+2026-11-16 获准的取证只涉及 5.78 上原获准四人群的当前页，最多发起一次 App 结构诊断。该次额度已使用，结果为 `APPLICATION_WINDOW_AMBIGUOUS`，未取得节点结构。本文不授权再次执行。所需证据是 WorkTool 无障碍通道能看到的节点结构、当前窗口归属和拒绝原因。账号资料、群成员、消息正文、媒体、其他会话及历史页面均不在本轮范围内。安装部署、新业务任务、旧任务重发或补投、203、机器人绑定和采集启用不在本轮范围内。
 
-| 目标屏 | 定义 | 现状缺口 |
-| --- | --- | --- |
-| 聊天页（单会话房间页） | readRoom 校准目标：消息列表容器/行气泡外层/入站方向标记/正文容器/标题栏结构 | g4-evidence `CALIB-FINDINGS.md` #6：首轮两试未达（输入法焦点），仅沿用旧校准**待 live 复验** |
-| 采集页（消息主列表→采集链路入口） | 会话列表结构（n45/ibi/gnv 族稳定性复核）+ 持续采集入口侧结构 | `CALIB-STRUCTURES.json` 01-message-main 已有 2026-11-12 版本；本轮仅做**差分复核**（版本/结构漂移登记），不重复全量采集 |
+## 前检
 
-不在范围：任何正文/人名/媒体内容（脱敏结构=class/id/bounds/标志/textLength，见 §3）；
-发送链路动作（另行授权）；生产采集启用（D-3，独立裁决链）。
+1. 取得已安装 WorkTool 和企微的包名、版本及 APK SHA-256。核对实际 WorkTool APK 的签名、清单和来源，与已审计的构建产物及实现绑定。版本名或版本号相同不足以证明同一构建。旧构建只可按它已确认的实际入口和行为取证。
+2. 确认 WorkTool 进程和无障碍服务已运行。使用已有合法现场证据确认当前就是原授权群，且窗口归属符合已审计入口的检查条件。焦点包、Activity 类、显示标题和历史截图单独使用都不足以证明当前会话身份。
+3. 任一前提缺失、拒绝或不明，停止对应设备阶段。尚未发起请求时，结构取证记为 `NOT_RUN`。不得为补齐前提而启动 App 或服务、修改权限、导航到其他会话、改用其他工具或放宽窗口检查。
 
-## 1. 合法取证先例（格式与纪律引用）
+## 已注册入口
 
-- 证据目录：`C:/Users/ivans/Documents/Codex/2026-11-05/task/zcode-goal-delivery-d033877f-20261111/g4-evidence/`
-  - `CALIB-STRUCTURES.json`——脱敏结构格式：每屏一组节点行，字段仅
-    `class/resource-id/bounds/clickable/scrollable/editable`（+标签白名单命中时的
-    `label`）；**不存原文/人名/正文**；
-  - `CALIB-FINDINGS.md`——结论件格式：方法+版本+设备号段、跨版本稳定性标注、
-    诚实失败记录（#6 即先例：两试未达按纪律停止，不硬闯）；
-  - `calib-capture.py`——主机侧脚本纪律：标签白名单、`dump_window_hierarchy`
-    只读、UI 动作 ≥3s 间隔。
-- 本仓 lab 通道（更强脱敏）：`LabStructureProbeCore.snapshot` 输出仅
-  `depth|class|id|bounds|children|clickable|checked|editable|textLength`，
-  **无任何文本**（长度不可匿名除外，故仅入 lab 本地文件，绝不入业务回执/日志/网络）。
-- 本 runbook 产物命名沿用先例：`CALIB-CHAT-PAGE.json`、`CALIB-CAPTURE-PAGE.json`、
-  `CALIB-FINDINGS-W4L3.md`（登记差分结论）。
+[`LabStructureSnapshotReceiver`](../../android/app/src/labDebug/java/cn/worktool/open/app/lab/LabStructureSnapshotReceiver.kt) 仅在 [Lab 清单](../../android/app/src/labDebug/AndroidManifest.xml) 注册。入口为 `cn.worktool.open.app.lab.action.STRUCTURE_SNAPSHOT`，受 `android.permission.DUMP` 保护。显式请求只允许一个 `nonce` extra，值为 32 位小写十六进制。诊断的协作式时限为 2 秒，单次 Binder 调用无法安全强制中断。已接纳请求在读窗口前持久化 30 秒的冷却状态。
 
-## 2. 入口骨架（已入树，未执行）
+1. 前检全部通过后，先在本地持久记录本轮请求的 nonce、授权范围、已安装版本和 SHA-256、时间及额度已用。只发送一次请求。拒绝、超时、缺文件、`PENDING` 或不明均停止，不加发请求、不更换 nonce 或工具。
+2. 发送后按已授权路径读取一次应用私有的 `files/lab-structure-probe/result.json`，只核对同一 nonce。广播终态同时返回 `result=-1` 和 `data=OK:<nonce>`，且文件同 nonce、`OK`、结果与请求时序相符，方可记一次结构读取成功。广播超时或终态不明时，即使后来文件显示 `OK`，也不得记成功。文件缺失、异 nonce、其他状态或结果不明，保留原始状态，不轮询。
+3. 只有 `OK` 结果含节点结构。字段为深度、类名、资源 ID、边界、子节点数量、可点击、选中、可编辑及文本长度，不含文本。文本长度和窗口归属仍是敏感证据。若返回 `APPLICATION_WINDOW_AMBIGUOUS`，`POST_REJECTION` 归属信息仅用于诊断，不能据此采集节点或通过窗口验收。
 
-`android/app/src/labDebug/java/cn/worktool/open/app/lab/LabCalibStructureCaptureSkeleton.kt`
-（labDebug 源集；**不在任何 manifest 注册，无任何触发面**；KDoc 标注「仅授权后执行」）：
+这是无业务写入的诊断。设备上仍可能更新冷却状态和单槽结果文件，原结果可能被覆盖。应用会在无法安全写入时尝试清除旧结果，避免将旧结果误作新成功。执行者不主动在设备上删除、复位或重写这些文件。
 
-- 授权：`CalibCaptureAuthorization.of(authorizer, tokenHex)`——64 位小写十六进制
-  token + ≤128 字节 authorizer；缺省/伪造一律 `UNAUTHORIZED`，不消耗额度；
-- 额度：单屏 ≤2 次、全程 ≤6 次、相邻读取 ≥3000ms；放行即计数（read-once）；
-- 读取：`LabStructureProbeCore.snapshot` 预算（2s/1000 节点/128KB/深度 20）与脱敏；
-- 拒绝码词表：`UNAUTHORIZED` / `QUOTA_INTERVAL_NOT_ELAPSED` / `QUOTA_SCREEN_EXCEEDED` /
-  `QUOTA_TOTAL_EXCEEDED` / `PROBE:<code>` / `OK`。
+## 证据留存与校准
 
-DEC-2 获批后的接线（**届时另批执行，本 runbook 不预置**）：参照既有 debug 通道
-`LabStructureSnapshotReceiver`（DUMP 保护广播+nonce+30s 冷却+AtomicFile 只读一次）
-为骨架补注册面与主机编排（adb 通道模式），接线提交须独立审计后才可上设备。
+- 统一目录下，本轮报告放在 `C:\Users\ivans\AI-Workspace\zcode-WorkTool\deliverables\2026-11-16-app-structure-209cb456`。脚本与中间材料放在 `C:\Users\ivans\AI-Workspace\scratch\2026-11-16-app-structure-209cb456`。记录请求时刻、实际 APK SHA-256、签名核验结果、企微版本、捕获通道、原始状态与结构缺项。敏感节点证据只留本地，交付引用脱敏结论及文件 SHA-256。未经成功读取不生成替代样本。
+- 历史外部窗口树仅可用来对照结构，不证明当时或当前 WorkTool 无障碍可见性。有效入向文本与出向、系统卡片、媒体、空列表或加载、窗口变化的负样本需用真实且获准的结构逐项验证。未覆盖项记缺，不能凭选择器名称推断或开启生产采集。
+- [`CaptureProfileRegistry`](../../android/app/src/main/java/cn/worktool/open/app/CaptureProfileRegistry.kt) 和 [`MessageCollectionProfiles`](../../android/app/src/main/java/cn/worktool/open/app/MessageCollectionProfiles.kt) 已核对描述文件与审阅记录的 SHA-256 绑定，包括 `reviewRecordSha256`。绑定验证只证明记录与资料一致。校准仍需独立审查真实来源、能力边界与启用授权。
 
-## 3. 步骤（授权后逐屏执行；每步留痕到 §5 目录）
+- 本地材料只回收已确认无需留存的文件。先核对准确路径、占用、链接与保护范围，再用统一目录下的 tools/recycle-exact.py 或 Windows 原生回收站。失败即停并留回执。禁止永久删除或自动清空回收站。
 
-1. 前置自检：授权令牌铸造记录（who/token 前缀/时间）写入操作日志；确认目标版本
-   = 现网版本（版本号入产物 metadata，版本漂移即停）；
-2. 聊天页：进入任一**测试用**会话（不含真实私人数据），稳定 ≥3s 后读取一次；
-   成功（OK）即停该屏；失败（PROBE:*）间隔 ≥3s 重试一次；两试未成 → 停止并记录
-   （先例 CALIB-FINDINGS #6 纪律：不硬闯、不换目标凑数）；
-3. 采集页（消息主列表）：同上，两试为限；
-4. 导出：脱敏结构 JSON（先例 §1 字段格式 + 本次读取的 status/时间戳/版本号）
-   → §5 指定 scratch 目录；**不落设备长期存储**（沿 lab 只读一次+导出即删原件）；
-5. 登记：`CALIB-FINDINGS-W4L3.md` 记录结构结论/漂移/失败事实；哈希（SHA-256）回填
-   交付件；若材料将进入校准 profile 流程，须按 `CaptureProfileRegistry` W4-L3 签署面
-   （signed-by/at/version 绑定 profileId+descriptorSha256）铸造人工签署——无签署的
-   DEVICE_CALIBRATED 出身在机制上不可 ACTIVE。**强制前置（W6-L3 F1，DEC-2 裁决包
-   生效条件）**：DEC-2 落真实签署时，签署绑定面必须纳入 reviewRecordBytes——当前
-   结构标记期绑定仅 profileId+descriptorSha256，不含 review record（同 profileId+
-   同 descriptor 换装 review record 可通过绑定校验）；结构标记期无权威损失、代码
-   不改，真实签署实现时一并纳入绑定面并补定向测试，裁决包闭合前必须完成此项。
+## 历史预案
 
-## 4. 额度与停止条件（读取次数上限）
-
-| 维度 | 上限 | 超限行为 |
-| --- | --- | --- |
-| 单屏读取 | 2 次（一次成功即停） | `QUOTA_SCREEN_EXCEEDED` → 该屏终止，不重试 |
-| 全程合计 | 6 次（跨屏不重置） | `QUOTA_TOTAL_EXCEEDED` → 整批终止 |
-| 相邻读取间隔 | ≥3000ms | `QUOTA_INTERVAL_NOT_ELAPSED` → 等待后可再试（不消耗额度） |
-| 单次读取预算 | 2s/1000 节点/128KB/深度 20 | `PROBE:*` → 按单屏两试纪律计 |
-
-停止条件（任一即停，不补扫不换 nonce 重跑）：授权缺失/令牌校验失败；两试未成；
-全程额度耗尽；目标版本与授权时声明不一致；出现先例「追加发现」级异常（如新的
-常驻浮层/AI 助手窗口面）——记录事实后停止，另批处置。
-
-## 5. 数据去向与回收路径
-
-- 原始导出目录（授权执行时创建）：
-  `C:\Users\ivans\AI-Workspace\zcode-WorkTool\scratch\<执行日>-dec2-calib\calib-structures\`
-  （CALIB-CHAT-PAGE.json / CALIB-CAPTURE-PAGE.json + 操作日志）；
-- 交付登记：哈希与结论进入
-  `C:\Users\ivans\AI-Workspace\zcode-WorkTool\deliverables\<执行日>-...\`（W6 审计后）；
-- 回收路径：中间件经用户确认不再需要后，仅经
-  `C:\Users\ivans\AI-Workspace\tools\recycle-exact.py` 回收（进回收站，留回执；
-  **禁 purge/永久删除**；回收 ≠ 释放 C 盘空间）；设备端导出后的原件随下一次
-  lab 结果覆写（通道本身只读一次+单槽覆写，无累积）。
+[`LabCalibStructureCaptureSkeleton`](../../android/app/src/labDebug/java/cn/worktool/open/app/lab/LabCalibStructureCaptureSkeleton.kt) 留在 Lab 源集，未注册入口。旧 WAVE4 预案曾列每屏 2 次、累计 6 次、失败重试和导出后删除。这些规则已废止于本轮执行范围，不能作为现有入口或操作依据。历史聊天页和消息主列表材料仅作版本差分参考。
