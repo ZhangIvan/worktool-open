@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -58,11 +57,13 @@ func TestCaptureActualAndroidProducerSignedWSAndHTTP(t *testing.T) {
 	var mu sync.Mutex
 	var received []byte
 	var eventHeader string
+	var callbackCount int
 	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		received = append([]byte(nil), raw...)
 		eventHeader = r.Header.Get("X-WT-Observation-Event")
+		callbackCount++
 		mu.Unlock()
 		var ts int64
 		json.Unmarshal([]byte(r.Header.Get("X-WT-Timestamp")), &ts)
@@ -123,16 +124,34 @@ func TestCaptureActualAndroidProducerSignedWSAndHTTP(t *testing.T) {
 	if e = w.DeliverDue(ctx); e != nil {
 		t.Fatal(e)
 	}
+	// The authorized callback sees the same raw Android item bytes and event.
 	mu.Lock()
-	defer mu.Unlock()
-	// §10.5(b)（v1.3）回调投递锚点：投递体与实际 Android 生产者字节（= W2
-	// 实际序列化输出样本）语义逐字段相等——自 v1.3 起存储即原始字节，
-	// outbox 投递链路（AcquireCapture → HTTP 回调）对原始字节 JSON 透明。
-	var before, after any
-	json.Unmarshal(payload, &before)
-	json.Unmarshal(received, &after)
-	if !reflect.DeepEqual(before, after) || eventHeader != event {
-		t.Fatal("actual field or transport correlation lost")
+	callbackMatches := bytes.Equal(payload, received) && eventHeader == event && callbackCount == 1
+	mu.Unlock()
+	if !callbackMatches {
+		t.Fatal("actual callback bytes, event, or delivery count mismatch")
+	}
+	r = call("GET", "/api/v1/admin/message-observations?target="+m.deviceID, nil)
+	var page sqlite.CapturePage
+	if r.Code != http.StatusOK || r.Header().Get("Cache-Control") != "no-store" ||
+		json.Unmarshal(r.Body.Bytes(), &page) != nil || page.Target != m.deviceID ||
+		len(page.Items) != 1 || !page.Items[0].BodyAvailable || len(page.Items[0].Body) != 0 ||
+		page.Items[0].EventID != event || page.Items[0].DeliveryState != "delivered" {
+		t.Fatal("admin metadata did not report the actual delivered event without its body", r.Code)
+	}
+	for _, privateField := range []string{`"titleList"`, `"messageList"`, `"nameList"`, `"itemMessageList"`} {
+		if strings.Contains(r.Body.String(), privateField) {
+			t.Fatal("admin metadata exposed observation content")
+		}
+	}
+	r = call("GET", "/api/v1/admin/message-observations/"+event+"/body?target="+m.deviceID, nil)
+	var observation sqlite.CaptureObservation
+	if r.Code != http.StatusOK || r.Header().Get("Cache-Control") != "no-store" ||
+		json.Unmarshal(r.Body.Bytes(), &observation) != nil || observation.DeviceID != m.deviceID ||
+		observation.EventID != event || observation.DataState != "observed" ||
+		observation.DeliveryState != "delivered" || !observation.BodyAvailable ||
+		!bytes.Equal(payload, observation.Body) {
+		t.Fatal("admin explicit body did not return the delivered Android item bytes", r.Code)
 	}
 }
 func TestCaptureMalformedEnvelopeNeverLogsPrivateCanary(t *testing.T) {

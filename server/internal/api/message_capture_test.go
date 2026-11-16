@@ -150,6 +150,79 @@ func TestCaptureAdminGrantTransportDedupAndExplicitBody(t *testing.T) {
 		}
 	}
 }
+func TestCaptureObservationWithinGrantAtAdmission(t *testing.T) {
+	cases := []struct {
+		name         string
+		businessTime func(approved, until int64) int64
+		observation  func(approved, until int64) int64
+		wantAdmit    bool
+	}{
+		{"at-expiry", func(_, until int64) int64 { return until - 1 }, func(_, until int64) int64 { return until }, false},
+		{"after-expiry", func(_, until int64) int64 { return until - 1 }, func(_, until int64) int64 { return until + 1 }, false},
+		{"before-expiry", func(_, until int64) int64 { return until - 1 }, func(_, until int64) int64 { return until - 1 }, true},
+		{"before-approval", func(approved, _ int64) int64 { return approved }, func(approved, _ int64) int64 { return approved - 1 }, false},
+		{"admission-at-expiry", func(_, until int64) int64 { return until }, func(_, until int64) int64 { return until - 1 }, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCaptureFixture(t)
+			res := f.call(t, "GET", "/api/v1/admin/message-observations/grants?target=capture-device", "", f.token)
+			var grants struct {
+				Items []struct {
+					GrantID    string `json:"grantId"`
+					ApprovedAt int64  `json:"approvedAt"`
+					ValidUntil int64  `json:"validUntil"`
+				} `json:"items"`
+			}
+			if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &grants) != nil ||
+				len(grants.Items) != 1 || grants.Items[0].GrantID != f.grant {
+				t.Fatal("admin grant metadata unavailable", res.Code)
+			}
+			grant := grants.Items[0]
+			now := time.UnixMilli(tc.businessTime(grant.ApprovedAt, grant.ValidUntil))
+			f.s.Now = func() time.Time { return now }
+			var body map[string]json.RawMessage
+			if err := json.Unmarshal(captureBodyFixture(), &body); err != nil {
+				t.Fatal(err)
+			}
+			var header map[string]json.RawMessage
+			if err := json.Unmarshal(body["capture"], &header); err != nil {
+				t.Fatal(err)
+			}
+			header["observedAt"], _ = json.Marshal(tc.observation(grant.ApprovedAt, grant.ValidUntil))
+			body["capture"], _ = json.Marshal(header)
+			list, err := json.Marshal([]map[string]json.RawMessage{body})
+			if err != nil {
+				t.Fatal(err)
+			}
+			const event = "grant-time-boundary"
+			handled, duplicate, conflict, receipt, err := f.s.HandleOrdinaryPassiveFrame(f.ctx, "capture-device", "", event, "transport-digest", list)
+			if !handled || duplicate || conflict {
+				t.Fatal("unexpected disposition", handled, duplicate, conflict)
+			}
+			if tc.wantAdmit {
+				if err != nil || receipt == nil || receipt.EventID != event || receipt.DataState != "observed" {
+					t.Fatal("within-grant observation refused", err)
+				}
+				return
+			}
+			if !errors.Is(err, sqlite.ErrCaptureApproval) || receipt != nil {
+				t.Errorf("outside-grant observation accepted: error=%v, receipt=%t", err, receipt != nil)
+			}
+			if count := passiveCount(t, f.db, "d2_message_capture_observations_v1"); count != "0" {
+				t.Errorf("outside-grant observation was persisted: count=%s", count)
+			}
+			due, err := f.q.PendingCapture(f.ctx, now)
+			if err != nil || len(due) != 0 {
+				t.Errorf("outside-grant observation entered callback queue: count=%d, error=%v", len(due), err)
+			}
+			if count := passiveCount(t, f.db, "outbox"); count != "0" {
+				t.Errorf("outside-grant observation entered generic outbox: count=%s", count)
+			}
+		})
+	}
+}
+
 func TestCaptureRefuseMissingScopeAndDuplicateApprovalKeys(t *testing.T) {
 	f := newCaptureFixture(t)
 	for _, key := range []string{"allowSameTitleRooms", "scopeKind", "allowVisibleSnapshots", "expectedOwner", "expectedCallback", "profileHash"} {

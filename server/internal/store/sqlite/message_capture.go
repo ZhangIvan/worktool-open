@@ -460,7 +460,7 @@ func (q *QueryRetention) AdmitCapture(ctx context.Context, target, event string,
 		}
 		var grant string
 		var approved, until int64
-		rows, e := tx.QueryContext(ctx, `SELECT id,approved_at,valid_until FROM d2_message_capture_grants_v1 WHERE target=? AND realm=? AND incarnation=? AND robot=? AND profile_id=? AND profile_hash=? AND app_version=? AND room_type=? AND title=? AND revoked=0 AND valid_until>? AND approved_at<=?`, target, expected.Realm, expected.Incarnation, expected.RobotID, v.Capture.ProfileID, v.Capture.ProfileHash, v.Capture.AppVersion, v.RoomType, v.Titles[0], now.UnixMilli(), v.Capture.ObservedAt)
+		rows, e := tx.QueryContext(ctx, `SELECT id,approved_at,valid_until FROM d2_message_capture_grants_v1 WHERE target=? AND realm=? AND incarnation=? AND robot=? AND profile_id=? AND profile_hash=? AND app_version=? AND room_type=? AND title=? AND revoked=0 AND valid_until>? AND approved_at<=? AND valid_until>?`, target, expected.Realm, expected.Incarnation, expected.RobotID, v.Capture.ProfileID, v.Capture.ProfileHash, v.Capture.AppVersion, v.RoomType, v.Titles[0], now.UnixMilli(), v.Capture.ObservedAt, v.Capture.ObservedAt)
 		if e != nil {
 			return e
 		}
