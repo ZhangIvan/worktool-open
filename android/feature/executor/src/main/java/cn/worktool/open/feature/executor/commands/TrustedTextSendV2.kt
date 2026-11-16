@@ -147,9 +147,9 @@ internal fun appendOnlyLedger(previous: List<SendRowV2>, current: List<SendRowV2
  * trustworthy observation right now" (window/anchors missing or ambiguous, or the
  * observation session is permanently broken after a ledger continuity violation).
  * [inputIfUnchanged]/[sendIfUnchanged] must revalidate a fresh observation against
- * [before] with [ledgerMatches] before acting; the platform offers no cross-process
- * atomicity, so a raced mutation between validation and action is possible — it is
- * caught by the post-action gates and resolves UNKNOWN, never success.
+ * [before] with [ledgerMatches] before acting on the validated node. The platform
+ * offers no cross-process atomicity. Observable drift resolves UNKNOWN through
+ * post-action checks; an unobservable change can escape those checks.
  */
 interface TrustedTextUiV2 {
     fun snapshot(): SendSnapshotV2?

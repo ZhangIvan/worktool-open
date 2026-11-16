@@ -156,6 +156,21 @@ func (h *Hub) validateReliable(ctx context.Context, tx *sql.Tx, e *wire.Reliable
 		}
 	}
 	for _, item := range items {
+		// Capture uses its own GCM, lease and metadata receipt path. A durable
+		// reliable ACK must never commit a private observation or its legacy shape.
+		if wire.ListItemType(item) == 101 {
+			var shape struct {
+				MessageList    json.RawMessage
+				SubMessageList json.RawMessage
+				Capture        json.RawMessage
+			}
+			if err := json.Unmarshal(item, &shape); err != nil {
+				return errors.New("invalid reliable report")
+			}
+			if shape.MessageList != nil || shape.SubMessageList != nil || shape.Capture != nil {
+				return errors.New("capture report requires dedicated admission")
+			}
+		}
 		var alias struct {
 			Type  int    `json:"type"`
 			Extra string `json:"extraText"`

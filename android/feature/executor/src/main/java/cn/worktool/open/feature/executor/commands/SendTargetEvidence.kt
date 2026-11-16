@@ -113,6 +113,7 @@ class AccessibilitySendTargetEvidenceCollector(
         val root = driver.currentActiveRoot() ?: return evidence(TargetIdentityVerdict.WINDOW_MISSING)
         val windowPackage = root.packageName ?: return evidence(TargetIdentityVerdict.WINDOW_MISSING)
         if (windowPackage != targetPackage) return evidence(TargetIdentityVerdict.WINDOW_FOREIGN)
+        val windowId = root.windowId?.takeIf { it >= 0 } ?: return evidence(TargetIdentityVerdict.WINDOW_MISSING)
         val titleNode = unique(root, profile.chatTitle)
             ?: return evidence(
                 if (engine.resolveAll(root, profile.chatTitle).isEmpty())
@@ -135,7 +136,7 @@ class AccessibilitySendTargetEvidenceCollector(
         val rowCount = engine.resolveAll(listNode, profile.messageRow).distinctBy { it.identityKey() }.size
         val binding = TargetBindingEvidence(
             windowPackage = windowPackage,
-            windowId = root.windowId,
+            windowId = windowId,
             titleNodeKey = titleNode.identityKey(),
             observedTitle = observedTitle,
             listContainerKey = listNode.identityKey(),
@@ -209,15 +210,17 @@ object SendScopeIdentityChain {
         if (evidence.verdict != TargetIdentityVerdict.BOUND) return null
         if (binding.observedTitle != targetRoom) return null
         if (binding.windowPackage.isBlank()) return null
-        val observedWindowToken = "${binding.windowPackage}#${binding.windowId ?: -1}"
+        val windowId = binding.windowId?.takeIf { it >= 0 } ?: return null
+        val observedWindowToken = "${binding.windowPackage}#$windowId"
         return configured.copy(windowGeneration = observedWindowToken)
     }
 
     /** True when [scope] still matches the binding evidence (scope drift audit). */
     fun matchesEvidence(scope: SendScope, evidence: TargetIdentityEvidence): Boolean {
         val binding = evidence.binding ?: return false
+        val windowId = binding.windowId?.takeIf { it >= 0 } ?: return false
         return scope.valid() && evidence.verdict == TargetIdentityVerdict.BOUND &&
-            scope.windowGeneration == "${binding.windowPackage}#${binding.windowId ?: -1}" &&
+            scope.windowGeneration == "${binding.windowPackage}#$windowId" &&
             scope.targetId == binding.observedTitle
     }
 }

@@ -126,8 +126,8 @@ internal object MessageRoomReader {
 
     /**
      * 读取会话显示标题。检查顺序固定以保证拒绝原因可复现：
-     * 窗口切换 → 加载（进度指示） → 逐行（自己/系统/媒体/加载，首个违规行决定原因）
-     * → 标题 scope（缺失/歧义/空白/占位/超预算）。返回 [RoomReadResult.Verified] 仅当
+     * 窗口切换 → 加载（进度指示） → 标题 scope → 逐行（自己/系统/媒体/加载）。
+     * 先确认同意范围，再读取行内容。返回 [RoomReadResult.Verified] 仅当
      * 全部结构常数匹配且标题唯一确立。
      *
      * @param expectedWindowId 注入期望窗口号（对应生产侧 event.windowId==root.windowId 检查；null=不检查）。
@@ -136,6 +136,7 @@ internal object MessageRoomReader {
         root: UiNode,
         spec: RoomPageStructure = RoomPageStructure.SYNTHETIC_UNCALIBRATED,
         expectedWindowId: Int? = null,
+        expectedRoom: VerifiedRoom? = null,
     ): RoomReadResult {
         if (root.packageName != spec.expectedPackageName || root.windowId == null ||
             (expectedWindowId != null && root.windowId != expectedWindowId)
@@ -150,7 +151,6 @@ internal object MessageRoomReader {
         val rows = children(lists.first().first)
         if (rows.isEmpty() || rows.size > spec.maxRows)
             return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "行数=${rows.size} 超出 1..${spec.maxRows}")
-        for (row in rows) verifyRow(row, spec)?.let { return it }
         val containers = nodes.filter {
             it.second == spec.titleDepth - 1 && it.first.className == spec.titleBarContainerClass
         }
@@ -165,15 +165,20 @@ internal object MessageRoomReader {
             )
         if (candidates.size > 1)
             return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "标题候选=${candidates.size}（保留重复，不去重）")
-        val title = candidates.first().first.text
+        val titleNode = children(containers.single().first).filter { it.className == spec.displayTitleClass }.singleOrNull()
+            ?: return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "标题节点不属于校准标题栏")
+        val title = titleNode.text
         if (title.isNullOrBlank())
             return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "标题空白")
         if (title in spec.placeholderTexts)
             return RoomReadResult.Rejected(RoomReadRejection.LOADING_TREE, "标题为占位文本")
         if (!withinUtf8(title, spec.titleUtf8Budget))
             return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "标题超出 UTF-8 预算 ${spec.titleUtf8Budget}")
-        // 只输出 display_title_class 文本 + 校准 roomType；不携带任何唯一身份。
-        return RoomReadResult.Verified(VerifiedRoom(title, spec.roomType))
+        val room = VerifiedRoom(title, spec.roomType)
+        if (expectedRoom != null && room != expectedRoom)
+            return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "当前会话不在同意范围")
+        for (row in rows) verifyRow(row, spec)?.let { return it }
+        return RoomReadResult.Verified(room)
     }
 
     /**
@@ -187,13 +192,16 @@ internal object MessageRoomReader {
         spec: RoomPageStructure = RoomPageStructure.SYNTHETIC_UNCALIBRATED,
     ): (UiNode) -> VerifiedRoom? = { root -> (readRoom(root, spec) as? RoomReadResult.Verified)?.room }
 
-    fun asApprovedReadRoom(spec: RoomPageStructure): (UiNode) -> VerifiedRoom? {
+    fun asApprovedReadRoom(
+        spec: RoomPageStructure,
+        expectedRoom: VerifiedRoom? = null,
+    ): (UiNode) -> VerifiedRoom? {
         require(spec != RoomPageStructure.SYNTHETIC_UNCALIBRATED) {
             "未校准合成 RoomPageStructure 禁止用于生产 readRoom（须传入 CALIBRATION-C/D 批准结构）"
         }
         // Rejecting a known synthetic value is not evidence of calibration. The caller must
         // independently bind real page/reader evidence and approval; production remains disabled.
-        return { root -> (readRoom(root, spec) as? RoomReadResult.Verified)?.room }
+        return { root -> (readRoom(root, spec, expectedRoom = expectedRoom) as? RoomReadResult.Verified)?.room }
     }
 
     /** 行校验：返回 null=行合法；否则返回该行的拒绝（首违规行决定整页原因）。 */

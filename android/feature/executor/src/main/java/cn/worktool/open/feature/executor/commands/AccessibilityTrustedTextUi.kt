@@ -205,14 +205,14 @@ class AccessibilityTrustedTextUi(
             )
             return
         }
-        val targetPackage = expectedScope.windowGeneration.substringBefore('#')
-        val foreignActive = windows.filter { it.active || it.focused }
-            .filterNot { it.packageName == null || it.packageName == targetPackage }
-        if (foreignActive.isNotEmpty()) {
+        val window = windows.singleOrNull { it.active || it.focused }
+        if (window == null || window.packageName.isNullOrBlank() || window.windowId == null ||
+            "${window.packageName}#${window.windowId}" != expectedScope.windowGeneration
+        ) {
             breakSession(
                 SendObservationFailure(
                     SendFaultKind.FOREIGN_WINDOW,
-                    "non-target application window is active/focused during trusted-send verification",
+                    "foreground window does not uniquely match the bound window",
                 ),
             )
         }
@@ -240,7 +240,9 @@ class AccessibilityTrustedTextUi(
     )
 
     @Synchronized
-    override fun snapshot(): SendSnapshotV2? {
+    override fun snapshot(): SendSnapshotV2? = observeSnapshot()?.second
+
+    private fun observeSnapshot(): Pair<Observation, SendSnapshotV2>? {
         if (broken) return null
         armWatch()
         if (broken) return null // arming failed fail-closed
@@ -248,7 +250,7 @@ class AccessibilityTrustedTextUi(
         if (!applyContinuity(observed)) return null
         verifyNoForeignWindow()
         if (broken) return null // foreign window intruded between action and this verification
-        return SendSnapshotV2(
+        return observed to SendSnapshotV2(
             scope = expectedScope.copy(windowGeneration = observed.windowToken),
             exactTarget = observed.title,
             uniqueTarget = true,
@@ -260,17 +262,9 @@ class AccessibilityTrustedTextUi(
 
     @Synchronized
     override fun inputIfUnchanged(before: SendSnapshotV2, text: String): Boolean {
-        val fresh = snapshot() ?: return false
+        val (observed, fresh) = observeSnapshot() ?: return false
         if (!fresh.ledgerMatches(before)) return false
-        // Resolving again from the fresh active root keeps the action on a node obtained
-        // after validation; the residual race to SET_TEXT is a documented platform limit.
-        val root = driver.currentActiveRoot() ?: return failObservation(
-            SendObservationFailure(SendFaultKind.WINDOW_DRIFT, "active root unavailable before input"),
-        )
-        val inputNode = unique(root, profile.chatInput) ?: return failObservation(
-            SendObservationFailure(SendFaultKind.OBSERVATION_UNAVAILABLE, "chat input anchor missing or ambiguous before input"),
-        )
-        val accepted = driver.inputText(inputNode, text)
+        val accepted = driver.inputText(observed.inputNode, text)
         if (accepted) {
             bumpRevision() // the adapter's own action is an observable session event
             // Post-action sentinel: a foreign window here breaks the session; the action
@@ -283,15 +277,9 @@ class AccessibilityTrustedTextUi(
 
     @Synchronized
     override fun sendIfUnchanged(before: SendSnapshotV2): Boolean {
-        val fresh = snapshot() ?: return false
+        val (observed, fresh) = observeSnapshot() ?: return false
         if (!fresh.ledgerMatches(before)) return false
-        val root = driver.currentActiveRoot() ?: return failObservation(
-            SendObservationFailure(SendFaultKind.WINDOW_DRIFT, "active root unavailable before send"),
-        )
-        val sendNode = unique(root, profile.sendButton) ?: return failObservation(
-            SendObservationFailure(SendFaultKind.OBSERVATION_UNAVAILABLE, "send anchor missing or ambiguous before send"),
-        )
-        val accepted = driver.click(sendNode)
+        val accepted = driver.click(observed.sendNode)
         if (accepted) {
             bumpRevision() // v1 parity: the send action bumps the observation revision
             // Post-action sentinel: same honesty contract as inputIfUnchanged — the action
@@ -315,10 +303,14 @@ class AccessibilityTrustedTextUi(
         val root = driver.currentActiveRoot() ?: return failObservationNullable(
             SendObservationFailure(SendFaultKind.WINDOW_DRIFT, "active root unavailable"),
         )
-        val windowToken = "${root.packageName ?: "unknown"}#${root.windowId ?: -1}"
-        if (windowToken.substringBefore('#') != expectedScope.windowGeneration.substringBefore('#')) {
+        val packageName = root.packageName
+        val windowId = root.windowId
+        val windowToken = "$packageName#$windowId"
+        if (packageName.isNullOrBlank() || windowId == null || windowId < 0 ||
+            windowToken != expectedScope.windowGeneration
+        ) {
             return failObservationNullable(
-                SendObservationFailure(SendFaultKind.WINDOW_DRIFT, "active window package drift"),
+                SendObservationFailure(SendFaultKind.WINDOW_DRIFT, "active window identity drift"),
             )
         }
         val titleNode = unique(root, profile.chatTitle) ?: return failObservationNullable(

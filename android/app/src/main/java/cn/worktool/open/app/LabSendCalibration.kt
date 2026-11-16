@@ -26,11 +26,11 @@ import cn.worktool.open.feature.executor.commands.OutgoingGeometryRule
  */
 internal object LabSendCalibration {
 
-    /** Reviewed lab profiles keyed by appVersion（=PackageManager versionName——
-     *  W10 实证：运行时 lookup 键取 versionName（如 5.0.13），非 name(code) 形态；
-     *  构建属性可传任一形态，装配前归一化。证据引用见各 profile 的 evidenceRef）。 */
+    /** The reviewed selectors are pinned to the exact installed name and code. */
+    private const val REVIEWED_VERSION = "5.0.13(84802)"
+
     private fun profileFor(appVersion: String): CalibratedChatEvidenceProfile? = when (appVersion) {
-        "5.0.13" -> CalibratedChatEvidenceProfile(
+        REVIEWED_VERSION -> CalibratedChatEvidenceProfile(
             appVersion = appVersion,
             chatTitle = SelectorDef("lab.chat.title", MatchSpec(resourceId = "com.tencent.wework:id/o6j", className = "android.widget.TextView")),
             messageList = SelectorDef("lab.chat.list", MatchSpec(resourceId = "com.tencent.wework:id/j62", className = "android.widget.ListView")),
@@ -46,16 +46,9 @@ internal object LabSendCalibration {
         else -> null
     }
 
-    /**
-     * 幂等装配：flag 为空或无对应 reviewed 档案 → 无操作（含重复调用）。
-     * flag 兼容「name」与「name(code)」两形态——归一化到 versionName（W10 实证：
-     * runtime lookup 用 versionName；首轮 5.0.13(84802) 键导致 NO_CALIBRATED_PROFILE
-     * 阻断，cmd 见 w10-203-result）。
-     */
+    /** Register only the reviewed exact version from the lab build configuration. */
     fun install(flag: String): Boolean {
-        val raw = flag.trim()
-        if (raw.isEmpty()) return false
-        val version = raw.substringBefore('(').trim().ifEmpty { raw }
+        val version = flag.trim()
         val profile = profileFor(version) ?: return false
         if (version !in CalibratedChatEvidenceRegistry.registeredVersions()) {
             CalibratedChatEvidenceRegistry.register(profile)

@@ -108,12 +108,12 @@ class AccessibilityTrustedTextUiTest {
         }
     }
 
-    private fun scope(windowToken: String = "$PKG#-1") =
+    private fun scope(windowToken: String = "$PKG#3") =
         SendScope("device-1", "account-1", VERSION, windowToken, "target-1")
 
     private fun world(title: String = "外部群测试群"): SynthChat = SynthChat(title)
 
-    private fun driverOf(chat: SynthChat, windowId: Int? = null): Pair<ActiveRootDriver, FakeUiDriver> {
+    private fun driverOf(chat: SynthChat, windowId: Int? = 3): Pair<ActiveRootDriver, FakeUiDriver> {
         val base = FakeUiDriver()
         val root = WindowedRoot(chat.root, PKG, windowId)
         val driver = ActiveRootDriver(base) { root }
@@ -164,18 +164,46 @@ class AccessibilityTrustedTextUiTest {
     }
 
     @Test
-    fun `window identity drift is reported as scope drift`() {
+    fun `unknown or different window identity denies an observation`() {
         val chat = world()
-        val (driver, _) = driverOf(chat)
-        val ui = AccessibilityTrustedTextUi(driver, profile(), scope())
-        assertEquals("$PKG#-1", ui.snapshot()!!.scope.windowGeneration)
-        // Same content mounted under a different window identity (window switched).
-        val otherWindow = WindowedRoot(chat.root, PKG, 7)
-        val drift = ActiveRootDriver(driver) { otherWindow }
-        val ui2 = AccessibilityTrustedTextUi(drift, profile(), scope())
-        val drifted = ui2.snapshot()
-        assertNotNull(drifted)
-        assertEquals("$PKG#7", drifted!!.scope.windowGeneration) // != expected: core must refuse
+        for (windowId in listOf(null, -1, 7)) {
+            val (driver, base) = driverOf(chat, windowId)
+            val ui = AccessibilityTrustedTextUi(driver, profile(), scope())
+            assertNull(ui.snapshot())
+            assertTrue(base.actionLog.isEmpty())
+        }
+    }
+
+    @Test
+    fun `input and send use the validated observation nodes`() {
+        for (send in listOf(false, true)) {
+            val base = FakeUiDriver()
+            val original = world()
+            val other = world("other-room")
+            var reads = 0
+            val driver = ActiveRootDriver(base) {
+                val chat = if (++reads <= 2) original else other
+                WindowedRoot(chat.root, PKG, 3)
+            }
+            val ui = AccessibilityTrustedTextUi(driver, profile(), scope())
+            val before = ui.snapshot()!!
+            var invoked: UiNode? = null
+            val actionDriver = object : UiDriver by driver {
+                override fun inputText(node: UiNode, text: String): Boolean {
+                    invoked = node
+                    return true
+                }
+                override fun click(node: UiNode): Boolean {
+                    invoked = node
+                    return true
+                }
+            }
+            val actionUi = AccessibilityTrustedTextUi(actionDriver, profile(), scope())
+            if (send) assertTrue(actionUi.sendIfUnchanged(before))
+            else assertTrue(actionUi.inputIfUnchanged(before, "synthetic"))
+            assertEquals(2, reads)
+            assertTrue(invoked === if (send) original.send else original.input)
+        }
     }
 
     // ---- ledger continuity (the v2 watermark defense) ----

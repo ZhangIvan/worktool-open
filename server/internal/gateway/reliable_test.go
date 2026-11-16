@@ -517,3 +517,24 @@ func TestReliableEnableRequiresCompleteHandler(t *testing.T) {
 		t.Fatal("failed enable wrote namespace", got)
 	}
 }
+
+func TestReliableCaptureNeverEntersInbox(t *testing.T) {
+	for _, payload := range []string{
+		`[{"type":101,"messageList":[{"itemMessageList":[{"text":"synthetic-capture-body"}]}]}]`,
+		`[{"type":101,"subMessageList":[]}]`,
+		`[{"type":101,"capture":{"version":1}},{"type":301}]`,
+	} {
+		t.Run(payload, func(t *testing.T) {
+			a, m, c, sid := reliableFixture(t)
+			e := reliableEvent(t, m, "", "report", payload)
+			sendReliable(t, c, sid, e, false)
+			_ = c.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			if _, _, err := c.conn.ReadMessage(); err == nil {
+				t.Error("capture report received a reliable ACK")
+			}
+			if got := reliableCount(t, a, `SELECT count(*) FROM reliable_inbox_v1`); got != "0" {
+				t.Errorf("capture payload entered durable reliable inbox: %s rows", got)
+			}
+		})
+	}
+}

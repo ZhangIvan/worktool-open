@@ -100,6 +100,19 @@ class CaptureReceiptProtocolTest {
         return session
     }
 
+    @Test
+    fun genericReportRefusesCaptureWithoutConsumingTheConnection() {
+        val now = 1_793_700_000_000L
+        val transport = FakeTransport()
+        val session = newSession(transport, InMemoryJournalStore(), now)
+        assertFalse(session.sendReport(captureBean(), encrypt = true))
+        assertFalse(session.sendReport(WeworkMessageBean(type = 101, subMessageList = emptyList())))
+        assertEquals(1, transport.sent.size)
+        assertTrue(session.sendReport(WeworkMessageBean(type = 101)))
+        assertEquals(2, transport.sent.size)
+        session.stop()
+    }
+
     private fun receipt(digest: String, eventId: String, now: Long): CaptureReceiptEntry =
         CaptureReceiptEntry(
             eventId = eventId, target = credentials.deviceId, payloadDigest = digest,

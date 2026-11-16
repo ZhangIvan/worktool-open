@@ -63,6 +63,21 @@ class ReliableSessionTest {
         ProtocolClient.Capabilities("synthetic",commands=listOf(203)),onCommand={_,_,_->error("Unexpected command")},onRejected={},
         transportFactory=object: WsTransport.Factory { override fun create(): WsTransport=wire },reliableMode=ReliableMode(store))
 
+    @Test fun captureCannotBeEnqueuedInReliableMode() {
+        val store = Store(scope)
+        val wire = Wire()
+        val session = session(store, wire)
+        session.start()
+        val capture = WeworkMessageBean(101, extras = mapOf("messageList" to JsonArray(emptyList())))
+        assertFalse(session.sendReport(WeworkMessageBean(301), capture))
+        assertFalse(session.sendExecResult("synthetic", capture))
+        assertTrue(store.rows.isEmpty())
+        assertEquals(1, wire.sent.size)
+        assertTrue(session.sendReport(WeworkMessageBean(101)))
+        assertEquals(1, store.rows.size)
+        session.stop()
+    }
+
     @Test fun helloAndLegacyReceiptDoNotReleaseOrConfirm() {
         val store=Store(scope);val wire=Wire();val session=session(store,wire);session.start()
         assertTrue(session.sendReport(WeworkMessageBean(101)))

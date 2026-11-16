@@ -70,22 +70,21 @@ class CaptureChainEndToEndTest {
         "allowVisibleSnapshots":true,"allowSameTitleRooms":true}}
     """.trim().toByteArray(Charsets.UTF_8)
 
-    private fun activeRegistry(): CaptureProfileRegistry {
-        val registry = CaptureProfileRegistry()
-        val spec = RoomPageStructure.SYNTHETIC_UNCALIBRATED.copy(titleDepth = 3)
-        // W4-L3 sealed origin：实机出身携带绑定本材料的合成签署（signed-by/at/version）。
+    private val fixtureVersion = TargetAppVersion("5.0.13", 84802)
+    private val descriptor = "e2e-synthetic-descriptor".toByteArray()
+    private val reader = RoomPageStructure.SYNTHETIC_UNCALIBRATED.copy(titleDepth = 2, maxRows = 99)
+
+    private fun activeProfile(): CaptureProfileRegistry.ActiveCaptureProfile {
         val signOff = CalibrationProvenanceSignOff.of(
-            "e2e-profile", descriptorHash, "synthetic-e2e-signer", /* signedAtMillis = */ 1L, /* version = */ 1)
-        val result = registry.install(CaptureProfileRegistry.InstallMaterial(
-            profileId = "e2e-profile",
-            descriptorBytes = "e2e-synthetic-descriptor".toByteArray(),
-            reviewRecordBytes = reviewBytes(),
-            origin = CaptureInstallOrigin.DeviceCalibrated(spec, signOff!!),
-        ))
-        assertTrue(result is CaptureProfileRegistry.InstallResult.Accepted)
-        assertTrue(registry.review("e2e-profile", "synthetic-e2e-reviewer"))
-        assertTrue(registry.select("e2e-profile"))
-        return registry
+            "e2e-profile", descriptorHash, "synthetic-e2e-signer", 1L, 1,
+            MessageCollectionProfiles.sha256(reviewBytes()), reader,
+        )!!
+        return BundledCaptureProfiles.load(
+            BundledCaptureProfile(fixtureVersion, CaptureInstallOrigin.DeviceCalibrated(reader, signOff)),
+            { fixtureVersion },
+            { name -> if (name == "message-text-original-profile.json") descriptor else reviewBytes() },
+            { now },
+        )!!
     }
 
     // ---- synthetic page tree (OriginalApkTextTreeProfile parse shape) ----
@@ -116,13 +115,28 @@ class CaptureChainEndToEndTest {
 
     private fun textNode(text: String) = Node("android.widget.TextView", text)
 
-    private fun syntheticTree(content: String = "synthetic-private-body"): Node {
+    private fun syntheticTree(
+        content: String = "synthetic-private-body",
+        title: String = "synthetic-room",
+        bodyRead: (() -> Unit)? = null,
+    ): Node {
         val sender = node("android.view.ViewGroup", textNode("synthetic-sender"))
-        val body = node("android.widget.RelativeLayout", textNode(content))
+        val bodyText = object : Node("android.widget.TextView") {
+            override val text: String
+                get() {
+                    bodyRead?.invoke()
+                    return content
+                }
+        }
+        val body = node("android.widget.RelativeLayout", bodyText)
         val outer = node("android.widget.RelativeLayout",
             node("android.widget.ImageView"), node("android.widget.FrameLayout", body))
         val row = node("android.widget.FrameLayout", sender, outer)
-        return node("android.widget.FrameLayout", node("android.widget.ListView", row))
+        return node(
+            "android.widget.FrameLayout",
+            node("android.widget.LinearLayout", textNode(title)),
+            node("android.widget.ListView", row),
+        )
     }
 
     private fun event() = AccessibilityEventSnapshot(
@@ -265,31 +279,20 @@ class CaptureChainEndToEndTest {
 
     @Test
     fun `full chain consent-first observe journal encrypted-submit server-accept confirm revoke-stop`() {
-        val registry = activeRegistry()
-        val active = registry.activeProfile()!!
+        val active = activeProfile()
         val approval = active.profile.approval
         val identity = active.profile.identity
         assertNotNull(approval)
 
-        // consent gate wired to the registry review hash (SessionRuntime composition shape)
-        var consent: CaptureConsent? = null
-        val reviewFor: (CaptureScope) -> String? = { scope ->
-            if (scope.string("profileId") == approval.profileId &&
-                scope.string("profileHash") == identity.assetSha256 &&
-                scope.string("appVersion") == "5.0.13(84802)" &&
-                scope.title == approval.title && scope.roomType == approval.roomType
-            ) approval.reviewRecordSha256 else null
-        }
-        consent = CaptureConsent("e2e-device-identity", reviewFor, { now }, { monotonic })
-
-        // extractor: authorization gate BEFORE any tree read (block 2b)
-        var authorized = false
+        val reviewFor = active::reviewFor
+        var consent = CaptureConsent("e2e-device-identity", reviewFor, { now }, { monotonic })
         var treeReads = 0
-        var tree = syntheticTree()
-        val extractor = MessageCollectionProfiles(listOf(active.profile.copy(
-            authorizationCurrent = { authorized && consent!!.allowed(1, approval, identity) },
-            readRoom = { VerifiedRoom("synthetic-room", 1) },
-        ))).create(identity, active.reviewRecordBytes) { treeReads += 1; tree }!!
+        var bodyReads = 0
+        var installedVersion = fixtureVersion
+        var tree = syntheticTree(bodyRead = { bodyReads++ })
+        val extractor = active.extractor({ now }, { installedVersion }, { approved, installed ->
+            consent.allowed(1, approved, installed)
+        }) { treeReads++; tree }!!
 
         // session loop + server transport
         val transport = FakeTransport()
@@ -305,7 +308,7 @@ class CaptureChainEndToEndTest {
         val gate = ContinuousMessageCollection(
             extractor = extractor,
             generation = { loop.observationGeneration() },
-            admit = { gen, bean -> admits += 1; loop.admitLeasedObservation(gen, bean) { consent!!.allowsBean(gen, bean) } },
+            admit = { gen, bean -> admits += 1; loop.admitLeasedObservation(gen, bean) { consent.allowsBean(gen, bean) } },
         )
 
         // --- block 2b: BEFORE consent+grant, events never read the tree ---
@@ -334,7 +337,17 @@ class CaptureChainEndToEndTest {
 
         // --- local consent granted: the chain reads, journals, encrypts, submits ---
         assertTrue(consent.decide(1, grantId, true))
-        authorized = true
+        installedVersion = fixtureVersion.copy(code = 99999)
+        gate.onAccessibilityEvent(event())
+        assertEquals(0, treeReads) // version code drift with same version name
+        installedVersion = fixtureVersion
+        tree = syntheticTree(title = "unapproved-room", bodyRead = { bodyReads++ })
+        gate.onAccessibilityEvent(event())
+        assertEquals(1, treeReads)
+        assertEquals(0, bodyReads)
+        assertEquals(0, admits)
+        tree = syntheticTree(bodyRead = { bodyReads++ })
+        treeReads = 0
         monotonic += 1 // keep the lease alive
         gate.onAccessibilityEvent(event())
         assertEquals("同意+grant 后读取发生", 2, treeReads) // first read + post-read re-verification read
@@ -391,10 +404,8 @@ class CaptureChainEndToEndTest {
 
     @Test
     fun `grant lost between read and publish refuses admission without side effects`() {
-        val registry = activeRegistry()
-        val active = registry.activeProfile()!!
+        val active = activeProfile()
         val approval = active.profile.approval
-        val identity = active.profile.identity
         val consent = CaptureConsent("e2e-device-identity",
             { scope -> if (scope.string("profileId") == "e2e-profile") approval.reviewRecordSha256 else null },
             { now }, { monotonic })
@@ -414,22 +425,19 @@ class CaptureChainEndToEndTest {
         assertTrue(consent.decide(g, grantId, true))
         var authorized = true
         var treeReads = 0
-        // the SECOND read (post-parse re-verification) observes the grant disappearing
-        val extractor = MessageCollectionProfiles(listOf(active.profile.copy(
-            authorizationCurrent = { authorized && consent.allowed(1, approval, identity) },
-            readRoom = { VerifiedRoom("synthetic-room", 1) },
-        ))).create(identity, active.reviewRecordBytes) {
-            treeReads += 1
-            if (treeReads >= 2) authorized = false // grant revoked mid-read
-            syntheticTree()
+        val extractor = active.extractor({ now }, { fixtureVersion }, { approved, installed ->
+            authorized && consent.allowed(1, approved, installed)
+        }) {
+            treeReads++
+            syntheticTree(bodyRead = { authorized = false })
         }!!
         val beans = try {
             extractor.extract(event())
         } catch (_: Exception) {
             emptyList()
         }
-        // grant loss after the first read yields no publishable observation
+        // Grant loss while reading stops before the second tree acquisition.
         assertTrue(beans.isEmpty())
-        assertEquals(2, treeReads)
+        assertEquals(1, treeReads)
     }
 }

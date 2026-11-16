@@ -412,9 +412,7 @@ class SessionRuntime(
                     )
                 },
                 installedTargetVersion = {
-                    runCatching {
-                        appContext.packageManager.getPackageInfo(WETARGET_PACKAGE, 0).versionName
-                    }.getOrNull() ?: ""
+                    installedTargetAppVersion(appContext)?.toString().orEmpty()
                 },
                 watchProvider = { AccessibilityForeignWindowWatch() },
             ),
@@ -474,17 +472,20 @@ class SessionRuntime(
         portHub.attach(l) // 端口解环：回路构造完成即挂（structured/report 经此转发）
         val consentIdentity=MessageCollectionProfiles.sha256((baseUrl+"\n"+credentials.deviceId+"\n"+
             credentials.pairedSigningPublicKeyHex+"\n"+credentials.tokenVersion+"\n"+credentials.deviceTokenHex).toByteArray(Charsets.UTF_8))
-        // W1 块 2a 接线：review resolver 走 registry（ACTIVE 校准 profile）优先、assets
-        // 静态审批回退（当前恒空）——缺省 registry 为空 = 行为与既有装配逐字一致。
-        val captureState=CaptureConsent(consentIdentity,CaptureProfileRegistryHolder.reviewResolver(appContext),
-            clock,{android.os.SystemClock.elapsedRealtime()})
-        val controller=RuntimeCaptureConsent(captureState,l,Scheduler.shared()) { CaptureProfileRegistryHolder.reviewResolver(appContext) }
-        consentController=controller
-        // W1 块 2a 接线：extractor 同样 registry 优先（ACTIVE 校准 profile → 完整
-        // 同意+grant 前置检查链），assets 生产路径（当前未校准恒 null）回退。
-        val calibratedExtractor = CaptureProfileRegistryHolder.extractor(appContext, controller::allowed) {
-            cn.worktool.open.core.accessibility.WorkToolAccessibilityService.instance?.rootNode()
-        } ?: MessageCollectionProfiles.production(appContext, authorization=controller::allowed) {
+        val captureProfile = BundledCaptureProfiles.load(appContext, clock)
+        val reviewFor: (CaptureScope) -> String? = { scope -> captureProfile?.reviewFor(scope) }
+        val captureState = CaptureConsent(consentIdentity, reviewFor, clock, { android.os.SystemClock.elapsedRealtime() })
+        val controller = RuntimeCaptureConsent(captureState, l, Scheduler.shared()) {
+            // Read package metadata on the worker before deciding, outside capture/protocol locks.
+            val installed = installedTargetAppVersion(appContext)
+            val freshReview: (CaptureScope) -> String? = { scope ->
+                if (captureProfile?.profile?.identity?.let { TargetAppVersion(it.versionName, it.versionCode) } == installed)
+                    reviewFor(scope) else null
+            }
+            freshReview
+        }
+        consentController = controller
+        val calibratedExtractor = captureProfile?.extractor(clock, { installedTargetAppVersion(appContext) }, controller::allowed) {
             cn.worktool.open.core.accessibility.WorkToolAccessibilityService.instance?.rootNode()
         }
         l.prepareStart() // SQLite and key/package preparation stay off the UI/lifecycle lock.

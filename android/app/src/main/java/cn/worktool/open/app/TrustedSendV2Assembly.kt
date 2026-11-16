@@ -123,40 +123,36 @@ internal open class AccessibilityForeignWindowWatch(
 ) : SendWindowWatch {
 
     private val intrusions = java.util.concurrent.atomic.AtomicLong(0L)
+    internal val observedIntrusions: Long get() = intrusions.get()
 
     /** Event sink facet: call from the accessibility service event dispatch (open for test observation). */
     open fun onEvent(event: cn.worktool.open.core.accessibility.event.AccessibilityEventSnapshot) {
         if (event.eventType != WINDOW_STATE_CHANGED) return
-        val pkg = event.packageName ?: return
-        if (pkg == targetPackage || pkg == selfPackage) return
+        val pkg = event.packageName
+        if (pkg != null && (pkg == targetPackage || pkg == selfPackage)) return
         intrusions.incrementAndGet()
     }
 
     override fun foreignIntrusionCount(): Long? {
         val service = cn.worktool.open.core.accessibility.WorkToolAccessibilityService.instance
             ?: return null
-        return runCatching { service.windows.orEmpty().size }.getOrNull()?.let { intrusions.get() }
+        return runCatching { service.windows.orEmpty().size }.getOrNull()?.let { observedIntrusions }
     }
 
     override fun foregroundWindows(): List<SendWindowWatch.ForegroundWindowFacts>? {
         val service = cn.worktool.open.core.accessibility.WorkToolAccessibilityService.instance
             ?: return null
         return runCatching {
-            // Bounded read: only the ACTIVE/FOCUSED application window roots (the same
-            // fact channel every driver observation uses); never a full-window inventory
-            // sweep, and no titles/text — package identity only. The framework exposes
-            // a window's package only through its root node.
-            service.windows.orEmpty()
-                .filter { it.isActive || it.isFocused }
-                .take(2)
-                .map { window ->
-                    SendWindowWatch.ForegroundWindowFacts(
-                        packageName = window.root?.packageName?.toString(),
-                        windowId = window.id,
-                        active = window.isActive,
-                        focused = window.isFocused,
-                    )
-                }
+            // A second active/focused window makes ownership ambiguous. Do not
+            // inspect a window root unless the metadata identifies one candidate.
+            val active = service.windows.orEmpty().singleOrNull { it.isActive || it.isFocused }
+                ?: return@runCatching emptyList()
+            listOf(SendWindowWatch.ForegroundWindowFacts(
+                packageName = active.root?.packageName?.toString(),
+                windowId = active.id,
+                active = active.isActive,
+                focused = active.isFocused,
+            ))
         }.getOrNull()
     }
 

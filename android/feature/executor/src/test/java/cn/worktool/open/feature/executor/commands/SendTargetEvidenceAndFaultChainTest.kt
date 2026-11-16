@@ -135,6 +135,9 @@ class SendTargetEvidenceAndFaultChainTest {
         val (d4, _) = driverOf(WindowedRoot(chat.root, "com.other.foreign", 1))
         assertEquals(TargetIdentityVerdict.WINDOW_FOREIGN,
             AccessibilitySendTargetEvidenceCollector(d4, profile(), PKG).collect(intent.targetRoom).verdict)
+        val (unknown, _) = driverOf(WindowedRoot(chat.root, PKG, null))
+        assertEquals(TargetIdentityVerdict.WINDOW_MISSING,
+            AccessibilitySendTargetEvidenceCollector(unknown, profile(), PKG).collect(intent.targetRoom).verdict)
         // no active root at all
         val (d5, _) = driverOf(null)
         assertEquals(TargetIdentityVerdict.WINDOW_MISSING,
@@ -198,7 +201,8 @@ class SendTargetEvidenceAndFaultChainTest {
 
     private class CountingWatch(var intrusions: Long = 0L) : SendWindowWatch {
         var observable = true
-        var foreign: List<SendWindowWatch.ForegroundWindowFacts> = emptyList()
+        var foreign: List<SendWindowWatch.ForegroundWindowFacts> =
+            listOf(SendWindowWatch.ForegroundWindowFacts(PKG, 3, active = true, focused = true))
         override fun foreignIntrusionCount(): Long? = if (observable) intrusions else null
         override fun foregroundWindows(): List<SendWindowWatch.ForegroundWindowFacts>? =
             if (observable) foreign else null
@@ -281,6 +285,22 @@ class SendTargetEvidenceAndFaultChainTest {
         val ui = armedAdapter(watch)
         assertNull(ui.snapshot())
         assertEquals(SendFaultKind.FOREIGN_WINDOW, ui.lastObservationFailure()!!.kind)
+    }
+
+    @Test
+    fun `unknown empty and ambiguous foreground inventories refuse trusted input`() {
+        val bound = SendWindowWatch.ForegroundWindowFacts(PKG, 3, active = true, focused = true)
+        for (windows in listOf(
+            emptyList(),
+            listOf(bound.copy(packageName = null)),
+            listOf(bound.copy(windowId = null)),
+            listOf(bound.copy(windowId = 4)),
+            listOf(bound, bound.copy(windowId = 4)),
+        )) {
+            val ui = armedAdapter(CountingWatch().apply { foreign = windows })
+            assertNull(ui.snapshot())
+            assertEquals(SendFaultKind.FOREIGN_WINDOW, ui.lastObservationFailure()!!.kind)
+        }
     }
 
     // ---- block 1d: fault classification through the core ----

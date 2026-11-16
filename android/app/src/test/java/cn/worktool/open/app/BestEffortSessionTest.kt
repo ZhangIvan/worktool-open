@@ -187,20 +187,18 @@ class BestEffortSessionTest {
         if(!ordinary)wire.serverMessage(builder.build(3,encrypt=true,reliablePayload=JsonArray(listOf(ready))).text)
         return Running(loop,wire,builder,scheduler)
     }
-    @Test fun actualCaptureFactoryBodyUsesSessionReportAdmissionAndStoppedGenerationCannotReplay() {
-        val store=Store(scope)
-        val r=running(store,AtomicInteger(),registry=ExecutorRegistry.of())
-        val bean=OriginalApkTextTreeProfileTest().actualProducerBean()
-        val generation=r.loop.observationGeneration()!!
-        assertTrue(r.loop.admitObservedMessage(generation,bean))
-        val report=store.outgoing.values.map { it.event }.single { it.body["purpose"]==JsonPrimitive("report") }
-        assertEquals("",report.commandId)
-        assertEquals(codec.listElement(listOf(bean)),report.body["payload"])
-        assertEquals(101,report.body.getValue("payload").jsonArray.single().jsonObject.getValue("type").jsonPrimitive.int)
-        val size=store.outgoing.size
-        r.loop.stop()
-        assertFalse(r.loop.admitObservedMessage(generation,bean))
-        assertEquals(size,store.outgoing.size)
+    @Test fun actualCaptureFactoryBodyCannotEnterGenericReportAdmission() {
+        val bean = OriginalApkTextTreeProfileTest().actualProducerBean()
+        for (ordinary in listOf(false, true)) {
+            val store = Store(scope)
+            val r = running(store, AtomicInteger(), registry = ExecutorRegistry.of(), ordinary = ordinary)
+            val before = r.wire.sent.size
+            val beforeRecords = store.outgoing.size
+            assertFalse(r.loop.sendReportBeans(listOf(bean)))
+            assertEquals(before, r.wire.sent.size)
+            assertEquals(beforeRecords, store.outgoing.size)
+            r.loop.stop()
+        }
     }
 
     @Test fun reliableSessionCannotUseOrdinaryCaptureLeaseOrObservationPorts() {

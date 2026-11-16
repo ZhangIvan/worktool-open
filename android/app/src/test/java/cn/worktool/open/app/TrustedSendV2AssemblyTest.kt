@@ -179,10 +179,21 @@ class TrustedSendV2AssemblyTest {
         }
     }
 
-    private fun windowEvent(packageName: String) = cn.worktool.open.core.accessibility.event.AccessibilityEventSnapshot(
+    private fun windowEvent(packageName: String?) = cn.worktool.open.core.accessibility.event.AccessibilityEventSnapshot(
         eventType = 0x00000020, // TYPE_WINDOW_STATE_CHANGED
         packageName = packageName, className = null, texts = emptyList(), eventTimeMillis = 1L, windowId = 1,
     )
+
+    @Test
+    fun unknownPackageStillCountsAsWindowIntrusion() {
+        val watch = AccessibilityForeignWindowWatch(PKG)
+        watch.onEvent(windowEvent(PKG))
+        assertEquals(0L, watch.observedIntrusions)
+        watch.onEvent(windowEvent(null))
+        assertEquals(1L, watch.observedIntrusions)
+        watch.onEvent(windowEvent("other-package"))
+        assertEquals(2L, watch.observedIntrusions)
+    }
 
     @Test
     fun `mount registers lifecycle listener at assembly and attaches when the service connects later`() {

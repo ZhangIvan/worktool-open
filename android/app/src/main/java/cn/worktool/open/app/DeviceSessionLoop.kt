@@ -1737,9 +1737,6 @@ class DeviceSessionLoop(
         val generation = session.queryOutputGeneration()
         return generation.takeIf { !loopStopped && session.canPublishQueryOutput(it) }
     }
-    internal fun admitObservedMessage(generation: Long, bean: WeworkMessageBean): Boolean =
-        !loopStopped && bean.type == 101 && session.sendQueryReport(generation, "", bean)
-
     /** 当前重连序号（采纳项「重连中(第N次)」文案；状态卡观测面透出）。 */
     fun reconnectAttempts(): Int = session.reconnectAttempts()
 

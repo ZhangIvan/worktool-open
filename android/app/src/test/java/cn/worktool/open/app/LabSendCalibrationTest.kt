@@ -7,6 +7,7 @@ import cn.worktool.open.feature.executor.commands.CalibratedChatEvidenceRegistry
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -38,25 +39,27 @@ class LabSendCalibrationTest {
     }
 
     @Test
+    fun `only an exact reviewed build flag can enable the adapter`() {
+        for (flag in listOf("5.0.13", "5.0.13(99999)", "5.0.13(", "5.0.13(84802)junk")) {
+            assertFalse(flag, LabSendCalibration.install(flag))
+            assertFalse(flag, TrustedSendV2EnableSwitch.enabled())
+        }
+    }
+
+    @Test
     fun `reviewed lab version registers profile and flips switch idempotently`() {
-        // W10 键归一化：flag 兼容 name 与 name(code)——注册键=versionName 形态（runtime lookup 口径）
         assertTrue(LabSendCalibration.install("5.0.13(84802)"))
         assertTrue(TrustedSendV2EnableSwitch.enabled())
-        val profile = CalibratedChatEvidenceRegistry.lookup("5.0.13")
-        assertTrue("注册键应为 versionName 形态", profile != null)
-        assertTrue("纯 name 形态同样命中", LabSendCalibration.install("5.0.13"))
-        // 幂等：重复 install 不重复注册、开关保持 true。
+        val profile = CalibratedChatEvidenceRegistry.lookup("5.0.13(84802)")
+        assertTrue(profile != null)
+        assertNull(CalibratedChatEvidenceRegistry.lookup("5.0.13"))
+        assertNull(CalibratedChatEvidenceRegistry.lookup("5.0.13(99999)"))
         assertTrue(LabSendCalibration.install("5.0.13(84802)"))
-        assertEquals(1, CalibratedChatEvidenceRegistry.registeredVersions().count { it == "5.0.13" })
+        assertEquals(1, CalibratedChatEvidenceRegistry.registeredVersions().count { it == "5.0.13(84802)" })
         // 档案诚实面：failureIndicator=null（W8 轨迹实证非失败独占）；几何谓词在位。
         assertEquals(null, profile!!.failureIndicator)
         assertTrue(profile.outgoingGeometry?.markerCenterInRightHalf == true)
     }
 
-    @Test
-    fun `name-code form normalizes to versionName key`() {
-        // W10 实证回归：runtime lookup 键=versionName（5.0.13）——(code) 形态必须归一命中
-        assertTrue(LabSendCalibration.install("5.0.13(84802)"))
-        assertTrue(CalibratedChatEvidenceRegistry.lookup("5.0.13") != null)
-    }
+
 }

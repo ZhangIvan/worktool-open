@@ -51,8 +51,10 @@ class CaptureProvenanceSignOffTest {
         signedBy: String = "synthetic-signer",
         signedAtMillis: Long = 1L,
         version: Int = 1,
+        reviewHash: String = MessageCollectionProfiles.sha256(reviewJson(profileId, descriptor)),
+        reader: RoomPageStructure = calibratedLikeSpec,
     ): CalibrationProvenanceSignOff? =
-        CalibrationProvenanceSignOff.of(profileId, descriptor, signedBy, signedAtMillis, version)
+        CalibrationProvenanceSignOff.of(profileId, descriptor, signedBy, signedAtMillis, version, reviewHash, reader)
 
     private fun material(
         origin: CaptureInstallOrigin = CaptureInstallOrigin.DeviceCalibrated(
@@ -84,6 +86,7 @@ class CaptureProvenanceSignOffTest {
         assertNull(signOff(descriptor = "not-hex"))
         assertNull(signOff(descriptor = "ab".repeat(31))) // 62 hex chars
         assertNull(signOff(descriptor = otherDescriptorHash.uppercase()))
+        assertNull(signOff(reviewHash = "no-review"))
     }
 
     @Test
@@ -129,6 +132,15 @@ class CaptureProvenanceSignOffTest {
             registry.install(material(origin = CaptureInstallOrigin.DeviceCalibrated(
                 calibratedLikeSpec, signOff(descriptor = otherDescriptorHash)!!))),
         )
+        val changedReview = reviewJson().toString(Charsets.UTF_8)
+            .replace("synthetic-room", "different-room").toByteArray()
+        val expected = CaptureProfileRegistry.InstallResult.Rejected(
+            CaptureProfileRegistry.Rejection.SIGNOFF_NOT_BOUND_TO_MATERIAL,
+        )
+        assertEquals(expected, registry.install(material(reviewBytes = changedReview)))
+        assertEquals(expected, registry.install(material(origin = CaptureInstallOrigin.DeviceCalibrated(
+            calibratedLikeSpec.copy(maxRows = 99), signOff()!!,
+        ))))
         // 对照：正确绑定的签署安装被接受（拒绝断言非恒真）。
         assertEquals(
             CaptureProfileRegistry.InstallResult.Accepted("provenance-p1"),
@@ -141,7 +153,7 @@ class CaptureProvenanceSignOffTest {
     @Test
     fun `properly signed material walks the full lifecycle to ACTIVE with an auditable sign-off`() {
         val signedAt = 1_793_664_000_000L
-        val registry = CaptureProfileRegistry()
+        val registry = CaptureProfileRegistry { signedAt + 1000 }
         assertEquals(
             CaptureProfileRegistry.InstallResult.Accepted("provenance-p1"),
             registry.install(material(origin = CaptureInstallOrigin.DeviceCalibrated(

@@ -60,6 +60,8 @@ class CaptureProfileRegistryTest {
                     "synthetic-signer",
                     /* signedAtMillis = */ 1L,
                     /* version = */ 1,
+                    MessageCollectionProfiles.sha256(reviewBytes),
+                    spec,
                 )!!,
             )
         }
@@ -177,14 +179,11 @@ class CaptureProfileRegistryTest {
     }
 
     @Test
-    fun `default holder registry is empty and production assets path stays the authority`() {
-        CaptureProfileRegistryHolder.restoreDefault()
-        assertNull(CaptureProfileRegistryHolder.get().activeProfile())
-        assertTrue(CaptureProfileRegistryHolder.get().snapshotStates().isEmpty())
-        assertTrue(CaptureProfileRegistryHolder.get().auditLog().isEmpty())
+    fun noReviewedBundleDoesNotInspectInstalledAppOrAssets() {
+        assertNull(BundledCaptureProfiles.load(
+            null, { error("no package read") }, { error("no asset read") }, System::currentTimeMillis,
+        ))
     }
-
-    // ---- W6 LOW-3a: the composed resolver consults the registry BEFORE the assets fallback ----
 
     private fun scopeJson(
         profileId: String = "registry-p1",
@@ -207,62 +206,58 @@ class CaptureProfileRegistryTest {
         CaptureScope.parse(element, 1_793_664_000_000L)
 
     @Test
-    fun `resolver order registry hit never consults assets fallback and miss falls back`() {
-        val registry = activeRegistryLike()
-        CaptureProfileRegistryHolder.replaceForIsolatedHarness(registry)
-        try {
-            var assetsCalls = 0
-            val resolver = CaptureProfileRegistryHolder.composedReviewResolver { scope ->
-                assetsCalls += 1; "assets-fallback-hash-${scope.id}"
-            }
-            // registry HIT (all five identity fields match the ACTIVE profile):
-            // the registry hash wins and the assets fallback is never consulted.
-            val matching = scopeOf(scopeJson())
-            assertEquals(registry.activeProfile()!!.profile.approval.reviewRecordSha256, resolver(matching))
-            assertEquals(0, assetsCalls)
-            // registry MISS on each identity dimension falls back to assets exactly once
-            for (mismatched in listOf(
-                scopeJson(profileId = "other-profile"),
-                scopeJson(profileHash = "ab".repeat(32)),
-                scopeJson(title = "another-room"),
-                scopeJson(roomType = 2),
-            )) {
-                val scope = scopeOf(mismatched)
-                assertEquals("assets-fallback-hash-${scope.id}", resolver(scope))
-            }
-            assertEquals(4, assetsCalls)
-        } finally {
-            CaptureProfileRegistryHolder.restoreDefault()
-        }
+    fun resolverTracksOnlyItsLiveMatchingActivation() {
+        var now = System.currentTimeMillis()
+        val registry = CaptureProfileRegistry { now }
+        registry.install(material(reviewBytes = reviewJson(expiresAt = now + 1000)))
+        registry.review("registry-p1", "reviewer")
+        assertTrue(registry.select("registry-p1"))
+        val active = registry.activeProfile()!!
+        val matching = scopeOf(scopeJson())
+        assertEquals(active.profile.approval.reviewRecordSha256, active.reviewFor(matching))
+        for (mismatch in listOf(
+            scopeJson(profileId = "other-profile"),
+            scopeJson(profileHash = "ab".repeat(32)),
+            scopeJson(title = "another-room"),
+            scopeJson(roomType = 2),
+        )) assertNull(active.reviewFor(scopeOf(mismatch)))
+
+        var reads = 0
+        val extractor = active.extractor({ now }, { TargetAppVersion("5.0.13", 84802) }, { _, _ -> true }) {
+            reads++
+            null
+        }!!
+        val event = cn.worktool.open.core.accessibility.event.AccessibilityEventSnapshot(
+            2048, "com.tencent.wework", "MessageListActivity", emptyList(), now, 7,
+        )
+        now += 1001
+        assertNull(active.reviewFor(matching))
+        assertTrue(extractor.extract(event).isEmpty())
+        now -= 1001 // Retired activation cannot resume after a clock correction or reselection.
+        assertTrue(registry.select("registry-p1"))
+        assertNull(active.reviewFor(matching))
+        assertTrue(extractor.extract(event).isEmpty())
+        assertEquals(0, reads)
+
+        val selected = registry.activeProfile()!!
+        assertTrue(registry.revoke("registry-p1"))
+        assertNull(selected.reviewFor(matching))
+        assertNull(registry.activeProfile())
     }
 
     @Test
-    fun `resolver falls back on every scope while the registry holds no active profile`() {
-        CaptureProfileRegistryHolder.restoreDefault()
-        var assetsCalls = 0
-        val resolver = CaptureProfileRegistryHolder.composedReviewResolver { assetsCalls += 1; "assets-fallback-hash" }
-        assertEquals("assets-fallback-hash", resolver(scopeOf(scopeJson())))
-        assertEquals(1, assetsCalls)
-        // an installed-but-not-ACTIVE registry profile still defers to assets
+    fun mutableReviewBytesCannotChangeInstalledAuthority() {
+        val review = reviewJson()
         val registry = CaptureProfileRegistry()
-        registry.install(material()) // INSTALLED only: review/select not performed
-        CaptureProfileRegistryHolder.replaceForIsolatedHarness(registry)
-        try {
-            assertEquals("assets-fallback-hash", resolver(scopeOf(scopeJson())))
-            assertEquals(2, assetsCalls)
-        } finally {
-            CaptureProfileRegistryHolder.restoreDefault()
-        }
+        registry.install(material(reviewBytes = review))
+        review.fill(0)
+        assertTrue(registry.review("registry-p1", "reviewer"))
+        assertTrue(registry.select("registry-p1"))
+        val active = registry.activeProfile()!!
+        assertEquals(active.profile.approval.reviewRecordSha256, MessageCollectionProfiles.sha256(active.reviewRecordBytes))
+        active.reviewRecordBytes.fill(0)
+        val next = registry.activeProfile()!!
+        assertEquals(next.profile.approval.reviewRecordSha256, MessageCollectionProfiles.sha256(next.reviewRecordBytes))
     }
 
-    /** Controlled fake registry: the REAL lifecycle driven to ACTIVE with synthetic material. */
-    private fun activeRegistryLike(): CaptureProfileRegistry {
-        val now = System.currentTimeMillis()
-        val registry = CaptureProfileRegistry { now }
-        val result = registry.install(material())
-        assertTrue(result is CaptureProfileRegistry.InstallResult.Accepted)
-        assertTrue(registry.review("registry-p1", "synthetic-reviewer"))
-        assertTrue(registry.select("registry-p1"))
-        return registry
-    }
 }

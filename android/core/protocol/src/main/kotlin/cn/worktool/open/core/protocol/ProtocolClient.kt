@@ -817,6 +817,8 @@ object ProtocolClient {
          * 内串行，防跨线程 seq 交错上网被 4405+903 拒收。
          */
         fun sendReport(vararg beans: WeworkMessageBean, encrypt: Boolean = false, commandId: String = ""): Boolean {
+            // Private observations require the dedicated encrypted consent and receipt path.
+            if (beans.any { it.requiresCaptureAdmission() }) return false
             if(reliableMode != null) return reliableEnqueue("report",commandId,beans.toList())
             synchronized(reliableLock) {
                 val built = builder.build(
@@ -836,8 +838,16 @@ object ProtocolClient {
             }
         }
 
+        private fun WeworkMessageBean.requiresCaptureAdmission(): Boolean =
+            type == 101 && (subMessageList != null || extras.keys.any { key ->
+                key.equals("messageList", ignoreCase = true) ||
+                    key.equals("subMessageList", ignoreCase = true) ||
+                    key.equals("capture", ignoreCase = true)
+            })
+
         /** 发送指令执行结果回执（socketType=3，回填 commandId；帧构造同 sendReport 入锁串行）。 */
         fun sendExecResult(commandId: String, vararg beans: WeworkMessageBean): Boolean {
+            if (beans.any { it.requiresCaptureAdmission() }) return false
             if(reliableMode != null) return reliableEnqueue("result",commandId,beans.toList())
             synchronized(reliableLock) {
                 val built = builder.buildExecResult(commandId, *beans)
