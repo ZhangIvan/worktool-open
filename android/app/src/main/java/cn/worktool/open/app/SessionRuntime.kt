@@ -55,6 +55,7 @@ class SessionRuntime(
     context: Context,
     private val clock: () -> Long = System::currentTimeMillis,
     private val securityGatesStore: AppSettingsPersistence? = null,
+    private val ordinaryTrustedSendProvision: () -> TrustedSendV2Configuration? = { null },
 ) {
 
     /** FR-52 暂停状态机（task-engine 所有者；主界面暂停/恢复按钮直接绑定）。 */
@@ -119,6 +120,9 @@ class SessionRuntime(
     private val logsDir: File get() = File(appContext.filesDir, "logs")
     private val logFile: File get() = LogStoreWriter.fileFor(logsDir, Date(clock()))
 
+    private val ordinarySendClaimStore by lazy {
+        cn.worktool.open.core.protocol.android.SqliteOrdinarySendClaimStore(appContext)
+    }
     private val configStore by lazy { securityGatesStore ?: SharedPreferencesAppSettingsPersistence(appContext) }
     private val securityConfiguration = SecurityConfigurationGate({ configStore.load() }, SecurityConfigurationWrites::revision)
     val logEnabled: Boolean get() = securityConfiguration.snapshot()?.logEnabled ?: false
@@ -388,6 +392,8 @@ class SessionRuntime(
             // 非仅测试实例化；executionQueueFactory 不注入 = SerialCommandExecutionQueue
             //（单线程有界串行执行队列，耗时 UI 与连接回调分离）。
             journal = SqliteJournalStore(appContext),
+            ordinarySendClaims = ordinarySendClaimStore,
+            ordinaryTrustedSendV2 = if (TrustedSendV2EnableSwitch.enabled()) ordinaryTrustedSendProvision() else null,
             scheduler = Scheduler.shared(),
             clock = clock,
             registry = registry,
@@ -472,10 +478,11 @@ class SessionRuntime(
         portHub.attach(l) // 端口解环：回路构造完成即挂（structured/report 经此转发）
         val consentIdentity=MessageCollectionProfiles.sha256((baseUrl+"\n"+credentials.deviceId+"\n"+
             credentials.pairedSigningPublicKeyHex+"\n"+credentials.tokenVersion+"\n"+credentials.deviceTokenHex).toByteArray(Charsets.UTF_8))
-        val captureProfile = BundledCaptureProfiles.load(appContext, clock)
+        val captureLoad = BundledCaptureProfiles.load(appContext, clock)
+        val captureProfile = captureLoad.profile
         val reviewFor: (CaptureScope) -> String? = { scope -> captureProfile?.reviewFor(scope) }
         val captureState = CaptureConsent(consentIdentity, reviewFor, clock, { android.os.SystemClock.elapsedRealtime() })
-        val controller = RuntimeCaptureConsent(captureState, l, Scheduler.shared()) {
+        val controller = RuntimeCaptureConsent(captureState, l, Scheduler.shared(), captureLoad.availability.diagnostic) {
             // Read package metadata on the worker before deciding, outside capture/protocol locks.
             val installed = installedTargetAppVersion(appContext)
             val freshReview: (CaptureScope) -> String? = { scope ->
@@ -485,9 +492,6 @@ class SessionRuntime(
             freshReview
         }
         consentController = controller
-        val calibratedExtractor = captureProfile?.extractor(clock, { installedTargetAppVersion(appContext) }, controller::allowed) {
-            cn.worktool.open.core.accessibility.WorkToolAccessibilityService.instance?.rootNode()
-        }
         l.prepareStart() // SQLite and key/package preparation stay off the UI/lifecycle lock.
         var previousCapture:RuntimeCaptureConsent?=null
         val activated = try { CredentialCommitAuthority.withRevision(identityRevision) { startGate.activate(ticket) {
@@ -500,10 +504,15 @@ class SessionRuntime(
                     // W2G-6：会话在跑时失绑（用户中途关闭无障碍）→ 事件行提示。
                     // 此前只有指令失败回执间接暴露，后台期用户无感（审计 §3.1 缺口）。
                     onServiceLost = { appendEvent(A11yUnbindNotice.MESSAGE) },
-                ) {
+                    onServiceRetired = controller::revoke,
+                ) { service, serviceCurrent ->
+                    fun activeBinding() = serviceCurrent() && startGate.valid(ticket)
+                    val calibratedExtractor = captureProfile?.extractor(
+                        clock, { installedTargetAppVersion(appContext) }, controller::allowed,
+                    ) { if (activeBinding()) service.rootNode() else null }
                     ContinuousMessageCollection(extractor = calibratedExtractor,
-                        generation = { if (startGate.valid(ticket) && cn.worktool.open.core.accessibility.WorkToolAccessibilityService.instance != null) l.observationGeneration() else null },
-                        admit = { generation, bean -> controller.admit(generation, bean) },
+                        generation = { if (activeBinding()) l.observationGeneration() else null },
+                        admit = { generation, bean -> activeBinding() && controller.admit(generation, bean, serviceCurrent) },
                         execute = { action -> messageCollectionWorker.execute { action() } })
                 }.also { it.start() }
             }

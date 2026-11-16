@@ -10,13 +10,25 @@ internal data class BundledCaptureProfile(
     val origin: CaptureInstallOrigin.DeviceCalibrated,
 )
 
+internal enum class CaptureProfileAvailability(val diagnostic: String?) {
+    READY(null),
+    MISSING("缺少审核通过的采集校准材料；采集关闭"),
+    VERSION_MISMATCH("已安装版本与审核材料不匹配；采集关闭"),
+    INVALID("采集材料无效、已过期或不可读取；采集关闭"),
+}
+
+internal data class CaptureProfileLoad(
+    val availability: CaptureProfileAvailability,
+    val profile: CaptureProfileRegistry.ActiveCaptureProfile? = null,
+)
+
 internal object BundledCaptureProfiles {
     // No approved capture calibration has been supplied. Server grants cannot fill this slot.
     private val reviewed: BundledCaptureProfile? = null
     private const val descriptor = "message-text-original-profile.json"
     private const val maxAssetBytes = 64 * 1024
 
-    fun load(context: Context, clock: () -> Long): CaptureProfileRegistry.ActiveCaptureProfile? =
+    fun load(context: Context, clock: () -> Long): CaptureProfileLoad =
         load(reviewed, { installedTargetAppVersion(context) }, { name ->
             context.assets.open(name).use { it.readBounded() }
         }, clock)
@@ -26,10 +38,11 @@ internal object BundledCaptureProfiles {
         installed: () -> TargetAppVersion?,
         loadAsset: (String) -> ByteArray,
         clock: () -> Long,
-    ): CaptureProfileRegistry.ActiveCaptureProfile? {
-        bundle ?: return null
+    ): CaptureProfileLoad {
+        bundle ?: return CaptureProfileLoad(CaptureProfileAvailability.MISSING)
+        val invalid = CaptureProfileLoad(CaptureProfileAvailability.INVALID)
         return runCatching {
-            if (installed() != bundle.version) return null
+            if (installed() != bundle.version) return CaptureProfileLoad(CaptureProfileAvailability.VERSION_MISMATCH)
             val signOff = bundle.origin.signOff
             val registry = CaptureProfileRegistry(clock)
             val installedProfile = registry.install(CaptureProfileRegistry.InstallMaterial(
@@ -40,12 +53,12 @@ internal object BundledCaptureProfiles {
             ))
             if (installedProfile !is CaptureProfileRegistry.InstallResult.Accepted ||
                 !registry.review(signOff.profileId, signOff.signedBy) || !registry.select(signOff.profileId)
-            ) return null
-            val active = registry.activeProfile() ?: return null
-            active.takeIf {
-                TargetAppVersion(it.profile.identity.versionName, it.profile.identity.versionCode) == bundle.version
-            }
-        }.getOrNull()
+            ) return invalid
+            val active = registry.activeProfile() ?: return invalid
+            val identity = active.profile.identity
+            if (TargetAppVersion(identity.versionName, identity.versionCode) != bundle.version) return invalid
+            CaptureProfileLoad(CaptureProfileAvailability.READY, active)
+        }.getOrDefault(invalid)
     }
 
     private fun InputStream.readBounded(): ByteArray {

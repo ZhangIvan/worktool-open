@@ -14,6 +14,10 @@ import cn.worktool.open.core.protocol.WeworkMessageBean
 import cn.worktool.open.core.protocol.crypto.FrameAuth
 import cn.worktool.open.core.protocol.crypto.Hex
 import cn.worktool.open.core.protocol.delivery.InMemoryJournalStore
+import cn.worktool.open.core.protocol.delivery.OrdinarySendAuthorityV1
+import cn.worktool.open.core.protocol.delivery.OrdinarySendClaim
+import cn.worktool.open.core.protocol.delivery.OrdinarySendClaimStore
+import cn.worktool.open.core.protocol.delivery.OrdinarySendOutcome
 import cn.worktool.open.core.protocol.session.FrameBuilder
 import cn.worktool.open.core.protocol.session.SendSequencer
 import cn.worktool.open.core.protocol.transport.Cancellable
@@ -174,12 +178,14 @@ class BestEffortSessionTest {
     }
     private fun bean()=WeworkMessageBean(203,roomType=1,extras=mapOf("targetRoom" to JsonPrimitive("synthetic room"),"receivedContent" to JsonPrimitive("synthetic message"),"epoch" to JsonPrimitive(1),"ts" to JsonPrimitive(now),"originalCreatedAt" to JsonPrimitive(now)))
     private data class Running(val loop: DeviceSessionLoop,val wire: FakeTransport,val builder: FrameBuilder,val scheduler: ImmediateScheduler)
-    private fun running(store: Store,effects: AtomicInteger,pause: PauseManager=NeverPausedPauseManager(), registry: ExecutorRegistry=ExecutorRegistry.of(CountingSendTextExecutor(effects)), trusted: TrustedTextConfiguration? = null, ui: UiDriver = StubDriver(), experimental: BestEffortTextConfiguration? = null, captureResponse:((Long,JsonObject?)->Unit)?=null, ordinary:Boolean=false, configVersion: () -> Long? = { 0L }, dryRun: () -> Boolean = { false }, events: MutableList<String> = mutableListOf()): Running {
+    private fun running(store: Store,effects: AtomicInteger,pause: PauseManager=NeverPausedPauseManager(), registry: ExecutorRegistry=ExecutorRegistry.of(CountingSendTextExecutor(effects)), trusted: TrustedTextConfiguration? = null, ui: UiDriver = StubDriver(), experimental: BestEffortTextConfiguration? = null, captureResponse:((Long,JsonObject?)->Unit)?=null, ordinary:Boolean=false, configVersion: () -> Long? = { 0L }, dryRun: () -> Boolean = { false }, events: MutableList<String> = mutableListOf(),
+        ordinaryClaims: OrdinarySendClaimStore? = null, ordinaryReview: TrustedSendV2Configuration? = null): Running {
         val wire=FakeTransport();val mode=if(ordinary)null else ReliableMode(store);val scheduler=ImmediateScheduler()
         val loop=DeviceSessionLoop(DeviceCredentials(scope.deviceId,tokenHex,1,wsPath="/synthetic"),"https://example.invalid",crypto,
             InMemoryJournalStore(),scheduler,{now},registry,{ui},pause,
             transportFactory=FakeTransport.Factory(wire),reliableMode=mode,retryCountProvider={5},trustedText=trusted,bestEffortText=experimental,configurationVersion=configVersion,dryRunGate=dryRun,onEvent={events.add(it)},
-            executionQueueFactory={DirectCommandExecutionQueue()},onCaptureScopeResponse=captureResponse)
+            executionQueueFactory={DirectCommandExecutionQueue()},onCaptureScopeResponse=captureResponse,
+            ordinarySendClaims=ordinaryClaims,ordinaryTrustedSendV2=ordinaryReview)
         loop.start();wire.serverMessage(hello())
         val builder=FrameBuilder(codec,{token},{1},crypto,{now},SendSequencer().apply { next() })
         val helloId=(codec.decode(wire.sent.first()) as WireMessage.Control).control.meta.eventId
@@ -582,4 +588,207 @@ class BestEffortSessionTest {
         }
     }
 
+
+    private class OrdinaryClaims : OrdinarySendClaimStore {
+        val rows = mutableMapOf<String, Pair<OrdinarySendClaim, OrdinarySendOutcome?>>()
+        var beforeBegin: () -> Unit = {}
+        var starts = 0
+        var failFinish = false
+        override fun recoverStarted() {
+            rows.replaceAll { _, row -> if (row.second == null) row.first to OrdinarySendOutcome.UNKNOWN else row }
+        }
+        override fun begin(claim: OrdinarySendClaim, now: Long): Boolean {
+            if (claim.commandId in rows) return false
+            starts++
+            rows[claim.commandId] = claim to null
+            beforeBegin()
+            return true
+        }
+        override fun isStarted(claim: OrdinarySendClaim) = rows[claim.commandId] == (claim to null)
+        override fun finish(claim: OrdinarySendClaim, outcome: OrdinarySendOutcome): Boolean {
+            if (failFinish) error("synthetic finish failure")
+            if (!isStarted(claim)) return false
+            rows[claim.commandId] = claim to outcome
+            return true
+        }
+    }
+
+    private fun deliverOrdinary(r: Running, id: String, encrypted: Boolean = true, modified: Boolean = false,
+        created: Long = now,
+    ) {
+        val command = bean().copy(extras = bean().extras + mapOf(
+            "ts" to JsonPrimitive(created), "originalCreatedAt" to JsonPrimitive(created),
+        ))
+        val original = codec.listElement(listOf(command)).single().jsonObject
+        val stamp = buildJsonObject {
+            put("version", 1)
+            put("deviceId", scope.deviceId)
+            put("tokenVersion", 1)
+            put("ownerDigest", "a".repeat(64))
+            put("createdAt", created)
+            put("expiresAt", created + OrdinarySendAuthorityV1.TTL_MILLIS)
+            put("payloadDigest", if (modified) "0".repeat(64) else OrdinarySendAuthorityV1.payloadDigest(original))
+        }
+        val signed = command.copy(extras = command.extras + (OrdinarySendAuthorityV1.FIELD to stamp))
+        r.wire.serverMessage(r.builder.build(2, commandId = id, list = listOf(signed), encrypt = encrypted).text)
+    }
+
+    @Test fun ordinarySendClaimClosesWithoutReviewedProvisionAndRejectsPlainOrConflictingStamp() {
+        val claims = OrdinaryClaims()
+        val effects = AtomicInteger()
+        val r = running(Store(scope), effects, ordinary = true, ordinaryClaims = claims)
+        deliverOrdinary(r, java.util.UUID.randomUUID().toString(), encrypted = false)
+        deliverOrdinary(r, java.util.UUID.randomUUID().toString(), modified = true)
+        deliverOrdinary(r, java.util.UUID.randomUUID().toString(), created = now - OrdinarySendAuthorityV1.TTL_MILLIS)
+        assertEquals(0, claims.starts)
+        val id = java.util.UUID.randomUUID().toString()
+        deliverOrdinary(r, id)
+        deliverOrdinary(r, id)
+        assertEquals(1, claims.starts)
+        assertEquals(OrdinarySendOutcome.NOT_ATTEMPTED, claims.rows.getValue(id).second)
+        assertEquals(0, effects.get())
+        r.loop.stop()
+    }
+
+    private class OrdinaryScreen(private val beforeMutation: () -> Unit) : UiDriver by StubDriver() {
+        var inputs = 0
+        var clicks = 0
+        var draft = ""
+        val rows = mutableListOf<String>()
+        private inner class Entry(val id: String, val label: () -> String = { "" },
+            val nodes: () -> List<Entry> = { emptyList() }) : UiNode {
+            override val packageName = "com.tencent.wework"
+            override val windowId = 7
+            override val className = "synthetic"
+            override val text get() = label()
+            override val contentDescription: String? = null
+            override val viewIdResourceName = id
+            override val isClickable = id == "send"
+            override val isScrollable = false
+            override val isEditable = id == "input"
+            override val childCount get() = nodes().size
+            override val bounds = NodeRect(0, 0, 10, 10)
+            override val parent: UiNode? = null
+            override fun childAt(index: Int) = nodes().getOrNull(index)
+            override fun performAction(action: Int, textArgument: String?) = error("synthetic driver owns the action channel")
+        }
+        private val title = Entry("title", { "synthetic room" })
+        private val input = Entry("input", { draft })
+        private val send = Entry("send")
+        private val list = Entry("list", nodes = {
+            rows.map { text -> Entry("row", nodes = { listOf(Entry("text", { text }), Entry("out")) }) }
+        })
+        private val root = Entry("root", nodes = { listOf(title, input, send, list) })
+        override fun currentActiveRoot(): UiNode = root
+        override fun inputText(node: UiNode, text: String): Boolean {
+            beforeMutation()
+            check(node.viewIdResourceName == "input")
+            inputs++
+            draft = text
+            return true
+        }
+        override fun click(node: UiNode): Boolean {
+            beforeMutation()
+            check(node.viewIdResourceName == "send")
+            clicks++
+            rows += draft
+            draft = ""
+            return true
+        }
+    }
+
+    private fun ordinaryReview(ui: UiDriver): TrustedSendV2Configuration {
+        val version = "synthetic-ordinary-authority"
+        fun selector(id: String) = cn.worktool.open.core.accessibility.rules.SelectorDef(
+            id, cn.worktool.open.core.accessibility.rules.MatchSpec(resourceId = id),
+        )
+        if (CalibratedChatEvidenceRegistry.lookup(version) == null) {
+            CalibratedChatEvidenceRegistry.register(CalibratedChatEvidenceProfile(
+                version, selector("title"), selector("list"), selector("row"), selector("text"), selector("out"),
+                selector("failure"), selector("input"), selector("send"), "synthetic-only",
+            ))
+        }
+        return TrustedSendV2Configuration(
+            scopeFor = { room, installed -> SendScope(scope.deviceId, "synthetic-account", installed, "", room) },
+            installedTargetVersion = { version },
+            assembly = TrustedSendV2Assembly(ui, null),
+        )
+    }
+
+    @Test fun ordinarySignedClaimGuardsFakeActionsAndSurvivesRestart() {
+        val claims = OrdinaryClaims()
+        val id = java.util.UUID.randomUUID().toString()
+        val ui = OrdinaryScreen { assertNull(claims.rows.getValue(id).second) }
+        TrustedSendV2EnableSwitch.explicitlyEnabledByUserAdjudication = true
+        try {
+            val review = ordinaryReview(ui)
+            val r = running(Store(scope), AtomicInteger(), ui = ui, ordinary = true, ordinaryClaims = claims, ordinaryReview = review)
+            deliverOrdinary(r, id)
+            assertEquals(OrdinarySendOutcome.LOCAL_SENT, claims.rows.getValue(id).second)
+            assertEquals(1, ui.inputs)
+            assertEquals(1, ui.clicks)
+            assertEquals(1, claims.starts)
+            r.loop.stop()
+            val restore = running(Store(scope), AtomicInteger(), ui = ui, ordinary = true, ordinaryClaims = claims, ordinaryReview = review)
+            deliverOrdinary(restore, id)
+            assertEquals(1, ui.clicks)
+            assertEquals(1, claims.starts)
+            restore.loop.stop()
+        } finally {
+            TrustedSendV2EnableSwitch.explicitlyEnabledByUserAdjudication = false
+        }
+    }
+
+    @Test fun ordinaryClaimInvalidationAfterStoragePreservesUnknownWithoutFakeActions() {
+        val claims = OrdinaryClaims()
+        val id = java.util.UUID.randomUUID().toString()
+        val ui = OrdinaryScreen { error("invalidated authority must not act") }
+        var config = 0L
+        claims.beforeBegin = { config++ }
+        val r = running(Store(scope), AtomicInteger(), ui = ui, ordinary = true, ordinaryClaims = claims,
+            ordinaryReview = ordinaryReview(ui), configVersion = { config })
+        deliverOrdinary(r, id)
+        assertEquals(OrdinarySendOutcome.UNKNOWN, claims.rows.getValue(id).second)
+        assertEquals(0, ui.inputs)
+        assertEquals(0, ui.clicks)
+        r.loop.stop()
+    }
+
+
+    @Test fun ordinaryClaimDisconnectAfterDurableStartCannotAct() {
+        val claims = OrdinaryClaims()
+        val id = java.util.UUID.randomUUID().toString()
+        val ui = OrdinaryScreen { error("retired connection must not act") }
+        val r = running(Store(scope), AtomicInteger(), ui = ui, ordinary = true,
+            ordinaryClaims = claims, ordinaryReview = ordinaryReview(ui))
+        claims.beforeBegin = { r.wire.close(1000, "synthetic connection retired") }
+        deliverOrdinary(r, id)
+        assertEquals(OrdinarySendOutcome.UNKNOWN, claims.rows.getValue(id).second)
+        assertEquals(0, ui.inputs + ui.clicks)
+        r.loop.stop()
+    }
+
+    @Test fun ordinaryStorageFailureLeavesStartedForRecoveryWithoutActionOrReplay() {
+        for (phase in listOf("begin", "finish")) {
+            val claims = OrdinaryClaims()
+            val id = java.util.UUID.randomUUID().toString()
+            val ui = OrdinaryScreen { error("unprovisioned storage path must not act") }
+            if (phase == "begin") claims.beforeBegin = { error("synthetic ambiguous commit") }
+            else claims.failFinish = true
+            val r = running(Store(scope), AtomicInteger(), ui = ui, ordinary = true, ordinaryClaims = claims)
+            deliverOrdinary(r, id)
+            assertTrue(id in claims.rows)
+            assertNull(claims.rows.getValue(id).second)
+            r.loop.stop()
+            claims.beforeBegin = {}
+            claims.failFinish = false
+            val restore = running(Store(scope), AtomicInteger(), ui = ui, ordinary = true, ordinaryClaims = claims)
+            assertEquals(OrdinarySendOutcome.UNKNOWN, claims.rows.getValue(id).second)
+            deliverOrdinary(restore, id)
+            assertEquals(1, claims.starts)
+            assertEquals(OrdinarySendOutcome.UNKNOWN, claims.rows.getValue(id).second)
+            assertEquals(0, ui.inputs + ui.clicks)
+            restore.loop.stop()
+        }
+    }
 }

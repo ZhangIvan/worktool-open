@@ -180,9 +180,24 @@ class CaptureProfileRegistryTest {
 
     @Test
     fun noReviewedBundleDoesNotInspectInstalledAppOrAssets() {
-        assertNull(BundledCaptureProfiles.load(
+        val loaded = BundledCaptureProfiles.load(
             null, { error("no package read") }, { error("no asset read") }, System::currentTimeMillis,
-        ))
+        )
+        assertEquals(CaptureProfileAvailability.MISSING, loaded.availability)
+        assertNull(loaded.profile)
+    }
+
+    @Test fun bundleLoadDistinguishesInstalledVersionAndAssetFailure() {
+        val source = material()
+        val version = TargetAppVersion("5.0.13", 84802)
+        val bundle = BundledCaptureProfile(version, source.origin as CaptureInstallOrigin.DeviceCalibrated)
+        val wrong = BundledCaptureProfiles.load(bundle, { version.copy(code = 99999) },
+            { error("must not read assets for a different version") }, System::currentTimeMillis)
+        assertEquals(CaptureProfileAvailability.VERSION_MISMATCH, wrong.availability)
+        val unavailable = BundledCaptureProfiles.load(bundle, { version },
+            { error("synthetic asset read failure") }, System::currentTimeMillis)
+        assertEquals(CaptureProfileAvailability.INVALID, unavailable.availability)
+        assertNull(unavailable.profile)
     }
 
     private fun scopeJson(

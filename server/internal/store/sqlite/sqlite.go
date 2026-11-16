@@ -1146,6 +1146,14 @@ func (db *DB) QueuedForTarget(ctx context.Context, target string, limit int) ([]
 // QueuedForTargetSince filters dispatch eligibility before LIMIT, so expired
 // backlog cannot be sent or starve younger queued rows before the E19 scanner.
 func (db *DB) QueuedForTargetSince(ctx context.Context, target string, limit int, oldest time.Time) ([]Command, error) {
+	return db.queuedForTargetSince(ctx, db.sql, target, limit, oldest, "", nil)
+}
+
+type commandQueueReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func (db *DB) queuedForTargetSince(ctx context.Context, reader commandQueueReader, target string, limit int, oldest time.Time, filter string, args []any) ([]Command, error) {
 	eligibility := ` AND command_type !=239 `
 	if db.Query239Enabled() {
 		eligibility = ` AND (command_type !=239 OR EXISTS(SELECT 1 FROM query_retention_enrollment_v1 e JOIN d2_query239_route_v1 r ON r.command_id=e.command_id JOIN openapi_callbacks c ON c.robot_id=e.owner_robot AND c.type=0 AND c.id=r.callback_id AND c.updated_ms=r.callback_version AND c.callback_url=r.recipient WHERE e.command_id=commands.command_id AND e.type=239)) `
@@ -1164,10 +1172,12 @@ func (db *DB) QueuedForTargetSince(ctx context.Context, target string, limit int
 		}
 		extended = ` AND (command_type NOT IN(508,514) OR (command_type IN (` + types + `) AND EXISTS(SELECT 1 FROM query_retention_enrollment_v1 e JOIN d2_extended_results_route_v1 r ON r.command_id=e.command_id JOIN openapi_callbacks c ON c.robot_id=e.owner_robot AND c.type=r.callback_type AND c.id=r.callback_id AND c.updated_ms=r.callback_version AND c.callback_url=r.recipient WHERE e.command_id=commands.command_id))) `
 	}
-	eligibility += extended
-	rows, err := db.sql.QueryContext(ctx, `
+	eligibility += extended + filter
+	queryArgs := append([]any{target, oldest.UnixMilli()}, args...)
+	queryArgs = append(queryArgs, limit)
+	rows, err := reader.QueryContext(ctx, `
 SELECT command_id, target, command_type, payload, state, epoch, seq, event_id, risk_class, dry_run, created_at, dispatched_at, ack_deadline, terminal_at, terminal_state, batch_id, child_key, revision, sort_key
-FROM commands WHERE target = ? AND state = 'queued' AND dry_run = 0 AND command_type NOT IN (215,216,217,231,232,241,242) AND created_at >= ? `+eligibility+` ORDER BY CASE WHEN sort_key<>0 THEN sort_key ELSE created_at END, created_at, rowid LIMIT ?`, target, oldest.UnixMilli(), limit)
+FROM commands WHERE target = ? AND state = 'queued' AND dry_run = 0 AND command_type NOT IN (215,216,217,231,232,241,242) AND created_at >= ? `+eligibility+` ORDER BY CASE WHEN sort_key<>0 THEN sort_key ELSE created_at END, created_at, rowid LIMIT ?`, queryArgs...)
 	if err != nil {
 		return nil, err
 	}

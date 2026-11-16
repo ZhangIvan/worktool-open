@@ -24,16 +24,17 @@ import (
 
 // v2Session 为一条已建立的 v2 设备会话（内存态；持久镜像在 device_sessions 表）。
 type v2Session struct {
-	admissionMu         sync.Mutex
-	sendMu              sync.Mutex
-	ReliableReady       bool
-	Reliable            bool
-	ReliableAttempts    map[string]bool
-	ReliableIncarnation string
-	ID                  string
-	DeviceID            string
-	TokenHex            string
-	TokenVersion        int64
+	OrdinarySendAuthority bool
+	admissionMu           sync.Mutex
+	sendMu                sync.Mutex
+	ReliableReady         bool
+	Reliable              bool
+	ReliableAttempts      map[string]bool
+	ReliableIncarnation   string
+	ID                    string
+	DeviceID              string
+	TokenHex              string
+	TokenVersion          int64
 	// Captured only from the persisted session registration, never wire metadata.
 	PairingOwner sqlite.PairingOwner
 
@@ -465,6 +466,7 @@ func (h *Hub) serveV2(ctx context.Context, s *v2Session, conn *websocket.Conn) {
 	s.EncryptMax = 0
 	if hello.Capabilities != nil {
 		s.EncryptMax = hello.Capabilities.EncryptMax
+		s.OrdinarySendAuthority = hello.Capabilities.OrdinarySendAuthority
 	}
 	if err := h.enforceEncryption(ctx, s.EncryptMax, 0, false); err != nil {
 		h.rejectV2(s, conn, &wire.FrameError{Code: wire.CloseFrameInvalid, Msg: errEncryptionPolicy.Error()})
@@ -1098,7 +1100,14 @@ func (s *v2Session) flushBatch(ctx context.Context, h *Hub) (int, error) {
 		return 0, nil
 	}
 	h.flushMu.Lock()
-	cmds, err := h.Pipeline.QueuedForTarget(ctx, s.DeviceID, v2FlushBatchSize)
+	var cmds []sqlite.Command
+	if !s.Reliable && (s.OrdinarySendAuthority || h.DB.ImmutableRobotOwnershipEnabled()) {
+		now := h.Pipeline.Now().UTC()
+		cmds, err = h.DB.QueuedForOrdinarySession(ctx, s.DeviceID, v2FlushBatchSize, now.Add(-scheduler.QueuedTTLDefault),
+			now, owner, s.OrdinarySendAuthority && s.EncryptMax == 2)
+	} else {
+		cmds, err = h.Pipeline.QueuedForTarget(ctx, s.DeviceID, v2FlushBatchSize)
+	}
 	if err != nil {
 		h.flushMu.Unlock()
 		return 0, err
@@ -1202,6 +1211,7 @@ func (s *v2Session) flushBatch(ctx context.Context, h *Hub) (int, error) {
 				buildErr = errors.New("ordinary command payload must be object")
 				break
 			}
+			delete(original, wire.OrdinarySendAuthorityField)
 			original["ts"] = json.RawMessage(strconv.FormatInt(cmd.CreatedAt.UnixMilli(), 10))
 			original["originalCreatedAt"] = original["ts"]
 			payload, err = json.Marshal(original)
@@ -1246,6 +1256,9 @@ func (s *v2Session) flushBatch(ctx context.Context, h *Hub) (int, error) {
 			list = json.RawMessage(`[` + string(payload) + `]`)
 		}
 		meta, err := s.sendSignedFrame(h, wire.SocketMessageList, list, cmd.CommandID)
+		if errors.Is(err, errOrdinarySendAuthorityUnavailable) {
+			continue // unprovisioned commands remain ineligible; no legacy redispatch
+		}
 		if err != nil {
 			buildErr = err
 			break

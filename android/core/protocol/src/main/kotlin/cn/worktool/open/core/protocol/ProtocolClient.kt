@@ -44,6 +44,7 @@ object ProtocolClient {
         val clientVersion: String,
         val encryptTypeMax: Int = 2,
         val commands: List<Int>,
+        val ordinarySendAuthority: Boolean = false,
     )
 
     /** v1 兼容客户端。 */
@@ -235,6 +236,7 @@ object ProtocolClient {
                     },
                     commands = capabilities.commands,
                     reliableIngest = reliableMode?.let { RELIABLE_PROTOCOL },
+                    ordinarySendAuthority = reliableMode == null && capabilities.ordinarySendAuthority,
                 ).also { hello ->
                     reliableMode?.beginHello((codec.decode(hello) as WireMessage.Control).control.meta.eventId)
                 }
@@ -311,6 +313,16 @@ object ProtocolClient {
             !reliableStopped && queryConnectionOpen && queryConnectionReady && queryConnectionGeneration == generation &&
                 (reliableMode == null || reliableMode.canSend())
         }
+        fun canClaimOrdinarySend(generation: Long, tokenVersion: Int): Boolean = synchronized(reliableLock) {
+            reliableMode == null && activeCrypto != null && activeCredentials.tokenVersion == tokenVersion &&
+                canPublishQueryOutput(generation)
+        }
+
+        fun withOrdinarySendReady(generation: Long, tokenVersion: Int, action: () -> Boolean): Boolean =
+            synchronized(reliableLock) {
+                canClaimOrdinarySend(generation, tokenVersion) && action()
+            }
+
         /** Check and local admission share the invalidation lock; this is not server delivery. */
         fun sendQueryReport(generation: Long, commandId: String, bean: WeworkMessageBean): Boolean =
             synchronized(reliableLock) {

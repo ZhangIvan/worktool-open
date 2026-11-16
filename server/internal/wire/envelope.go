@@ -364,10 +364,11 @@ type Hello struct {
 
 // HelloCaps 为端侧能力声明。
 type HelloCaps struct {
-	ReliableIngest string `json:"reliableIngest,omitempty"`
-	ClientVersion  string `json:"clientVersion"`
-	EncryptMax     int    `json:"encryptTypeMax"`
-	Commands       []int  `json:"commands"`
+	OrdinarySendAuthority bool   `json:"sendAuthorityV1,omitempty"`
+	ReliableIngest        string `json:"reliableIngest,omitempty"`
+	ClientVersion         string `json:"clientVersion"`
+	EncryptMax            int    `json:"encryptTypeMax"`
+	Commands              []int  `json:"commands"`
 }
 
 // DecodeHello 解析 hello 首帧并校验 schema 约束。

@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonObject
  * Never acquire protocol or perform calibration I/O while holding the capture boundary. */
 internal class RuntimeCaptureConsent(
     private val consent:CaptureConsent,private val loop:DeviceSessionLoop,private val scheduler:Scheduler,
+    private val profileUnavailable: String? = null,
     private val refreshReview:()->((CaptureScope)->String?),
 ) {
     private var stopped=false // all access under capture boundary
@@ -17,6 +18,7 @@ internal class RuntimeCaptureConsent(
     private var taskGeneration=0L
     private val task=java.util.concurrent.atomic.AtomicReference<Cancellable?>()
     fun begin() {
+        if (profileUnavailable != null) return
         val pending=loop.withCaptureBoundary {
             if(stopped)null else { epoch++;decisionEpoch++;taskGeneration++;consent.stop();epoch to task.getAndSet(null) }
         } ?: return
@@ -65,6 +67,7 @@ internal class RuntimeCaptureConsent(
         return loop.withCaptureBoundary { consent.rows(generation) }
     }
     fun diagnostic():String {
+        profileUnavailable?.let { return it }
         val generation=loop.captureScopeGeneration()
         return loop.withCaptureBoundary { consent.diagnostic(generation) }
     }
@@ -93,8 +96,9 @@ internal class RuntimeCaptureConsent(
         val generation=loop.captureScopeGeneration()
         return loop.withCaptureBoundary { !stopped && consent.allowed(generation,a,i) }
     }
-    fun admit(generation:Long,bean:WeworkMessageBean)=loop.admitLeasedObservation(generation,bean) {
-        !stopped && consent.allowsBean(generation,bean)
+    fun admit(generation: Long, bean: WeworkMessageBean, bindingCurrent: () -> Boolean = { true }) =
+        loop.admitLeasedObservation(generation, bean) {
+            bindingCurrent() && !stopped && consent.allowsBean(generation, bean)
     }
     fun stop() {
         val old=loop.withCaptureBoundary { stopped=true;epoch++;decisionEpoch++;taskGeneration++;consent.stop("会话已停止，本机同意已清除");task.getAndSet(null) }

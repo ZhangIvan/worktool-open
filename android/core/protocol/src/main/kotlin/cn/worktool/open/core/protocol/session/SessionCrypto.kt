@@ -96,7 +96,11 @@ class SessionCrypto private constructor(private val sessionKey: ByteArray) {
         if(strictReliable)return cn.worktool.open.core.protocol.reliable.ReliableJson.parse(text)
         val parsed=try { Json.parseToJsonElement(text) } catch(_:Exception) { throw IllegalArgumentException("Invalid encrypted JSON") }
         val capture=(parsed as? JsonArray)?.any { (it as? JsonObject)?.get("request")==JsonPrimitive("capture_scope_v1") }==true
-        return if(capture) try { cn.worktool.open.core.protocol.reliable.ReliableJson.parse(text) }
-            catch(_:Exception) { throw IllegalArgumentException("Invalid capture scope JSON") } else parsed
+        val ordinaryAuthority = (parsed as? JsonArray)?.any {
+            (it as? JsonObject)?.containsKey(cn.worktool.open.core.protocol.delivery.OrdinarySendAuthorityV1.FIELD) == true
+        } == true
+        return if (capture || ordinaryAuthority) {
+            cn.worktool.open.core.protocol.reliable.ReliableJson.parse(text)
+        } else parsed
     }
 }

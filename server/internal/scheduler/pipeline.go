@@ -148,6 +148,14 @@ func (s *Service) submit(ctx context.Context, req SubmitRequest, admission *cron
 		return SubmitResult{}, ge
 	}
 	now := s.Now().UTC()
+	if req.CommandType == 203 {
+		var body map[string]json.RawMessage
+		if json.Unmarshal([]byte(req.Payload), &body) == nil {
+			if _, reserved := body[wire.OrdinarySendAuthorityField]; reserved {
+				return reject(now, "ordinary send authority field is reserved")
+			}
+		}
+	}
 	if (req.CommandType == 514 || req.CommandType == 508) && !s.db.ExtendedQueryEnabled(req.CommandType) {
 		return reject(now, "QUERY_RESULTS_UNAVAILABLE: controlled result retention must be explicitly enabled")
 	}
@@ -361,6 +369,11 @@ func (s *Service) submit(ctx context.Context, req SubmitRequest, admission *cron
 		if s.db.ImmutableRobotOwnershipEnabled() {
 			if err := s.db.InsertCommandWithRobotOwnerCandidate(ctx, tx, cmd, req.OwnerScope); err != nil {
 				return err
+			}
+			if cmd.CommandType == 203 && !cmd.DryRun {
+				if err := s.db.InsertOrdinarySendAuthority(ctx, tx, cmd, QueuedTTLDefault); err != nil {
+					return err
+				}
 			}
 		} else if err := s.db.InsertCommand(ctx, tx, cmd); err != nil {
 			return err

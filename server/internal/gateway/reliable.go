@@ -387,6 +387,13 @@ func (s *v2Session) sendSignedFrame(h *Hub, socket int, list json.RawMessage, co
 			return nil, err
 		}
 	}
+	if !s.Reliable && socket == wire.SocketMessageList && commandID != "" &&
+		(s.OrdinarySendAuthority || h.DB.ImmutableRobotOwnershipEnabled()) {
+		list, err = h.attachOrdinarySendAuthority(ctx, s, owner, list, commandID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	frame, meta, err := s.buildSignedFrame(h, socket, list, commandID)
 	if err != nil {
 		return nil, err

@@ -144,6 +144,7 @@ class FrameBuilder(
         encryptTypeMax: Int,
         commands: List<Int>,
         reliableIngest: String? = null,
+        ordinarySendAuthority: Boolean = false,
     ): String {
         val eventId = UUID.randomUUID().toString()
         val seq = sequencer.next()
@@ -159,6 +160,7 @@ class FrameBuilder(
             put("lastReceivedSeq", lastReceivedSeq)
             put("capabilities", buildJsonObject {
                 reliableIngest?.let { put("reliableIngest", it) }
+                if (ordinarySendAuthority) put("sendAuthorityV1", true)
                 put("clientVersion", clientVersion)
                 put("encryptTypeMax", encryptTypeMax)
                 put(

@@ -1,41 +1,74 @@
 package cn.worktool.open.app
 
 import cn.worktool.open.core.accessibility.WorkToolAccessibilityService
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Runtime-owned lifecycle. Service destruction closes its consumer; a new service sees future events only. */
 internal class MessageCollectionSubscription(
     /** W2G-6：会话在跑时失绑（绑定真值 非空→空 迁移）的用户提示回调（构造注入，不触 service API）。 */
     private val onServiceLost: () -> Unit = {},
-    private val create: () -> ContinuousMessageCollection,
+    private val onServiceRetired: () -> Unit = {},
+    private val currentService: () -> WorkToolAccessibilityService? = { WorkToolAccessibilityService.instance },
+    private val subscribe: ((WorkToolAccessibilityService?) -> Unit) -> Unit =
+        { WorkToolAccessibilityService.addConnectionListener(it) },
+    private val unsubscribe: ((WorkToolAccessibilityService?) -> Unit) -> Unit =
+        { WorkToolAccessibilityService.removeConnectionListener(it) },
+    private val create: (WorkToolAccessibilityService, () -> Boolean) -> ContinuousMessageCollection,
 ) {
-    private val lock=Any()
-    private var active=false
-    private var service: WorkToolAccessibilityService?=null
-    private var consumer: ContinuousMessageCollection?=null
+    private val lock = Any()
+    private var active = false
+    private var revision = 0L
+    private var service: WorkToolAccessibilityService? = null
+    private var consumer: ContinuousMessageCollection? = null
+    private var serviceLease: AtomicBoolean? = null
     private val unbindNotice = A11yUnbindNotice()
-    private val listener: (WorkToolAccessibilityService?) -> Unit = { current ->
-        var lost=false
+
+    private val listener: (WorkToolAccessibilityService?) -> Unit = listener@{ current ->
+        val (binding, retired, lost) = synchronized(lock) {
+            if (!active || service === current || currentService() !== current) return@listener
+            val retired = service != null
+            serviceLease?.set(false)
+            serviceLease = null
+            consumer?.let { service?.removeEventSink(it); it.close() }
+            consumer = null
+            service = current
+            Triple(++revision, retired, unbindNotice.onConnection(current != null))
+        }
+        // A replacement must retire consent before its consumer can read. The
+        // callbacks run outside the subscription lock to preserve lock order.
+        if (retired) onServiceRetired()
         synchronized(lock) {
-            if (active) {
-                lost=unbindNotice.onConnection(current != null)
-                consumer?.let { service?.removeEventSink(it); it.close() }
-                service=current
-                consumer=if(current != null) create().also { current.addEventSink(it) } else null
+            if (active && revision == binding && current != null && currentService() === current) {
+                val lease = AtomicBoolean(true)
+                serviceLease = lease
+                consumer = create(current) { lease.get() && currentService() === current }
+                    .also { current.addEventSink(it) }
             }
         }
-        // W2G-6：失绑提示在订阅锁外执行——appendEvent 走 SessionRuntime 锁，而 stop()
-        // 按 Runtime 锁→订阅锁 的顺序取锁；锁内回调会构成逆序死锁面。
         if (lost) onServiceLost()
     }
-    fun start() { synchronized(lock) { if(active)return;active=true;WorkToolAccessibilityService.addConnectionListener(listener) } }
-    fun stop() {
+
+    fun start() {
         synchronized(lock) {
-            active=false
-            consumer?.let { service?.removeEventSink(it);it.close() }
-            consumer=null;service=null
-            WorkToolAccessibilityService.removeConnectionListener(listener)
+            if (active) return
+            active = true
+            subscribe(listener)
         }
     }
+
+    fun stop() {
+        synchronized(lock) {
+            active = false
+            revision++
+            serviceLease?.set(false)
+            serviceLease = null
+            consumer?.let { service?.removeEventSink(it); it.close() }
+            consumer = null
+            service = null
+            unsubscribe(listener)
+        }
+    }
+
     fun diagnostic(): String = synchronized(lock) {
         if(!active) "已停止：持续消息采集未启动"
         else consumer?.diagnostic ?: "未就绪：无障碍服务未连接"

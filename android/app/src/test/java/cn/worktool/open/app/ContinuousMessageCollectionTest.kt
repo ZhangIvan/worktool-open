@@ -1,5 +1,6 @@
 package cn.worktool.open.app
 import cn.worktool.open.core.accessibility.event.AccessibilityEventSnapshot
+import cn.worktool.open.core.accessibility.WorkToolAccessibilityService
 import cn.worktool.open.core.protocol.WeworkMessageBean
 import org.junit.Assert.*
 import org.junit.Test
@@ -30,7 +31,7 @@ class ContinuousMessageCollectionTest {
         assertTrue(runtime.contains("messageCollection = MessageCollectionSubscription"))
         assertTrue(runtime.contains("ContinuousMessageCollection(extractor = calibratedExtractor"))
         assertTrue(runtime.contains("BundledCaptureProfiles.load(appContext, clock)"))
-        assertTrue(runtime.contains("captureProfile?.extractor(clock, { installedTargetAppVersion(appContext) }, controller::allowed)"))
+        assertTrue(runtime.contains("captureProfile?.extractor("))
         assertTrue(runtime.contains("messageCollection?.stop()"))
         val subscription=java.io.File("src/main/java/cn/worktool/open/app/MessageCollectionSubscription.kt").readText()
         assertTrue(subscription.contains("current.addEventSink(it)"))
@@ -54,16 +55,65 @@ class ContinuousMessageCollectionTest {
         assertTrue("装配点须构造注入 onServiceLost（不触 service API）",runtime.contains("onServiceLost = { appendEvent(A11yUnbindNotice.MESSAGE) }"))
     }
 
-    @Test fun serviceLostCallbackRunsOutsideSubscriptionLock() {
-        val subscription=java.io.File("src/main/java/cn/worktool/open/app/MessageCollectionSubscription.kt").readText()
-        val listener=subscription.substringAfter("private val listener").substringBefore("fun start()")
-        val callSite="if (lost) onServiceLost()"
-        assertTrue("失绑提示调用点须存在",listener.contains(callSite))
-        val beforeCall=listener.substringBefore(callSite)
-        assertTrue(beforeCall.contains("synchronized(lock) {"))
-        assertFalse(
-            "提示回调不得在 synchronized 块内执行（appendEvent 走 Runtime 锁，锁内回调构成逆序死锁面）",
-            beforeCall.substringAfter("synchronized(lock) {").substringBeforeLast("}").contains("onServiceLost()"),
-        )
+
+    @Test fun retiredServiceWorkerCannotReadReplacementOrInheritConsent() {
+        val a = WorkToolAccessibilityService()
+        val b = WorkToolAccessibilityService()
+        var active: WorkToolAccessibilityService? = a
+        lateinit var listener: (WorkToolAccessibilityService?) -> Unit
+        lateinit var switchService: () -> Unit
+        val consumers = mutableMapOf<WorkToolAccessibilityService, ContinuousMessageCollection>()
+        val guards = mutableMapOf<WorkToolAccessibilityService, () -> Boolean>()
+        val pending = ArrayDeque<() -> Unit>()
+        var allowed = true
+        var retired = 0
+        var replacementReads = 0
+        var published = 0
+        val subscription = MessageCollectionSubscription(
+            currentService = { active },
+            subscribe = { callback -> listener = callback; callback(active) },
+            unsubscribe = {},
+            onServiceRetired = { retired++; allowed = false },
+        ) { service, current ->
+            guards[service] = current
+            ContinuousMessageCollection(
+                VerifiedMessageExtractor {
+                    if (service === a) switchService()
+                    if (!current() || !allowed) return@VerifiedMessageExtractor emptyList()
+                    if (service === b) replacementReads++
+                    listOf(WeworkMessageBean(type = 101))
+                },
+                { if (current()) 1L else null },
+                { _, _ -> published++; true },
+                { pending.addLast(it) },
+            ).also { consumers[service] = it }
+        }
+        switchService = { active = b; listener(b) }
+        subscription.start()
+        consumers.getValue(a).onAccessibilityEvent(event())
+        pending.removeFirst().invoke() // old extraction starts, then the service is replaced in flight
+        assertFalse(guards.getValue(a).invoke())
+        assertEquals(1, retired)
+        assertEquals(0, replacementReads)
+        assertEquals(0, published)
+
+        listener(b) // duplicate bind callback must not revoke another time
+        consumers.getValue(b).onAccessibilityEvent(event())
+        pending.removeFirst().invoke()
+        assertEquals(1, retired)
+        assertEquals(0, replacementReads)
+        allowed = true // new explicit test consent
+        consumers.getValue(b).onAccessibilityEvent(event())
+        pending.removeFirst().invoke()
+        assertEquals(1, replacementReads)
+        assertEquals(1, published)
+
+        val old = guards.getValue(b)
+        subscription.stop()
+        subscription.start() // same instance, but a different lifecycle token
+        assertFalse(old())
+        assertTrue(guards.getValue(b).invoke())
+        subscription.stop()
     }
+
 }

@@ -1,0 +1,16 @@
+{
+  "item": {
+    "type": 203,
+    "targetRoom": "synthetic-room",
+    "receivedContent": "合成消息🧪",
+    "nested": {
+      "unknown": -7,
+      "next": 9007199254740991
+    },
+    "epoch": 8,
+    "ts": 1794800000000,
+    "originalCreatedAt": 1794800000000
+  },
+  "canonicalPayload": "{\"nested\":{\"next\":9007199254740991,\"unknown\":-7},\"receivedContent\":\"合成消息🧪\",\"targetRoom\":\"synthetic-room\",\"type\":203}",
+  "payloadDigest": "083176db22faf0b0161986b6b60a32ede59d48009d114011a360e4026b6f1713"
+}

@@ -22,6 +22,10 @@
     "capabilities": {
       "type": "object",
       "properties": {
+        "sendAuthorityV1": {
+          "type": "boolean",
+          "description": "Optional internal ordinary-send authority extension. Only true with an encrypted session enables delivery of an owner-bound command."
+        },
         "clientVersion": {"type": "string", "minLength": 1, "maxLength": 32},
         "encryptTypeMax": {"type": "integer", "enum": [0, 2], "description": "0=仅明文 2=支持 AES-256-GCM"},
         "commands": {"type": "array", "items": {"type": "integer", "minimum": 11, "maximum": 999}, "description": "端侧声明可执行的指令 type 列表"}

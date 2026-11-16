@@ -3,6 +3,21 @@
  */
 package cn.worktool.open.app
 
+import cn.worktool.open.core.protocol.delivery.OrdinarySendAuthorityV1
+import cn.worktool.open.core.protocol.delivery.OrdinarySendClaim
+import cn.worktool.open.core.protocol.delivery.OrdinarySendClaimStore
+import cn.worktool.open.core.protocol.delivery.OrdinarySendOutcome
+import cn.worktool.open.feature.executor.commands.DurableSendAttempt
+import cn.worktool.open.feature.executor.commands.SendFaultKind
+import cn.worktool.open.feature.executor.commands.SendObservation
+import cn.worktool.open.feature.executor.commands.SendObservationFailure
+import cn.worktool.open.feature.executor.commands.SendScope
+import cn.worktool.open.feature.executor.commands.SendSnapshotV2
+import cn.worktool.open.feature.executor.commands.TrustedTextSendV2
+import cn.worktool.open.feature.executor.commands.TrustedTextUiV2
+import cn.worktool.open.feature.executor.commands.TrustedTextUiV2Diagnostics
+import cn.worktool.open.feature.executor.intent.CommandIntent
+
 import cn.worktool.open.feature.executor.diagnostic.terminalDetailsFor
 import cn.worktool.open.core.protocol.ControlFrame
 import cn.worktool.open.core.protocol.DeviceCredentials
@@ -154,6 +169,10 @@ class DeviceSessionLoop(
      */
     private val renegotiationSigner: ((deviceId: String, ts: Long, nonce: String) -> String)? = null,
     private val reliableMode: ReliableMode? = null,
+    private val ordinarySendClaims: OrdinarySendClaimStore? = null,
+    // The ordinary path needs its own reviewed target/account provision. Existing lab
+    // calibration is not valid evidence for this production configuration.
+    private val ordinaryTrustedSendV2: TrustedSendV2Configuration? = null,
     /** Unprovisioned in SessionRuntime. Requires reviewed UI evidence and reliable durable admission. */
     private val trustedText: TrustedTextConfiguration? = null,
     /** Synthetic-only experiment, deliberately not provisioned in SessionRuntime. */
@@ -228,6 +247,7 @@ class DeviceSessionLoop(
         /** 提交时刻连接代次（断连/重连推进；执行前须 hello-ready 且代次一致）。 */
         val connectionGeneration: Long,
         val configurationRevision: Long?,
+        val ordinarySendClaim: OrdinarySendClaim? = null,
     )
 
     /**
@@ -264,6 +284,7 @@ class DeviceSessionLoop(
             clientVersion = clientVersion,
             encryptTypeMax = if (sessionCrypto != null) 2 else 0,
             commands = registry.supportedTypes.sorted(),
+            ordinarySendAuthority = ordinarySendClaims != null,
         ),
         lastEpoch = { if(reliableMode == null) journal.appliedEpoch() else 0L },
         lastReceivedSeq = { lastReceivedSeq.get() },
@@ -291,9 +312,15 @@ class DeviceSessionLoop(
     @Volatile private var loopStopped = true
     private val reliableResumeGeneration=AtomicLong(0L)
     private val sendAuthorityLock = Any()
+    @Volatile private var ordinarySendStoreReady = false
 
     // Preparation may block on SQLite. Runtime performs it before publishing the loop.
     internal fun prepareStart() {
+        ordinarySendStoreReady = ordinarySendClaims?.let {
+            runCatching { it.recoverStarted() }.onFailure {
+                onEvent?.invoke("普通发送权限记录不可用")
+            }.isSuccess
+        } ?: false
         journal.pruneQuery503Receipts(clock())
         journal.expireSweepCaptureReceipts(clock()) // C1 合同 §1：journal 打开时 24h 过期清扫
     }
@@ -482,7 +509,7 @@ class DeviceSessionLoop(
             when {
                 bean.type in MessageTypes.V2_CONTROL_RANGE -> handleControlPayload(frame, bean)
                 duplicateReAck -> reAckOriginal(frame.meta.commandId)
-                else -> admitCommand(frame, bean)
+                else -> admitCommand(frame, bean, rawItems?.singleOrNull() as? JsonObject)
             }
         }
     }
@@ -604,60 +631,32 @@ class DeviceSessionLoop(
         fun senderV2(intent: cn.worktool.open.feature.executor.intent.CommandIntent.SendText):
             cn.worktool.open.feature.executor.commands.TrustedTextSendV2? {
             val config = trustedSendV2 ?: return null
-            val installed = config.installedTargetVersion()
-            val configured = config.scopeFor(intent.targetRoom, installed)
-            if (configured.device != mode.scope.deviceId || configured.device != credentials.deviceId) return null
             val admittedIntent = normalizer.normalize(codec.beans(record.body.getValue("payload")).single())
             if (admittedIntent !is NormalizedIntent.Valid || admittedIntent.intent != intent) return null
-            // Block 1a live identity binding: refuse (not block the whole session) when the
-            // evidence chain cannot bind the configured target to the observed window/tree.
-            var blockedReason = TrustedSendV2BlockedReason.NOT_ADJUDICATED
-            val provision = config.assembly.assemble(configured, intent.targetRoom, installed) { blockedReason = it }
-            if (provision == null) {
-                onEvent?.invoke("Trusted send V2 not provisioned for commandId=${record.id} reason=$blockedReason; 203 stays blocked for this command")
-                return null
-            }
-            val scoped = provision.scope
-            val attempt = object : cn.worktool.open.feature.executor.commands.DurableSendAttempt {
-                override fun claim(request: cn.worktool.open.feature.executor.intent.CommandIntent.SendText,
-                    scope: cn.worktool.open.feature.executor.commands.SendScope): Boolean = synchronized(sendAuthorityLock) {
-                    if (!valid() || consumed || request != intent || scope != scoped) return@synchronized false
-                    val persisted = mode.journal.command(record.id) ?: return@synchronized false
-                    if (persisted.state != CommandState.STARTED || persisted.canonical != record.canonical) return@synchronized false
-                    consumed = true
-                    true
-                }
-            }
-            fun <T> mutate(action: () -> T): T? {
-                var result: T? = null
-                session.withReliableReady {
+            if (mode.scope.deviceId != credentials.deviceId) return null
+            return makeTrustedV2Sender(config, intent, record.id,
+                active = { synchronized(sendAuthorityLock) { valid() } },
+                read = { snapshot -> synchronized(sendAuthorityLock) { if (valid()) snapshot() else null } },
+                consume = {
                     synchronized(sendAuthorityLock) {
-                        if (valid() && consumed) result = action()
+                        if (!valid() || consumed) return@synchronized false
+                        val persisted = mode.journal.command(record.id)
+                        if (persisted?.state != CommandState.STARTED || persisted.canonical != record.canonical)
+                            return@synchronized false
+                        consumed = true
+                        true
                     }
-                }
-                return result
-            }
-            val inner = provision.ui
-            val innerDiagnostics = inner as? cn.worktool.open.feature.executor.commands.TrustedTextUiV2Diagnostics
-            fun authorityLost(): cn.worktool.open.feature.executor.commands.SendObservationFailure? =
-                if (!valid()) cn.worktool.open.feature.executor.commands.SendObservationFailure(
-                    cn.worktool.open.feature.executor.commands.SendFaultKind.AUTHORITY_LOST,
-                    "durable authority, session validity or permission lost mid-flight",
-                ) else null
-            val guardedUi = object : cn.worktool.open.feature.executor.commands.TrustedTextUiV2,
-                cn.worktool.open.feature.executor.commands.TrustedTextUiV2Diagnostics {
-                override fun snapshot() = synchronized(sendAuthorityLock) {
-                    if (valid()) inner.snapshot() else null
-                }
-                override fun inputIfUnchanged(before: cn.worktool.open.feature.executor.commands.SendSnapshotV2, text: String) =
-                    mutate { inner.inputIfUnchanged(before, text) } == true
-                override fun sendIfUnchanged(before: cn.worktool.open.feature.executor.commands.SendSnapshotV2) =
-                    mutate { inner.sendIfUnchanged(before) } == true
-                override fun pause() = inner.pause()
-                override fun lastObservationFailure() =
-                    authorityLost() ?: innerDiagnostics?.lastObservationFailure()
-            }
-            return cn.worktool.open.feature.executor.commands.TrustedTextSendV2(guardedUi, attempt, scoped)
+                },
+                mutate = { action ->
+                    var applied = false
+                    session.withReliableReady {
+                        synchronized(sendAuthorityLock) {
+                            if (valid() && consumed) applied = action()
+                        }
+                    }
+                    applied
+                },
+            )
         }
 
         /**
@@ -766,7 +765,7 @@ class DeviceSessionLoop(
     }
 
     /** E09 门禁：持久化 + commandId 去重 + epoch 拒旧 + U4 TTL 过期跳过，先于副作用。 */
-    private fun admitCommand(frame: V2Frame, bean: WeworkMessageBean) {
+    private fun admitCommand(frame: V2Frame, bean: WeworkMessageBean, raw: JsonObject?) {
         val commandId = frame.meta.commandId
         if (commandId.isEmpty()) {
             onEvent?.invoke("业务载荷缺 meta.commandId → 拒收 type=${bean.type}")
@@ -787,6 +786,9 @@ class DeviceSessionLoop(
             pendingRefusal = EXEC_ERROR_QUERY_RECEIPT_UNSUPPORTED to
                 "queryReceiptVersion=${bean.extras["queryReceiptVersion"]} 不支持（本端仅数值 v${QUERY503_RECEIPT_VERSION}）"
         }
+        val sendClaim = if (ordinarySendClaims != null && bean.type == 203 && frame.encryptType == 2 &&
+            frame.socketType == MessageTypes.SOCKET_MESSAGE_LIST && raw != null
+        ) OrdinarySendAuthorityV1.parse(raw, frame.meta, credentials.deviceId, baseUrl, clock()) else null
         pendingCommand = AdmittedCommand(
             commandId = commandId,
             type = bean.type,
@@ -797,6 +799,7 @@ class DeviceSessionLoop(
             loopGeneration = reliableResumeGeneration.get(),
             connectionGeneration = session.queryOutputGeneration(),
             configurationRevision = configurationVersion(),
+            ordinarySendClaim = sendClaim,
         )
         try {
             val decision = gate.apply(
@@ -1031,6 +1034,121 @@ class DeviceSessionLoop(
         }
     }
 
+    private fun makeTrustedV2Sender(
+        config: TrustedSendV2Configuration,
+        intent: CommandIntent.SendText,
+        commandId: String,
+        active: () -> Boolean,
+        read: (() -> SendSnapshotV2?) -> SendSnapshotV2?,
+        consume: () -> Boolean,
+        mutate: (() -> Boolean) -> Boolean,
+    ): TrustedTextSendV2? {
+        if (!active()) return null
+        val installed = config.installedTargetVersion()
+        val configured = config.scopeFor(intent.targetRoom, installed)
+        if (configured.device != credentials.deviceId) return null
+        val provision = config.assembly.assemble(configured, intent.targetRoom, installed) { reason ->
+            onEvent?.invoke("Trusted send V2 unavailable commandId=$commandId reason=$reason")
+        } ?: return null
+        val attempt = object : DurableSendAttempt {
+            override fun claim(request: CommandIntent.SendText, scope: SendScope): Boolean =
+                request == intent && scope == provision.scope && consume()
+        }
+        val inner = provision.ui
+        val diagnostics = inner as? TrustedTextUiV2Diagnostics
+        val guarded = object : TrustedTextUiV2, TrustedTextUiV2Diagnostics {
+            override fun snapshot() = read(inner::snapshot)
+            override fun inputIfUnchanged(before: SendSnapshotV2, text: String) =
+                mutate { inner.inputIfUnchanged(before, text) }
+            override fun sendIfUnchanged(before: SendSnapshotV2) = mutate { inner.sendIfUnchanged(before) }
+            override fun pause() = inner.pause()
+            override fun lastObservationFailure() = if (active()) diagnostics?.lastObservationFailure() else
+                SendObservationFailure(SendFaultKind.AUTHORITY_LOST, "send claim no longer current")
+        }
+        return TrustedTextSendV2(guarded, attempt, provision.scope)
+    }
+
+    /** Normalized ordinary 203 never reaches the legacy registry execution path. */
+    private fun executeOrdinarySend(ctx: AdmittedCommand, intent: CommandIntent.SendText, startedAt: Long) {
+        val store = ordinarySendClaims ?: return
+        fun report(localSent: Boolean, reason: String?) {
+            ledger(ctx.commandId, ctx.epoch, started = localSent,
+                outcome = if (localSent) "success" else "never_started")
+            reportResult(ctx.commandId, ctx.type, if (localSent) 0 else ExecutorErrorCodes.ACTION_REJECTED,
+                reason, null, clock() - startedAt, success = localSent, localTextSent = localSent, epoch = ctx.epoch)
+        }
+        val claim = ctx.ordinarySendClaim
+        if (claim == null) {
+            report(false, "NOT_ATTEMPTED: missing verified send authority")
+            return
+        }
+        fun valid(): Boolean {
+            val now = clock()
+            val ttl = expiredTtlMillis?.invoke()
+            return ordinarySendStoreReady && !loopStopped && ctx.loopGeneration == reliableResumeGeneration.get() &&
+                ctx.configurationRevision != null && configurationVersion() == ctx.configurationRevision &&
+                !pauseManager.isPaused() && now in claim.createdAt until claim.expiresAt &&
+                (ttl == null || ttl <= 0 || now - claim.createdAt < ttl)
+        }
+        if (!valid() || !session.canClaimOrdinarySend(ctx.connectionGeneration, claim.tokenVersion)) {
+            report(false, "NOT_ATTEMPTED: send authority is unavailable or expired")
+            return
+        }
+        try {
+            if (!store.begin(claim, clock())) {
+                onEvent?.invoke("Ordinary send claim refused or already retained; no retry")
+                return
+            }
+            var consumed = false
+            fun withCurrent(block: () -> Boolean): Boolean =
+                session.withOrdinarySendReady(ctx.connectionGeneration, claim.tokenVersion) {
+                    synchronized(sendAuthorityLock) {
+                        valid() && store.isStarted(claim) && block()
+                    }
+                }
+            var result = OrdinarySendOutcome.UNKNOWN
+            try {
+                val config = ordinaryTrustedSendV2
+                if (withCurrent { true }) {
+                    val sender = config?.let {
+                        makeTrustedV2Sender(it, intent, ctx.commandId,
+                            active = { withCurrent { true } },
+                            read = { snapshot ->
+                                var observed: SendSnapshotV2? = null
+                                withCurrent { observed = snapshot(); true }
+                                observed
+                            },
+                            consume = { withCurrent { if (consumed) false else { consumed = true; true } } },
+                            mutate = { action -> withCurrent { consumed && action() } },
+                        )
+                    }
+                    result = when (sender?.execute(intent)?.observation) {
+                        SendObservation.LOCAL_SENT -> OrdinarySendOutcome.LOCAL_SENT
+                        SendObservation.UNKNOWN, SendObservation.LOCAL_FAILED -> OrdinarySendOutcome.UNKNOWN
+                        else -> OrdinarySendOutcome.NOT_ATTEMPTED
+                    }
+                    // If authority vanished between the last observation and persistence,
+                    // leave uncertainty rather than reporting a fresh successful execution.
+                    if (!withCurrent { true }) result = OrdinarySendOutcome.UNKNOWN
+                }
+            } finally {
+                if (result == OrdinarySendOutcome.LOCAL_SENT) {
+                    if (!withCurrent { store.finish(claim, OrdinarySendOutcome.LOCAL_SENT) }) {
+                        result = OrdinarySendOutcome.UNKNOWN
+                        store.finish(claim, result)
+                    }
+                } else if (!store.finish(claim, result)) result = OrdinarySendOutcome.UNKNOWN
+            }
+            when (result) {
+                OrdinarySendOutcome.LOCAL_SENT -> report(true, null)
+                OrdinarySendOutcome.NOT_ATTEMPTED -> report(false, "NOT_ATTEMPTED: reviewed send provision unavailable")
+                OrdinarySendOutcome.UNKNOWN -> onEvent?.invoke("Ordinary send execution UNKNOWN; no retry")
+            }
+        } catch (_: Exception) {
+            onEvent?.invoke("Ordinary send execution or storage UNKNOWN; no retry")
+        }
+    }
+
     private fun executeCommandOwned(ctx: AdmittedCommand, textAuthority: ClaimedTextAuthority?) {
         val commandId = ctx.commandId
         val type = ctx.type
@@ -1082,6 +1200,10 @@ class DeviceSessionLoop(
             return
         }
         val target = normalized.intent.targetDescription
+        if (type == 203 && ordinarySendClaims != null && reliableMode == null) {
+            executeOrdinarySend(ctx, normalized.intent as CommandIntent.SendText, startedAt)
+            return
+        }
         var textResult: cn.worktool.open.feature.executor.commands.TextSendResult? = null
         val textIntent = normalized.intent as? cn.worktool.open.feature.executor.intent.CommandIntent.SendText
         val experimentalSender = textIntent?.let { textAuthority?.bestEffort(it) }

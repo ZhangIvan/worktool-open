@@ -84,7 +84,7 @@ class CaptureChainEndToEndTest {
             { fixtureVersion },
             { name -> if (name == "message-text-original-profile.json") descriptor else reviewBytes() },
             { now },
-        )!!
+        ).profile!!
     }
 
     // ---- synthetic page tree (OriginalApkTextTreeProfile parse shape) ----
