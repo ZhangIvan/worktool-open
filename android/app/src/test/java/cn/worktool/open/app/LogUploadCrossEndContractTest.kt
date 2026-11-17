@@ -71,8 +71,10 @@ class LogUploadCrossEndContractTest {
     }
 
     @Test fun goActualResponseBytesAreAcceptedAndBusinessCodesFail() {
-        val directory = System.getenv("WT_CLIENTLOG_HTTP_FIXTURES") ?: return // env 门控（R0 纪律）
-        val bytes = File(directory, "clientlog-response-go-actual.json").readBytes()
+        // env 门控（R0 recovery 同款 assumeNotNull 纪律：未设 env 如实计 skip，不静默通过）
+        val directory = System.getenv("WT_CLIENTLOG_HTTP_FIXTURES")
+        org.junit.Assume.assumeNotNull(directory)
+        val bytes = File(directory!!, "clientlog-response-go-actual.json").readBytes()
         assertTrue(
             DevicePortImpls.LogUpload({ auth() }, capturingClient({}, code = 200, body = String(bytes)))
                 .uploadLogZip("synthetic.zip", byteArrayOf(80, 75)),

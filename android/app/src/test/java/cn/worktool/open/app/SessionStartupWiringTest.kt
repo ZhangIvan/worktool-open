@@ -8,7 +8,9 @@ class SessionStartupWiringTest {
         val runtime = source("SessionRuntime")
         val enqueue = runtime.substringAfter("private fun enqueueStart").substringBefore("private fun assembleStart")
         assertTrue(enqueue.contains("startupWorker.execute"))
-        assertTrue(enqueue.contains("assembleStart(loaded.first, loaded.second, ticket, pairedCrypto, identityRevision)"))
+        // 2026-11-17：R1（896254f）给 assembleStart 增加了 requireReliable 换发围栏参数；
+        // 本文本断言当时未同步且未进该轮定向回归（预存在红，本轮全量回归捕获后修正）。
+        assertTrue(enqueue.contains("assembleStart(loaded.first, loaded.second, ticket, pairedCrypto, identityRevision, requireReliable)"))
         assertTrue(runtime.indexOf("l.prepareStart()") < runtime.indexOf("startGate.activate(ticket)"))
         val activation = runtime.substringAfter("startGate.activate(ticket)").substringBefore("catch (error:")
         assertFalse(activation.contains("loadSeed"))
