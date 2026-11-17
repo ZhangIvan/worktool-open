@@ -1,0 +1,61 @@
+{
+  "_comment": "WP-5 2026-11-17: 904 journal-replay outcome vocabulary, single source of truth. Producers: Android DeviceSessionLoop ledger()/sendJournalReplay literals. Consumer: server scheduler ReconcileJournal. Device-reported refusal outcomes are evidence only: they never auto-finalize a command (execution_unknown semantics unchanged; only persistent evidence finalizes). Tests on both ends consume this file.",
+  "version": 1,
+  "outcomes": [
+    {
+      "value": "",
+      "semantics": "no outcome information; started-only or empty entry",
+      "serverAction": "started-edge advance when Started else journal_ignored"
+    },
+    {
+      "value": "success",
+      "semantics": "persistent terminal success evidence",
+      "serverAction": "handleResultTx success"
+    },
+    {
+      "value": "failure",
+      "semantics": "persistent terminal failure evidence",
+      "serverAction": "handleResultTx failure"
+    },
+    {
+      "value": "never_started",
+      "semantics": "epoch evidence the command never started (E13)",
+      "serverAction": "reconcile_unstarted edge to failed"
+    },
+    {
+      "value": "result_persisted",
+      "semantics": "reliable lane completed with its own persisted result entry; journal is supplementary",
+      "serverAction": "journal_result_persisted audit plus started-edge advance"
+    },
+    {
+      "value": "skipped_expired",
+      "semantics": "device skipped without executing: expired",
+      "serverAction": "journal_skipped_expired audit, no state transition"
+    },
+    {
+      "value": "refused_queue_full",
+      "semantics": "device refused without executing: queue full",
+      "serverAction": "journal_refused_queue_full audit, no state transition"
+    },
+    {
+      "value": "unsupported_query_receipt",
+      "semantics": "device cannot produce a query receipt for this kind",
+      "serverAction": "journal_unsupported_query_receipt audit, no state transition"
+    },
+    {
+      "value": "dropped_stopped",
+      "semantics": "device dropped the command on user stop",
+      "serverAction": "journal_dropped_stopped audit, no state transition"
+    },
+    {
+      "value": "refused_connection_superseded",
+      "semantics": "device refused: superseded by a newer connection generation",
+      "serverAction": "journal_refused_connection_superseded audit, no state transition"
+    },
+    {
+      "value": "device_dry_run",
+      "semantics": "device executed a dry-run plan with zero side effects (FR-54); the real terminal state arrives via the actual result path",
+      "serverAction": "journal_device_dry_run audit, no state transition"
+    }
+  ]
+}

@@ -338,7 +338,7 @@ W-M3R 真机回归暴露的三方不一致（Go 产 hello_ack / python 收 / Kot
 | 901 CREDENTIAL_ROTATE | `control-payload.schema.json#/definitions/credentialRotate`（**新**） | `{type:901, deviceToken(hex64), tokenVersion(≥2), serverX25519PublicKey(hex64)}`，additionalProperties:false |
 | 902 CREDENTIAL_REVOKED | `…/credentialRevoked`（**新**） | `{type:902}`，撤销后版本由 `meta.tokenVersion` 承载 |
 | 903 RESYNC_REQUEST | `…/resyncRequest`（**新**） | `{type:903}`（Go 现产形态为基准） |
-| 904 JOURNAL_REPLAY 补报（端→云） | `…/journalReplay`（**新**） | `{type:904, entries:[{commandId(uuid), epoch(≥0), started(bool), outcome("" \| success \| failure \| never_started), source(local \| server)}]}` |
+| 904 JOURNAL_REPLAY 补报（端→云） | `…/journalReplay`（**新**） | `{type:904, entries:[{commandId(uuid), epoch(≥0), started(bool), outcome(词表), source(local \| durable_reliable_v1 \| server)}]}`；outcome 词表唯一事实源=`fixtures/journal-outcome-vocabulary.json`（WP-5 2026-11-17：""、success、failure、never_started、result_persisted、skipped_expired、refused_queue_full、unsupported_query_receipt、dropped_stopped、refused_connection_superseded、device_dry_run；设备明确报告的拒绝类是证据不是终态，服务端逐值留审计、不自动定性） |
 | 904 JOURNAL_REPLAY 请求（云→端） | `…/journalRequest`（**新**） | `{type:904, request:"journal_replay"}`（Go 现产形态为基准） |
 | 904 capture_scope_v1 请求（端→云，EX-15） | `capture-scope.schema.json#/definitions/captureScopeRequest`（**v1.3.0 新**，独立 schema 文件） | `{type:904, request:"capture_scope_v1", nonce(32 位小写 hex)}`；直达加密控制交换（§5.7.4），不入 control-payload oneOf |
 | 904 capture_scope_v1 应答（云→端，EX-15） | `…/definitions/captureScopeReply`（**v1.3.0 新**） | `{type:904, request:"capture_scope_v1", nonce(回显), status, serverTime, leaseExpiresAt, scopes≤16}`；签名帧 socketType=2 直发（§5.7.4） |

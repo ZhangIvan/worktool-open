@@ -846,8 +846,20 @@ type JournalEntry struct {
 	CommandID string `json:"commandId"`
 	Epoch     int64  `json:"epoch"`
 	Started   bool   `json:"started"`
-	Outcome   string `json:"outcome"` // "" | success | failure | never_started
-	Source    string `json:"source"`  // local（离线合并）/ server
+	Outcome   string `json:"outcome"` // 词表=protocol/fixtures/journal-outcome-vocabulary.json（WP-5）
+	Source    string `json:"source"`  // local（离线合并）/ durable_reliable_v1 / server
+}
+
+// journalRefusalAudit（WP-5 2026-11-17）：设备明确报告的"未执行拒绝"类 outcome →
+// 专属审计键。这些是证据不是终态：不迁移状态、不自动定性（仅持久证据可定性，
+// execution_unknown 语义保持），也绝不落入通用 journal_ignored 被吞。
+var journalRefusalAudit = map[string]string{
+	"skipped_expired":               "journal_skipped_expired",
+	"refused_queue_full":            "journal_refused_queue_full",
+	"unsupported_query_receipt":     "journal_unsupported_query_receipt",
+	"dropped_stopped":               "journal_dropped_stopped",
+	"refused_connection_superseded": "journal_refused_connection_superseded",
+	"device_dry_run":                "journal_device_dry_run",
 }
 
 // ReconcileJournal 处理端侧 journal 补报（E09/E12/E13/E14，重连触发对账入口）。
@@ -913,8 +925,20 @@ func (s *Service) reconcileOne(ctx context.Context, ent JournalEntry) error {
 				return nil
 			}
 			return err
+		case journalRefusalAudit[ent.Outcome] != "":
+			// WP-5：设备明确拒绝且未执行——逐值留痕；状态保持等待持久证据/对账。
+			return s.db.InsertAudit(ctx, tx, journalRefusalAudit[ent.Outcome], ent.CommandID,
+				"设备明确报告未执行："+ent.Outcome+"（证据留痕，不自动定性）", now)
 		case ent.Started:
 			// 仅启动证据：E05→E09 走齐（若可行），不停留在 dispatched/acked
+			if ent.Outcome == "result_persisted" {
+				// WP-5：可靠车道补报——结果本体经独立持久面（reliable_result_v1）落库，
+				// 此处显式登记后照常作启动证据推进。
+				if err := s.db.InsertAudit(ctx, tx, "journal_result_persisted", ent.CommandID,
+					"可靠面已有持久结果条目；补报仅作启动证据", now); err != nil {
+					return err
+				}
+			}
 			if cmd.State == "dispatched" {
 				if e, ok := s.m.EdgeFor("dispatched", "transport_ack"); ok {
 					if err := s.applyEdge(ctx, tx, &cmd, e, "journal=started", now); err != nil {
@@ -931,7 +955,12 @@ func (s *Service) reconcileOne(ctx context.Context, ent JournalEntry) error {
 			}
 			return nil
 		default:
-			return s.db.InsertAudit(ctx, tx, "journal_ignored", ent.CommandID, "无启动/结果字段的空条目", now)
+			if ent.Outcome == "" {
+				return s.db.InsertAudit(ctx, tx, "journal_ignored", ent.CommandID, "无启动/结果字段的空条目", now)
+			}
+			// WP-5：词表外未知值——显式留痕，不谎称空条目。
+			return s.db.InsertAudit(ctx, tx, "journal_ignored", ent.CommandID,
+				"未识别 outcome="+ent.Outcome+"（词表外，留痕人工核）", now)
 		}
 	})
 }
