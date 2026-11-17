@@ -86,7 +86,6 @@ class ReliablePlaneVisibilityTest {
         val visible = line(running = true, assembled = true, hasLane = true, hold = mode.heldReason)
         assertEquals("可靠面：暂停（storage_or_protocol_failure:sqlite）", visible)
         assertTrue(mode.heldReason != null)
-        assertNull(null) // keep import balance; real null assertions are above
     }
 
     /** 最小 ReliableJournal 替身：只承载 ReliableMode 所需，不涉 SQLite 持久性。 */

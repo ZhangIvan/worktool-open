@@ -176,6 +176,10 @@ class FixtureSuiteTest {
             "control-payload.904-request.json",
             "exec-callback.success.json",
             "hmac-vector.json",
+            // 2026-11-17 WP-5 AUD：904 journal outcome 词表唯一事实源（端=DeviceSessionLoop
+            // 字面量，云=ReconcileJournal 行为）。双端测试消费：Go scheduler
+            // journal_outcome_test.go / Kotlin app JournalOutcomeVocabularyTest。
+            "journal-outcome-vocabulary.json",
             "ordinary-send-authority-v1.json",
             // 2026-11-17 WP-6 AUD：新增 LOCAL_SENT 跨端契约样本（Android metaJson 产端
             // 形状 ↔ 管理台 hasLocalSendEvidence 判定输入）。双端消费同一文件：本清单登记
