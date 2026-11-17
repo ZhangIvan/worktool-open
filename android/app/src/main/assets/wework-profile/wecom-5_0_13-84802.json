@@ -139,5 +139,205 @@
       },
       "chain": []
     }
-  ]
+  ],
+  "_structuralAssertions": [
+    {
+      "id": "nav01-message-tab",
+      "kind": "exists",
+      "fixture": "message-home-synthetic.xml",
+      "selector": {
+        "rid": "ibi",
+        "text": "消息"
+      },
+      "expect": 1
+    },
+    {
+      "id": "nav02-contacts-tab",
+      "kind": "exists",
+      "fixture": "message-home-synthetic.xml",
+      "selector": {
+        "rid": "ibi",
+        "text": "通讯录"
+      },
+      "expect": 1
+    },
+    {
+      "id": "nav03-menu-entry",
+      "kind": "exists",
+      "fixture": "message-home-synthetic.xml",
+      "selector": {
+        "rid": "o7p"
+      },
+      "expect": 1
+    },
+    {
+      "id": "drawer04-container",
+      "kind": "exists",
+      "fixture": "drawer-synthetic.xml",
+      "selector": {
+        "rid": "mfv"
+      },
+      "expect": 1
+    },
+    {
+      "id": "detail05-title",
+      "kind": "exists",
+      "fixture": "profile-fields-synthetic.xml",
+      "selector": {
+        "rid": "o64",
+        "text": "个人信息"
+      },
+      "expect": 1
+    },
+    {
+      "id": "detail06-name-entry",
+      "kind": "exists",
+      "fixture": "profile-detail-synthetic.xml",
+      "selector": {
+        "rid": "n8x"
+      },
+      "expect": 1
+    },
+    {
+      "id": "detail07-card",
+      "kind": "exists",
+      "fixture": "profile-detail-synthetic.xml",
+      "selector": {
+        "rid": "n85"
+      },
+      "expect": 1
+    },
+    {
+      "id": "fields08-list",
+      "kind": "exists",
+      "fixture": "profile-fields-synthetic.xml",
+      "selector": {
+        "rid": "j_9"
+      },
+      "expect": 1
+    },
+    {
+      "id": "fields-name-row",
+      "kind": "ancestor",
+      "fixture": "profile-fields-synthetic.xml",
+      "selector": {
+        "rid": "cxu",
+        "text": "姓名"
+      },
+      "ancestorRid": "j_f",
+      "maxDepth": 6
+    },
+    {
+      "id": "fields-name-value",
+      "kind": "rightValue",
+      "fixture": "profile-fields-synthetic.xml",
+      "selector": {
+        "rid": "cxu",
+        "text": "姓名"
+      },
+      "ancestorRid": "j_f",
+      "valueRid": "cxt",
+      "expect": 1,
+      "requireText": true
+    },
+    {
+      "id": "fields-alias-row",
+      "kind": "ancestor",
+      "fixture": "profile-fields-synthetic.xml",
+      "selector": {
+        "rid": "cx8",
+        "text": "别名"
+      },
+      "ancestorRid": "cxi",
+      "maxDepth": 6
+    },
+    {
+      "id": "fields-alias-value",
+      "kind": "rightValue",
+      "fixture": "profile-fields-synthetic.xml",
+      "selector": {
+        "rid": "cx8",
+        "text": "别名"
+      },
+      "ancestorRid": "cxi",
+      "valueRid": "cxt",
+      "expect": 1,
+      "requireText": true
+    },
+    {
+      "id": "fields-gender-row",
+      "kind": "ancestor",
+      "fixture": "profile-fields-synthetic.xml",
+      "selector": {
+        "rid": "cx8",
+        "text": "性别"
+      },
+      "ancestorRid": "cxi",
+      "maxDepth": 6
+    },
+    {
+      "id": "fields-gender-value",
+      "kind": "rightValue",
+      "fixture": "profile-fields-synthetic.xml",
+      "selector": {
+        "rid": "cx8",
+        "text": "性别"
+      },
+      "ancestorRid": "cxi",
+      "valueRid": "cxt",
+      "expect": 1,
+      "requireText": true
+    },
+    {
+      "id": "fields-showname-row",
+      "kind": "ancestor",
+      "fixture": "profile-fields-synthetic.xml",
+      "selector": {
+        "rid": "cxu",
+        "contains": "对外信息显示"
+      },
+      "ancestorRid": "j_a",
+      "maxDepth": 6
+    },
+    {
+      "id": "fields-worksign-row",
+      "kind": "ancestor",
+      "fixture": "profile-fields-synthetic.xml",
+      "selector": {
+        "rid": "cxu",
+        "text": "工作签名"
+      },
+      "ancestorRid": "jkq",
+      "maxDepth": 6
+    },
+    {
+      "id": "fields-corporation-row",
+      "kind": "ancestor",
+      "fixture": "profile-fields-synthetic.xml",
+      "selector": {
+        "rid": "cxu",
+        "text": "所在企业"
+      },
+      "ancestorRid": "jk9",
+      "maxDepth": 6
+    },
+    {
+      "id": "fields-job-row",
+      "kind": "ancestor",
+      "fixture": "profile-fields-synthetic.xml",
+      "selector": {
+        "rid": "cxu",
+        "text": "职务"
+      },
+      "ancestorRid": "j_e",
+      "maxDepth": 6
+    }
+  ],
+  "_provenance": {
+    "origin": "DEVICE_CALIBRATED",
+    "descriptorSha256": null,
+    "reviewRecord": null,
+    "signOff": null,
+    "_note": "v2 解析器落地时改名为 structuralAssertions/provenance 并升 version"
+  }
 }

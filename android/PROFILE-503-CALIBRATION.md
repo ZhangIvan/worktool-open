@@ -3,7 +3,10 @@
 Exact target: `com.tencent.wework`, versionName `5.0.13`, versionCode `84802`.
 Production admission requires the exact package/build and the SHA-256 of packaged
 `app/src/main/assets/wework-profile/wecom-5_0_13-84802.json`:
-`af6c240455d2eb8bea43176dfcc9630d08b7634c4e0f0f61bd04ed07bd26c8ac`.
+`289a14a7e026e036a1628c24a70f4a1fb8912ab3257701a092c4abc8b8824bd5`
+(2026-11-17: asset gained `_`-prefixed structural assertions per docs/calib/README.md
+sec4; selectors unchanged; prior pinned digest was
+`af6c240455d2eb8bea43176dfcc9630d08b7634c4e0f0f61bd04ed07bd26c8ac`).
 No rule download, default-selector fallback, wider compatibility range, or extra permission.
 The legacy synthetic profile fixture remains test-only; it is not a production catalog entry.
 

@@ -123,10 +123,12 @@ internal class ProductionProfileRules(
 
         // Reviewed against 2026-11-09 important-only device evidence; exact build only.
         // Historical 501/502 results and broad UI compatibility ranges do not qualify a 503 entry.
+        // 2026-11-17 asset gained _-prefixed structural assertions (asset-as-assertion-source,
+        // docs/calib/README.md sec4); reviewed bytes re-pinned, selectors unchanged.
         private val CALIBRATED_REQUIRED = cn.worktool.open.feature.executor.commands.CalibratedMyInfoExecutor.SELECTORS
         private val REVIEWED_ASSETS: List<ReviewedAsset> = listOf(ReviewedAsset(
             WeComBuild(PACKAGE, "5.0.13", 84802L), "wework-profile/wecom-5_0_13-84802.json",
-            "af6c240455d2eb8bea43176dfcc9630d08b7634c4e0f0f61bd04ed07bd26c8ac"))
+            "289a14a7e026e036a1628c24a70f4a1fb8912ab3257701a092c4abc8b8824bd5"))
 
         private fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
             .digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
