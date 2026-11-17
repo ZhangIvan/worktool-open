@@ -1,0 +1,17 @@
+--069a9428-4b11-4985-a9a4-ecc05cb20d0d
+Content-Disposition: form-data; name="clientVersion"
+Content-Length: 5
+
+0.1.0
+--069a9428-4b11-4985-a9a4-ecc05cb20d0d
+Content-Disposition: form-data; name="deviceInfo"
+Content-Length: 9
+
+Android ?
+--069a9428-4b11-4985-a9a4-ecc05cb20d0d
+Content-Disposition: form-data; name="file"; filename="synthetic.zip"
+Content-Type: application/zip
+Content-Length: 6
+
+PK
+--069a9428-4b11-4985-a9a4-ecc05cb20d0d--

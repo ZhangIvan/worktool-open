@@ -1,0 +1,7 @@
+Exported from the real Android DevicePortImpls.LogUpload OkHttp producer (JVM unit test,
+synthetic environment: AppInfo.VERSION constant, Build.VERSION.RELEASE reads as null so
+deviceInfo carries "?"). One-shot capture of the actual multipart request bytes including
+this run's random boundary and the exact Content-Type OkHttp emits; no payload edits.
+Companion file clientlog-kotlin-actual.contenttype holds the Content-Type line.
+SHA256(multipart)=0bfa1861d2d7413a0bf3919a86983870d27169882165f29d471a4e55c9e4a667 (458 bytes)
+Synthetic data only; producer commit lineage: WP-8 2026-11-17, branch codex/zcode-offline-20261117.
