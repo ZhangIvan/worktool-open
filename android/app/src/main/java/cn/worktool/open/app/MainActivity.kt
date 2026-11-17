@@ -415,7 +415,7 @@ class MainActivity : Activity() {
         stop.isEnabled = runtime.isStartingOrRunning()
         findViewById<TextView>(R.id.main_collection_status).text = listOfNotNull(
             runtime.securityConfigurationDiagnostic(), runtime.trustedSendDiagnostic(),
-            runtime.messageCollectionDiagnostic()).joinToString("\n")
+            runtime.messageCollectionDiagnostic(), runtime.reliablePlaneDiagnostic()).joinToString("\n")
         val attempts = runtime.reconnectAttempts()
         if (runtime.isStarting()) {
             statusText.setText(R.string.main_status_starting)
@@ -423,6 +423,7 @@ class MainActivity : Activity() {
             statusText.setText(R.string.main_status_handshaking)
         } else if (!runtime.isRunning() && runtime.startupFailure != null) {
             statusText.setText(when (runtime.startupFailure) {
+                SessionRuntime.StartupFailure.FOREGROUND_FAILED -> R.string.main_start_foreground_failed
                 SessionRuntime.StartupFailure.CREDENTIALS_UNAVAILABLE -> R.string.main_start_missing_credentials
                 else -> R.string.main_start_failed
             })

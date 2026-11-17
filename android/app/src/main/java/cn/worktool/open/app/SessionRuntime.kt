@@ -172,6 +172,17 @@ class SessionRuntime(
         messageCollection?.diagnostic() ?: "未就绪：持续消息采集未启动"
     }
 
+    /** WP-3（2026-11-17）：状态卡可靠面行——只读快照，不推断在线/业务状态。 */
+    fun reliablePlaneDiagnostic(): String {
+        val l = synchronized(lock) { loop }
+        return reliableStatusLine(
+            running = l != null,
+            assembled = ReliablePlaneAssembly.assembled(appContext),
+            hasLane = l?.hasReliableLane ?: false,
+            holdReason = l?.reliableHoldReason(),
+        )
+    }
+
     fun isRunning(): Boolean = synchronized(lock) { loop != null }
 
     /**
@@ -210,7 +221,7 @@ class SessionRuntime(
         return false
     }
 
-    enum class StartupFailure { CREDENTIALS_UNAVAILABLE, PREPARATION_FAILED }
+    enum class StartupFailure { CREDENTIALS_UNAVAILABLE, PREPARATION_FAILED, FOREGROUND_FAILED }
     @Volatile var startupFailure: StartupFailure? = null
         private set
     fun isStarting(): Boolean = startGate.pending()
@@ -254,7 +265,7 @@ class SessionRuntime(
 
     internal fun foregroundFailed() {
         stop()
-        startupFailure = StartupFailure.PREPARATION_FAILED
+        startupFailure = StartupFailure.FOREGROUND_FAILED
         appendEvent("前台服务不可用，会话已停止；请返回应用检查系统限制后明确重试")
     }
 
@@ -784,6 +795,16 @@ class SessionRuntime(
     }
 }
 
+
+/** WP-3（2026-11-17）：状态卡可靠面行纯函数（JVM 可测全分支）。
+ *  只描述事实，不推断在线/业务状态。 */
+internal fun reliableStatusLine(running: Boolean, assembled: Boolean, hasLane: Boolean, holdReason: String?): String = when {
+    !running -> "可靠面：会话未运行"
+    !assembled -> "可靠面：未装配（生产默认关闭）"
+    !hasLane -> "可靠面：本次会话为普通车道（未协商）"
+    holdReason != null -> "可靠面：暂停（$holdReason）"
+    else -> "可靠面：就绪"
+}
 /**
  * task-engine [PauseManager]（FR-52 状态机）→ feature:executor 执行暂停门
  * （[ExecPauseGate]）适配器：执行器在执行前/步间断点查询的只读视图。

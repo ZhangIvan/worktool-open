@@ -232,6 +232,7 @@
     <string name="main_status_starting">正在读取本机信息并准备连接…</string>
     <string name="main_start_missing_credentials">本机连接信息不可用，请检查配对信息。</string>
     <string name="main_start_failed">连接准备失败，可在设置中重试；配对信息未被自动修改。</string>
+    <string name="main_start_foreground_failed">前台服务不可用，会话已停止；请检查系统限制后明确重试。</string>
     <string name="main_start_not_admitted">已有连接请求，或原身份已被撤销；本次未重复启动，请查看连接状态。</string>
     <string name="main_show_events">查看诊断事件</string>
     <string name="main_hide_events">收起诊断事件（仅本次运行）</string>

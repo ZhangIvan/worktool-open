@@ -187,6 +187,21 @@ class ReliableCommandSessionTest {
     private fun deliver(r: Running,id: String="33333333-3333-4333-8333-333333333333",beans: List<WeworkMessageBean> = listOf(bean())) {
         r.wire.serverMessage(r.builder.build(2,commandId=id,apiSend=1,list=beans,encrypt=true).text)
     }
+    @Test fun readonlyReliableSnapshotMirrorsLaneAndHoldState() {
+        // WP-3（2026-11-17）：DeviceSessionLoop 只读透出面与真实 lane 状态一致。
+        // running() 协商完成 → heldReason=null（就绪事实）；未就绪时为 awaiting_authenticated_ready。
+        val store = Store(scope)
+        val effects = AtomicInteger()
+        val r = running(store, effects)
+        assertTrue(r.loop.hasReliableLane)
+        assertTrue(r.loop.reliableHoldReason() == null || r.loop.reliableHoldReason() == "awaiting_authenticated_ready")
+        r.loop.stop()
+        val ordinary = running(Store(scope), effects, ordinary = true)
+        assertFalse(ordinary.loop.hasReliableLane)
+        assertNull(ordinary.loop.reliableHoldReason())
+        ordinary.loop.stop()
+    }
+
     @Test fun replacementScopeConsumesOnlyNewTrafficAfterItsOwnReady() {
         val prior = Store(scope)
         val effects = AtomicInteger()

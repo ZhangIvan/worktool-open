@@ -378,6 +378,11 @@ class DeviceSessionLoop(
     internal fun logUploadAuthorization() =
         if (loopStopped) null else session.logUploadAuthorization()
 
+    /** WP-3（2026-11-17）：可靠面可见性只读快照。heldReason 本身 @Volatile，
+     *  UI 线程无锁读取；只描述事实，不推断在线或业务状态。 */
+    val hasReliableLane: Boolean get() = reliableMode != null
+    fun reliableHoldReason(): String? = reliableMode?.heldReason
+
     fun stop() {
         val watches = synchronized(startupLock) {
             retired = true
