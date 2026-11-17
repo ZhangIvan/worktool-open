@@ -420,7 +420,7 @@ class SessionRuntime(
                 logUpload = DevicePortImpls.LogUpload(authorization = { portHub.loop?.logUploadAuthorization() }),
                 remoteFiles = DevicePortImpls.RemoteFiles(appContext),
                 qrJoin = DevicePortImpls.QrJoin(appContext),
-                appConfig = DevicePortImpls.AppConfig { baseUrl },
+                appConfig = DevicePortImpls.AppConfig(baseUrl = { baseUrl }),
                 corp = DevicePortImpls.CurrentCorp,
                 // M3-4 设备域试点（WAVE5-T2a）：601 配置指令落盘口（AppSettings
                 // 三键+版本同 commit）；301 configVersions 数据源同源。

@@ -748,3 +748,20 @@ WHERE device_id = ? AND robot_id = ? AND token_hash = ? AND token_version = ? AN
 
 // ctxOf 便捷取请求 ctx。
 func ctxOf(r *http.Request) context.Context { return r.Context() }
+
+// HandleRobotInfoProbe GET /robot/robotInfo（WP-7 2026-11-17：307 配置重拉面）。
+// 上游文档形态：App 收到 307 ROBOT_CONFIG_UPDATED 通知后 GET 本端点做全量重拉，
+// App 侧只消费 HTTP 可达性（DevicePortImpls.AppConfig.refreshRemoteConfig）。
+// 该路由此前不存在，307 执行恒 404 失败。语义边界：本端点是**无鉴权的配置面
+// 存活探测**——不查库、不携带任何设备/租户/机器人数据（无鉴权信息面=零泄露），
+// 恒回 {code:0,data:{endpoint,reachable}}；真实配置下发走会话内控制帧
+// （901~904/601），不经本端点。
+func (s *Server) HandleRobotInfoProbe(w http.ResponseWriter, r *http.Request) {
+	if !methodGuard(w, r, "GET", http.MethodGet) {
+		return
+	}
+	writeOpenAPIData(w, http.StatusOK, openapiCodeSuccess, map[string]any{
+		"endpoint":  "robotInfo",
+		"reachable": true,
+	})
+}

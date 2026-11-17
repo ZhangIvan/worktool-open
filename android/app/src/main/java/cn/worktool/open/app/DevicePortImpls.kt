@@ -207,15 +207,16 @@ object DevicePortImpls {
         }.getOrDefault(false)
     }
 
-    /** 307：服务端配置重拉（GET {base}/robot/robotInfo；失败=false 保持旧配置）。 */
-    class AppConfig(private val baseUrl: () -> String) : AppConfigPort {
+    /** 307：服务端配置重拉（GET {base}/robot/robotInfo；失败=false 保持旧配置）。
+     *  服务端语义（WP-7 2026-11-17）：无鉴权配置面存活探测，恒 {code:0}；App 仅消费可达性。 */
+    class AppConfig(private val baseUrl: () -> String, client: okhttp3.OkHttpClient? = null) : AppConfigPort {
         /** S3：client 构造一次字段复用（原每次重拉新建）；callTimeout 15s 保留。 */
-        private val client = PortHttpClients.appConfig
+        private val httpClient = client ?: PortHttpClients.appConfig
 
         override fun refreshRemoteConfig(): Boolean = runCatching {
             val req = okhttp3.Request.Builder()
                 .url(baseUrl().trimEnd('/') + "/robot/robotInfo").get().build()
-            client.newCall(req).execute().use { it.isSuccessful }
+            httpClient.newCall(req).execute().use { it.isSuccessful }
         }.getOrDefault(false)
     }
 

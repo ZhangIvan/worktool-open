@@ -66,6 +66,7 @@ var openapiSpecSyncRoutes = []specSyncRoute{
 	{Method: http.MethodPost, Path: "/fileUpload/upload"},                              // openapi_upload.go（methodGuard POST）
 	{Method: http.MethodPost, Path: "/robot/clientLog/upload"},                         // 同上（510 契约端点）
 	{Method: http.MethodPost, Path: "/robot/robotInfo/update"},                         // 同上
+	{Method: http.MethodGet, Path: "/robot/robotInfo"},                                 // 同上（WP-7 307 存活探测，无鉴权零数据）
 	{Method: http.MethodGet, Path: "/files/{fileId}"},                                  // pattern 方法前缀 GET（mux GET pattern 亦匹配 HEAD）
 	{Method: http.MethodHead, Path: "/files/{fileId}"},                                 // methodGuard "GET, HEAD"
 	{Method: http.MethodPost, Path: "/wework/sendRawMessage"},                          // compat.Mount（pattern 方法前缀 POST）
