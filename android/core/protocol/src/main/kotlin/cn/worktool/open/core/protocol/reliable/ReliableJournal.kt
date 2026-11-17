@@ -105,14 +105,44 @@ class ReliableMode(val journal: ReliableJournal) {
     private var helloAccepted = false
     private var ready = false
     private var fatalHold = false
-    fun beginHello(id: String) { authorityEpoch.incrementAndGet(); helloId = id; helloAccepted = false; ready = false; heldReason = "awaiting_authenticated_ready" }
-    fun helloAccepted() { helloAccepted = true }
-    fun disconnect() { authorityEpoch.incrementAndGet(); ready = false; helloAccepted = false; heldReason = "disconnected" }
-    fun hold(reason: String) { authorityEpoch.incrementAndGet(); fatalHold = true; ready = false; heldReason = reason }
+    @Synchronized
+    fun beginHello(id: String) {
+        if (fatalHold) return
+        authorityEpoch.incrementAndGet()
+        helloId = id
+        helloAccepted = false
+        ready = false
+        heldReason = "awaiting_authenticated_ready"
+    }
+
+    @Synchronized
+    fun helloAccepted() { if (!fatalHold) helloAccepted = true }
+
+    @Synchronized
+    fun disconnect() {
+        authorityEpoch.incrementAndGet()
+        ready = false
+        helloAccepted = false
+        if (!fatalHold) heldReason = "disconnected"
+    }
+
+    @Synchronized
+    fun hold(reason: String) {
+        authorityEpoch.incrementAndGet()
+        fatalHold = true
+        ready = false
+        heldReason = reason
+    }
+
+    @Synchronized
     fun canSend() = ready
+
+    @Synchronized
     fun acceptReady(body: JsonObject): Boolean {
         if (fatalHold || !helloAccepted || !scope.matches(body) || body["kind"] != JsonPrimitive("reliable_ready") ||
             body["helloEventId"] != JsonPrimitive(helloId ?: "")) return false
-        ready = true; heldReason = null; return true
+        ready = true
+        heldReason = null
+        return true
     }
 }

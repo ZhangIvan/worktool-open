@@ -1,5 +1,6 @@
 package cn.worktool.open.core.protocol.android
 
+import cn.worktool.open.core.protocol.DeviceCredentials
 import cn.worktool.open.core.protocol.pair.RecoveryBindingGrant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -45,8 +46,12 @@ class ReliableIdentityStoreTest {
     private class MemoryRows : OwnerRowAccess {
         var row: OwnerRow? = null
         override fun readOwnerRow(): OwnerRow? = row
-        override fun writeOwnerRow(deviceId: String, sealedBody: ByteArray) {
-            row = OwnerRow(deviceId, sealedBody)
+        var beforeReplace: () -> Unit = {}
+        override fun replaceOwnerRow(expected: OwnerRow?, replacement: OwnerRow, current: () -> Boolean) {
+            beforeReplace()
+            val actual = row
+            check(current() && (if (expected == null) actual == null else actual?.sameContent(expected) == true))
+            row = replacement
         }
     }
 
@@ -63,6 +68,17 @@ class ReliableIdentityStoreTest {
     private val realm = "9c".repeat(32)
     private val incarnation = "ad".repeat(32)
     private val device = "synthetic-device"
+    private val endpoint = "https://synthetic.invalid"
+
+    private fun credentials(grant: RecoveryBindingGrant, version: Int = grant.tokenVersion) =
+        DeviceCredentials(grant.deviceId, "%02x".format(version).repeat(32), version,
+            pairedSigningPublicKeyHex = "aa".repeat(32))
+
+    private fun ReliableIdentityStore.installTest(grant: RecoveryBindingGrant, current: () -> Boolean = { true }) =
+        install(grant, endpoint, credentials(grant),
+            previous = grant.previousTokenVersion.takeIf { it > 0 }?.let { credentials(grant, it) },
+            current = current,
+        )
 
     private fun grant(version: Int = 1, deviceId: String = device, realm: String = this.realm,
         incarnation: String = this.incarnation) = RecoveryBindingGrant(realm, deviceId, incarnation, version, version - 1)
@@ -79,7 +95,7 @@ class ReliableIdentityStoreTest {
     @Test
     fun `install 到 current 往返`() {
         val (identity, _) = store()
-        val snapshot = identity.install(grant())
+        val snapshot = identity.installTest(grant())
         assertEquals(device, snapshot.deviceId)
         assertEquals(realm, snapshot.realm)
         assertEquals(incarnation, snapshot.pairingIncarnation)
@@ -97,10 +113,10 @@ class ReliableIdentityStoreTest {
     @Test
     fun `续约 tokenVersion+1-新分区+指针切换+旧分区文件保留`() {
         val (identity, preparer) = store()
-        val first = identity.install(grant(1))
+        val first = identity.installTest(grant(1))
         val oldFile = partitionFile(first.partitionId, preparer)
         assertTrue(oldFile.isFile)
-        val second = identity.install(grant(2))
+        val second = identity.installTest(grant(2))
         assertEquals(2, second.tokenVersion)
         assertEquals(2, preparer.prepared)
         assertTrue("旧分区文件保留不删", oldFile.isFile)
@@ -111,9 +127,9 @@ class ReliableIdentityStoreTest {
     @Test
     fun `重配对-新 incarnation tokenVersion=1-指针切换+旧分区保留`() {
         val (identity, preparer) = store()
-        val first = identity.install(grant(1))
+        val first = identity.installTest(grant(1))
         val oldFile = partitionFile(first.partitionId, preparer)
-        val rePaired = identity.install(grant(1, incarnation = "be".repeat(32)))
+        val rePaired = identity.installTest(grant(1, incarnation = "be".repeat(32)))
         assertEquals("be".repeat(32), rePaired.pairingIncarnation)
         assertEquals(1, rePaired.tokenVersion)
         assertTrue(oldFile.isFile)
@@ -123,13 +139,19 @@ class ReliableIdentityStoreTest {
     @Test
     fun `非法转移-初装非 1-续约跳版-重配对非 1-一律拒收`() {
         val (fresh, _) = store()
-        assertThrows(IllegalStateException::class.java) { fresh.install(grant(2)) }
+        assertThrows(IllegalStateException::class.java) { fresh.installTest(grant(2)) }
         val (identity, _) = store()
-        identity.install(grant(1))
-        assertThrows(IllegalStateException::class.java) { identity.install(grant(3)) } // +2
-        assertThrows(IllegalStateException::class.java) { identity.install(grant(1)) } // 同版重放
+        identity.installTest(grant(1))
         assertThrows(IllegalStateException::class.java) {
-            identity.install(grant(2, incarnation = "be".repeat(32))) // 重配对必须从 1 起
+            identity.install(grant(3), endpoint, credentials(grant(3)), previous = credentials(grant(1)))
+        }
+        val installed = identity.current()
+        assertEquals(installed, identity.installTest(grant(1))) // Exact repeat is read-only.
+        assertThrows(IllegalStateException::class.java) {
+            identity.install(grant(1), endpoint, credentials(grant(1)).copy(deviceTokenHex = "ed".repeat(32)))
+        }
+        assertThrows(IllegalStateException::class.java) {
+            identity.installTest(grant(2, incarnation = "be".repeat(32))) // 重配对必须从 1 起
         }
     }
 
@@ -137,7 +159,7 @@ class ReliableIdentityStoreTest {
     fun `密封体篡改-current 解密失败-error 不修复`() {
         val rows = MemoryRows()
         val (identity, _) = store(rows)
-        identity.install(grant(1))
+        identity.installTest(grant(1))
         val sealed = rows.row!!.sealedBody.copyOf()
         sealed[sealed.size - 1] = (sealed[sealed.size - 1].toInt() xor 0x40).toByte()
         rows.row = OwnerRow(rows.row!!.deviceId, sealed)
@@ -148,7 +170,7 @@ class ReliableIdentityStoreTest {
     fun `明文 deviceId 列被换-AAD 失配-current 失败`() {
         val rows = MemoryRows()
         val (identity, _) = store(rows)
-        identity.install(grant(1))
+        identity.installTest(grant(1))
         rows.row = OwnerRow("tampered-device-1", rows.row!!.sealedBody)
         assertThrows(Exception::class.java) { identity.current() }
     }
@@ -162,9 +184,55 @@ class ReliableIdentityStoreTest {
     }
 
     @Test
+    fun legacyOwnerMayAdvanceOnlyThroughAuthenticatedRenewalToANewPartition() {
+        val rows = MemoryRows()
+        val (identity, preparer) = store(rows)
+        val oldId = "fe".repeat(16)
+        val legacy = """{"deviceId":"$device","realm":"$realm","pairingIncarnation":"$incarnation","tokenVersion":1,"partitionId":"$oldId"}"""
+        rows.row = OwnerRow(device, SyntheticProtection().seal(ReliableIdentityStore.aadFor(device), legacy.toByteArray()))
+        assertTrue(partitionFile(oldId, preparer).createNewFile())
+        assertNull(identity.current())
+        assertThrows(IllegalStateException::class.java) { identity.installTest(grant(1)) }
+        val new = identity.installTest(grant(2))
+        assertTrue(new.partitionId != oldId)
+        assertTrue(partitionFile(oldId, preparer).isFile)
+        assertTrue(new.binds(endpoint, credentials(grant(2))))
+        assertEquals(1, preparer.prepared)
+    }
+
+    @Test
+    fun aNewAuthenticatedRenewalCanHandoffAfterAnEarlierUnconfirmedPointer() {
+        val (identity, preparer) = store()
+        val old = identity.installTest(grant(1))
+        val recovered = identity.installTest(grant(3))
+        assertEquals(3, recovered.tokenVersion)
+        assertTrue(recovered.partitionId != old.partitionId)
+        assertTrue(partitionFile(old.partitionId, preparer).isFile)
+        assertEquals(2, preparer.prepared)
+    }
+
+    @Test
+    fun cancelledOrConflictingWriterCannotPublishThePreparedPartition() {
+        val rows = MemoryRows()
+        val (identity, _) = store(rows)
+        val first = identity.installTest(grant(1))
+        var current = true
+        rows.beforeReplace = { current = false }
+        assertThrows(IllegalStateException::class.java) { identity.installTest(grant(2)) { current } }
+        assertEquals(first, identity.current())
+
+        val original = requireNotNull(rows.row)
+        val competing = original.copy(sealedBody = original.sealedBody + 0.toByte())
+        rows.beforeReplace = { rows.row = competing }
+        assertThrows(IllegalStateException::class.java) { identity.installTest(grant(2)) }
+        assertTrue(requireNotNull(rows.row).sameContent(competing))
+    }
+
+    @Test
     fun `AAD 常量与身份体编码往返`() {
         assertEquals("worktool.reliable.identity.v1|$device", ReliableIdentityStore.aadFor(device))
-        val snapshot = ReliableOwnerSnapshot(device, realm, incarnation, 2, "0b".repeat(16))
+        val snapshot = ReliableOwnerSnapshot(device, realm, incarnation, 2, "0b".repeat(16),
+            "$endpoint:443", "1b".repeat(32))
         val decoded = ReliableIdentityStore.decodeBody(ReliableIdentityStore.encodeBody(snapshot))
         assertEquals(snapshot, decoded)
         assertNotNull(decoded.partition)

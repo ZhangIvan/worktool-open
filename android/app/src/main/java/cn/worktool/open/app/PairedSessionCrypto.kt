@@ -18,6 +18,9 @@ class PairedSessionCrypto private constructor(
         return crypto
     }
     companion object {
+        internal fun renewed(credentials: DeviceCredentials, endpoint: String, crypto: SessionCrypto) =
+            PairedSessionCrypto(credentials, endpoint, crypto)
+
         internal fun derive(credentials: DeviceCredentials, endpoint: String, privateKey: PrivateKey): PairedSessionCrypto {
             val sessionId = credentials.sessionId?.takeIf { it.isNotBlank() } ?: error("Missing paired session")
             val serverKey = credentials.serverX25519PublicKeyHex ?: error("Missing paired server key")

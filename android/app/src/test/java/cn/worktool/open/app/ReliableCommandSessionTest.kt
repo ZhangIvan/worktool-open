@@ -162,20 +162,23 @@ class ReliableCommandSessionTest {
     }
     private val scope=ReliableScope("synthetic","synthetic-device","synthetic-pair",1)
     private val crypto=SessionCrypto.fromSharedSecret(ByteArray(32){3},"synthetic")
-    private fun hello(): String {
+    private fun hello(version: Int = 1, key: ByteArray = token): String {
         val id=java.util.UUID.randomUUID().toString();val nonce=java.util.UUID.randomUUID().toString().replace("-","")
         return buildJsonObject { put("type","hello_ack");put("serverTime",now);put("resumeFromSeq",1);put("heartbeatIntervalSeconds",15);put("sessionTimeoutSeconds",45)
-            put("meta",codec.metaElement(FrameMeta(2,now,nonce,FrameAuth.hmacHex(token,"",id,1,now,nonce,FrameAuth.payloadDigestOfList(null)),1,id,"",1))) }.toString()
+            put("meta",codec.metaElement(FrameMeta(2,now,nonce,FrameAuth.hmacHex(key,"",id,1,now,nonce,FrameAuth.payloadDigestOfList(null)),1,id,"",version))) }.toString()
     }
     private fun bean()=WeworkMessageBean(203,roomType=1,extras=mapOf("targetRoom" to JsonPrimitive("synthetic room"),"receivedContent" to JsonPrimitive("synthetic message"),"epoch" to JsonPrimitive(1),"ts" to JsonPrimitive(now),"originalCreatedAt" to JsonPrimitive(now)))
     private data class Running(val loop: DeviceSessionLoop,val wire: FakeTransport,val builder: FrameBuilder,val scheduler: ImmediateScheduler)
     private fun running(store: Store,effects: AtomicInteger,pause: PauseManager=NeverPausedPauseManager(), registry: ExecutorRegistry=ExecutorRegistry.of(CountingSendTextExecutor(effects)), trusted: TrustedTextConfiguration? = null, screen: ScreenEvidenceSendConfiguration? = null, ordinary: Boolean = false, configVersion: () -> Long? = { 0L }, ttl: () -> Long? = { null }, trustedV2: TrustedSendV2Configuration? = null, onEvent: ((String) -> Unit)? = null): Running {
         val wire=FakeTransport();val mode=if(ordinary)null else ReliableMode(store);val scheduler=ImmediateScheduler()
-        val loop=DeviceSessionLoop(DeviceCredentials(scope.deviceId,tokenHex,1,wsPath="/synthetic"),"https://example.invalid",crypto,
+        val scope = store.scope
+        val keyHex = if (scope.tokenVersion == 1) tokenHex else "99".repeat(32)
+        val key = Hex.decode(keyHex)
+        val loop=DeviceSessionLoop(DeviceCredentials(scope.deviceId,keyHex,scope.tokenVersion,wsPath="/synthetic"),"https://example.invalid",crypto,
             InMemoryJournalStore(),scheduler,{now},registry,{StubDriver()},pause,
             transportFactory=FakeTransport.Factory(wire),reliableMode=mode,retryCountProvider={5},trustedText=trusted,trustedSendV2=trustedV2,screenEvidenceSend=screen,onEvent=onEvent,configurationVersion=configVersion,expiredTtlMillis=ttl,executionQueueFactory={DirectCommandExecutionQueue()})
-        loop.start();wire.serverMessage(hello())
-        val builder=FrameBuilder(codec,{token},{1},crypto,{now},SendSequencer().apply { next() })
+        loop.start();wire.serverMessage(hello(scope.tokenVersion, key))
+        val builder=FrameBuilder(codec,{key},{scope.tokenVersion},crypto,{now},SendSequencer().apply { next() })
         val helloId=(codec.decode(wire.sent.first()) as WireMessage.Control).control.meta.eventId
         val ready=JsonObject(scope.fields()+mapOf("kind" to JsonPrimitive("reliable_ready"),"helloEventId" to JsonPrimitive(helloId)))
         if(!ordinary)wire.serverMessage(builder.build(3,encrypt=true,reliablePayload=JsonArray(listOf(ready))).text)
@@ -184,6 +187,35 @@ class ReliableCommandSessionTest {
     private fun deliver(r: Running,id: String="33333333-3333-4333-8333-333333333333",beans: List<WeworkMessageBean> = listOf(bean())) {
         r.wire.serverMessage(r.builder.build(2,commandId=id,apiSend=1,list=beans,encrypt=true).text)
     }
+    @Test fun replacementScopeConsumesOnlyNewTrafficAfterItsOwnReady() {
+        val prior = Store(scope)
+        val effects = AtomicInteger()
+        val paused = object : PauseManager {
+            override fun isPaused() = true
+            override fun pauseSource() = "synthetic"
+        }
+        val old = running(prior, effects, pause = paused, ttl = { 7200000L })
+        val oldId = "33333333-3333-4333-8333-333333333333"
+        deliver(old, oldId)
+        assertTrue(prior.claim(oldId))
+        old.loop.stop()
+
+        val next = Store(scope.copy(tokenVersion = 2))
+        val renewed = running(next, effects, ttl = { 7200000L })
+        renewed.scheduler.tick(1000)
+        assertTrue(next.incoming.isEmpty())
+        assertTrue(next.outgoing.isEmpty())
+        assertEquals(0, effects.get())
+        assertEquals(CommandState.STARTED, prior.incoming.getValue(oldId).state)
+
+        val newId = "44444444-4444-4444-8444-444444444444"
+        deliver(renewed, newId)
+        assertEquals(setOf(newId), next.incoming.keys)
+        assertEquals(1, effects.get())
+        assertTrue(oldId !in next.incoming && newId !in prior.incoming)
+        renewed.loop.stop()
+    }
+
     @Test fun newReliableAdmissionNeverPersistsUnknownOrCrossRevisionTtl() {
         for (changed in listOf(false, true)) {
             val store = Store(scope)

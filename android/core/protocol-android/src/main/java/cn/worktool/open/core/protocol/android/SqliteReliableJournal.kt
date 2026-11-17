@@ -11,10 +11,10 @@ import kotlinx.serialization.json.*
 /** Separate v1 namespace; never reads, imports, prunes or migrates legacy journal. Synthetic candidate only. */
 class SqliteReliableJournal private constructor(context: Context, name: String, override val scope: ReliableScope,
     private val protection: ReliablePayloadProtection, private val maxRows: Int, private val maxBytes: Long,
-    useWal: Boolean = true) : ReliableJournal {
+    useWal: Boolean = true, private val initialize: Boolean = true) : ReliableJournal {
     private val ownerFile = java.io.RandomAccessFile(context.getDatabasePath("$name.owner").also { it.parentFile?.mkdirs() },"rw")
     private val ownerLock = try { ownerFile.channel.tryLock() ?: error("Reliable store already owned") } catch(t: Throwable) { ownerFile.close();throw t }
-    private val helper = Helper(context.applicationContext, name, useWal)
+    private val helper = Helper(context.applicationContext, name, useWal, initialize)
     private var poisoned = false
     private var closed = false
     private val identity = Jcs.canonicalize(JsonObject(scope.fields()))
@@ -22,8 +22,10 @@ class SqliteReliableJournal private constructor(context: Context, name: String, 
         try {
         tx { db ->
             val prior = db.rawQuery("SELECT scope FROM owner WHERE id=1", null).use { if(it.moveToFirst()) it.getString(0) else null }
-            if(prior == null) db.execSQL("INSERT INTO owner(id,scope) VALUES(1,?)", arrayOf(identity))
-            else check(prior == identity) { "Journal scope mismatch; no adoption" }
+            if(prior == null) {
+                check(initialize) { "Existing reliable journal has no owner" }
+                db.execSQL("INSERT INTO owner(id,scope) VALUES(1,?)", arrayOf(identity))
+            } else check(prior == identity) { "Journal scope mismatch; no adoption" }
         }
         recoverStarted()
         } catch(t: Throwable) {
@@ -145,7 +147,7 @@ class SqliteReliableJournal private constructor(context: Context, name: String, 
     override fun recoverStarted() { tx { it.execSQL("UPDATE commands SET state='UNKNOWN' WHERE state='STARTED'") } }
     override fun close() = synchronized(helper) { if(closed) return@synchronized
         closed=true; closeRecoveryResources({ helper.close() }, { ownerLock.release() }, { ownerFile.close() }) }
-    private class Helper(context: Context,name: String, private val useWal: Boolean):
+    private class Helper(context: Context,name: String, private val useWal: Boolean, private val initialize: Boolean):
         SQLiteOpenHelper(context,name,null,1,if(useWal) null else RecoveryCorruptionHandler) {
         override fun onConfigure(db: SQLiteDatabase) {
             if (useWal) db.enableWriteAheadLogging() else {
@@ -157,6 +159,7 @@ class SqliteReliableJournal private constructor(context: Context, name: String, 
             check(db.rawQuery("PRAGMA journal_mode",null).use { it.moveToFirst();it.getString(0).equals(if(useWal) "wal" else "delete",true) })
         }
         override fun onCreate(db: SQLiteDatabase) {
+            check(initialize) { "Existing reliable journal schema missing" }
             db.execSQL("CREATE TABLE owner(id INTEGER PRIMARY KEY CHECK(id=1),scope TEXT NOT NULL,epoch INTEGER NOT NULL DEFAULT 0)")
             db.execSQL("CREATE TABLE outgoing(id TEXT PRIMARY KEY,command_id TEXT NOT NULL,purpose TEXT NOT NULL,body BLOB NOT NULL,bytes INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('PENDING','WAIT_ACK','CONFIRMED','HELD')),attempts INTEGER NOT NULL,next_at INTEGER NOT NULL,proof BLOB)")
             db.execSQL("CREATE UNIQUE INDEX one_result_per_command ON outgoing(command_id) WHERE purpose='result' AND command_id<>''")
@@ -168,10 +171,10 @@ class SqliteReliableJournal private constructor(context: Context, name: String, 
     companion object {
         /** App-owned new-partition preparation only; never accepts a UI path. */
         internal fun openPrepared(context: Context, partition: PreparedRecoveryPartition,
-            protection: ReliablePayloadProtection): SqliteReliableJournal {
+            protection: ReliablePayloadProtection, initialize: Boolean = true): SqliteReliableJournal {
             val owner = partition.owner
             val scope = ReliableScope(owner.realm, owner.deviceId, owner.pairing, owner.tokenVersion)
-            return SqliteReliableJournal(context, partition.fileName, scope, protection, 4096, 16777216, useWal = false)
+            return SqliteReliableJournal(context, partition.fileName, scope, protection, 4096, 16777216, useWal = false, initialize = initialize)
         }
 
         fun openSynthetic(context: Context, syntheticNamespace: String, scope: ReliableScope, protection: ReliablePayloadProtection,

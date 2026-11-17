@@ -168,14 +168,11 @@ class DeviceSessionLoop(
      * null = 不自愈（fallback 重试，历史行为）。
      */
     private val renegotiationSigner: ((deviceId: String, ts: Long, nonce: String) -> String)? = null,
-    /**
-     * Wave11 可靠面协商绑定（透传 ProtocolClient.V2Session；装配层 SessionRuntime 注入）：
-     * requested=true 时重建/重协商 POST 附 X-WorkTool-Recovery-Binding: 1；
-     * [onRecoveryBinding] 在响应断言与换发后凭据一致时回调（凭据提交锁内持久化）。
-     * 缺省 false/null = 普通路径零改动（V2Session 构造点为本接线面，非 app 层直构）。
-     */
+    /** Recovery binding is consumed only as part of the authenticated credential commit. */
     private val recoveryBindingRequested: Boolean = false,
-    private val onRecoveryBinding: ((cn.worktool.open.core.protocol.pair.RecoveryBindingGrant) -> Unit)? = null,
+    private val commitRecoveryRenewal: ((DeviceCredentials, DeviceCredentials,
+        cn.worktool.open.core.protocol.pair.RecoveryBindingGrant?) -> Boolean)? = null,
+    private val onRecoveryRenewalFinished: ((DeviceCredentials, SessionCrypto?, Boolean) -> Unit)? = null,
     private val reliableMode: ReliableMode? = null,
     private val ordinarySendClaims: OrdinarySendClaimStore? = null,
     // The ordinary path needs its own reviewed target/account provision. Existing lab
@@ -314,7 +311,8 @@ class DeviceSessionLoop(
         // Wave11 可靠面协商绑定透传（Lab 装配位驱动；装配层 SessionRuntime 注入，
         // 缺省 false/null = 普通路径零改动）。
         recoveryBindingRequested = recoveryBindingRequested,
-        onRecoveryBinding = onRecoveryBinding,
+        commitRecoveryRenewal = commitRecoveryRenewal,
+        onRecoveryRenewalFinished = onRecoveryRenewalFinished,
         // 会话 21 诊断面：WS 断连原因/重建留痕进事件日志（真机 lab 日志可见
         // 「为什么连不上」——此前端点策略拒拨/TLS 失败完全不可见）。
         onTransportEvent = onEvent,

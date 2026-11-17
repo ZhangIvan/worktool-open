@@ -1,6 +1,8 @@
 package cn.worktool.open.app
 
 import cn.worktool.open.core.protocol.DeviceCredentials
+import cn.worktool.open.core.protocol.DeviceCredentialStore
+import cn.worktool.open.core.protocol.pair.RecoveryBindingGrant
 import cn.worktool.open.core.protocol.crypto.Ed25519Keys
 import cn.worktool.open.core.protocol.crypto.Hex
 
@@ -53,26 +55,39 @@ internal class SessionSigningIdentity {
             }
         }
     }
-    @Synchronized fun rotationCommitter(
-        store: cn.worktool.open.core.protocol.DeviceCredentialStore,
-    ): (DeviceCredentials, DeviceCredentials) -> Unit {
-        val ownGeneration = generation
+    fun rotationCommitter(store: DeviceCredentialStore): (DeviceCredentials, DeviceCredentials) -> Unit {
+        val commit = recoveryRotationCommitter(store, current = { true }) { _, _, _, _ -> false }
         return { previous, renewed ->
+            commit(previous, renewed, null)
+        }
+    }
+
+    /** Captures the calling loop's signing generation before it starts receiving responses. */
+    @Synchronized
+    fun recoveryRotationCommitter(
+        store: DeviceCredentialStore,
+        current: () -> Boolean,
+        install: (DeviceCredentials, DeviceCredentials, RecoveryBindingGrant, () -> Boolean) -> Boolean,
+    ): (DeviceCredentials, DeviceCredentials, RecoveryBindingGrant?) -> Boolean {
+        val ownGeneration = generation
+        return { previous, renewed, grant ->
             synchronized(this) {
-                check(generation == ownGeneration && sameCredentialIdentity(previous, boundCredentials))
+                fun ownsLoop() = generation == ownGeneration && current()
+                check(ownsLoop() && sameCredentialIdentity(previous, boundCredentials))
                 CredentialCommitAuthority.commit {
-                check(sameCredentialIdentity(store.load(), previous))
-                check(renewed.deviceId == previous.deviceId &&
-                    renewed.pairedSigningPublicKeyHex == previous.pairedSigningPublicKeyHex &&
-                    renewed.tokenVersion > previous.tokenVersion)
-                store.save(renewed)
-                check(sameCredentialIdentity(store.load(), renewed))
-                boundCredentials = renewed
+                    check(ownsLoop() && sameCredentialIdentity(store.load(), previous))
+                    check(renewed.deviceId == previous.deviceId &&
+                        renewed.pairedSigningPublicKeyHex == previous.pairedSigningPublicKeyHex &&
+                        renewed.tokenVersion > previous.tokenVersion)
+                    store.save(renewed)
+                    check(sameCredentialIdentity(store.load(), renewed))
+                    boundCredentials = renewed
+                    if (grant == null || !ownsLoop()) false
+                    else install(previous, renewed, grant, ::ownsLoop) && ownsLoop()
                 }
             }
         }
     }
-
 
 }
 

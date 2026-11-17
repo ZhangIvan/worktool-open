@@ -17,7 +17,9 @@ internal class SessionStartGate {
     fun ifIdle(available: () -> Boolean, action: () -> Unit) = synchronized(lock) {
         if (!pending && available()) action()
     }
-    fun request(restore: Boolean = false, owner: Any? = null, replacePending: Boolean = false, available: () -> Boolean = { true }): Long? = synchronized(lock) {
+    fun request(restore: Boolean = false, owner: Any? = null, replacePending: Boolean = false,
+        after: Long? = null, available: () -> Boolean = { true }): Long? = synchronized(lock) {
+        if (after != null && after != generation) return@synchronized null
         if ((pending && !replacePending) || stopDepth > 0 || (restore && !restoreAllowed)) return@synchronized null
         if (revoked && (restore || !replacePending)) return@synchronized null
         if (!available()) return@synchronized null
@@ -61,10 +63,34 @@ internal class SessionStartGate {
         detach()
         generation
     }
+    /** Do not let an expired callback displace a newer task in the bounded startup queue. */
+    fun enqueueRenewal(expected: Long, submit: (() -> Unit) -> Unit, work: () -> Unit) =
+        observe(expected) { submit(work) }
+
+    /** The runtime calls this on its startup worker, with no transport lock held. */
+    fun finishRenewal(
+        expected: Long,
+        replacementReady: Boolean,
+        retireCurrent: (Long) -> Long?,
+        available: () -> Boolean,
+        held: (Long) -> Unit,
+        start: (Long) -> Unit,
+    ) {
+        val stopped = retireCurrent(expected) ?: return
+        if (!replacementReady) {
+            observe(stopped) { held(stopped) }
+            return
+        }
+        val replacement = request(after = stopped, available = available) ?: return
+        observe(replacement) { start(replacement) }
+    }
+
     fun endStop() = synchronized(lock) { if (stopDepth > 0) stopDepth-- }
-    fun cancel(suppressRestore: Boolean = true, detach: () -> Unit = {}) = synchronized(lock) {
+    fun cancel(suppressRestore: Boolean = true, expected: Long? = null, detach: () -> Unit = {}): Long? = synchronized(lock) {
+        if (expected != null && (expected != generation || stopDepth != 0)) return@synchronized null
         generation++; pending = false; stopDepth++; completionObserver = null
         if (suppressRestore) restoreAllowed = false
         detach()
+        generation
     }
 }

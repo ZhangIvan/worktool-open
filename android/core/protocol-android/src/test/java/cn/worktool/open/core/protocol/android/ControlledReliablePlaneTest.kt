@@ -51,8 +51,12 @@ class ControlledReliablePlaneTest {
     private class MemoryRows : OwnerRowAccess {
         var row: OwnerRow? = null
         override fun readOwnerRow(): OwnerRow? = row
-        override fun writeOwnerRow(deviceId: String, sealedBody: ByteArray) {
-            row = OwnerRow(deviceId, sealedBody)
+        var beforeReplace: () -> Unit = {}
+        override fun replaceOwnerRow(expected: OwnerRow?, replacement: OwnerRow, current: () -> Boolean) {
+            beforeReplace()
+            val actual = row
+            check(current() && (if (expected == null) actual == null else actual?.sameContent(expected) == true))
+            row = replacement
         }
     }
 
@@ -78,8 +82,9 @@ class ControlledReliablePlaneTest {
         var journalOpens = 0
         var closedJournals = 0
         val openedJournals = mutableListOf<FakeJournal>()
-        fun open(config: Boolean, credentials: DeviceCredentials) = ControlledReliablePlane.openControlled(
-            config, credentials,
+        fun open(config: Boolean, credentials: DeviceCredentials, endpoint: String = ENDPOINT) =
+            ControlledReliablePlane.openControlled(
+            config, endpoint, credentials,
             storeLoader = { storeLoads++; store },
             partitionFile = { partition -> File(dir, partition.fileName) },
             openJournal = { partition ->
@@ -96,12 +101,16 @@ class ControlledReliablePlaneTest {
         val dir = temporary.newFolder()
         val preparer = FilePreparer(dir)
         return Harness(rows, preparer, dir).also {
-            it.store.install(RecoveryBindingGrant(realm, device, incarnation, 1, 0))
+            it.store.install(RecoveryBindingGrant(realm, device, incarnation, 1, 0), ENDPOINT, credentials())
         }
     }
 
     private fun credentials(deviceId: String = device, tokenVersion: Int = 1) =
-        DeviceCredentials(deviceId, "ab".repeat(32), tokenVersion)
+        DeviceCredentials(deviceId, "ab".repeat(32), tokenVersion, pairedSigningPublicKeyHex = "bc".repeat(32))
+
+    private companion object {
+        const val ENDPOINT = "https://synthetic.invalid"
+    }
 
     private class FakeJournal(override val scope: ReliableScope) : ReliableJournal {
         val rows = linkedMapOf<String, OutRecord>()
@@ -166,7 +175,7 @@ class ControlledReliablePlaneTest {
         val dir = temporary.newFolder()
         val store = ReliableIdentityStore(rows, SyntheticProtection(), FilePreparer(dir))
         var loads = 0
-        assertNull(ControlledReliablePlane.openControlled(true, credentials(),
+        assertNull(ControlledReliablePlane.openControlled(true, ENDPOINT, credentials(),
             storeLoader = { loads++; store },
             partitionFile = { File(dir, it.fileName) },
             openJournal = { error("不可达") }))
@@ -203,6 +212,42 @@ class ControlledReliablePlaneTest {
             "helloEventId" to kotlinx.serialization.json.JsonPrimitive("synthetic-hello")))))
         handle.close()
         assertNull(handle.mode)
+    }
+
+    @Test
+    fun sameDeviceAndVersionWithDifferentTokenCannotReadOldPartition() {
+        val h = harness()
+        val replaced = credentials().copy(deviceTokenHex = "12".repeat(32))
+        assertNull(h.open(true, replaced))
+        assertEquals(0, h.journalOpens)
+    }
+
+    @Test
+    fun anotherEndpointAndPrefixCannotReadCurrentPartition() {
+        val h = harness()
+        assertNull(h.open(true, credentials(), "https://other.invalid"))
+        assertNull(h.open(true, credentials(), "$ENDPOINT/other-tenant"))
+        assertEquals(0, h.journalOpens)
+        val current = requireNotNull(h.open(true, credentials(), "wss://SYNTHETIC.INVALID:443/"))
+        current.close()
+        assertEquals(1, h.journalOpens)
+    }
+
+    @Test
+    fun retiredHandleCannotBecomeReadyThroughLateHello() {
+        val h = harness()
+        val handle = requireNotNull(h.open(true, credentials()))
+        val oldMode = requireNotNull(handle.mode)
+        handle.close()
+        oldMode.beginHello("late-hello")
+        oldMode.helloAccepted()
+        val ready = JsonObject(oldMode.scope.fields() + mapOf(
+            "kind" to kotlinx.serialization.json.JsonPrimitive("reliable_ready"),
+            "helloEventId" to kotlinx.serialization.json.JsonPrimitive("late-hello"),
+        ))
+        assertTrue(!oldMode.acceptReady(ready))
+        assertTrue(!oldMode.canSend())
+        assertTrue(h.openedJournals.single().closed)
     }
 
     /** 文件承载合成分区：记录持久文件，句柄 close→重开（新 start 形态）后历史仍在。 */

@@ -271,7 +271,9 @@ class PairingActivity : Activity() {
                 // install 失败 ⇒ 状态行+继续普通配对结果（绑定缺席=可靠面缺席，不回滚配对）。
                 response.recoveryBinding?.let { grant ->
                     try {
-                        cn.worktool.open.core.protocol.android.ControlledReliablePlane.install(applicationContext, grant)
+                        cn.worktool.open.core.protocol.android.ControlledReliablePlane.install(
+                            applicationContext, grant, baseUrl, credentials,
+                        )
                     } catch (error: Exception) {
                         runCatching {
                             SessionRuntimeHolder.get(applicationContext).appendDeviceSideEvent(

@@ -103,6 +103,64 @@ class SessionStartGateTest {
         assertNull(gate.request(restore = true))
         assertNotNull(gate.request(replacePending = true)) // only committed pairing caller may reset revoke
     }
+    @Test fun retiredRenewalCallbackCannotDisplaceQueuedPairing() {
+        val gate = SessionStartGate()
+        val old = gate.request()!!
+        assertTrue(gate.activate(old) {})
+        gate.cancel()
+        gate.endStop()
+
+        val paired = gate.request(replacePending = true)!!
+        var activated = false
+        var queued: () -> Unit = { gate.activate(paired) { activated = true } }
+        val pairedTask = queued
+        gate.enqueueRenewal(old, { task -> queued = task }) { fail("late renewal ran") }
+        assertSame(pairedTask, queued)
+        queued()
+        assertTrue(activated)
+    }
+
+    @Test fun renewalCoordinatorOnlyStartsTheReplacementItStillOwns() {
+        for (interrupted in listOf("before-retirement", "before-reserve", "before-activation", "unconfirmed", "current")) {
+            val gate = SessionStartGate()
+            val original = gate.request()!!
+            assertTrue(gate.activate(original) {})
+            if (interrupted == "before-retirement") {
+                gate.cancel(); gate.endStop()
+            }
+            var retired = 0
+            var held = 0
+            var scheduled = 0
+            var started = 0
+            gate.finishRenewal(original, interrupted != "unconfirmed",
+                retireCurrent = { expected ->
+                    val retiredGeneration = gate.cancel(expected = expected) { retired++ }
+                    if (retiredGeneration != null) {
+                        gate.endStop()
+                        if (interrupted == "before-reserve") {
+                            gate.cancel(); gate.endStop()
+                        }
+                    }
+                    retiredGeneration
+                },
+                available = { true },
+                held = { held++ },
+            ) { replacement ->
+                scheduled++
+                if (interrupted == "before-activation") {
+                    val paired = gate.request(replacePending = true)!!
+                    assertTrue(gate.current(paired))
+                }
+                gate.activate(replacement) { started++ }
+            }
+            assertEquals(if (interrupted == "before-retirement") 0 else 1, retired)
+            assertEquals(if (interrupted == "unconfirmed") 1 else 0, held)
+            assertEquals(if (interrupted in listOf("current", "before-activation")) 1 else 0, scheduled)
+            assertEquals(if (interrupted == "current") 1 else 0, started)
+            assertFalse(gate.valid(original))
+        }
+    }
+
     @Test fun failedActivationReleasesPendingSlot() {
         val gate = SessionStartGate()
         val ticket = gate.request()!!

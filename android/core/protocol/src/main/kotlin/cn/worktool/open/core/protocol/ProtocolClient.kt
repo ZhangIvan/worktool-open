@@ -11,6 +11,7 @@ import cn.worktool.open.core.protocol.session.FrameBuilder
 import cn.worktool.open.core.protocol.session.FrameVerifier
 import cn.worktool.open.core.protocol.session.SendSequencer
 import cn.worktool.open.core.protocol.session.SessionCrypto
+import cn.worktool.open.core.protocol.pair.RecoveryBindingGrant
 import cn.worktool.open.core.protocol.transport.BackoffPolicy
 import cn.worktool.open.core.protocol.transport.OkHttpWsTransport
 import cn.worktool.open.core.protocol.transport.ReconnectingWsClient
@@ -124,12 +125,10 @@ object ProtocolClient {
          * 附 `X-WorkTool-Recovery-Binding: 1`；false = 普通路径零改动（无头）。
          */
         private val recoveryBindingRequested: Boolean = false,
-        /**
-         * 重协商响应携 recoveryBinding 且 deviceId/tokenVersion 与本次换发后凭据
-         * 一致时的断言回调（持久化由调用方在凭据提交锁内完成）；不一致 ⇒ 丢弃+
-         * 事件行。null（缺省）= 零行为。
-         */
-        private val onRecoveryBinding: ((cn.worktool.open.core.protocol.pair.RecoveryBindingGrant) -> Unit)? = null,
+        /** One response owns both the persisted credential CAS and its matching recovery binding. */
+        private val commitRecoveryRenewal: ((DeviceCredentials, DeviceCredentials, RecoveryBindingGrant?) -> Boolean)? = null,
+        /** Invoked after the old transport is stopped, with crypto derived solely from this response. */
+        private val onRecoveryRenewalFinished: ((DeviceCredentials, SessionCrypto?, Boolean) -> Unit)? = null,
         val reliableMode: ReliableMode? = null,
         private val captureBoundary:Any=Any(),
         private val persistRenewedCredentials: ((DeviceCredentials, DeviceCredentials) -> Unit)? = null,
@@ -655,6 +654,10 @@ object ProtocolClient {
         private fun rebuildSessionUrl(): String {
             invalidateQueryOutputs()
             val base = baseUrl.trimEnd('/')
+            val controlledRenewal = recoveryBindingRequested && commitRecoveryRenewal != null
+            var receivedRenewal = false
+            var renewal: RecoveryRenewal? = null
+            var renewedCrypto: SessionCrypto? = null
             return try {
                 // 2026-11-04 W-M6：无外部 cryptoRebuilder 且初始 crypto 存在（加密
                 // 模式）→ **自持 ephemeral**：每轮重建生成新 X25519 对，公钥随
@@ -688,11 +691,9 @@ object ProtocolClient {
                 val respBody = response.body?.string() ?: "{}"
                 val status = response.code
                 response.close()
+                receivedRenewal = controlledRenewal && status == 201 && preProof != null
                 var json = kotlinx.serialization.json.Json.parseToJsonElement(respBody).jsonObject
-                if (status == 201) {
-                    if (preProof != null) applyCredentialRotation(json)
-                    deliverRecoveryBinding(json)
-                }
+                if (status == 201 && preProof != null) renewal = applyCredentialRotation(json)
                 // 会话 21 自愈：服务端凭据失忆（重启/撤销）→ 401 RENEGOTIATION_REQUIRED
                 // → Ed25519 重协商换发（spec §5.5.1），换用新凭据继续建连。
                 if (status == 401 &&
@@ -706,13 +707,13 @@ object ProtocolClient {
                         val retryBody = retry.body?.string() ?: "{}"
                         val retryStatus = retry.code
                         retry.close()
+                        receivedRenewal = controlledRenewal && retryStatus == 201
                         json = kotlinx.serialization.json.Json.parseToJsonElement(retryBody).jsonObject
                         if (retryStatus == 201) {
                             // 凭据换发：原位换新 token/tokenVersion（verifier/builder 经
                             // 属性引用读取即见新值；deviceId 不变）。生产装配在运行时生效前
                             // 经 persistRenewedCredentials 提交并回读持久化，失败停止会话。
-                            applyCredentialRotation(json)
-                            deliverRecoveryBinding(json)
+                            renewal = applyCredentialRotation(json)
                         } else {
                             onTransportEvent?.invoke("重协商被拒（HTTP $retryStatus）→ fallback 重试")
                         }
@@ -740,7 +741,14 @@ object ProtocolClient {
                                     )
                                 }
                             }
-                            derived?.let(::refreshSessionCrypto)
+                            val completed = renewal
+                            if (completed == null) {
+                                derived?.let(::refreshSessionCrypto)
+                            } else if (completed.credentials.sessionId == sessionId &&
+                                completed.credentials.serverX25519PublicKeyHex == serverPubHex &&
+                                wsPath == "/api/v2/device-sessions/$sessionId") {
+                                renewedCrypto = derived
+                            }
                         } catch (e: Exception) {
                             // 重派失败保留旧 crypto：新会话帧将被拒（拒帧→断连→
                             // 下一轮重建重试，自愈路径不变）。会话 21：不再吞音——留痕。
@@ -754,35 +762,41 @@ object ProtocolClient {
                     base + "/api/v2/device-sessions/fallback-retry"
                 }
             } catch (e: Exception) {
-                onTransportEvent?.invoke("会话重建异常: ${e.message}")
+                if (receivedRenewal && renewal == null) {
+                    synchronized(reliableLock) {
+                        stopForRecoveryRenewal()
+                        renewal = RecoveryRenewal(activeCredentials, false)
+                    }
+                }
+                onTransportEvent?.invoke("会话重建异常: ${e.javaClass.simpleName}")
                 base + "/api/v2/device-sessions/retry"
+            } finally {
+                renewal?.let { completed ->
+                    onRecoveryRenewalFinished?.invoke(completed.credentials, renewedCrypto, completed.bindingCommitted)
+                }
             }
         }
 
-        /**
-         * 重建/重协商响应的 recoveryBinding 断言分派（Wave11 §3.1）：deviceId/tokenVersion
-         * 必须与**当前**（换发后）凭据一致才回调，否则丢弃+事件行；回调异常不撕裂重连
-         * （持久化失败由调用方记录）。onRecoveryBinding 未注入 = 零行为（普通路径）。
-         */
-        private fun deliverRecoveryBinding(json: kotlinx.serialization.json.JsonObject) {
-            if (!recoveryBindingRequested) return // 未协商：即使响应异常携带也不消费（零行为）
-            val callback = onRecoveryBinding ?: return
-            val raw = json["recoveryBinding"] ?: return
+        private data class RecoveryRenewal(val credentials: DeviceCredentials, val bindingCommitted: Boolean)
+
+        private fun recoveryGrant(
+            json: kotlinx.serialization.json.JsonObject,
+            previous: DeviceCredentials,
+            renewed: DeviceCredentials,
+        ): RecoveryBindingGrant? {
+            val raw = json["recoveryBinding"] ?: return null
             val grant = try {
-                cn.worktool.open.core.protocol.pair.RecoveryBindingGrant.fromJsonElement(raw)
-            } catch (e: Exception) {
-                onTransportEvent?.invoke("Recovery binding dropped: unparseable (${e.javaClass.simpleName})")
-                return
+                RecoveryBindingGrant.fromJsonElement(raw)
+            } catch (_: Exception) {
+                onTransportEvent?.invoke("Recovery binding dropped: invalid response")
+                return null
             }
-            if (grant.deviceId != activeCredentials.deviceId || grant.tokenVersion != activeCredentials.tokenVersion) {
+            if (grant.deviceId != renewed.deviceId || grant.tokenVersion != renewed.tokenVersion ||
+                grant.previousTokenVersion != previous.tokenVersion) {
                 onTransportEvent?.invoke("Recovery binding dropped: credential mismatch")
-                return
+                return null
             }
-            try {
-                callback.invoke(grant)
-            } catch (e: Exception) {
-                onTransportEvent?.invoke("Recovery binding install failed: ${e.javaClass.simpleName}")
-            }
+            return grant
         }
 
         /** POST /api/v2/device-sessions（[renegotiateProof] 非空 = 附 §5.5.1 重协商材料）。 */
@@ -829,32 +843,61 @@ object ProtocolClient {
             return Triple(ts, nonce, signature)
         }
 
-        /** 会话 21b：重协商 201 → 原位换新 token/tokenVersion（内存生效；换发不落盘，重启再自愈）。 */
-        private fun applyCredentialRotation(json: kotlinx.serialization.json.JsonObject) {
-            val rotatedToken = json["deviceToken"]?.jsonPrimitive?.content
-            val rotatedVersion = json["tokenVersion"]?.jsonPrimitive?.longOrNull?.toInt()
-            if (rotatedToken != null && rotatedVersion != null) {
-                synchronized(reliableLock) {
-                    val previous = activeCredentials
-                    val renewed = previous.copy(
-                        deviceTokenHex = rotatedToken,
-                        tokenVersion = rotatedVersion,
-                        sessionId = json["sessionId"]?.jsonPrimitive?.content ?: previous.sessionId,
-                        wsPath = json["wsPath"]?.jsonPrimitive?.content ?: previous.wsPath,
-                        serverX25519PublicKeyHex = json["serverX25519PublicKey"]?.jsonPrimitive?.content
-                            ?: previous.serverX25519PublicKeyHex,
-                    )
-                    try {
-                        persistRenewedCredentials?.invoke(previous, renewed)
-                    } catch (_: Exception) {
-                        ws.stop()
-                        throw IllegalStateException("Credential persistence unconfirmed; session stopped")
-                    }
-                    activeCredentials = renewed
-                    logUploadCredentialInvalidated = false
+        /** Authenticated 201 rotation. An armed recovery client never greets with its previous mode again. */
+        private fun applyCredentialRotation(json: kotlinx.serialization.json.JsonObject): RecoveryRenewal? {
+            val commit = commitRecoveryRenewal?.takeIf { recoveryBindingRequested }
+            val token = (json["deviceToken"] as? JsonPrimitive)?.content
+            val version = (json["tokenVersion"] as? JsonPrimitive)?.longOrNull?.toInt()
+            val completed = synchronized(reliableLock) {
+                val previous = activeCredentials
+                if (commit != null) stopForRecoveryRenewal()
+                if (token == null || version == null) {
+                    return if (commit == null) null else RecoveryRenewal(previous, false)
                 }
-                onTransportEvent?.invoke("重协商成功 → tokenVersion=$rotatedVersion（凭据已换发，内存生效）")
+                val renewed = previous.copy(
+                    deviceTokenHex = token,
+                    tokenVersion = version,
+                    sessionId = json["sessionId"]?.jsonPrimitive?.content ?: previous.sessionId,
+                    wsPath = json["wsPath"]?.jsonPrimitive?.content ?: previous.wsPath,
+                    serverX25519PublicKeyHex = json["serverX25519PublicKey"]?.jsonPrimitive?.content
+                        ?: previous.serverX25519PublicKeyHex,
+                )
+                val installed = try {
+                    if (commit == null) {
+                        persistRenewedCredentials?.invoke(previous, renewed)
+                        false
+                    } else {
+                        check(json["credentialRotated"] == JsonPrimitive(true) &&
+                            (json["tokenVersion"] as? JsonPrimitive)?.isString == false &&
+                            json["tokenVersion"]?.jsonPrimitive?.longOrNull == version.toLong() &&
+                            (json["deviceToken"] as? JsonPrimitive)?.isString == true &&
+                            token.matches(Regex("[0-9a-f]{64}")) && token != previous.deviceTokenHex &&
+                            version > previous.tokenVersion)
+                        fun responseText(key: String): String? =
+                            (json[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                        val session = responseText("sessionId")
+                        check(session != null && session == renewed.sessionId && session != previous.sessionId &&
+                            session.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")) &&
+                            responseText("wsPath") == "/api/v2/device-sessions/$session" &&
+                            responseText("serverX25519PublicKey")?.matches(Regex("[0-9a-f]{64}")) == true)
+                        commit(previous, renewed, recoveryGrant(json, previous, renewed))
+                    }
+                } catch (_: Exception) {
+                    ws.stop()
+                    if (commit != null) return RecoveryRenewal(previous, false)
+                    throw IllegalStateException("Credential persistence unconfirmed; session stopped")
+                }
+                activeCredentials = renewed
+                logUploadCredentialInvalidated = false
+                if (commit == null) null else RecoveryRenewal(renewed, installed)
             }
+            onTransportEvent?.invoke("重协商成功 → tokenVersion=$version（凭据已换发，内存生效）")
+            return completed
+        }
+
+        private fun stopForRecoveryRenewal() {
+            reliableMode?.hold("reliable_credential_renewal")
+            stop()
         }
 
         /**

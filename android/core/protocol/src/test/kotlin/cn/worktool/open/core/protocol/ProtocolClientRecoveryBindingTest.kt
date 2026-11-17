@@ -4,6 +4,8 @@
 package cn.worktool.open.core.protocol
 
 import cn.worktool.open.core.protocol.pair.RECOVERY_BINDING_HEADER
+import cn.worktool.open.core.protocol.pair.RecoveryBindingGrant
+import cn.worktool.open.core.protocol.session.SessionCrypto
 import cn.worktool.open.core.protocol.transport.ManualScheduler
 import cn.worktool.open.core.protocol.transport.WsTransport
 import cn.worktool.open.core.protocol.transport.TransportListener
@@ -15,6 +17,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.TimeUnit
@@ -68,6 +71,9 @@ class ProtocolClientRecoveryBindingTest {
         scheduler: ManualScheduler = ManualScheduler(),
         credentials: DeviceCredentials = DeviceCredentials(device, oldTokenHex, 1,
             sessionId = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", wsPath = null),
+        commit: ((DeviceCredentials, DeviceCredentials, RecoveryBindingGrant?) -> Boolean)? = null,
+        finished: ((DeviceCredentials, SessionCrypto?, Boolean) -> Unit)? = null,
+        derive: ((String, String) -> SessionCrypto)? = null,
     ): ProtocolClient.V2Session = ProtocolClient.V2Session(
         credentials = credentials,
         baseUrl = baseUrl,
@@ -83,7 +89,12 @@ class ProtocolClientRecoveryBindingTest {
         renegotiationSigner = { _, _, _ -> "cd".repeat(32) },
         onTransportEvent = { events.add(it) },
         recoveryBindingRequested = requested,
-        onRecoveryBinding = onBinding,
+        commitRecoveryRenewal = if (!requested) null else commit ?: { _, _, grant ->
+            if (grant != null) onBinding?.invoke(grant)
+            grant != null
+        },
+        onRecoveryRenewalFinished = finished,
+        cryptoRebuilder = derive,
     )
 
     private fun renegotiatedBody(tokenVersion: Int = 2, bindingVersion: Int? = 2): String {
@@ -132,6 +143,71 @@ class ProtocolClientRecoveryBindingTest {
     }
 
     @Test
+    fun armedRenewalHandsTheNewScopeToTheOwnerWithoutDiallingTheOldLoop() {
+        val newSession = "9f8e7d6c-5b4a-4938-8271-0fedcba98765"
+        val newCrypto = SessionCrypto.fromSharedSecret(ByteArray(32) { 12 }, newSession)
+        for (binding in listOf("confirmed", "write-pending", "missing", "malformed", "unproved")) {
+            MockWebServer().use { server ->
+                server.start()
+                if (binding != "unproved") {
+                    server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"RENEGOTIATION_REQUIRED"}"""))
+                }
+                val body = when (binding) {
+                    "missing" -> renegotiatedBody(bindingVersion = null)
+                    "malformed" -> "[]"
+                    else -> renegotiatedBody()
+                }
+                server.enqueue(MockResponse().setResponseCode(201).setBody(body))
+                val transport = RecordingTransport()
+                var commits = 0
+                var handoffs = 0
+                val current = session(server.url("/").toString(), transport, requested = true, onBinding = null,
+                    commit = { previous, renewed, grant ->
+                        commits++
+                        assertEquals(1, previous.tokenVersion)
+                        assertEquals(2, renewed.tokenVersion)
+                        assertEquals(newSession, renewed.sessionId)
+                        if (binding == "missing") assertNull(grant) else assertEquals(1, grant?.previousTokenVersion)
+                        binding == "confirmed"
+                    },
+                    finished = { replacement, crypto, bound ->
+                        handoffs++
+                        assertEquals(binding == "confirmed", bound)
+                        if (binding == "malformed") {
+                            assertEquals(1, replacement.tokenVersion)
+                            assertNull(crypto)
+                        } else {
+                            assertEquals(2, replacement.tokenVersion)
+                            assertSame(newCrypto, crypto)
+                        }
+                    },
+                    derive = { sessionId, publicKey ->
+                        assertEquals(newSession, sessionId)
+                        assertEquals(serverPubHex, publicKey)
+                        newCrypto
+                    },
+                )
+                try {
+                    current.start()
+                    if (binding == "unproved") {
+                        assertEquals(1, server.requestCount)
+                        assertEquals(1, transport.urls.size)
+                        assertEquals(0, handoffs)
+                    } else {
+                        assertEquals(2, server.requestCount)
+                        assertEquals(1, handoffs)
+                        assertTrue(transport.urls.isEmpty())
+                        assertTrue(transport.sent.isEmpty())
+                    }
+                    assertEquals(if (binding in listOf("confirmed","write-pending","missing")) 1 else 0, commits)
+                } finally {
+                    current.stop()
+                }
+            }
+        }
+    }
+
+    @Test
     fun `requested=true-401 自愈重协商-两次 POST 均附头-绑定一致才回调`() {
         MockWebServer().use { server ->
             server.start()
@@ -174,8 +250,7 @@ class ProtocolClientRecoveryBindingTest {
                 assertEquals(2, server.requestCount)
                 assertTrue("不回调", bindings.isEmpty())
                 assertTrue("事件行留痕", events.any { it.contains("Recovery binding dropped") })
-                // 连接照常以新会话行建连（换发本身不受绑定缺席影响）
-                assertTrue(transport.urls.single().endsWith("/api/v2/device-sessions/9f8e7d6c-5b4a-4938-8271-0fedcba98765"))
+                assertTrue("Armed renewal must not downgrade to an ordinary socket", transport.urls.isEmpty())
             } finally {
                 session.stop(); server.shutdown()
             }
@@ -244,8 +319,14 @@ class ProtocolClientRecoveryBindingTest {
             val scheduler = ManualScheduler()
             val transport = RecordingTransport()
             val bindings = mutableListOf<cn.worktool.open.core.protocol.pair.RecoveryBindingGrant>()
+            val replacements = mutableListOf<DeviceCredentials>()
             val session = session(server.url("/").toString(), transport, requested = true,
-                onBinding = { bindings.add(it) }, scheduler = scheduler)
+                onBinding = { bindings.add(it) }, scheduler = scheduler,
+                finished = { creds, crypto, installed ->
+                    assertTrue(installed)
+                    assertNull(crypto) // Cold reconnect is not silently upgraded.
+                    replacements.add(creds)
+                })
             try {
                 session.start()
                 server.takeRequest() // 首轮 plain
@@ -256,9 +337,9 @@ class ProtocolClientRecoveryBindingTest {
                 assertTrue(second.body.readUtf8().contains("renegotiate"))
                 assertEquals(1, bindings.size)
                 assertEquals(2, bindings.single().tokenVersion)
-                // hello 携换发 tokenVersion=2（换发生效旁证）
-                val hello = Json.parseToJsonElement(transport.sent.last()).jsonObject
-                assertEquals(2, hello["meta"]!!.jsonObject["tokenVersion"]!!.jsonPrimitive.content.toInt())
+                assertEquals(2, replacements.single().tokenVersion)
+                assertEquals("Retired connection only sent its original hello", 1, transport.sent.size)
+                assertEquals(1, transport.urls.size)
             } finally {
                 session.stop(); server.shutdown()
             }

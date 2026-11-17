@@ -258,31 +258,36 @@ class SessionRuntime(
         appendEvent("前台服务不可用，会话已停止；请返回应用检查系统限制后明确重试")
     }
 
-    /** 关闭并注销当前可靠面句柄（幂等；不删任何文件）。 */
-    private fun retireReliablePlane() {
-        val handle = synchronized(lock) {
-            val current = reliablePlane
-            reliablePlane = null
-            current
-        }
-        handle?.close() // journal.close() 释放文件锁 + mode.disconnect()
-    }
-
-    /**
-     * 换发响应的可靠面身份断言安装（Wave11 §3.1/§3.3）：凭据提交锁内持久化；
-     * 失败 ⇒ 状态行（绑定缺席=可靠面缺席，不撕裂换发）。
-     */
-    private fun installRenewedRecoveryBinding(grant: cn.worktool.open.core.protocol.pair.RecoveryBindingGrant) {
+    private fun finishReliableRenewal(
+        ticket: Long,
+        endpoint: String,
+        credentials: DeviceCredentials,
+        crypto: cn.worktool.open.core.protocol.session.SessionCrypto?,
+        bindingCommitted: Boolean,
+    ) {
         try {
-            CredentialCommitAuthority.commit {
-                cn.worktool.open.core.protocol.android.ControlledReliablePlane.install(appContext, grant)
+            startGate.enqueueRenewal(ticket, { task -> startupWorker.execute { task() } }) {
+                startGate.finishRenewal(ticket, bindingCommitted && crypto != null,
+                    retireCurrent = { stopInternal(expected = it) },
+                    available = { !isRunning() },
+                    held = { appendEvent("可靠会话已停止：换发绑定或密钥不可确认") },
+                ) { replacement ->
+                    val sessionCrypto = PairedSessionCrypto.renewed(credentials, endpoint, requireNotNull(crypto))
+                    enqueueStart(replacement, pairedCrypto = sessionCrypto, requireReliable = true) { credentials to endpoint }
+                }
             }
-        } catch (error: Exception) {
-            appendEvent("可靠面身份随换发安装失败 error=${error.javaClass.simpleName}; 绑定缺席=可靠面缺席")
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            startGate.observe(ticket) { appendEvent("可靠会话传输已停止：无法预约换发后启动") }
         }
     }
 
-    private fun enqueueStart(ticket: Long, onNotStarted: () -> Unit = {}, pairedCrypto: PairedSessionCrypto? = null, load: () -> Pair<DeviceCredentials, String>?) {
+    private fun enqueueStart(
+        ticket: Long,
+        onNotStarted: () -> Unit = {},
+        pairedCrypto: PairedSessionCrypto? = null,
+        requireReliable: Boolean = false,
+        load: () -> Pair<DeviceCredentials, String>?,
+    ) {
         startGate.observe(ticket) { startupFailure = null }
         try { startupWorker.execute {
             try {
@@ -299,7 +304,7 @@ class SessionRuntime(
                     sameCredentialIdentity(stored, loaded.first) &&
                     AppSettings(appContext).serverAddress == loaded.second) { "Stored startup identity changed" }
                 if (!startGate.current(ticket)) return@execute
-                if (!assembleStart(loaded.first, loaded.second, ticket, pairedCrypto, identityRevision)) {
+                if (!assembleStart(loaded.first, loaded.second, ticket, pairedCrypto, identityRevision, requireReliable)) {
                     startGate.observe(ticket) { startupFailure = StartupFailure.PREPARATION_FAILED }
                 }
             } catch (error: Exception) {
@@ -348,7 +353,10 @@ class SessionRuntime(
         }.apply { name = "wt-credential-revoke"; isDaemon = true }.start()
     }
 
-    private fun assembleStart(credentials: DeviceCredentials, baseUrl: String, ticket: Long, pairedCrypto: PairedSessionCrypto?, identityRevision: Long): Boolean {
+    private fun assembleStart(
+        credentials: DeviceCredentials, baseUrl: String, ticket: Long, pairedCrypto: PairedSessionCrypto?,
+        identityRevision: Long, requireReliable: Boolean,
+    ): Boolean {
         RecoveryReadOnlyRuntimeHolder.invalidate()
         val wsPath = credentials.wsPath
         if (wsPath.isNullOrBlank() && credentials.sessionId.isNullOrBlank()) {
@@ -419,27 +427,15 @@ class SessionRuntime(
         var consentController:RuntimeCaptureConsent?=null
         // Lab 校准属性只登记界面选择器。可信发送仍需用户裁决和独立账号、会话证据。
         LabSendCalibration.install(appContext.getString(cn.worktool.open.app.R.string.wt_lab_send_calibration))
-        // Wave11 受控可靠面装配（§3.3）：仅 Lab 装配位开启（main 恒 false=零 IO 恒 null）；
-        // 身份库 owner 与凭据（deviceId/tokenVersion）+ 分区文件全匹配才构造。
-        // 重复 start：先 close 旧 handle 再 open 新的（历史保留，文件不删）。
-        retireReliablePlane()
         val reliablePlaneAssembled = ReliablePlaneAssembly.assembled(appContext)
-        var reliablePlaneMode: cn.worktool.open.core.protocol.reliable.ReliableMode? = null
-        if (reliablePlaneAssembled) {
-            val handle = cn.worktool.open.core.protocol.android.ControlledReliablePlane.open(appContext, true, credentials)
-            if (handle == null) {
-                // 工厂只回 null（设计允许）：状态行给通用原因码——不假在线、不假可执行。
-                appendEvent("可靠面未装配：身份或分区不匹配")
-            } else {
-                synchronized(lock) { reliablePlane = handle }
-                val mode = handle.mode // 并发 stop 可能已 close ⇒ null（stop 胜出，不装配）
-                reliablePlaneMode = mode
-                if (mode != null) {
-                    // 公开仓卫生：日志只含 realm 前 8 hex，不内嵌完整 realm/incarnation。
-                    appendEvent("可靠面已装配（scope=${mode.scope.scope.take(8)}…）")
-                }
-            }
-        }
+        val preparedPlane = if (reliablePlaneAssembled)
+            cn.worktool.open.core.protocol.android.ControlledReliablePlane.open(appContext, true, baseUrl, credentials)
+        else null
+        var transferredPlane = false
+        try {
+        val reliablePlaneMode = preparedPlane?.mode
+        if (reliablePlaneAssembled && reliablePlaneMode == null) appendEvent("可靠面未装配：身份或分区不匹配")
+        check(!requireReliable || reliablePlaneMode != null) { "Renewed reliable scope unavailable" }
         val l = DeviceSessionLoop(
             credentials = credentials,
             baseUrl = baseUrl,
@@ -490,9 +486,11 @@ class SessionRuntime(
             ),
             onCredentialRotated = { _, _, _ ->
                 consentController?.revoke();RecoveryReadOnlyRuntimeHolder.invalidate()
-                // Wave11 §3.3：换发后旧可靠面句柄失效（journal 文件锁释放）；换发断言
-                // 到达后由新 start 经新 owner 指针重建。
-                retireReliablePlane()
+                // The 901 announcement has no authenticated recovery binding.
+                reliablePlaneMode?.let {
+                    it.hold("unbound_credential_rotation")
+                    finishReliableRenewal(ticket, baseUrl, credentials, null, false)
+                }
             },
             onCaptureScopeResponse = { generation, body -> consentController?.receive(generation,body) },
             onCredentialRevoked = { handleCredentialRevocation(ticket, signingIdentity) },
@@ -535,7 +533,23 @@ class SessionRuntime(
             // Wave11 可靠面：Lab 装配位 ⇒ 协商绑定请求 + 换发断言回调（§3.3 接线）。
             reliableMode = reliablePlaneMode,
             recoveryBindingRequested = reliablePlaneAssembled,
-            onRecoveryBinding = ::installRenewedRecoveryBinding,
+            commitRecoveryRenewal = if (reliablePlaneAssembled) signingIdentity.recoveryRotationCommitter(
+                cn.worktool.open.core.protocol.android.AndroidKeystoreCredentialStore(appContext),
+                current = { startGate.valid(ticket) && AppSettings(appContext).serverAddress == baseUrl },
+            ) { previous, renewed, grant, stillCurrent ->
+                try {
+                    cn.worktool.open.core.protocol.android.ControlledReliablePlane.install(
+                        appContext, grant, baseUrl, renewed, previous, stillCurrent,
+                    )
+                    true
+                } catch (error: Exception) {
+                    appendEvent("可靠面换发绑定未确认 error=${error.javaClass.simpleName}")
+                    false
+                }
+            } else null,
+            onRecoveryRenewalFinished = { renewed, crypto, installed ->
+                finishReliableRenewal(ticket, baseUrl, renewed, crypto, installed)
+            },
         )
         portHub.attach(l) // 端口解环：回路构造完成即挂（structured/report 经此转发）
         val consentIdentity=MessageCollectionProfiles.sha256((baseUrl+"\n"+credentials.deviceId+"\n"+
@@ -566,6 +580,9 @@ class SessionRuntime(
             CredentialCommitAuthority.withRevision(identityRevision) { startGate.activate(ticket) {
             check(securityConfiguration.version() != null) { "Security settings changed during startup" }
             synchronized(lock) {
+                check(reliablePlane == null) { "An active reliable plane still owns its journal" }
+                reliablePlane = preparedPlane
+                transferredPlane = true
                 loop = l; activeSigningIdentity = signingIdentity
                 previousCapture=captureConsent;captureConsent=controller
                 messageCollection?.stop()
@@ -600,15 +617,14 @@ class SessionRuntime(
             heartbeatIntervalMillis = credentials.heartbeatIntervalSeconds * 1000L
             windowScheduler.startWith(clock())
         } } } catch (error: Exception) {
-            retireReliablePlane() // 启动失败：句柄不残留（下次 start 亦可重建，幂等）
-            if (synchronized(lock) { loop === l }) stop()
+            if (synchronized(lock) { loop === l }) stopInternal(expected = ticket)
+            else l.stop()
             throw error
         }
         previousCapture?.stop()
         if (!activated) {
             controller.stop()
             signingIdentity.invalidate()
-            retireReliablePlane()
             l.stop()
             return false
         }
@@ -616,6 +632,9 @@ class SessionRuntime(
         // Stop invalidates the session's publication authority; this uses the existing journal path.
         if (synchronized(lock) { loop === l }) sendEnvSnapshot301(portHub)
         return true
+        } finally {
+            if (!transferredPlane) preparedPlane?.close()
+        }
     }
 
     /**
@@ -661,14 +680,16 @@ class SessionRuntime(
         }
     }
 
-    fun stop() {
-        homeNavigationGeneration.incrementAndGet()
-        RecoveryReadOnlyRuntimeHolder.invalidate()
+    fun stop() { stopInternal() }
+
+    private fun stopInternal(expected: Long? = null): Long? {
         var detached: DeviceSessionLoop? = null
         var detachedCapture:RuntimeCaptureConsent?=null
         var identity: SessionSigningIdentity? = null
         var detachedPlane: cn.worktool.open.core.protocol.android.ControlledReliablePlane.ReliablePlaneHandle? = null
-        startGate.cancel {
+        val stopped = startGate.cancel(expected = expected) {
+            homeNavigationGeneration.incrementAndGet()
+            RecoveryReadOnlyRuntimeHolder.invalidate()
             startupFailure = null
             synchronized(lock) {
                 detachedCapture=captureConsent;captureConsent=null; messageCollection?.stop(); messageCollection=null
@@ -676,12 +697,9 @@ class SessionRuntime(
                 identity = activeSigningIdentity; activeSigningIdentity = null
                 detachedPlane = reliablePlane; reliablePlane = null
             }
-        }
-        detachedCapture?.stop()
-        // Wave11 §3.3：stop 失效可靠面句柄——journal 文件锁释放（支持下次 start 重开）、
-        // 历史与分区文件全保留（不删不清额度）。
-        detachedPlane?.close()
+        } ?: return null
         try {
+            detachedCapture?.stop()
             identity?.invalidate()
             // FR-49 ③：正常停止落 marker（下次启动 301 previousExitReason 数据源）
             if (detached != null) runCatching {
@@ -696,7 +714,14 @@ class SessionRuntime(
                 foreground = { foreground?.stopRequested() },
             )
             appendEvent("会话停止")
-        } finally { startGate.endStop() }
+        } finally {
+            try {
+                detachedPlane?.close()
+            } finally {
+                startGate.endStop()
+            }
+        }
+        return stopped
     }
 
     /** 指令列表「上次执行状态」快照（type → 最近回执）。 */

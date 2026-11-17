@@ -115,6 +115,53 @@ class SessionSigningIdentityTest {
         assertEquals(renewed, store.load())
     }
 
+    @Test fun reliableRenewalCommitsOnlyTheCurrentResponseToTheCurrentIdentity() {
+        val old = credentials()
+        val next = old.copy(tokenVersion = old.tokenVersion + 1, deviceTokenHex = "28".repeat(32))
+        val binding = cn.worktool.open.core.protocol.pair.RecoveryBindingGrant(
+            "ab".repeat(32), old.deviceId, "cd".repeat(32), next.tokenVersion, old.tokenVersion,
+        )
+        for (stop in listOf("before-commit", "during-save", "replacement", "uncertain", "current")) {
+            var stored: DeviceCredentials? = old
+            var active = true
+            var calls = 0
+            val store = object : cn.worktool.open.core.protocol.DeviceCredentialStore {
+                override fun load() = stored
+                override fun save(credentials: DeviceCredentials) {
+                    stored = credentials
+                    if (stop == "during-save") active = false
+                }
+                override fun clear() { fail("No credential deletion") }
+            }
+            val signer = SessionSigningIdentity()
+            signer.capture(old, { seed }, store::load)
+            val commit = signer.recoveryRotationCommitter(store, current = { active }) { previous, renewed, grant, owns ->
+                calls++
+                assertEquals(old, previous)
+                assertEquals(next, renewed)
+                assertEquals(next, store.load())
+                assertEquals(binding, grant)
+                assertTrue(owns())
+                stop == "current"
+            }
+            if (stop == "before-commit") active = false
+            if (stop == "replacement") stored = old.copy(deviceTokenHex = "77".repeat(32))
+            when (stop) {
+                "before-commit", "replacement" -> {
+                    rejected { commit(old, next, binding) }
+                    assertTrue(store.load() != next)
+                    assertEquals(0, calls)
+                }
+                else -> {
+                    assertEquals(stop == "current", commit(old, next, binding))
+                    assertEquals(next, store.load())
+                    assertEquals(if (stop == "during-save") 0 else 1, calls)
+                    rejected { commit(old, next, binding) }
+                }
+            }
+        }
+    }
+
     @Test fun lostCredentialWriteCannotAdvanceTheSigningBinding() {
         val old = credentials()
         val store = object : cn.worktool.open.core.protocol.DeviceCredentialStore {
