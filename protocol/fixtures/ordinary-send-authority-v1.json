@@ -12,5 +12,15 @@
     "originalCreatedAt": 1794800000000
   },
   "canonicalPayload": "{\"nested\":{\"next\":9007199254740991,\"unknown\":-7},\"receivedContent\":\"合成消息🧪\",\"targetRoom\":\"synthetic-room\",\"type\":203}",
-  "payloadDigest": "083176db22faf0b0161986b6b60a32ede59d48009d114011a360e4026b6f1713"
+  "payloadDigest": "083176db22faf0b0161986b6b60a32ede59d48009d114011a360e4026b6f1713",
+  "stamp": {
+    "version": 1,
+    "deviceId": "synthetic-device-0001",
+    "tokenVersion": 3,
+    "ownerDigest": "b35737fb48d74406085315be991c0a9fbb43f28c9d0d7a462f78e31830116c89",
+    "createdAt": 1794800000000,
+    "expiresAt": 1794886400000,
+    "payloadDigest": "083176db22faf0b0161986b6b60a32ede59d48009d114011a360e4026b6f1713"
+  },
+  "ownerScope": ["synthetic-realm-01", "synthetic-device-0001", "synthetic-incarnation-01", "synthetic-robot-01", "synthetic-tenant-01"]
 }

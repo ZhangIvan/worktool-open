@@ -177,6 +177,11 @@ class FixtureSuiteTest {
             "exec-callback.success.json",
             "hmac-vector.json",
             "ordinary-send-authority-v1.json",
+            // 2026-11-17 WP-6 AUD：新增 LOCAL_SENT 跨端契约样本（Android metaJson 产端
+            // 形状 ↔ 管理台 hasLocalSendEvidence 判定输入）。双端消费同一文件：本清单登记
+            // + Kotlin OrdinarySendResultMetaContractTest / Node admin_local_send_evidence.spec.mjs；
+            // 非 wire 帧夹具，不入 schema 校验。
+            "ordinary-send-result-meta.json",
             "pair-request.valid.json",
             "pair-response.valid.json",
             "session-hello-ack.go-actual.json",

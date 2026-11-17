@@ -1,0 +1,81 @@
+{
+  "_comment": "WP-6 2026-11-17 LOCAL_SENT cross-end contract samples. cases[].metaJson mirrors the exact field shape the Android DeviceSessionLoop producer writes into the exec-result metadata; command/receipt are the management-console hasLocalSendEvidence/stateConclusion decision inputs. Tests on both ends consume this one file, so a rename on either side turns red. LOCAL_SENT is local send evidence only; recipient delivery stays UNKNOWN.",
+  "commandId": "synthetic-203-0001",
+  "cases": [
+    {
+      "id": "local-sent",
+      "metaJson": {
+        "dispatchId": "synthetic-203-0001",
+        "executionEvidence": "LOCAL_SENT",
+        "recipientDelivery": "UNKNOWN"
+      },
+      "command": {
+        "commandId": "synthetic-203-0001",
+        "type": 203,
+        "state": "succeeded",
+        "dryRun": false
+      },
+      "receipt": {
+        "type": "exec_result",
+        "commandId": "synthetic-203-0001",
+        "commandType": 203,
+        "errorCode": 0,
+        "failList": null,
+        "finalState": "succeeded",
+        "dryRun": false,
+        "executionEvidence": "LOCAL_SENT",
+        "recipientDelivery": "UNKNOWN"
+      },
+      "expectHasLocalSendEvidence": true,
+      "expectConclusionTitle": "本机发送已确认"
+    },
+    {
+      "id": "device-dry-run-claim",
+      "metaJson": {
+        "dispatchId": "synthetic-203-0001",
+        "deviceDryRun": true
+      },
+      "command": {
+        "commandId": "synthetic-203-0001",
+        "type": 203,
+        "state": "succeeded",
+        "dryRun": false
+      },
+      "receipt": {
+        "type": "exec_result",
+        "commandId": "synthetic-203-0001",
+        "commandType": 203,
+        "errorCode": 0,
+        "failList": null,
+        "finalState": "succeeded",
+        "dryRun": false,
+        "deviceDryRun": true
+      },
+      "expectHasLocalSendEvidence": false,
+      "expectConclusionTitle": "设备报告干跑"
+    },
+    {
+      "id": "plain-receipt",
+      "metaJson": {
+        "dispatchId": "synthetic-203-0001"
+      },
+      "command": {
+        "commandId": "synthetic-203-0001",
+        "type": 203,
+        "state": "succeeded",
+        "dryRun": false
+      },
+      "receipt": {
+        "type": "exec_result",
+        "commandId": "synthetic-203-0001",
+        "commandType": 203,
+        "errorCode": 0,
+        "failList": null,
+        "finalState": "succeeded",
+        "dryRun": false
+      },
+      "expectHasLocalSendEvidence": false,
+      "expectConclusionTitle": "执行回执成功"
+    }
+  ]
+}
