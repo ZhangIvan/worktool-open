@@ -13,8 +13,9 @@ import cn.worktool.open.feature.executor.runtime.UiDriver
  * names that calibration artifact for audit.
  *
  * Grounding at the time of this lane (G5 2026-11-12, WeCom 5.0.13/84802): the chat
- * screen was NOT reached in the calibration round (CALIB-FINDINGS #6). Chat input `iu5`
- * and send `ith` are carried over from the old calibration pending live re-verification;
+ * screen was NOT reached in the calibration round (CALIB-FINDINGS #6). Chat input `iu5`,
+ * send `iu1` and row text `ith` are carried over from the old calibration pending live
+ * re-verification;
  * message-row, direction and failure-indicator selectors have NO current calibration
  * evidence at all. Therefore NO profile is registered by default (see
  * [CalibratedChatEvidenceRegistry]) and none may be guessed.
