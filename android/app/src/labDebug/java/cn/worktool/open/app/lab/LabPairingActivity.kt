@@ -242,7 +242,7 @@ class LabPairingActivity : Activity() {
                 logUpload = DevicePortImpls.LogUpload(authorization = { portHub.loop?.logUploadAuthorization() }),
                 remoteFiles = DevicePortImpls.RemoteFiles(applicationContext),
                 qrJoin = DevicePortImpls.QrJoin(applicationContext),
-                appConfig = DevicePortImpls.AppConfig(baseUrl = { host }),
+                appConfig = DevicePortImpls.AppConfig,
                 corp = DevicePortImpls.CurrentCorp,
                 // M3-4 设备域试点（WAVE5-T2a）：601 配置指令落盘口（Lab 同产品装配）。
                 deviceConfig = DevicePortImpls.DeviceConfig(applicationContext),

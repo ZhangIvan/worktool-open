@@ -247,14 +247,14 @@ class RobotConfigUpdatedExecutor(
 
     private fun refreshStep(): PlanStep = PlanStep(
         id = "refresh-remote-config",
-        description = "收到配置更新通知，全量重拉服务端配置（robotInfo/get）",
+        description = "收到配置更新通知，验证并应用完整配置",
     ) { _ ->
         if (appConfig.refreshRemoteConfig()) {
             StepOutcome.Success
         } else {
             StepOutcome.Failure(
                 ExecutorErrorCodes.ACTION_REJECTED,
-                "配置重拉失败（保持旧配置，无自动重试帧）",
+                "完整配置未应用（保持旧配置，无自动重试帧）",
             )
         }
     }

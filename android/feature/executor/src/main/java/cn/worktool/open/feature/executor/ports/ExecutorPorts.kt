@@ -165,10 +165,10 @@ interface QrCodeJoinPort {
     fun weChatScanAlbumJoin(): QrJoinOutcome
 }
 
-/** 307：服务端配置全量重拉（生产=robotInfo/get 拉取链）。 */
+/** 307: applies a complete authenticated configuration snapshot if that path is available. */
 interface AppConfigPort {
 
-    /** @return false = 拉取失败（保持旧配置） */
+    /** Returns true only after validation and application. False preserves the last known configuration. */
     fun refreshRemoteConfig(): Boolean
 }
 

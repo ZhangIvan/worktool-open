@@ -1427,33 +1427,6 @@ paths:
           description: 101004 per-IP/per-device 限流或当日 200MiB 配额满
         '500':
           description: 101001
-  /robot/robotInfo:
-    get:
-      tags: [compat-files]
-      operationId: probeRobotInfoConfigSurface
-      summary: 配置面存活探测（openapi_upload.go HandleRobotInfoProbe；WP-7 307 配置重拉）
-      description: |
-        上游文档形态保留：App 收到 307 ROBOT_CONFIG_UPDATED 通知后 GET 本端点做
-        全量重拉，App 侧只消费 HTTP 可达性（DevicePortImpls.AppConfig.refreshRemoteConfig）。
-        语义边界：无鉴权的配置面存活探测——不查库、不携带任何设备/租户/机器人
-        数据（无鉴权信息面=零泄露），恒回 {code:0,data:{endpoint,reachable}}；
-        真实配置下发走会话内控制帧（901~904/601），不经本端点。
-      security: []
-      responses:
-        '200':
-          description: 配置面可达（data={endpoint,reachable}）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/CompatEnvelope'
-              example:
-                code: 0
-                message: success
-                data:
-                  endpoint: robotInfo
-                  reachable: true
-        '405':
-          description: 非 GET 方法
   /robot/robotInfo/update:
     post:
       tags: [compat-files]

@@ -175,7 +175,6 @@ func NewServeMux(opts ...Options) *http.ServeMux {
 	reg("/fileUpload/upload", s.HandleFileUpload)
 	reg("/robot/clientLog/upload", s.HandleClientLogUpload) // 510 契约端点（W-M6 W2）
 	reg("/robot/robotInfo/update", s.HandleRobotInfoUpdate)
-	reg("GET /robot/robotInfo", s.HandleRobotInfoProbe) // 307 配置重拉存活探测（WP-7，无鉴权零数据）
 	reg("GET /files/{fileId}", s.HandleFileGet)
 	reg("/openapi/v1/robots/{robotId}/info", s.HandleOpenAPIRobotInfo)
 	reg("/openapi/v1/robots/{robotId}/online", s.HandleOpenAPIRobotOnline)

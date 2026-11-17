@@ -30,18 +30,16 @@ class DevicePortImplsPortCleanupTest {
     fun `S3-各端口client构造一次复用且callTimeout各自保留`() {
         assertEquals("510 日志上传 60s", 60_000, PortHttpClients.logUpload.callTimeoutMillis)
         assertEquals("218 远端文件下载 120s", 120_000, PortHttpClients.remoteFiles.callTimeoutMillis)
-        assertEquals("307 配置重拉 15s", 15_000, PortHttpClients.appConfig.callTimeoutMillis)
         assertEquals("243 相册下载 60s", 60_000, PortHttpClients.qrJoin.callTimeoutMillis)
         // 各端口独立实例（超时口径互不串扰）
         assertNotSame(PortHttpClients.logUpload, PortHttpClients.remoteFiles)
-        assertNotSame(PortHttpClients.appConfig, PortHttpClients.qrJoin)
         // 同端口重复取用 = 同一实例（不再每次 new）
         assertSame(PortHttpClients.logUpload, PortHttpClients.logUpload)
     }
 
     @Test
     fun `S3-端口实例持复用client字段-多次调用不重建`() {
-        // LogUpload/AppConfig 无 Context 依赖，可 JVM 直构；127.0.0.1:1 连接拒绝毫秒级快速失败
+        // 无当前上传许可时保持本地拒绝，且继续使用同一复用 client。
         val up = DevicePortImpls.LogUpload({ null })
         val fUp = DevicePortImpls.LogUpload::class.java.getDeclaredField("client")
         fUp.isAccessible = true
@@ -50,12 +48,6 @@ class DevicePortImplsPortCleanupTest {
         assertTrue(!up.uploadLogZip("x.zip", ByteArray(0)))
         assertSame("多次上传后仍是同一 client 实例（S3 复用）", PortHttpClients.logUpload, fUp.get(up))
 
-        val cfg = DevicePortImpls.AppConfig({ "http://127.0.0.1:1" })
-        val fCfg = DevicePortImpls.AppConfig::class.java.getDeclaredField("client")
-        fCfg.isAccessible = true
-        assertSame("AppConfig 字段接线到复用 client", PortHttpClients.appConfig, fCfg.get(cfg))
-        assertTrue("配置重拉快速失败（连接拒绝）", !cfg.refreshRemoteConfig())
-        assertSame("多次重拉后仍是同一 client 实例（S3 复用）", PortHttpClients.appConfig, fCfg.get(cfg))
     }
 
     // ---- R5：下载半文件删除 / tmp png 用后即删 ----

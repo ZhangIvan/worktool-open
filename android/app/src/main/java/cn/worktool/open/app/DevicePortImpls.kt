@@ -53,13 +53,12 @@ object DevicePortImpls {
     /**
      * S3（code review 遗留）：各端口 OkHttp 客户端口径单点——每类构造一次复用，
      * 不再每次调用 new OkHttpClient（连接池/线程池随调用数膨胀）。callTimeout
-     * 各自保留原口径：510 日志上传 60s / 218 远端文件下载 120s / 307 配置重拉
-     * 15s / 243 相册下载 60s。JVM 单测锚点 = [DevicePortImplsPortCleanupTest]。
+     * 各自保留原口径：510 日志上传 60s / 218 远端文件下载 120s /
+     * 243 相册下载 60s。JVM 单测锚点 = [DevicePortImplsPortCleanupTest]。
      */
     internal object PortHttpClients {
         val logUpload: OkHttpClient by lazy { OkHttpClient.Builder().callTimeout(60, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build() }
         val remoteFiles: OkHttpClient by lazy { OkHttpClient.Builder().callTimeout(120, TimeUnit.SECONDS).build() }
-        val appConfig: OkHttpClient by lazy { OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build() }
         val qrJoin: OkHttpClient by lazy { OkHttpClient.Builder().callTimeout(60, TimeUnit.SECONDS).build() }
     }
 
@@ -207,17 +206,9 @@ object DevicePortImpls {
         }.getOrDefault(false)
     }
 
-    /** 307：服务端配置重拉（GET {base}/robot/robotInfo；失败=false 保持旧配置）。
-     *  服务端语义（WP-7 2026-11-17）：无鉴权配置面存活探测，恒 {code:0}；App 仅消费可达性。 */
-    class AppConfig(private val baseUrl: () -> String, injected: okhttp3.OkHttpClient? = null) : AppConfigPort {
-        /** S3：client 构造一次字段复用（原每次重拉新建）；callTimeout 15s 保留。 */
-        private val client = injected ?: PortHttpClients.appConfig
-
-        override fun refreshRemoteConfig(): Boolean = runCatching {
-            val req = okhttp3.Request.Builder()
-                .url(baseUrl().trimEnd('/') + "/robot/robotInfo").get().build()
-            client.newCall(req).execute().use { it.isSuccessful }
-        }.getOrDefault(false)
+    /** 307 remains unavailable until an authenticated snapshot can be validated and persisted. */
+    object AppConfig : AppConfigPort {
+        override fun refreshRemoteConfig(): Boolean = false
     }
 
     /** 223：当前企业名（UI 域未接线 → null=未知，见类注）。 */
