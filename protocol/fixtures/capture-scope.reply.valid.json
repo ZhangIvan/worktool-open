@@ -7,17 +7,17 @@
   "leaseExpiresAt": 1793659582338,
   "scopes": [
     {
-      "grantId": "grant-0001",
+      "grantId": "fedcba9876543210fedcba9876543210",
       "profileId": "profile-0001",
-      "profileHash": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "profileHash": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809",
       "appVersion": "0.1.0-test",
       "title": "交付群（测试合成）",
       "roomType": 1,
-      "scopeKind": "message_capture",
+      "scopeKind": "display_title_class",
       "allowVisibleSnapshots": true,
       "allowSameTitleRooms": true,
-      "approvedAt": 1793573172338,
-      "expiresAt": 1793918772338
+      "approvedAt": 1793658972338,
+      "expiresAt": 1793666772338
     }
   ]
 }

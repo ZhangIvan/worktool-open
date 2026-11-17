@@ -116,6 +116,32 @@ class CaptureConsentTest {
         assertTrue(c.rows(1).isEmpty())
     }
 
+    @Test fun continuousReplyFixtureIsCurrentIssuanceShapeAndReachesConsentValidator() {
+        // WP-1（2026-11-17）：capture-scope.reply.valid.json 必须是现行两端签发/解析
+        // 形状（连续模式=恰好 11 字段、grantId 32hex、profileHash 64hex、
+        // scopeKind=display_title_class、≤24h 窗口），且能经真实 receive 链到达校验器。
+        val fixtures = generateSequence(File(".").canonicalFile) { it.parentFile }
+            .map { File(it, "protocol/fixtures") }
+            .first { it.isDirectory }
+        val valid = Json.parseToJsonElement(File(fixtures, "capture-scope.reply.valid.json").readText()).jsonObject
+        assertEquals(setOf("type","request","nonce","status","serverTime","leaseExpiresAt","scopes"), valid.keys)
+        val nonce = valid.getValue("nonce").jsonPrimitive.content
+        time = valid.getValue("serverTime").jsonPrimitive.long
+        val scopeElement = valid.getValue("scopes").jsonArray.single()
+        assertEquals(setOf("grantId","profileId","profileHash","appVersion","title","roomType","scopeKind",
+            "allowVisibleSnapshots","allowSameTitleRooms","approvedAt","expiresAt"), scopeElement.jsonObject.keys)
+        val parsed = CaptureScope.parse(scopeElement, time)
+        assertEquals("fedcba9876543210fedcba9876543210", parsed.id)
+        val c = CaptureConsent("synthetic-device-pair-endpoint", { review }, { time }, { mono }, { nonce })
+        assertEquals(nonce, c.begin(1)?.second)
+        c.receive(1, valid)
+        assertTrue(c.isActive())
+        val row = c.rows(1).single()
+        assertFalse(row.singleSnapshot)
+        assertFalse(row.serverSpent)
+        assertFalse(row.approved)
+    }
+
     @Test fun singleSnapshotScopeRequiresCanonicalModeAndBooleanTogether() {
         val original = scope()
         val canonical = JsonPrimitive(CaptureScope.SINGLE_SNAPSHOT)
