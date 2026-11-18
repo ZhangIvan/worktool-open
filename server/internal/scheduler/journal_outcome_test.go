@@ -70,7 +70,7 @@ func TestJournalRefusalOutcomesKeepEvidenceAndNeverFinalize(t *testing.T) {
 		f := newFixture(t)
 		ctx := context.Background()
 		id := f.seed(t, "dispatched")
-		if err := f.svc.ReconcileJournal(ctx, []JournalEntry{{CommandID: id, Epoch: 1, Started: false, Outcome: value, Source: "local"}}); err != nil {
+		if err := f.svc.ReconcileJournal(ctx, testTarget, []JournalEntry{{CommandID: id, Epoch: 1, Started: false, Outcome: value, Source: "local"}}); err != nil {
 			t.Fatalf("%s: %v", value, err)
 		}
 		if st := f.state(t, id); st != "dispatched" {
@@ -94,7 +94,7 @@ func TestJournalResultPersistedAuditsAndAdvancesStart(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	id := f.seed(t, "acked")
-	if err := f.svc.ReconcileJournal(ctx, []JournalEntry{{CommandID: id, Epoch: 1, Started: true, Outcome: "result_persisted", Source: "durable_reliable_v1"}}); err != nil {
+	if err := f.svc.ReconcileJournal(ctx, testTarget, []JournalEntry{{CommandID: id, Epoch: 1, Started: true, Outcome: "result_persisted", Source: "durable_reliable_v1"}}); err != nil {
 		t.Fatal(err)
 	}
 	if st := f.state(t, id); st != "running" {
@@ -110,7 +110,7 @@ func TestJournalUnknownOutcomeIsIgnoredWithExplicitReason(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	id := f.seed(t, "dispatched")
-	if err := f.svc.ReconcileJournal(ctx, []JournalEntry{{CommandID: id, Epoch: 1, Started: false, Outcome: "totally_unknown", Source: "local"}}); err != nil {
+	if err := f.svc.ReconcileJournal(ctx, testTarget, []JournalEntry{{CommandID: id, Epoch: 1, Started: false, Outcome: "totally_unknown", Source: "local"}}); err != nil {
 		t.Fatal(err)
 	}
 	if st := f.state(t, id); st != "dispatched" {

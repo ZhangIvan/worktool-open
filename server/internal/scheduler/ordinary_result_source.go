@@ -18,7 +18,8 @@ var ErrNilSourceResult = errors.New("scheduler: nil source result")
 // Exact nonempty equality does not bind a robot, tenant, pairing generation, or
 // individual dispatch within the same target. Existing command-specific checks
 // still run in the shared result handler.
-// Legacy HandleResult and reconciliation remain unchanged and source-unrestricted.
+// Legacy HandleResult remains source-unrestricted for internal callers; journal
+// reconciliation (904) now binds entries to the authenticated session target.
 // As with HandleResult, retention expiry maintenance occurs independently before
 // the result transaction, even when the result is rejected.
 func (s *Service) HandleResultFromTarget(ctx context.Context, sourceTarget, commandID string, r *wire.ExecResult) (string, error) {

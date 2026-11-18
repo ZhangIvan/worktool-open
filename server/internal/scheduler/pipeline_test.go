@@ -176,7 +176,7 @@ var edgeDrivers = map[string]struct {
 	}},
 	"E13": {"execution_unknown", func(f *fixture, t *testing.T) string {
 		id := f.toUnknown(t, "acked")
-		if err := f.svc.ReconcileJournal(context.Background(), []JournalEntry{{CommandID: id, Epoch: 1, Outcome: "never_started"}}); err != nil {
+		if err := f.svc.ReconcileJournal(context.Background(), testTarget, []JournalEntry{{CommandID: id, Epoch: 1, Outcome: "never_started"}}); err != nil {
 			t.Fatalf("E13: %v", err)
 		}
 		return id
@@ -490,7 +490,7 @@ func TestRiskFreeze(t *testing.T) {
 		t.Fatalf("L3 不应被冻结: %v", err)
 	}
 	// 对账离出后解冻（E13 never_started）
-	if err := f.svc.ReconcileJournal(ctx, []JournalEntry{{CommandID: id, Epoch: 1, Outcome: "never_started"}}); err != nil {
+	if err := f.svc.ReconcileJournal(ctx, testTarget, []JournalEntry{{CommandID: id, Epoch: 1, Outcome: "never_started"}}); err != nil {
 		t.Fatalf("E13: %v", err)
 	}
 	if _, err := f.submitE(203, RiskL1); err != nil {
@@ -623,14 +623,14 @@ func TestJournalReplayDrivesRunning(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	id := f.seed(t, "acked")
-	if err := f.svc.ReconcileJournal(ctx, []JournalEntry{{CommandID: id, Epoch: 1, Started: true, Source: "local"}}); err != nil {
+	if err := f.svc.ReconcileJournal(ctx, testTarget, []JournalEntry{{CommandID: id, Epoch: 1, Started: true, Source: "local"}}); err != nil {
 		t.Fatal(err)
 	}
 	if st := f.state(t, id); st != "running" {
 		t.Fatalf("journal started 应驱动 running，实际 %s", st)
 	}
 	// 补报成功结论 → E10
-	if err := f.svc.ReconcileJournal(ctx, []JournalEntry{{CommandID: id, Epoch: 1, Outcome: "success", Source: "local"}}); err != nil {
+	if err := f.svc.ReconcileJournal(ctx, testTarget, []JournalEntry{{CommandID: id, Epoch: 1, Outcome: "success", Source: "local"}}); err != nil {
 		t.Fatal(err)
 	}
 	if st := f.state(t, id); st != "succeeded" {

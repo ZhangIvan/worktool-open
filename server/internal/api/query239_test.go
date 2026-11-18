@@ -57,7 +57,7 @@ func TestQuery239ActualResultReleasesOnlyFrozenTypeZero(t *testing.T) {
 	if r.attempts() != 0 {
 		t.Fatal("body falsely confirmed")
 	}
-	if e = p.ReconcileJournal(ctx, []scheduler.JournalEntry{{CommandID: "qr-command", Started: true, Outcome: "success"}}); e != nil {
+	if e = p.ReconcileJournal(ctx, "qr-device", []scheduler.JournalEntry{{CommandID: "qr-command", Started: true, Outcome: "success"}}); e != nil {
 		t.Fatal(e)
 	}
 	rec, e = q.Record(ctx, "qr-device", "qr-command", time.Now(), true)

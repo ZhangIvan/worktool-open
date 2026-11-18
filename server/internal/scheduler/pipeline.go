@@ -863,16 +863,19 @@ var journalRefusalAudit = map[string]string{
 }
 
 // ReconcileJournal 处理端侧 journal 补报（E09/E12/E13/E14，重连触发对账入口）。
-func (s *Service) ReconcileJournal(ctx context.Context, entries []JournalEntry) error {
+// deviceID 为会话认证设备身份——条目归属的唯一依据，不采信 payload 自报；
+// 空身份拒绝，与 HandleResultFromTarget 同一权威归属规则。批次维持既有
+// “遇错即返”契约，不发明逐条 ACK 或批次原子性。
+func (s *Service) ReconcileJournal(ctx context.Context, deviceID string, entries []JournalEntry) error {
 	for _, ent := range entries {
-		if err := s.reconcileOne(ctx, ent); err != nil {
+		if err := s.reconcileOne(ctx, deviceID, ent); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *Service) reconcileOne(ctx context.Context, ent JournalEntry) error {
+func (s *Service) reconcileOne(ctx context.Context, deviceID string, ent JournalEntry) error {
 	now := s.Now().UTC()
 	return s.withTx(ctx, func(tx *sql.Tx) error {
 		cmd, ok, err := s.db.GetCommandForUpdate(ctx, tx, ent.CommandID)
@@ -881,6 +884,12 @@ func (s *Service) reconcileOne(ctx context.Context, ent JournalEntry) error {
 		}
 		if !ok {
 			return fmt.Errorf("scheduler: journal 指令 %s 不存在", ent.CommandID)
+		}
+		// 归属门：认证身份只来自会话；条目 commandId 必须属于该设备。与
+		// HandleResultFromTarget 同语义——不泄露指令存在性/目标，未经授权
+		// 条目在他方任务上零持久痕迹（无状态迁移、无终态、无回调、无审计）。
+		if deviceID == "" || cmd.Target != deviceID {
+			return ErrResultSourceTarget
 		}
 		// epoch 证据（端侧拒旧：旧 epoch 补报不迁移）
 		if ent.Epoch > 0 && cmd.Epoch > 0 && ent.Epoch < cmd.Epoch {

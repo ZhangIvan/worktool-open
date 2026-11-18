@@ -830,7 +830,7 @@ func (h *Hub) dispatchV2Payload(ctx context.Context, s *v2Session, env *wire.Env
 				h.Log.Printf("gateway: 904 载荷解析失败: %v", err)
 				continue
 			}
-			if err := h.Pipeline.ReconcileJournal(ctx, payload.Entries); err != nil {
+			if err := h.Pipeline.ReconcileJournal(ctx, s.DeviceID, payload.Entries); err != nil {
 				h.Log.Printf("gateway: journal 对账: %v", err)
 			}
 		case wire.IsExecResult(item):
