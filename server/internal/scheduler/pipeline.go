@@ -882,13 +882,11 @@ func (s *Service) reconcileOne(ctx context.Context, deviceID string, ent Journal
 		if err != nil {
 			return err
 		}
-		if !ok {
-			return fmt.Errorf("scheduler: journal 指令 %s 不存在", ent.CommandID)
-		}
 		// 归属门：认证身份只来自会话；条目 commandId 必须属于该设备。与
-		// HandleResultFromTarget 同语义——不泄露指令存在性/目标，未经授权
-		// 条目在他方任务上零持久痕迹（无状态迁移、无终态、无回调、无审计）。
-		if deviceID == "" || cmd.Target != deviceID {
+		// HandleResultFromTarget 同语义——指令不存在/身份为空/目标不符折叠为
+		// 同一错误，不泄露指令存在性或目标；未经授权条目在他方任务上零持久
+		// 痕迹（无状态迁移、无终态、无回调、无审计）。
+		if !ok || deviceID == "" || cmd.Target != deviceID {
 			return ErrResultSourceTarget
 		}
 		// epoch 证据（端侧拒旧：旧 epoch 补报不迁移）
