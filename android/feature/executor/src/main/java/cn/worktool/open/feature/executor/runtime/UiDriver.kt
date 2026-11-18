@@ -43,14 +43,37 @@ interface UiDriver {
         what: String,
         condition: (UiNode) -> UiNode?,
     ): UiNode? {
-        val deadline = nowMillis() + timeoutMs
-        while (true) {
-            val root = currentRoot()
-            if (root != null) {
-                condition(root)?.let { return it }
+        // A timeout is not cancellation: null may trigger caller fallback observations.
+        // Throw on interruption so the runner terminates the entire current step.
+        fun checkInterrupted() {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException("UI wait interrupted")
+        }
+        try {
+            checkInterrupted()
+            require(timeoutMs <= 0 || pollIntervalMs > 0) { "Positive waits require a positive poll interval" }
+            val start = nowMillis()
+            val duration = timeoutMs.coerceAtLeast(0)
+            val deadline = if (start > Long.MAX_VALUE - duration) Long.MAX_VALUE else start + duration
+            // Independent of wall-clock progress. Avoid addition/multiplication overflow.
+            var sleepsLeft = if (duration > 0) (duration - 1) / pollIntervalMs + 1 else 0
+            while (true) {
+                checkInterrupted()
+                val root = currentRoot()
+                checkInterrupted()
+                if (root != null) {
+                    val match = condition(root)
+                    checkInterrupted()
+                    if (match != null) return match
+                }
+                if (nowMillis() >= deadline || sleepsLeft == 0L) return null
+                sleepsLeft--
+                sleep(pollIntervalMs)
+                checkInterrupted()
             }
-            if (nowMillis() >= deadline) return null
-            sleep(pollIntervalMs)
+        } catch (interrupted: InterruptedException) {
+            // Thread.sleep clears the flag when it throws; Android's driver may already restore it.
+            Thread.currentThread().interrupt()
+            throw interrupted
         }
     }
 
