@@ -3,6 +3,7 @@
  */
 package cn.worktool.open.feature.executor.commands
 
+import cn.worktool.open.core.accessibility.tree.UiNode
 import cn.worktool.open.core.protocol.MessageTypes
 import cn.worktool.open.feature.executor.exec.ExecutorErrorCodes
 import cn.worktool.open.feature.executor.exec.ExecutionPlan
@@ -46,6 +47,7 @@ class GetAllFriendInfoExecutor(
             itemSelector = WeworkSelectorIds.MY_CUSTOMERS_LIST_ITEM,
             what = "我的客户列表",
             preserveRepeatedNames = true, // Same names and overlapping pages are observations, not identities.
+            scopedItems = ::customerItems,
         )
         return ExecutionPlan(
             commandType = commandType,
@@ -64,21 +66,34 @@ class GetAllFriendInfoExecutor(
 
     private fun openMyCustomersStep(): PlanStep = PlanStep(
         id = "open-my-customers",
-        description = "进入通讯录「我的客户」列表页（5.0.13 校准修正：mid1Txt 为区块标题时直接读当前页）",
+        description = "Require a unique actionable customer entry; uncalibrated inline sections are unsupported",
     ) { driver ->
-        val entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "「我的客户」入口") { root ->
-            rules.find(root, WeworkSelectorIds.MY_CUSTOMERS_ENTRY)
+        val entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "Customer entry") { root ->
+            rules.findAll(root, WeworkSelectorIds.MY_CUSTOMERS_ENTRY).singleOrNull()
+        } ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND,
+            "507 customer entry missing or ambiguous; inline customer section is uncalibrated")
+        if (!entry.isClickable) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,
+            "507 non-clickable customer section is unsupported without calibrated region boundaries")
+        // Rejection and exceptions must not silently continue reading the previous page.
+        CommonSteps.clickOrReject(driver, entry, "Customer entry")
+    }
+
+    /** Reject the known enterprise region on every page. This is not positive customer identity proof. */
+    private fun customerItems(region: UiNode): List<UiNode>? {
+        val pending = mutableListOf(region to 0)
+        var remaining = 4096
+        while (pending.isNotEmpty()) {
+            val (node, depth) = pending.removeAt(pending.lastIndex)
+            if (--remaining < 0 || depth > 96 || node.childCount < 0 ||
+                node.childCount > remaining - pending.size) return null
+            // Same observed header shape used by ContactsMemberScope for enterprise members.
+            if (node.className == "android.widget.TextView" && node.viewIdResourceName.isNullOrEmpty() &&
+                node.text == "企业通讯录" && !node.isClickable) return null
+            for (index in 0 until node.childCount) {
+                pending += (node.childAt(index) ?: return null) to (depth + 1)
+            }
         }
-        // 2026-11-14 G4-CAL 校准修正（live 实证 FULL-PAGE-SET.json）：
-        // WeCom 5.0.13 通讯录页的 mid1Txt「我的客户」可为区块标题（clickable=false，
-        // 出现两次，kh5 图标在前）——联系人名单直接在此页展示，非导航入口。
-        // 不可点或点击未改变页面时，跳过此步直接读当前联系人列表（幂等导航）。
-        if (entry == null) return@PlanStep StepOutcome.Success
-        if (entry.isClickable != true) return@PlanStep StepOutcome.Success
-        // 可点击时仍尝试点击进入（老版行为兼容），但点击失败不阻断读取
-        val clicked = runCatching { CommonSteps.clickOrReject(driver, entry, "「我的客户」入口") }.getOrNull()
-        if (clicked is StepOutcome.Failure) return@PlanStep StepOutcome.Success
-        clicked ?: StepOutcome.Success
+        return rules.findAll(region, WeworkSelectorIds.MY_CUSTOMERS_LIST_ITEM)
     }
 
     private fun emitStep(reader: PaginatedListReader): PlanStep = PlanStep(

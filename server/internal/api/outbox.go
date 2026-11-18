@@ -73,6 +73,10 @@ type OutboxWorker struct {
 	// ——Run 周期与测试直调 DeliverDue 同路径。原子读写（探针并发）。
 	periodMs   atomic.Int64
 	lastTickMs atomic.Int64
+
+	// Single-worker scan position, not a concurrency lease or durable delivery state.
+	scanAfter   int64
+	scanThrough int64
 }
 
 // SetReplyPipeline 注入代回复指令管线（K5；不绕过 FR-53——复用同一管线实例，
@@ -232,14 +236,25 @@ func (w *OutboxWorker) DeliverDue(ctx context.Context) (resultErr error) {
 			return err
 		}
 	}
-	items, err := w.db.DueOutbox(ctx, now, 32)
+	items, through, err := w.db.DueOutboxWindow(ctx, now, 32, w.scanAfter, w.scanThrough)
 	if err != nil {
 		return err
+	}
+	w.scanThrough = through
+	// A finite high-water round prevents both a poisoned prefix and continuous
+	// arrivals from starving other rows. Pending/delayed rows are never removed.
+	if len(items) < 32 {
+		defer func() { w.scanAfter, w.scanThrough = 0, 0 }()
 	}
 	if len(items) > 0 {
 		w.log.Printf("api/outbox: claim %d 行待投递", len(items))
 	}
+	var rowErr error
 	for _, it := range items {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(rowErr, err)
+		}
+		w.scanAfter = it.ID
 		target, terr := w.callbackURLFor(ctx, it)
 		if terr != nil {
 			// 解析链查询失败（补充审计：不得静默终态化）——本行保持 pending 下轮重试
@@ -259,16 +274,19 @@ func (w *OutboxWorker) DeliverDue(ctx context.Context) (resultErr error) {
 			}
 			it.UpdatedAt = now
 			if err := w.db.UpdateOutbox(ctx, it); err != nil {
-				return err
+				rowErr = errors.Join(rowErr, fmt.Errorf("outbox row %d skip: %w", it.ID, err))
+				continue
 			}
 			w.log.Printf("api/outbox: 行 id=%d kind=%s 无接收器 → skipped（终态，E7 仅回执不推送）", it.ID, it.Kind)
 			continue
 		}
 		if err := w.deliverOne(ctx, it, now); err != nil {
-			return err
+			// Preserve the uncertain row and its error, while allowing unrelated
+			// rows in this bounded batch to progress. This is not exactly-once HTTP.
+			rowErr = errors.Join(rowErr, fmt.Errorf("outbox row %d delivery: %w", it.ID, err))
 		}
 	}
-	return nil
+	return rowErr
 }
 
 // hasRobotCallbacks 是否存在任意 per-robot 回调绑定（全局 URL 未配置时的

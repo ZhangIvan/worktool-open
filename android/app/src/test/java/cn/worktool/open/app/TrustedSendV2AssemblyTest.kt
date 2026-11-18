@@ -62,8 +62,9 @@ class TrustedSendV2AssemblyTest {
     }
 
     private class StubDriver(private val root: Node) : UiDriver {
-        override fun currentActiveRoot(): UiNode = root
-        override fun currentRoot(): UiNode = root
+        var rootReads = 0
+        override fun currentActiveRoot(): UiNode { rootReads++; return root }
+        override fun currentRoot(): UiNode { rootReads++; return root }
         override fun click(node: UiNode) = true
         var inputs = 0
         override fun inputText(node: UiNode, text: String): Boolean { inputs++; return true }
@@ -174,6 +175,53 @@ class TrustedSendV2AssemblyTest {
         val armedProvision = armed.assemble(template("synthetic-room"), "synthetic-room", VERSION, TrustedSendEvidenceRequirement.WINDOW_AND_DISPLAY_TITLE) { }
         assertNotNull(armedProvision)
         assertNull(armedProvision!!.ui.snapshot()) // fail-closed: watch unobservable off-device
+    }
+
+    @Test fun configuredIdentityAndMatchingTitleNeverBecomeRuntimeIdentityEvidence() {
+        registerSyntheticProfile()
+        TrustedSendV2EnableSwitch.explicitlyEnabledByUserAdjudication = true
+        // Deliberately identical display titles across distinct administrative identities.
+        // Neither a stable-looking configured ID nor a prior window token is observation.
+        val scopes = listOf(
+            template("synthetic-room"),
+            template("synthetic-room").copy(account = "other-account"),
+            template("synthetic-room").copy(targetId = "stable-looking-conversation-id"),
+            template("synthetic-room").copy(windowGeneration = "$PKG#5"),
+        )
+        for (scope in scopes) {
+            var reads = 0
+            val driver = object : UiDriver {
+                override fun currentActiveRoot(): UiNode { reads++; return boundTree() }
+                override fun currentRoot(): UiNode = error("no fallback root permitted")
+                override fun click(node: UiNode): Boolean = error("no click permitted")
+                override fun inputText(node: UiNode, text: String): Boolean = error("no input permitted")
+                override fun scroll(node: UiNode, direction: ScrollDirection): Boolean = error("no navigation permitted")
+                override fun goBack(): Boolean = error("no navigation permitted")
+                override fun sleep(ms: Long) = error("no polling permitted")
+                override fun nowMillis(): Long = 0L
+            }
+            val reasons = mutableListOf<TrustedSendV2BlockedReason>()
+            val assembly = TrustedSendV2Assembly(driver, windowWatch = null, targetPackage = PKG)
+            assertNull(assembly.assemble(scope, "synthetic-room", VERSION) { reasons += it })
+            assertEquals(listOf(TrustedSendV2BlockedReason.ACCOUNT_AND_TARGET_EVIDENCE_UNAVAILABLE), reasons)
+            assertEquals(0, reads)
+        }
+    }
+
+    @Test fun explicitStrictRequirementNeverFallsBackToStructuralProfile() {
+        registerSyntheticProfile()
+        TrustedSendV2EnableSwitch.explicitlyEnabledByUserAdjudication = true
+        val driver = StubDriver(boundTree())
+        val assembly = TrustedSendV2Assembly(driver, windowWatch = null, targetPackage = PKG)
+        var reason: TrustedSendV2BlockedReason? = null
+        assertNull(assembly.assemble(template("synthetic-room"), "synthetic-room", VERSION,
+            TrustedSendEvidenceRequirement.ACCOUNT_AND_CONVERSATION) { reason = it })
+        assertEquals(TrustedSendV2BlockedReason.ACCOUNT_AND_TARGET_EVIDENCE_UNAVAILABLE, reason)
+        assertEquals(0, driver.inputs)
+        assertEquals(0, driver.rootReads)
+        // This control proves a structural profile exists, not that it is trusted identity.
+        assertNotNull(assembly.assemble(template("synthetic-room"), "synthetic-room", VERSION,
+            TrustedSendEvidenceRequirement.WINDOW_AND_DISPLAY_TITLE))
     }
 
     // ---- W6 LOW-1: window-watch mount survives a service that connects AFTER assembly ----
