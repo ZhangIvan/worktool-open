@@ -65,6 +65,9 @@ type Hub struct {
 	// MarkDispatched 409；T3.2 修复的既有竞态）。
 	flushMu sync.Mutex
 
+	// Dispatch: flushMu then target gate. Results: target gate only.
+	dispatchGates targetGateRegistry
+
 	// 调度泵活性（W-ops /readyz 探针）：pumpPeriodMs 由 RunDispatchPump 启动时
 	// 登记（0=泵未启动），pumpLastTickMs 每次唤醒刷新（UnixMilli）。原子读写
 	// ——探针与泵 goroutine 并发。

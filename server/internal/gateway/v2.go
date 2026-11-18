@@ -852,7 +852,7 @@ func (h *Hub) dispatchV2Payload(ctx context.Context, s *v2Session, env *wire.Env
 				h.Log.Printf("gateway: 结果帧缺 commandId（meta.commandId / metaJson.dispatchId）")
 				continue
 			}
-			if _, err := h.Pipeline.HandleResultFromTarget(ctx, s.DeviceID, commandID, r); err != nil {
+			if _, err := h.handleOrdinaryResultAfterDispatch(ctx, s.DeviceID, commandID, r); err != nil {
 				h.Log.Printf("gateway: 结果处理 commandId=%s: %v", commandID, err)
 				if errors.Is(err, scheduler.ErrResultSourceTarget) || errors.Is(err, sqlite.ErrQueryOwnerChanged) || errors.Is(err, sqlite.ErrQueryEventOwnerMissing) {
 					resultOwnerRejected = true
@@ -1113,6 +1113,12 @@ func (s *v2Session) flushBatch(ctx context.Context, h *Hub) (int, error) {
 		return 0, nil
 	}
 	h.flushMu.Lock()
+	defer h.flushMu.Unlock()
+	releaseTarget, gateErr := h.dispatchGates.acquire(ctx, s.DeviceID)
+	if gateErr != nil {
+		return 0, gateErr
+	}
+	defer releaseTarget()
 	var cmds []sqlite.Command
 	if !s.Reliable && (s.OrdinarySendAuthority || h.DB.ImmutableRobotOwnershipEnabled()) {
 		now := h.Pipeline.Now().UTC()
@@ -1122,11 +1128,9 @@ func (s *v2Session) flushBatch(ctx context.Context, h *Hub) (int, error) {
 		cmds, err = h.Pipeline.QueuedForTarget(ctx, s.DeviceID, v2FlushBatchSize)
 	}
 	if err != nil {
-		h.flushMu.Unlock()
 		return 0, err
 	}
 	if len(cmds) == 0 {
-		h.flushMu.Unlock()
 		return 0, nil
 	}
 	// 管理面暂停门（派发侧强制执行点，与 admin handleCommandSubmit 的
@@ -1135,7 +1139,6 @@ func (s *v2Session) flushBatch(ctx context.Context, h *Hub) (int, error) {
 	// 一条——跳过即返回 0 终止 flushQueued 排空循环（防逐指令/逐批刷屏）；
 	// 空队列批在上方提前返回，不落审计。设备行缺失（无暂停语义可判）不拦派发。
 	if dev, found, err := h.DB.GetDevice(ctx, s.DeviceID); err != nil {
-		h.flushMu.Unlock()
 		return 0, err
 	} else if found && dev.Status == "paused" {
 		// RC 复核阻塞项②：暂停审计按设备 1h 时间窗去重——派发泵 1s 周期 × 24h TTL
@@ -1144,7 +1147,6 @@ func (s *v2Session) flushBatch(ctx context.Context, h *Hub) (int, error) {
 		if last, qerr := h.DB.QueryDump(ctx,
 			`SELECT MAX(at) FROM audit_log WHERE kind='pause_skip_dispatch' AND target=?`, s.DeviceID); qerr == nil && len(last) == 1 && last[0][0] != "" {
 			if t, perr := strconv.ParseInt(last[0][0], 10, 64); perr == nil && h.Now().UTC().UnixMilli()-t < int64(time.Hour.Milliseconds()) {
-				h.flushMu.Unlock()
 				return 0, nil
 			}
 		}
@@ -1152,7 +1154,6 @@ func (s *v2Session) flushBatch(ctx context.Context, h *Hub) (int, error) {
 			fmt.Sprintf("设备已暂停，本轮跳过 %d 条 queued 指令派发（同设备 1h 内不重复留痕）", len(cmds)), h.Now().UTC()); auditErr != nil {
 			h.Log.Printf("gateway: pause_skip_dispatch 审计失败 deviceID=%s: %v", s.DeviceID, auditErr)
 		}
-		h.flushMu.Unlock()
 		return 0, nil
 	}
 	// 一事务批量分配本批 epoch（逐指令消费 base..base+len-1；H3）
@@ -1163,7 +1164,6 @@ func (s *v2Session) flushBatch(ctx context.Context, h *Hub) (int, error) {
 	}
 	err = errReserve
 	if err != nil {
-		h.flushMu.Unlock()
 		return 0, err
 	}
 	sent := make([]scheduler.DispatchMark, 0, len(cmds))
@@ -1283,10 +1283,8 @@ func (s *v2Session) flushBatch(ctx context.Context, h *Hub) (int, error) {
 	}
 	// 一事务批量落 E03（仅已发送前缀；并发迁出竞态指令跳过不失败，H3）
 	if _, err := h.Pipeline.MarkDispatchedBatch(ctx, sent); err != nil {
-		h.flushMu.Unlock()
 		return n, err
 	}
-	h.flushMu.Unlock()
 	return n, buildErr
 }
 
@@ -1384,4 +1382,16 @@ func ackEnvelope(_ *wire.Envelope, meta *wire.FrameMeta, resumeFrom int64) wire.
 		SessionTimeoutSecs:    45,
 		Meta:                  *meta,
 	}
+}
+
+// Serialize only the same target with send-then-E03/pending publication.
+// Different sessions for a target share the Hub gate. No socket writes or
+// acquisition of flushMu may occur while this result helper holds the gate.
+func (h *Hub) handleOrdinaryResultAfterDispatch(ctx context.Context, target, commandID string, r *wire.ExecResult) (string, error) {
+	release, err := h.dispatchGates.acquire(ctx, target)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	return h.Pipeline.HandleResultFromTarget(ctx, target, commandID, r)
 }

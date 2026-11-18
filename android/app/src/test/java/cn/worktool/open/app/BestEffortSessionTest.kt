@@ -15,6 +15,7 @@ import cn.worktool.open.core.protocol.crypto.FrameAuth
 import cn.worktool.open.core.protocol.crypto.Hex
 import cn.worktool.open.core.protocol.delivery.InMemoryJournalStore
 import cn.worktool.open.core.protocol.delivery.OrdinarySendAuthorityV1
+import cn.worktool.open.core.protocol.delivery.OrdinarySendBeginResult
 import cn.worktool.open.core.protocol.delivery.OrdinarySendClaim
 import cn.worktool.open.core.protocol.delivery.OrdinarySendClaimStore
 import cn.worktool.open.core.protocol.delivery.OrdinarySendOutcome
@@ -997,6 +998,35 @@ class BestEffortSessionTest {
             assertEquals(OrdinarySendOutcome.UNKNOWN, claims.rows.getValue(id).second)
             assertEquals(0, ui.inputs + ui.clicks)
             restore.loop.stop()
+        }
+    }
+
+    @Test fun ordinaryCapacityRefusalReportsFailureButAmbiguousRefusalDoesNot() {
+        for (refusal in listOf(OrdinarySendBeginResult.CAPACITY_EXHAUSTED, OrdinarySendBeginResult.RETAINED_OR_UNAVAILABLE, null)) {
+            val backing = OrdinaryClaims()
+            val claims = object : OrdinarySendClaimStore by backing {
+                override fun beginResult(claim: OrdinarySendClaim, now: Long) = refusal ?: error("synthetic ambiguous storage failure")
+            }
+            val ui = OrdinaryScreen { error("refused claim must never touch UI") }
+            val effects = AtomicInteger()
+            val r = running(Store(scope), effects, ui = ui, ordinary = true, ordinaryClaims = claims)
+            val id = java.util.UUID.randomUUID().toString()
+            deliverOrdinary(r, id)
+            val frames = r.wire.sent.mapNotNull { (codec.decode(it) as? WireMessage.V2)?.frame }
+                .filter { it.meta.commandId == id && it.socketType == MessageTypes.SOCKET_RAW_CONFIRM }
+            if (refusal == OrdinarySendBeginResult.CAPACITY_EXHAUSTED) {
+                assertEquals(1, frames.size)
+                val frame = frames.single()
+                val body = if (frame.encryptedList != null)
+                    crypto.decryptList(frame.encryptedList!!, frame.meta.seq, frame.meta.eventId, frame.meta.ts)
+                else codec.listElement(frame.list)
+                val result = (body as JsonArray).single().jsonObject
+                assertEquals(JsonPrimitive(cn.worktool.open.feature.executor.exec.ExecutorErrorCodes.ACTION_REJECTED), result["errorCode"])
+                assertTrue(result["errorReason"].toString().contains("capacity exhausted"))
+            } else assertTrue(frames.isEmpty())
+            assertEquals(0, backing.starts)
+            assertEquals(0, ui.reads + ui.inputs + ui.clicks + effects.get())
+            r.loop.stop()
         }
     }
 }

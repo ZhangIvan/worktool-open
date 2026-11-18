@@ -6,6 +6,7 @@ package cn.worktool.open.core.protocol.android
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import cn.worktool.open.core.protocol.delivery.OrdinarySendBeginResult
 import cn.worktool.open.core.protocol.delivery.OrdinarySendClaim
 import cn.worktool.open.core.protocol.delivery.OrdinarySendClaimStore
 import cn.worktool.open.core.protocol.delivery.OrdinarySendOutcome
@@ -63,6 +64,26 @@ class SqliteOrdinarySendClaimStore(context: Context) : OrdinarySendClaimStore {
         }
     }
 
+    override fun beginResult(claim: OrdinarySendClaim, now: Long): OrdinarySendBeginResult = synchronized(helper) {
+        if (now < claim.createdAt || now >= claim.expiresAt) return@synchronized OrdinarySendBeginResult.RETAINED_OR_UNAVAILABLE
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            val result = if (begin(claim, now)) OrdinarySendBeginResult.STARTED else {
+                // Classify under the same write transaction as insertion. Existing claims,
+                // including ambiguous/recovered attempts, must never become fresh failures.
+                val retained = db.rawQuery(RETAINED, arrayOf(claim.commandId)).use { it.moveToFirst() }
+                val full = db.rawQuery(COUNT, null).use { it.moveToFirst(); it.getLong(0) >= MAX_RECORDS }
+                if (!retained && full) OrdinarySendBeginResult.CAPACITY_EXHAUSTED
+                else OrdinarySendBeginResult.RETAINED_OR_UNAVAILABLE
+            }
+            db.setTransactionSuccessful()
+            result
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     private fun OrdinarySendClaim.identityArgs() = arrayOf(
         commandId, endpointDigest, ownerDigest, payloadDigest, tokenVersion.toString(), createdAt.toString(), expiresAt.toString(),
     )
@@ -96,6 +117,8 @@ class SqliteOrdinarySendClaimStore(context: Context) : OrdinarySendClaimStore {
             (command_id, endpoint_digest, owner_digest, payload_digest, token_version, created_at, expires_at, state)
             SELECT ?,?,?,?,?,?,?,'STARTED'
             WHERE (SELECT COUNT(*) FROM ordinary_send_claim_v1) < 4096"""
+        const val RETAINED = "SELECT 1 FROM ordinary_send_claim_v1 WHERE command_id=?"
+        const val COUNT = "SELECT COUNT(*) FROM ordinary_send_claim_v1"
         const val RECOVER = "UPDATE ordinary_send_claim_v1 SET state='UNKNOWN' WHERE state='STARTED'"
         private const val MATCH_STARTED = "command_id=? AND endpoint_digest=? AND owner_digest=? AND payload_digest=? " +
             "AND token_version=? AND created_at=? AND expires_at=? AND state='STARTED'"

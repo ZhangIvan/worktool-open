@@ -22,9 +22,14 @@ data class OrdinarySendClaim(
 
 enum class OrdinarySendOutcome { UNKNOWN, NOT_ATTEMPTED, LOCAL_SENT }
 
+/** Only CAPACITY_EXHAUSTED proves that this command has no retained claim. */
+enum class OrdinarySendBeginResult { STARTED, RETAINED_OR_UNAVAILABLE, CAPACITY_EXHAUSTED }
+
 interface OrdinarySendClaimStore {
     fun recoverStarted()
     fun begin(claim: OrdinarySendClaim, now: Long): Boolean
+    fun beginResult(claim: OrdinarySendClaim, now: Long): OrdinarySendBeginResult =
+        if (begin(claim, now)) OrdinarySendBeginResult.STARTED else OrdinarySendBeginResult.RETAINED_OR_UNAVAILABLE
     fun isStarted(claim: OrdinarySendClaim): Boolean
     fun finish(claim: OrdinarySendClaim, outcome: OrdinarySendOutcome): Boolean
 }

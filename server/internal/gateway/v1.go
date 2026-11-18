@@ -189,6 +189,12 @@ func (c *v1Conn) handleFrame(ctx context.Context, data []byte) bool {
 
 // handleResult 处理 socketType=3 执行结果（RAW_CONFIRM）。
 func (c *v1Conn) handleResult(ctx context.Context, env *wire.Envelope, now time.Time) {
+	// Wait for this target's E03 and pending publication before resolving IDs.
+	release, err := c.hub.dispatchGates.acquire(ctx, c.target)
+	if err != nil {
+		return
+	}
+	defer release()
 	items, err := (&wire.Envelope{List: env.List}).ListItems()
 	if err != nil || len(items) == 0 {
 		c.hub.Log.Printf("gateway: v1 RAW_CONFIRM 无载荷 robot=%s", c.robotID)
@@ -254,6 +260,11 @@ func (c *v1Conn) flushQueued(ctx context.Context) (int, error) {
 	}
 	c.hub.flushMu.Lock()
 	defer c.hub.flushMu.Unlock()
+	release, gateErr := c.hub.dispatchGates.acquire(ctx, c.target)
+	if gateErr != nil {
+		return 0, gateErr
+	}
+	defer release()
 	cmds, err := c.hub.Pipeline.QueuedForTarget(ctx, c.target, 64)
 	if err != nil {
 		return 0, err

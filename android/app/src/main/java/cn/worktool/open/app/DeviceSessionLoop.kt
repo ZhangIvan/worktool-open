@@ -4,6 +4,7 @@
 package cn.worktool.open.app
 
 import cn.worktool.open.core.protocol.delivery.OrdinarySendAuthorityV1
+import cn.worktool.open.core.protocol.delivery.OrdinarySendBeginResult
 import cn.worktool.open.core.protocol.delivery.OrdinarySendClaim
 import cn.worktool.open.core.protocol.delivery.OrdinarySendClaimStore
 import cn.worktool.open.core.protocol.delivery.OrdinarySendOutcome
@@ -1148,9 +1149,16 @@ class DeviceSessionLoop(
             return
         }
         try {
-            if (!store.begin(claim, clock())) {
-                onEvent?.invoke("Ordinary send claim refused or already retained; no retry")
-                return
+            when (store.beginResult(claim, clock())) {
+                OrdinarySendBeginResult.STARTED -> Unit
+                OrdinarySendBeginResult.CAPACITY_EXHAUSTED -> {
+                    report(false, "NOT_ATTEMPTED: send authority store capacity exhausted")
+                    return
+                }
+                OrdinarySendBeginResult.RETAINED_OR_UNAVAILABLE -> {
+                    onEvent?.invoke("Ordinary send claim refused or already retained; no retry")
+                    return
+                }
             }
             var consumed = false
             fun withCurrent(block: () -> Boolean): Boolean =
