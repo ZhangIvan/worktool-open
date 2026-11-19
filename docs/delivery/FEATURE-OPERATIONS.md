@@ -75,7 +75,7 @@
 | 配对 | 管理台生成码→App 配对页输码 | POST /api/v2/pair→凭据入 Keystore | devices 行+本地凭据（不落明文） | 配对失败 toast；「服务端已撤销本设备凭据，请重新配对」（main_credential_revoked） |
 | 无障碍/悬浮窗/通知权限 | 主界面「检查无障碍服务」+系统设置 | 权限申请；a11y 三态探测 | 系统权限态（App 只读） | 「无障碍服务尚未开启…」「开关已开启但服务尚未连接（MIUI 延迟）」两段提示 |
 | 暂停/恢复（本机） | 主界面「暂停机器人/发起恢复/确认恢复/撤回恢复」 | 本机暂停门（在线指令只入队不执行） | 进程内+服务端可见状态 | 恢复两步确认 UI；暂停期指令经 onDeferred 入待执行队列 |
-| 干跑开关 | 设置页「干跑」 | FR-54 端侧门：构建计划零副作用回执 | 回执 metaJson.deviceDryRun=true | 后台任务列表「干跑（模拟轨迹）」标记 |
+| 干跑开关 | 设置页「干跑」 | FR-54 端侧门：构建计划零副作用回执 | 回执 metaJson.deviceDryRun=true（DeviceSessionLoop） | 设置页原文「后台结果会标记为预览」；管理台任务行「干跑完成/仅模拟执行」 |
 ### 4.2 常驻
 | 观察 | 入口 | 实际动作 | 持久结果 | 可观察失败状态 |
 |---|---|---|---|---|
@@ -117,7 +117,7 @@
 
 ## 8. 失败状态观察汇总（速查）
 - 任务态机（管理台/REST 同源）：queued→dispatched→acked→succeeded/failed；衍生 awaiting_approval、execution_unknown（结果未知→904 对账）、cancelled(101018)、过期 SKIPPED。
-- 错误码族：101001 鉴权/101007 幂等冲突/101014 重复/101016-101017 网络·客户端/101018 取代/201xxx 业务（201113 二维码失效等）。
+- 错误码族：101001 鉴权/101007 幂等冲突/101014 重复/101016-101017 网络·客户端/101018 取代/201xxx 业务（201113 二维码失效——端侧上游映射 ExecutorErrors.kt:59；server openapiCodeNames 止于 201109，扩展码并入 protocol 留 FR-34）。
 - 审计事件族：config_notify_dispatched|failed|skipped、config_ack_rejected、pause_skip_dispatch、config_reconcile_failed、admin_settings_*。
 - 三态徽标：已生效（desired=persisted=runtime）/待应用（desired>persisted）/设备未回报（unreportable）/收敛失败/重启后已从持久化恢复。
 - App 状态串：见 strings.xml（main_status_*、main_start_*、配对族、a11y 三态、credential_revoked）。
