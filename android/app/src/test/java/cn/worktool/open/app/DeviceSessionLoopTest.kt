@@ -94,6 +94,8 @@ class DeviceSessionLoopTest {
     private class FakeTransport : WsTransport {
         var listener: TransportListener? = null
         var open = false
+        var rejectSends = false
+        var sendAttempts = 0
         val sent = mutableListOf<String>()
         override fun connect(url: String, listener: TransportListener) {
             this.listener = listener
@@ -101,7 +103,8 @@ class DeviceSessionLoopTest {
             listener.onOpen()
         }
         override fun send(text: String): Boolean {
-            if (!open) return false
+            sendAttempts++
+            if (!open || rejectSends) return false
             sent.add(text)
             return true
         }
@@ -373,6 +376,54 @@ class DeviceSessionLoopTest {
         assertEquals("success", entry["outcome"]!!.jsonPrimitive.content)
         assertEquals("local", entry["source"]!!.jsonPrimitive.content)
         assertEquals(1L, entry["epoch"]!!.jsonPrimitive.content.toLong())
+        loop.stop()
+    }
+
+
+    @Test
+    fun replayQueueAdmissionDoesNotClaimTransportDelivery() {
+        val wire = FakeTransport()
+        val journal = InMemoryJournalStore()
+        val effects = AtomicInteger()
+        val events = mutableListOf<String>()
+        val loop = newLoop(wire, journal, effects, events = events)
+        loop.start()
+        wire.serverMessage(helloAckText())
+        wire.serverMessage(commandFrame("fa1a2c3d-4e5f-4a6b-8c9d-0e1f2a3b4c5d", epoch = 1))
+        val outgoingBefore = journal.entries().size
+        val wireBefore = wire.sent.size
+        val attemptsBefore = wire.sendAttempts
+        events.clear()
+        wire.rejectSends = true
+
+        loop.sendJournalReplay()
+
+        assertEquals(outgoingBefore + 1, journal.entries().size)
+        assertEquals(wireBefore, wire.sent.size)
+        assertEquals(attemptsBefore + 1, wire.sendAttempts)
+        assertEquals(1, events.count { it.startsWith("904 补报已入队：") })
+        assertTrue(events.none { it.contains("904 补报未受理") })
+        assertEquals(1, effects.get())
+        loop.stop()
+    }
+
+    @Test
+    fun emptyReplayLedgerDoesNotAttemptAdmission() {
+        val wire = FakeTransport()
+        val journal = InMemoryJournalStore()
+        val events = mutableListOf<String>()
+        val loop = newLoop(wire, journal, AtomicInteger(), events = events)
+        loop.start()
+        wire.serverMessage(helloAckText())
+        val outgoingBefore = journal.entries().size
+        val attemptsBefore = wire.sendAttempts
+        events.clear()
+
+        loop.sendJournalReplay()
+
+        assertEquals(listOf("904 补报请求：台账为空（无已执行记录）"), events)
+        assertEquals(outgoingBefore, journal.entries().size)
+        assertEquals(attemptsBefore, wire.sendAttempts)
         loop.stop()
     }
 

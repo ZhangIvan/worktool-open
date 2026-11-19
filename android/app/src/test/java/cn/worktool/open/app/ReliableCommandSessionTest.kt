@@ -132,8 +132,9 @@ class ReliableCommandSessionTest {
     private class Store(override val scope: ReliableScope): ReliableJournal {
         val incoming=linkedMapOf<String,DurableCommand>();val outgoing=linkedMapOf<String,OutRecord>()
         var onComplete: (() -> Unit)?=null
+        var appendCalls=0
         var capacity=32;var crashBeforeEffect=false;var failCompletion=false;var heldRaw: JsonArray?=null;var heldReason: String?=null
-        override fun append(event: LogicalEvent): Boolean { if(outgoing.size>=capacity)return false;outgoing[event.id]=OutRecord(event,OutState.PENDING,0,0);return true }
+        override fun append(event: LogicalEvent): Boolean { appendCalls++;if(outgoing.size>=capacity)return false;outgoing[event.id]=OutRecord(event,OutState.PENDING,0,0);return true }
         override fun get(id: String)=outgoing[id]
         override fun resultForCommand(commandId: String)=outgoing.values.map { it.event }.firstOrNull { it.commandId==commandId && it.body["purpose"]==JsonPrimitive("result") }
         override fun due(now: Long,limit: Int)=outgoing.values.filter { it.state==OutState.PENDING }.take(limit)
@@ -187,6 +188,54 @@ class ReliableCommandSessionTest {
     private fun deliver(r: Running,id: String="33333333-3333-4333-8333-333333333333",beans: List<WeworkMessageBean> = listOf(bean())) {
         r.wire.serverMessage(r.builder.build(2,commandId=id,apiSend=1,list=beans,encrypt=true).text)
     }
+
+    private fun assertReplayRefused(stopped: Boolean) {
+        val store = Store(scope)
+        val events = mutableListOf<String>()
+        val r = running(store, AtomicInteger(), onEvent = { events += it })
+        deliver(r)
+        assertTrue("Actual command admission must populate the replay ledger", store.incoming.isNotEmpty())
+        if (stopped) r.loop.stop() else store.capacity = store.outgoing.size
+        val outgoingBefore = store.outgoing.toMap()
+        val sentBefore = r.wire.sent.size
+        val appendBefore = store.appendCalls
+        events.clear()
+
+        r.loop.sendJournalReplay()
+
+        assertEquals(listOf("904 补报未受理"), events.filter { it.startsWith("904 ") })
+        assertTrue(events.none { it.contains("补报已入队") })
+        assertEquals("replay_backpressure", r.loop.reliableHoldReason())
+        assertEquals(outgoingBefore, store.outgoing)
+        assertEquals(sentBefore, r.wire.sent.size)
+        assertEquals(appendBefore + if (stopped) 0 else 1, store.appendCalls)
+        r.loop.stop()
+    }
+
+    @Test fun replayCapacityRefusalDoesNotAnnounceAdmission() = assertReplayRefused(stopped = false)
+
+    @Test fun replayStoppedRefusalDoesNotAnnounceAdmission() = assertReplayRefused(stopped = true)
+
+    @Test fun replayAppendSuccessAnnouncesOnlyLocalAdmission() {
+        val store = Store(scope)
+        val events = mutableListOf<String>()
+        val r = running(store, AtomicInteger(), onEvent = { events += it })
+        deliver(r)
+        assertTrue(store.incoming.isNotEmpty())
+        val outgoingBefore = store.outgoing.size
+        val appendBefore = store.appendCalls
+        events.clear()
+
+        r.loop.sendJournalReplay()
+
+        assertEquals(outgoingBefore + 1, store.outgoing.size)
+        assertEquals(appendBefore + 1, store.appendCalls)
+        assertEquals(listOf("904 补报已入队：1 条"), events.filter { it.startsWith("904 ") })
+        assertNull(r.loop.reliableHoldReason())
+        assertTrue(store.outgoing.values.last().state in setOf(OutState.PENDING, OutState.WAIT_ACK))
+        r.loop.stop()
+    }
+
     @Test fun readonlyReliableSnapshotMirrorsLaneAndHoldState() {
         // WP-3（2026-11-17）：DeviceSessionLoop 只读透出面与真实 lane 状态一致。
         // running() 协商完成 → heldReason=null（就绪事实）；未就绪时为 awaiting_authenticated_ready。
