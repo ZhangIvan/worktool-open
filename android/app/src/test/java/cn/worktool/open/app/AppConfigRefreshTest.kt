@@ -5,6 +5,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody
+import okio.Buffer
+import okio.Source
+import okio.Timeout
+import okio.buffer
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -121,6 +126,101 @@ class AppConfigRefreshTest {
             assertFalse("形状须拒: $body", port(store, http = http(body = body)).refreshRemoteConfig())
             assertNull(store.state)
         }
+    }
+
+    @Test fun responseDeviceIdentityMustBeNonBlankStringAndMatchRequest() {
+        for (deviceId in listOf("\"other-device\"", "\"\"", "\" \"", "null", "12", "true", "[]", "{}")) {
+            val store = Store()
+            val body = validSnapshot.replace("\"synthetic-device\"", deviceId)
+            assertFalse("deviceId=$deviceId", port(store, http = http(body = body)).refreshRemoteConfig())
+            assertNull(store.state)
+        }
+    }
+
+    @Test fun authorizationRotatedDuringPersistedReadPreventsWrite() {
+        val store = Store()
+        var current = true
+        val a = auth({ current })
+        val p = DevicePortImpls.AppConfig(store.apply, { current = false; store.state }, { a }, http(body = validSnapshot))
+        assertFalse(p.refreshRemoteConfig())
+        assertNull(store.state)
+    }
+
+    @Test fun authorizationRotatedDuringApplyIsNeverReportedAsSuccess() {
+        val store = Store()
+        var current = true
+        val a = auth({ current })
+        val p = DevicePortImpls.AppConfig(
+            { v, e, s, t -> store.apply(v, e, s, t).also { current = false } },
+            store.read, { a }, http(body = validSnapshot),
+        )
+        assertFalse(p.refreshRemoteConfig())
+        // No shared rotation/write lock: a completed write cannot be claimed rolled back.
+        assertEquals(2L, store.state?.version)
+    }
+
+    @Test fun exact64KiBResponseAcceptedAndOneExtraByteRejected() {
+        val exact = validSnapshot.padEnd(64 * 1024, ' ')
+        val store = Store()
+        assertTrue(port(store, http = http(body = exact)).refreshRemoteConfig())
+        val rejected = Store()
+        assertFalse(port(rejected, http = http(body = exact + " ")).refreshRemoteConfig())
+        assertNull(rejected.state)
+    }
+
+    @Test fun utf8ByteLimitIncludesBomEvenWhenDecodedTextFitsCharacterLimit() {
+        // OkHttp.string() strips a UTF-8 BOM, so the former character-count check accepted this.
+        val body = "\uFEFF" + validSnapshot.padEnd(64 * 1024 - 1, ' ')
+        assertEquals(64 * 1024, body.length)
+        assertEquals(64 * 1024 + 2, body.toByteArray(Charsets.UTF_8).size)
+        val store = Store()
+        assertFalse(port(store, http = http(body = body)).refreshRemoteConfig())
+        assertNull(store.state)
+    }
+
+    @Test fun unknownAndUnderstatedLengthsStopStreamingBeforeBodyIsConsumed() {
+        for ((declaredLength, nonAscii) in listOf(-1L to false, 1L to false, -1L to true)) {
+            val store = Store()
+            val stream = CountingBody(declaredLength, nonAscii)
+            assertFalse(port(store, http = streamingHttp(stream)).refreshRemoteConfig())
+            assertNull(store.state)
+            // Okio may prefetch one 8KiB segment; the whole 1MiB body must never be drained.
+            assertTrue("bounded read: ${stream.bytesRead}", stream.bytesRead <= 64 * 1024 + 8192)
+            assertTrue(stream.closed)
+        }
+    }
+
+    @Test fun declaredOversizedBodyRejectedWithoutReading() {
+        val stream = CountingBody(1024 * 1024L)
+        assertFalse(port(Store(), http = streamingHttp(stream)).refreshRemoteConfig())
+        assertEquals(0L, stream.bytesRead)
+        assertTrue(stream.closed)
+    }
+
+    private fun streamingHttp(body: ResponseBody): OkHttpClient =
+        DevicePortImpls.PortHttpClients.appConfig.newBuilder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200)
+                .message("synthetic-stream").body(body).build()
+        }.build()
+
+    private class CountingBody(private val declaredLength: Long, private val nonAscii: Boolean = false) : ResponseBody() {
+        var bytesRead = 0L
+        var closed = false
+        private val stream = object : Source {
+            override fun read(sink: Buffer, byteCount: Long): Long {
+                val count = minOf(byteCount, 1024 * 1024L - bytesRead)
+                if (count == 0L) return -1
+                val pattern = if (nonAscii) "界".toByteArray(Charsets.UTF_8) else byteArrayOf(' '.code.toByte())
+                sink.write(ByteArray(count.toInt()) { pattern[((bytesRead + it) % pattern.size).toInt()] })
+                bytesRead += count
+                return count
+            }
+            override fun timeout() = Timeout.NONE
+            override fun close() { closed = true }
+        }.buffer()
+        override fun contentType() = null
+        override fun contentLength() = declaredLength
+        override fun source() = stream
     }
 
     @Test fun staleVersionNeverRollsBackPersistedConfig() {
