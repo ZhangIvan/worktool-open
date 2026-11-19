@@ -144,7 +144,25 @@ X11_EXPECTED = {
     "openapi_239": {"m0": (400, "QUERY239_UNAVAILABLE"), "m1": 202, "m2": (400, "QUERY239_UNAVAILABLE"), "m3": 202},
     "openapi_508": {"m0": (400, "QUERY_RESULTS_UNAVAILABLE"), "m1": 200, "m2": (400, "QUERY_RESULTS_UNAVAILABLE"), "m3": 200},
     "openapi_514": {"m0": (400, "QUERY_RESULTS_UNAVAILABLE"), "m1": 200, "m2": (400, "QUERY_RESULTS_UNAVAILABLE"), "m3": 200},
-    "admin_submit_506": {"m0": 201, "m1": 201, "m2": (400, "SUBMIT_REJECTED"), "m3": (400, "SUBMIT_REJECTED")},
+    # DEC-3 / X11-P3（a4f2773）：registry/组合装配下管理台 506 提交转发 OpenAPI
+    # 通道——201（channel/归属/凭据面由下方专 probe 断言；_body_skel 不留值）；
+    # 转发凭据（scope=robot、短期）提交后即吊销。旧 m2/m3 期望 (400,
+    # SUBMIT_REJECTED) 属矩阵陈旧（x11_p3_openapi_forward_test 锁定现行契约），
+    # 非生产准入缺陷。
+    "admin_submit_506": {"m0": 201, "m1": 201, "m2": 201, "m3": 201},
+    "admin_submit_506_channel": {"m0": {"value": None}, "m1": {"value": None},
+                                 "m2": {"value": "openapi-forward"}, "m3": {"value": "openapi-forward"}},
+    "admin_submit_506_robot": {"m0": {"value": None}, "m1": {"value": None},
+                               "m2": {"value": X11_ROBOT}, "m3": {"value": X11_ROBOT}},
+    "admin_submit_506_owner": {"m0": {"value": "n/a"}, "m1": {"value": "n/a"},
+                               "m2": {"value": f"robot={X11_ROBOT},device={X11_DEVICE}"},
+                               "m3": {"value": f"robot={X11_ROBOT},device={X11_DEVICE}"}},
+    "admin_submit_506_credential": {"m0": {"value": "n/a"}, "m1": {"value": "n/a"},
+                                    "m2": {"value": "revoked=1,active=0,issued=1"},
+                                    "m3": {"value": "revoked=1,active=0,issued=1"}},
+    "admin_submit_506_v1prefix": {"m0": {"value": "skipped"}, "m1": {"value": "skipped"},
+                                  "m2": (409, "OPENAPI_FORWARD_UNSUPPORTED"),
+                                  "m3": (409, "OPENAPI_FORWARD_UNSUPPORTED")},
     "admin_scope_issue": {"m0": 201, "m1": 201, "m2": (400, "ISSUE_PARAMS_UNSUPPORTED"), "m3": (400, "ISSUE_PARAMS_UNSUPPORTED")},
     "admin_robots": {"m0": 409, "m1": 409, "m2": 200, "m3": 200},
     "boot_combined_line": {"m0": False, "m1": False, "m2": False, "m3": True},
@@ -991,6 +1009,18 @@ class Collector:
                 st, body = http_json("POST", base + "/api/v1/admin/commands", admin,
                                      {"target": X11_DEVICE, "type": 506, "params": {}})
                 probes["admin_submit_506"] = {"status": st, "body": _body_skel(body)}
+                fwd = body if isinstance(body, dict) else {}
+                probes["admin_submit_506_channel"] = {"value": fwd.get("channel")}
+                probes["admin_submit_506_robot"] = {"value": fwd.get("forwardRobotId")}
+                submit_command_id = fwd.get("commandId") or ""
+                # v1: 前缀目标失败路径（registry/组合装配结构性 409）：验证真实
+                # 错误状态而非篡改注入——409 后凭据铸造计数不变（见 DB 读回）。
+                if mode in ("m2", "m3"):
+                    st, body = http_json("POST", base + "/api/v1/admin/commands", admin,
+                                         {"target": f"v1:{X11_ROBOT}", "type": 506, "params": {}})
+                    probes["admin_submit_506_v1prefix"] = {"status": st, "body": _body_skel(body)}
+                else:
+                    probes["admin_submit_506_v1prefix"] = {"value": "skipped"}
                 st, body = http_json("POST", base + f"/api/v1/admin/robots/{X11_ROBOT}/openapi-tokens",
                                      admin, {"scope": "readonly"})
                 probes["admin_scope_issue"] = {"status": st, "body": _body_skel(body)}
@@ -1005,6 +1035,36 @@ class Collector:
                     except subprocess.TimeoutExpired:
                         proc.kill()
                 log.close()
+            # X11-P3 转发契约的持久面（server 停止后同库只读读回）：owner 归属
+            # 快照与转发凭据生命周期；v1: 失败路径零铸造由 issued=1（仅成功
+            # 那次）一并锁定——不只验证响应状态码。参数化查询，只读连接。
+            if mode in ("m2", "m3"):
+                ro = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+                try:
+                    row = ro.execute(
+                        "SELECT robot_id, device_id FROM command_robot_owner_candidate"
+                        " WHERE command_id=?", (submit_command_id,)).fetchone()
+                    probes["admin_submit_506_owner"] = {
+                        "value": f"robot={row[0]},device={row[1]}" if row else "missing"}
+                    issued = ro.execute(
+                        "SELECT COUNT(*) FROM audit_log WHERE"
+                        " kind='admin_openapi_forward_token_issued' AND subject=?",
+                        (X11_ROBOT,)).fetchone()[0]
+                    revoked = ro.execute(
+                        "SELECT COUNT(*) FROM api_tokens WHERE robot_id=? AND"
+                        " status='revoked' AND scope='robot' AND expires_ms>0",
+                        (X11_ROBOT,)).fetchone()[0]
+                    active = ro.execute(
+                        "SELECT COUNT(*) FROM api_tokens WHERE robot_id=? AND"
+                        " status='active' AND scope='robot' AND expires_ms>0",
+                        (X11_ROBOT,)).fetchone()[0]
+                    probes["admin_submit_506_credential"] = {
+                        "value": f"revoked={revoked},active={active},issued={issued}"}
+                finally:
+                    ro.close()
+            else:
+                probes["admin_submit_506_owner"] = {"value": "n/a"}
+                probes["admin_submit_506_credential"] = {"value": "n/a"}
             restart = None
             exp = X11_RESTART_EXPECT[mode]
             if exp is not None:
@@ -1804,8 +1864,16 @@ RED_PROOF_TAMPERS = [
      lambda c: _tamper_probe_text(c, "u02-stale-home", "已保留最近一次成功数据")),
     ("R6-x11-degrade-copy", "X11 降级横幅移除错误码（API↔DOM 文案断链）",
      lambda c: _tamper_probe_banners(c, "x11-degrade-scope", "ISSUE_PARAMS_UNSUPPORTED")),
-    ("R7-x11-fourmode", "X11 m2 admin_submit 实测 400→201（四模式矩阵断言）",
-     lambda c: _tamper_x11_probe(c, "m2", "admin_submit_506", "status", 201)),
+    # R7 系列（DEC-3 后契约依据明确）：506 管理台提交状态码 400 已非任何合法
+    # 结果；channel 与凭据生命周期为转发契约核心面。三个反例分别证明检测器
+    # 抓错误状态、错误通道与凭据漂移（旧"201 当错误注入"在 DEC-3 后失效）。
+    ("R7-x11-fourmode", "X11 m2 admin_submit 状态篡改为 400（DEC-3 后非合法结果）",
+     lambda c: _tamper_x11_probe(c, "m2", "admin_submit_506", "status", 400)),
+    ("R7b-x11-forward-channel", "X11 m2 转发通道篡改为 direct（channel 契约）",
+     lambda c: _tamper_x11_probe(c, "m2", "admin_submit_506_channel", "value", "direct")),
+    ("R7c-x11-forward-credential", "X11 m2 凭据篡改为 active 残留（生命周期契约）",
+     lambda c: _tamper_x11_probe(c, "m2", "admin_submit_506_credential", "value",
+                                 "revoked=0,active=1,issued=1")),
     ("R8-token-expiry-pill", "int-api DOM 移除「已到期」徽标（expiry 列呈现断言）",
      lambda c: _tamper_page_text(c, "int-api", "normal", "已到期")),
     ("R9-batch-row-pill", "claim 批详情 DOM 行状态徽标文案漂移（BATCH_STNAME 契约）",
@@ -1821,6 +1889,8 @@ RED_PROOF_EXPECT = {  # 篡改键 → 漂移 detail 必含子串（对应断言�
     "R5-u02-stale-box": "u02",
     "R6-x11-degrade-copy": "x11degrade",
     "R7-x11-fourmode": "admin_submit_506@m2",
+    "R7b-x11-forward-channel": "admin_submit_506_channel@m2",
+    "R7c-x11-forward-credential": "admin_submit_506_credential@m2",
     "R8-token-expiry-pill": "token",
     "R9-batch-row-pill": "BATCH_STNAME",
     "R10-batch-root-field": "rowCount",
