@@ -298,3 +298,11 @@ dependencies {
     testImplementation(libs.mockwebserver)
     androidTestImplementation(libs.junit)
 }
+
+// Test-only execution logic shared by real instrumentation runners and JVM regression.
+android {
+    sourceSets {
+        getByName("test").java.srcDir(rootProject.file("test-support/src"))
+        getByName("androidTest").java.srcDir(rootProject.file("test-support/src"))
+    }
+}

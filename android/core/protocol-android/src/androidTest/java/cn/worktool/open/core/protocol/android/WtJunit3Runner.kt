@@ -1,87 +1,61 @@
-/*
- * Copyright 2026 WorkTool-Open 贡献者（Apache-2.0，见仓库根 LICENSE）。
- */
 package cn.worktool.open.core.protocol.android
 
+import android.app.Activity
 import android.os.Bundle
-import junit.framework.Test
-import junit.framework.TestFailure
-import junit.framework.TestResult
-import junit.framework.TestSuite
+import cn.worktool.open.testsupport.Junit3InstrumentationExecution
 
-/**
- * 合成 androidTest 运行器（2026-11-19 生产收敛 WF2）：**只依赖公共框架 API**
- * （android.app.Instrumentation + junit.framework）——compileSdk 34 已移除
- * android.test.* 可选库（AndroidTestCase/InstrumentationTestCase 不可编译引用），
- * 仓库策略不引入 androidx.test；本运行器以 JUnit3 TestSuite/TestResult 手动驱动
- * 测试类并经 sendStatus/finish 上报 `am instrument` 流协议。
- *
- * DoD=编译通过；运行需设备/模拟器（本轮 NOT_RUN）。
- */
+/** Public framework instrumentation; execution on Android remains separately authorized. */
 class WtJunit3Runner : android.app.Instrumentation() {
-
-    override fun onCreate(arguments: Bundle) {
+    override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         WtInstrumentationContext.installed = this
+        start()
     }
 
     override fun onStart() {
         WtInstrumentationContext.installed = this
-        val result = TestResult()
-        for (cls in WtInstrumentationContext.testClasses) {
-            runTestClass(cls.name, TestSuite(cls), result)
-        }
-        val failures = StringBuilder()
-        var failureCount = 0
-        val failureEnum = result.failures()
-        while (failureEnum.hasMoreElements()) {
-            val f = failureEnum.nextElement() as TestFailure
-            failureCount++
-            failures.append("FAILED: ").append(f.toString()).append('\n')
-        }
-        val summary = Bundle().apply {
-            putString("id", "WtJunit3Runner")
-            putInt("numTests", result.runCount())
-            putInt("numFailures", failureCount)
-            putString(
-                "stream",
-                "\nWtJunit3Runner: ${result.runCount()} tests, $failureCount failures " +
-                    "(${result.errorCount()} errors)\n$failures" +
-                    if (failureCount == 0) "OK\n" else "FAILURES\n",
-            )
-        }
-        finish(if (failureCount == 0) 0 else -1, summary)
-    }
-
-    private fun runTestClass(label: String, suite: TestSuite, result: TestResult) {
-        val count = suite.countTestCases()
-        val enumeration = suite.tests()
-        var index = 0
-        while (enumeration.hasMoreElements()) {
-            val test = enumeration.nextElement() as Test
-            index++
-            val start = Bundle().apply {
-                putString("id", "WtJunit3Runner")
-                putString("class", label)
-                putString("test", test.toString())
-                putInt("numtests", count)
-                putInt("current", index)
+        val outcome = try {
+            val result = Junit3InstrumentationExecution.execute(
+                WtInstrumentationContext.testClasses, WtInstrumentationContext.expectedTests,
+            ) { code, test ->
+                sendStatus(code, Bundle().apply {
+                    putString("id", "WtJunit3Runner")
+                    putString("class", test.className)
+                    putString("test", test.testName)
+                    putInt("numtests", test.total)
+                    putInt("current", test.current)
+                })
             }
-            sendStatus(1, start)
-            val before = result.runCount() + result.failureCount() + result.errorCount()
-            suite.runTest(test, result)
-            val advanced = result.runCount() + result.failureCount() + result.errorCount() > before
-            sendStatus(if (advanced) 2 else -2, Bundle(start))
+            val summary = Bundle().apply {
+                putString("id", "WtJunit3Runner")
+                putInt("numTests", result.runTests)
+                putInt("expectedTests", result.expectedTests)
+                putInt("numFailures", result.failures)
+                putInt("numErrors", result.errors)
+                putBoolean("successful", result.successful)
+                putString("stream", result.stream)
+            }
+            Pair(if (result.successful) Activity.RESULT_OK else Activity.RESULT_CANCELED, summary)
+        } catch (error: Throwable) {
+            Pair(Activity.RESULT_CANCELED, Bundle().apply {
+                putString("id", "WtJunit3Runner")
+                putInt("numTests", 0)
+                putInt("expectedTests", WtInstrumentationContext.expectedTests)
+                putInt("numFailures", 0)
+                putInt("numErrors", 1)
+                putBoolean("successful", false)
+                putString("stream", "RUNNER ERROR\n" + error.stackTraceToString() + "\nFAILURES\n")
+            })
+        } finally {
+            WtInstrumentationContext.installed = null
         }
+        finish(outcome.first, outcome.second)
     }
 }
 
-/** 测试侧上下文取用口：runner 安装后 targetContext 可用（未安装=直接失败并说明）。 */
 object WtInstrumentationContext {
     @Volatile
     var installed: android.app.Instrumentation? = null
-
-    val testClasses: List<Class<out junit.framework.TestCase>> = listOf(
-        SqliteJournalStorePersistenceInstrumentationTest::class.java,
-    )
+    const val expectedTests = 5
+    val testClasses: List<Class<out junit.framework.TestCase>> = listOf(SqliteJournalStorePersistenceInstrumentationTest::class.java)
 }
