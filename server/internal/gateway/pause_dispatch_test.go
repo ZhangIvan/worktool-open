@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"cn.worktool.open/server/internal/scheduler"
+	"cn.worktool.open/server/internal/wire"
+	"github.com/gorilla/websocket"
 )
 
 // 管理面暂停门（派发侧收口）：devices.status='paused' 的设备，flushQueued
@@ -74,16 +77,33 @@ func TestV2FlushSkipsPausedDevice(t *testing.T) {
 		t.Fatalf("2 条 queued 单轮冲刷应恰好 1 条 pause_skip_dispatch, got %d", got)
 	}
 
-	// 第二轮冲刷（仍 paused）→ 再落 1 条（每轮一条），指令仍留队
+	// 第二轮冲刷（仍 paused、1h 窗口内）→ 零派发且**不重复留痕**——RC 复核阻塞
+	// 项②的 1h 时间窗去重为文档化生产意图（派发泵 1s×24h 不去重≈8.6 万行/天）。
+	// 原断言"两轮共 2 条"是对齐旧缺陷形态（内联去重查询误用不存在的 target 列，
+	// SQL 报错被吞→去重从未生效）；2026-11-19 生产收敛 WF1 修正 subject 列后
+	// 断言对齐文档化意图，不弱化（窗口翻新路径仍断言留痕）。
+	realNow := time.Now
+	fakeBase := time.Now().UTC()
+	a.hub.Now = func() time.Time { return fakeBase }
+	t.Cleanup(func() { a.hub.Now = realNow })
 	if n, err := a.hub.DispatchQueued(ctx, m.deviceID); err != nil || n != 0 {
 		t.Fatalf("paused 第二轮冲刷应零派发: n=%d err=%v", n, err)
 	}
+	if got := auditCount(); got != 1 {
+		t.Fatalf("1h 窗口内第二轮冲刷不得重复留痕, got %d", got)
+	}
+	// 窗口翻新（>1h）→ 恰好再落 1 条。
+	fakeBase = fakeBase.Add(90 * time.Minute)
+	if n, err := a.hub.DispatchQueued(ctx, m.deviceID); err != nil || n != 0 {
+		t.Fatalf("paused 第三轮冲刷应零派发: n=%d err=%v", n, err)
+	}
 	if got := auditCount(); got != 2 {
-		t.Fatalf("两轮冲刷应共 2 条审计（每轮至多一条）, got %d", got)
+		t.Fatalf("窗口翻新后应新落 1 条审计（共 2）, got %d", got)
 	}
 	for _, id := range ids {
 		assertNoE03(t, a, id)
 	}
+	a.hub.Now = realNow
 
 	// resume → 恢复派发（2 条全部下发 + E03 留痕）
 	setDeviceStatus("active")
@@ -123,5 +143,73 @@ func assertNoE03(t *testing.T, a *testApp, commandID string) {
 		if e.EdgeID == "E03" {
 			t.Fatalf("paused 设备指令 %s 不得产生 E03 dispatch 留痕，事件流: %+v", commandID, events)
 		}
+	}
+}
+
+
+// TestV1FlushSkipsPausedDevice：v1 兼容面派发暂停门（2026-11-19 生产收敛 WF1
+// 补缺——此前仅 v2 派发与管理面提交门有 pause 检查，v1 连接仍照发；console.go
+// 注记"v1 兼容面派发路径仍未检查"实证收口）。paused 时零派发零下发帧、指令
+// 留队；resume 后恢复派发。
+func TestV1FlushSkipsPausedDevice(t *testing.T) {
+	a := newTestApp(t)
+	const robotID = "robot-v1-pause-1"
+	wsURL := "ws" + strings.TrimPrefix(a.httpSrv.URL, "http") + "/webserver/wework/" + robotID
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial v1: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	sendV1 := func(v any) {
+		t.Helper()
+		raw, _ := json.Marshal(v)
+		if err := conn.WriteMessage(websocket.TextMessage, raw); err != nil {
+			t.Fatalf("v1 发帧: %v", err)
+		}
+	}
+	sendV1(map[string]int64{"td": 1793613600000})
+	sendV1(map[string]int{"type": 11})
+	ctx := context.Background()
+	target := "v1:" + robotID
+	// 等自动登记设备行落地后置 paused。
+	waitFor(t, 3*time.Second, func() (bool, string) {
+		dev, ok, _ := a.db.GetDevice(ctx, target)
+		return ok && dev.DeviceID == target, ""
+	})
+	if _, err := a.db.Exec(ctx, `UPDATE devices SET status='paused' WHERE device_id=?`, target); err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.pipeline.Submit(ctx, scheduler.SubmitRequest{
+		Target: target, CommandType: 203,
+		Payload: `{"type":203,"targetRoom":"外部群测试群","receivedContent":"v1-paused"}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := a.hub.DispatchQueued(ctx, target); err != nil || n != 0 {
+		t.Fatalf("v1 paused 冲刷应零派发: n=%d err=%v", n, err)
+	}
+	cmd, ok, _ := a.db.GetCommand(ctx, res.CommandID)
+	if !ok || cmd.State != "queued" {
+		t.Fatalf("v1 paused 指令应留队: %v", cmd.State)
+	}
+	// 派发侧静默以返回值+DB 侧证明（flushQueued 是 v1 唯一写者，n=0=零下发帧；
+	// 不做探针读——gorilla 读超时后连接读状态损坏，会吞掉 resume 帧的读取）。
+	assertNoE03(t, a, res.CommandID)
+	// resume → 恢复派发（帧可读、状态 dispatched）。
+	if _, err := a.db.Exec(ctx, `UPDATE devices SET status='active' WHERE device_id=?`, target); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := a.hub.DispatchQueued(ctx, target); err != nil || n != 1 {
+		t.Fatalf("v1 resume 后应派发 1 条: n=%d err=%v", n, err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, data, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("v1 resume 后应收到下发帧: %v", err)
+	}
+	env, err := wire.DecodeEnvelope(data)
+	if err != nil || env.SocketType != wire.SocketMessageList {
+		t.Fatalf("v1 下发信封错误: %v %s", err, data)
 	}
 }

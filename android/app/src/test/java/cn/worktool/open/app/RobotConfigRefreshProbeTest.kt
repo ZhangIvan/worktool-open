@@ -15,7 +15,14 @@ import org.junit.Test
 
 class RobotConfigRefreshProbeTest {
     @Test fun unconfiguredProductionExecutorCannotReportConfigurationApplied() {
-        val registry = ExecutorRegistry.of(RobotConfigUpdatedExecutor(DevicePortImpls.AppConfig))
+        // 未配置（无活动会话凭据）的生产端口装配：拉取不可达→诚实失败（新实现
+        // 替代旧恒 false 单例后，探针语义不变——未配置不得报已应用）。
+        val unconfigured = DevicePortImpls.AppConfig(
+            applyRuntimeWindow = { _, _, _, _ -> false },
+            persistedRuntimeWindow = { null },
+            authorization = { null },
+        )
+        val registry = ExecutorRegistry.of(RobotConfigUpdatedExecutor(unconfigured))
         val driver = object : UiDriver {
             override fun currentRoot(): UiNode? = error("307 must not access UI")
             override fun click(node: UiNode): Boolean = error("307 must not act on UI")

@@ -43,6 +43,9 @@ android {
     defaultConfig {
         applicationId = "cn.worktool.open"
         minSdk = 26
+        // 2026-11-19 生产收敛 WF2：合成持久恢复回路测试包（compile-only；JUnit3 +
+        // 框架 runner，同 core:accessibility 先例；运行需设备/模拟器，本轮 NOT_RUN）。
+        testInstrumentationRunner = "cn.worktool.open.app.WtJunit3Runner"
         targetSdk = 34
         versionCode = 1
         versionName = "0.1.0"
@@ -293,4 +296,5 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.mockwebserver)
+    androidTestImplementation(libs.junit)
 }

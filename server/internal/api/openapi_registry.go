@@ -49,6 +49,11 @@ type openapiIntent struct {
 //     REST 等价面 DELETE /openapi/v1/robots/{id}/queue/{commandId} 承接
 //     （不作为可提交指令类型注册；305 入队无意义——取消对象是已入队指令）；
 //   - 306/307：队列查询经 GET …/queue、配置更新为端侧事件，均非提交面。
+//     307 落地补记（2026-11-19 生产收敛 WF1）：端侧事件语义已闭合——管理台保存
+//     设备域期望值后经 pipeline 尽力下发 307（admin/config_state_admin.go
+//     notifyDeviceConfigUpdated；幂等键 config-notify-*），设备全量重拉
+//     GET /api/v2/device-config（device_config_snapshot.go）→校验+落盘+读回；
+//     调度分级 plannedActionNames 内 L0。REST 提交面维持不收（本注记语义不变）。
 //
 // W-M6 正式批扩容（2026-11-04）：+510~515（B3 运维/查询族，fullBatch 执行器已
 // 全量装配——设备侧 RuntimePortHub/DevicePortImpls 端口就绪；我方 REST 面超集，

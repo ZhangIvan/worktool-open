@@ -420,7 +420,9 @@ class SessionRuntime(
                 logUpload = DevicePortImpls.LogUpload(authorization = { portHub.loop?.logUploadAuthorization() }),
                 remoteFiles = DevicePortImpls.RemoteFiles(appContext),
                 qrJoin = DevicePortImpls.QrJoin(appContext),
-                appConfig = DevicePortImpls.AppConfig,
+                // 307 生产落地（2026-11-19 WF1）：经认证拉取 /api/v2/device-config
+                // 快照→校验→原子落盘→读回（授权源同 510：会话活性门控凭据）。
+                appConfig = DevicePortImpls.AppConfig(appContext, authorization = { portHub.loop?.logUploadAuthorization() }),
                 corp = DevicePortImpls.CurrentCorp,
                 // M3-4 设备域试点（WAVE5-T2a）：601 配置指令落盘口（AppSettings
                 // 三键+版本同 commit）；301 configVersions 数据源同源。

@@ -245,7 +245,8 @@ func isDeviceConfigDomain(domain string) bool {
 // configAck/301 双回报推进）。设备域保存不阻断（无回报能力的老设备 desired
 // 照常登记，域恒 unreportable，docs/17 §4.6.4）。
 func (s *Server) handleDeviceRuntimeWindowPut(w http.ResponseWriter, r *http.Request) {
-	if s.requireAdmin(w, r) == nil {
+	adminTok := s.requireAdmin(w, r)
+	if adminTok == nil {
 		return
 	}
 	var req struct {
@@ -312,10 +313,86 @@ func (s *Server) handleDeviceRuntimeWindowPut(w http.ResponseWriter, r *http.Req
 		s.storeError(w, err)
 		return
 	}
+	// config_notification 联动（2026-11-19 生产收敛 WF1，docs/10 B3 307 行）：
+	// 保存成功后向设备下发一条 307 配置更新通知（载荷忽略——通知即全量重拉），
+	// 设备经 GET /api/v2/device-config 拉快照并校验+原子落盘+读回。尽力语义：
+	// 通知失败不阻断保存（desired 已持久登记），601 reconcile 仍是人工收敛兜底。
+	notifyDispatched, notifyReplay, notifyCommandID, notifyErr := s.notifyDeviceConfigUpdated(r, adminTok, dev, domain)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"applied": true, "domain": domain, "deviceId": dev.DeviceID,
 		"runtimeWindow": value, "configState": s.configStateBlock(ctx, domain),
+		"notify": map[string]any{
+			"dispatched": notifyDispatched, "replay": notifyReplay,
+			"commandId": notifyCommandID, "error": notifyErr,
+		},
 	})
+}
+
+// notifyDeviceConfigUpdated 保存后期望版本通知设备（307；幂等键
+// config-notify-<domain>-<desiredVersion>——同版本重存命中管线幂等重放不重投）。
+// 返回 <dispatched, replay, commandID, errStr>；任何失败仅审计，不回滚保存。
+func (s *Server) notifyDeviceConfigUpdated(r *http.Request, adminTok *sqlitestore.APIToken, dev deviceRow, domain string) (dispatched, replay bool, commandID, errStr string) {
+	ctx := r.Context()
+	now := s.now().UTC()
+	cs, ok, err := s.db.GetConfigState(ctx, domain)
+	if err != nil || !ok || cs.DesiredVersion < 1 {
+		reason := "config_state read failed"
+		if err == nil {
+			reason = "no desired version"
+		}
+		_ = s.db.InsertAudit(ctx, nil, "config_notify_failed", domain, reason, now)
+		return false, false, "", reason
+	}
+	if dev.Status == "paused" {
+		_ = s.db.InsertAudit(ctx, nil, "config_notify_skipped", domain,
+			"device paused（恢复后由 reconcile 收敛）desired="+strconv.FormatInt(cs.DesiredVersion, 10), now)
+		return false, false, "", "device paused"
+	}
+	// registry/组合装配（X11-P3 同型）：管理面令牌无 owner scope，以目标设备绑定
+	// robot 铸一次性短期凭据走真实归属门链，提交返回即吊销。
+	var ownerScope *sqlitestore.CommandAdmissionScope
+	if s.db.ImmutableRobotOwnershipEnabled() {
+		if dev.RobotID == "" {
+			_ = s.db.InsertAudit(ctx, nil, "config_notify_skipped", domain,
+				"registry 模式设备未绑定 robot（先绑定；由 reconcile 收敛）desired="+strconv.FormatInt(cs.DesiredVersion, 10), now)
+			return false, false, "", "robot unbound"
+		}
+		rawToken, kerr := wire.RandomHex(32)
+		if kerr != nil {
+			_ = s.db.InsertAudit(ctx, nil, "config_notify_failed", domain, "keygen: "+kerr.Error(), now)
+			return false, false, "", kerr.Error()
+		}
+		forwardHash := sha256Hex(rawToken)
+		if ferr := s.db.IssueAdminForwardRobotToken(ctx, adminTok.TokenHash, forwardHash, dev.RobotID, "default", adminForwardTokenTTL, now); ferr != nil {
+			_ = s.db.InsertAudit(ctx, nil, "config_notify_failed", domain, "forward token: "+ferr.Error(), now)
+			return false, false, "", ferr.Error()
+		}
+		defer func() {
+			if rerr := s.db.RevokeAdminForwardRobotToken(context.Background(), forwardHash); rerr != nil {
+				s.log.Printf("admin: 307 通知转发凭据吊销失败（hash 前 8=%s，短期过期兜底）: %v", forwardHash[:8], rerr)
+			}
+		}()
+		ownerScope = sqlitestore.AuthenticatedCommandAdmissionScope(sqlitestore.APIToken{
+			TokenHash: forwardHash, RobotID: dev.RobotID, Tenant: "default", Scope: sqlitestore.TokenScopeRobot,
+		})
+	}
+	payload, _ := json.Marshal(map[string]any{"type": 307})
+	actor := scopedIdentity("admin-token:", adminTok.TokenHash, "")
+	res, serr := s.pipeline.Submit(ctx, scheduler.SubmitRequest{
+		OwnerScope: ownerScope,
+		Tenant:     "default", Actor: actor,
+		Operation: "config.notify", Key: "config-notify-" + domain + "-" + strconv.FormatInt(cs.DesiredVersion, 10),
+		Target: dev.DeviceID, CommandType: 307, Payload: string(payload),
+	})
+	if serr != nil {
+		_ = s.db.InsertAudit(ctx, nil, "config_notify_failed", domain,
+			"dispatchError="+serr.Error()+"（desired 已登记，reconcile 兜底）", now)
+		return false, false, "", serr.Error()
+	}
+	_ = s.db.InsertAudit(ctx, nil, "config_notify_dispatched", res.CommandID,
+		"domain="+domain+" version="+strconv.FormatInt(cs.DesiredVersion, 10)+" commandId="+res.CommandID+
+			" replay="+strconv.FormatBool(res.Replay)+" actor="+actor, now)
+	return true, res.Replay, res.CommandID, ""
 }
 
 // handleDeviceConfigReconcile 设备域收敛：按当前 desired 下发 601 配置指令

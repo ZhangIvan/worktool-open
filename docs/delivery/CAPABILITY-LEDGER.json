@@ -4,14 +4,14 @@
   "purpose": "唯一全量范围账；历史定向审查不等于当前全能力验收",
   "counts": {
     "catalog": 53,
-    "additional": 8,
+    "additional": 15,
     "nonCommand": 30,
-    "totalRows": 91,
+    "totalRows": 98,
     "pendingCurrentFullAcceptance": null,
     "currentKnownImplementationScopeOnly": null,
     "currentUnimplementedOrIncomplete": null,
     "remainingCommandsForDeepReview": null,
-    "currentAcceptanceCountStatus": "P4 static wiring re-audit of all 90 rows done 2026-11-12 (see p4VerdictCounts); live acceptance still not re-run, candidateLive remains NOT_RUN x90; historical counts preserved separately, no estimated completion ratio; WAVE5-T4 refresh (2026-11-14, integration tree @9897722, deliverables copy): CMD-601 added as row 91 (W5-T2a, 6xx first type — outside the 90-row P4 baseline), CMD-206 D-4 device-side fail-closed implemented (write-off), CMD-207 kick face completed -> wired, CAP-BACKUP -> wired (V2-X12); candidateLive remains NOT_RUN x91 (no live batch run in Wave5)",
+    "currentAcceptanceCountStatus": "P4 static wiring re-audit of all 90 rows done 2026-11-12 (see p4VerdictCounts); live acceptance still not re-run, candidateLive remains NOT_RUN x90; historical counts preserved separately, no estimated completion ratio; WAVE5-T4 refresh (2026-11-14, integration tree @9897722, deliverables copy): CMD-601 added as row 91 (W5-T2a, 6xx first type — outside the 90-row P4 baseline), CMD-206 D-4 device-side fail-closed implemented (write-off), CMD-207 kick face completed -> wired, CAP-BACKUP -> wired (V2-X12); candidateLive remains NOT_RUN x91 (no live batch run in Wave5)；生产收敛并集刷新（2026-11-19 WF1，基线 0e02e753 工作树 codex/production-closure-20261119）：defaultFullBatch 注册面 7 型并集入账（102/235/283/301/302/305/307，additional 8→15，totalRows 91→98）——307 全链闭合（服务端快照端点+PUT 联动通知+端侧校验/落盘/读回），其余 6 型为既有执行器绑定入账；candidateLive 新增 7 行均 NOT_RUN；命令数/注册数/能力数/证据数分别统计不混用",
     "p4VerdictCounts": {
       "basis": "基于 55175978d6acef2637f7ca68e51d830b656c6605 的 P4 判定（P4-SCOPE90-VERDICTS.md，仓库外 deliverables/2026-11-12-zcode-full-system-execution）：P4 静态核对基线 41e66978ac2ba4c039272ac2f593a66e7964e3ee 为本基线祖先（git merge-base --is-ancestor 已验），2026-11-12 落账；W4-Q8 第二人复核（2026-11-13）@26197e2 修正 CMD-513 待实现→待实机（W2-3/W2D 收口），mainBlocker 计数同步（P4 原值 62/12 保此注记）",
       "axis": "四端生产接线可追性（服务端注册/门链/派发 → Android 执行器/注册/消费 → 结果通道 → 回调/结果查询 → 后台/契约面）；不代表实机验收，不推翻 candidateLive=NOT_RUN",
@@ -718,7 +718,8 @@
       "remaining": [
         "P4 复核判定（2026-11-12）：部分；唯一未关项主分类=待实现。证据坐标与缺口明细见 P4-SCOPE90-VERDICTS.md（仓库外 deliverables/2026-11-12-zcode-full-system-execution）§3 F6 行 CMD-233",
         "注：P4 C-5 KDoc 修正已由 W2-5 完成（qrContent 直传未实现如实登记）；选图步/qrContent 消费实现待 233 语义裁定",
-        "W4-Q8 第二人复核（2026-11-13）@26197e2：维持部分/待实现——qrContent 仍仅入 paramsSummary（ScanAndQrJoinExecutors.kt:43）、四步无条件（:44-49）、无相册选图步；Wave4 Q6 车道在途实现 qrContent 消费+选图步，合入后本行应复核改为待实机"
+        "W4-Q8 第二人复核（2026-11-13）@26197e2：维持部分/待实现——qrContent 仍仅入 paramsSummary（ScanAndQrJoinExecutors.kt:43）、四步无条件（:44-49）、无相册选图步；Wave4 Q6 车道在途实现 qrContent 消费+选图步，合入后本行应复核改为待实机",
+        "生产收敛复核（2026-11-19 WF1）：W4Q6 车道已合入——qrContent 直传分支与相册选图步在树（ScanAndQrJoinExecutors.kt pickRecentQrImageStep/直传分支），但保留 require-bound-qr-evidence 前置守卫步（缺二维码输入与目标页面的可信绑定即整单失败，不导航不选图不点击）——安全门与执行链并存，绑定证据/校准前命令级成功不可达；主分类收敛=待实机+待校准绑定证据（守卫移除须绑定证据先立）"
       ],
       "currentPatch": null,
       "candidateStateBeforeP4Verdict": "待核",
@@ -1366,7 +1367,8 @@
         "WAVE5-T2a 新增登记（2026-11-14，@cb562a6 合入 62debaa）：四面同步——openapi_registry.go:91（{601,\"device_runtime_window\"}，L0 随注册表放行）+catalog.go:380（目录 52→53，分组「设备配置」，Required=[domain,version,runtimeWindow.enabled,runtimeWindow.startMinute,runtimeWindow.endMinute]）+protocol/spec.md §4.2 601 行+必填集块十型（九型冻结基线逐字不动）+fixtures 三份字节同步（android assets/test resources/protocol）；计数锁全量更新 52→53（TestOpenAPIRegistryFullSurface/TestCatalogRegistrySetMatchesOpenAPI/CatalogExampleContractTest 53 条/FullBatchRegistryTest 66→67）",
         "端侧消费在树：IntentNormalizer.kt:141 normalizeDeviceRuntimeWindow（domain 恰=runtime_window、version 正整数、runtimeWindow 三键全必填 0..1439）+RuntimeWindowConfigExecutor.kt:28（新端口 DeviceConfigPort，单步原子落盘）+AppSettings.kt:94-98 applyRuntimeWindowConfig（三键+版本同一 commit；本地编辑清版本键后 301 停报）；回执 configAck 注入=DeviceSessionLoop.kt:1161/1373-1375（仅真实执行成功 SUCCEEDED 分支，干跑/失败/暂停不携）；301 configVersions=SessionRuntime.kt:556",
         "服务端双推进+reconcile 在树：wire/config_ack.go:27 ConfigAckClaimFromResult（严格解析：重复键/未知字段/尾随数据=invalid）+:123 ConfigVersionsSnapshot；gateway v2.go:977 AdvanceDeviceConfigAck（persisted）/v2.go:948 AdvanceDeviceConfigRuntime（runtime，双回报齐才 applied）；伪版本拒收+audit config_ack_rejected；admin reconcile 开通=config_state_admin.go:105-119（域形 device.<id>.runtime_window，幂等键 config-<domain>-<desiredVersion> 四元组，下发≠生效）+PUT settings/device/{id}/runtime-window（admin.go:196）+GET settings deviceConfigs 节",
-        "唯一未关项=待实机（live gated）：SharedPreferences 实落盘/301 实上报/configAck 实回执/企微面零副作用断言均 NOT_RUN——待 P4/后继实机批；X11 四模式矩阵行在树（x11_device_config_601_test.go:75/:121）"
+        "唯一未关项=待实机（live gated）：SharedPreferences 实落盘/301 实上报/configAck 实回执/企微面零副作用断言均 NOT_RUN——待 P4/后继实机批；X11 四模式矩阵行在树（x11_device_config_601_test.go:75/:121）",
+        "生产收敛关联注记（2026-11-19 WF1）：307 配置更新通知已闭合（见 CMD-307 行）——601 推送与 307 拉取并存：601=reconcile 人工收敛推送（configAck 推进 persisted），307=保存联动通知全量重拉（301 推进 runtime）；两者共用 device-config 期望值同源"
       ],
       "currentPatch": "WAVE5-T2a（M3-4 设备域试点 runtime_window，docs/17 §4.4/§4.7）：6xx 段首型——上游 apifox 无 6xx 页面=我方扩展段（同 510-515 先例），段位占用核对以注册表 grep 证实未占用+三面一致锁证替代（留证 scratch w5-t2a/601-type-number-occupancy-evidence.txt）；W6-AUDIT-W5T2A PASS（2LOW 已修+2INFO）",
       "candidateStateBeforeP4Verdict": null,
@@ -2421,6 +2423,168 @@
       "remainingBeforeP4Verdict": [
         "生产接线及后续证据未逐项深核"
       ]
+    },
+    {
+      "id": "CMD-102",
+      "name": "控制台提示（悬浮窗 Toast）",
+      "kind": "additional",
+      "type": 102,
+      "package": "WF1-生产收敛",
+      "historicalReview": {
+        "commit": "0e02e7534822cee8a58ff04fd45e7f6925adeff5",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "生产收敛并集新增行（2026-11-19 WF1）；历史状态不自动继承",
+        "sourceIndex": "docs/delivery/CAPABILITY-LEDGER.json 生产收敛并集刷新"
+      },
+      "candidateState": "已接线",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产收敛并集新增（2026-11-19）：Android 执行器 ConsoleToastExecutor 已在 defaultFullBatch 注册（ExecutorRegistry.kt B1 段），生产口=DevicePortImpls.ConsoleToast 主线程 Toast（SessionRuntime 注入）；docs/10 B3 行 102",
+        "唯一未关项主分类=待实机（真机悬浮窗权限下 Toast 展示与无权限态诚实失败未验）"
+      ],
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": null,
+      "remainingBeforeP4Verdict": null
+    },
+    {
+      "id": "CMD-235",
+      "name": "点击聊天推荐条",
+      "kind": "additional",
+      "type": 235,
+      "package": "WF1-生产收敛",
+      "historicalReview": {
+        "commit": "0e02e7534822cee8a58ff04fd45e7f6925adeff5",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "生产收敛并集新增行（2026-11-19 WF1）；历史状态不自动继承",
+        "sourceIndex": "docs/delivery/CAPABILITY-LEDGER.json 生产收敛并集刷新"
+      },
+      "candidateState": "已接线",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产收敛并集新增（2026-11-19）：Android 执行器 ClickRecommendItemExecutor 已注册（ExecutorRegistry.kt B3 段，语义=doc-9564531 §235 收款/名片/客服/图册四型）；服务端提交面按 openapi_registry 235 注记刻意不收（实现批次前注册表不收）",
+        "唯一未关项主分类=待实机+待批准（服务端提交面开通须 catalog/registry/分级三件套立卡）"
+      ],
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": null,
+      "remainingBeforeP4Verdict": null
+    },
+    {
+      "id": "CMD-283",
+      "name": "触发接收新消息",
+      "kind": "additional",
+      "type": 283,
+      "package": "WF1-生产收敛",
+      "historicalReview": {
+        "commit": "0e02e7534822cee8a58ff04fd45e7f6925adeff5",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "生产收敛并集新增行（2026-11-19 WF1）；历史状态不自动继承",
+        "sourceIndex": "docs/delivery/CAPABILITY-LEDGER.json 生产收敛并集刷新"
+      },
+      "candidateState": "已接线",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产收敛并集新增（2026-11-19）：Android 执行器 TriggerReceiveNewMessageExecutor 已注册（ExecutorRegistry.kt B1 段，端→云 101 上报主动触发面，docs/10 §B 283 注记）",
+        "唯一未关项主分类=待实机（真实消息树触发链未验）"
+      ],
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": null,
+      "remainingBeforeP4Verdict": null
+    },
+    {
+      "id": "CMD-301",
+      "name": "运行日志上报",
+      "kind": "additional",
+      "type": 301,
+      "package": "WF1-生产收敛",
+      "historicalReview": {
+        "commit": "0e02e7534822cee8a58ff04fd45e7f6925adeff5",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "生产收敛并集新增行（2026-11-19 WF1）；历史状态不自动继承",
+        "sourceIndex": "docs/delivery/CAPABILITY-LEDGER.json 生产收敛并集刷新"
+      },
+      "candidateState": "已接线",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产收敛并集新增（2026-11-19）：Android 执行器 RobotLogExecutor 已注册（ExecutorRegistry.kt B3 段）；spec.md §4.2 301/302 行（端→云，v2 须过脱敏管道 SR-06）",
+        "唯一未关项主分类=待实机（脱敏管道+真实日志上报链未验）"
+      ],
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": null,
+      "remainingBeforeP4Verdict": null
+    },
+    {
+      "id": "CMD-302",
+      "name": "错误日志上报",
+      "kind": "additional",
+      "type": 302,
+      "package": "WF1-生产收敛",
+      "historicalReview": {
+        "commit": "0e02e7534822cee8a58ff04fd45e7f6925adeff5",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "生产收敛并集新增行（2026-11-19 WF1）；历史状态不自动继承",
+        "sourceIndex": "docs/delivery/CAPABILITY-LEDGER.json 生产收敛并集刷新"
+      },
+      "candidateState": "已接线",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产收敛并集新增（2026-11-19）：Android 执行器 RobotErrorLogExecutor 已注册（ExecutorRegistry.kt B3 段）",
+        "唯一未关项主分类=待实机（同 301）"
+      ],
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": null,
+      "remainingBeforeP4Verdict": null
+    },
+    {
+      "id": "CMD-305",
+      "name": "移除待执行指令",
+      "kind": "additional",
+      "type": 305,
+      "package": "WF1-生产收敛",
+      "historicalReview": {
+        "commit": "0e02e7534822cee8a58ff04fd45e7f6925adeff5",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "生产收敛并集新增行（2026-11-19 WF1）；历史状态不自动继承",
+        "sourceIndex": "docs/delivery/CAPABILITY-LEDGER.json 生产收敛并集刷新"
+      },
+      "candidateState": "已接线",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产收敛并集新增（2026-11-19）：Android 执行器 RobotQueueRemoveExecutor 已注册（ExecutorRegistry.kt B3 段）；服务端语义由 REST 等价面 DELETE /openapi/v1/robots/{id}/queue/{commandId} 承接（openapi_registry 305 注记——不作为可提交指令类型注册）",
+        "唯一未关项主分类=待实机"
+      ],
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": null,
+      "remainingBeforeP4Verdict": null
+    },
+    {
+      "id": "CMD-307",
+      "name": "配置更新通知（全量重拉）",
+      "kind": "additional",
+      "type": 307,
+      "package": "WF1-生产收敛",
+      "historicalReview": {
+        "commit": "0e02e7534822cee8a58ff04fd45e7f6925adeff5",
+        "level": "FILE_IDENTITY_ONLY",
+        "status": "生产收敛并集新增行（2026-11-19 WF1）；历史状态不自动继承",
+        "sourceIndex": "docs/delivery/CAPABILITY-LEDGER.json 生产收敛并集刷新"
+      },
+      "candidateState": "已接线",
+      "candidateLive": "NOT_RUN",
+      "reviewRequired": true,
+      "remaining": [
+        "生产收敛落地（2026-11-19 WF1，本轮闭合）：端侧 RobotConfigUpdatedExecutor→DevicePortImpls.AppConfig 生产实现（经认证 GET /api/v2/device-config 拉快照→严格校验→AppSettings.applyRuntimeWindowConfig 原子落盘→读回验证，陈旧版本不回退；JVM 回归 AppConfigRefreshTest 10 例+RobotConfigRefreshProbeTest 探针 1 例）",
+        "服务端三面：GET /api/v2/device-config 设备凭据认证只读快照端点（device_config_snapshot.go，5 例）+PUT settings/device/{id}/runtime-window 保存后 config_notification 联动尽力下发 307（config_state_admin.go notifyDeviceConfigUpdated，幂等键 config-notify-<domain>-<desiredVersion>，2 例）+plannedActionNames L0 登记；protocol/spec.md §4.2 补 307 行",
+        "唯一未关项主分类=待实机（真机 307 下发→拉取→SharedPreferences 实落盘→读回→301 configVersions 推进 runtime 的全链 live 验证 NOT_RUN；管理台通知→设备重拉在无设备环境未验）"
+      ],
+      "currentPatch": null,
+      "candidateStateBeforeP4Verdict": null,
+      "remainingBeforeP4Verdict": null
     }
   ],
   "independentReview": {
@@ -2578,5 +2742,14 @@
       "CAP-CAPTURE W1 注记（状态不变）"
     ],
     "unchangedRows": "其余 76 行维持原状（P4/Q8/L2 已落账口径；本车道无新证据不翻格——缺证据保持原状不猜）"
+  },
+  "productionClosureRefresh": {
+    "date": "2026-11-19",
+    "writer": "zcode 生产收敛 WF1（GLM-5.3 max 会话）",
+    "basis": "0e02e753 工作树 codex/production-closure-20261119（候选未合入前为分支树）",
+    "scope": "台账∪当前真实注册并集：Android defaultFullBatch 执行器全量 vs 91 行底稿；服务端 openapi registry/catalog/plannedActionNames",
+    "rowChanges": "+7 行（102/235/283/301/302/305/307）；CMD-233 复核注记（Q6 已合入+守卫步并存）；CMD-601 关联注记（307/601 并存语义）",
+    "mainFixes": "307 配置落地全链闭合；v1 兼容面派发 pause 门补缺+pause_skip_dispatch 1h 去重 SQL 列名缺陷修正（target→subject，原去重从未生效）",
+    "unchangedRows": "其余 84 行状态不动（含 215/216/217/231/232/241/242 用户裁决排除集、203 关闭、CAP-LOCALRULE DEC-6 终态）"
   }
 }

@@ -149,6 +149,13 @@ var plannedActionNames = map[int]string{
 	// （设备本地配置写，零企微 UI 副作用——非 L1 白名单/限速族、非 L2 审批族；
 	// 端侧静态兜底表 task-engine RiskLevels 同步登记 601=L0，两表同指令同级）。
 	601: "设备运行时段配置下发",
+	// 2026-11-19 生产收敛 WF1：307 配置更新通知（config_notification 联动，
+	// docs/10 B3）。端侧事件——REST 提交面不收（openapi_registry 注记，同 212
+	// 先例：执行器已实现、提交面刻意不注册）；触发源=管理台保存设备域期望值
+	// 后经 pipeline 下发（幂等键 config-notify-<domain>-<desiredVersion>）。
+	// 设备侧收到后 GET /api/v2/device-config 全量重拉（校验+原子落盘+读回）。
+	// 设备本地配置读，零企微 UI 副作用 → L0。
+	307: "配置更新通知（全量重拉）",
 }
 
 func plannedAction(commandType int) string {

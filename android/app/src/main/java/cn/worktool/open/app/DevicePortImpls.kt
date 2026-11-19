@@ -30,6 +30,7 @@ import okhttp3.OkHttpClient
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import cn.worktool.open.core.protocol.LogUploadAuthorization
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
@@ -60,6 +61,7 @@ object DevicePortImpls {
         val logUpload: OkHttpClient by lazy { OkHttpClient.Builder().callTimeout(60, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build() }
         val remoteFiles: OkHttpClient by lazy { OkHttpClient.Builder().callTimeout(120, TimeUnit.SECONDS).build() }
         val qrJoin: OkHttpClient by lazy { OkHttpClient.Builder().callTimeout(60, TimeUnit.SECONDS).build() }
+        val appConfig: OkHttpClient by lazy { OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build() }
     }
 
     /** 513：真机资源快照（内存/存储/机型；外部存储缺失=null）。 */
@@ -206,9 +208,116 @@ object DevicePortImpls {
         }.getOrDefault(false)
     }
 
-    /** 307 remains unavailable until an authenticated snapshot can be validated and persisted. */
-    object AppConfig : AppConfigPort {
-        override fun refreshRemoteConfig(): Boolean = false
+    /**
+     * 307 ROBOT_CONFIG_UPDATED 的生产落地（2026-11-19 生产收敛 WF1）：经设备
+     * 凭据认证 GET {base}/api/v2/device-config 拉取期望快照 → 严格校验（试点域
+     * 恰=runtime_window、version 正整数、分钟 0..1439、未知字段拒——对齐服务端
+     * wire/config_ack.go 纪律）→ [AppSettings.applyRuntimeWindowConfig] 原子
+     * 落盘（三键+版本同 commit）→ **读回验证**（版本+三键全匹配）才返回 true。
+     * 任一步失败=保持旧配置诚实返回 false；不因 HTTP 可达而报成功。
+     * 陈旧保护：version 低于已落盘版本不回退（服务端 desired 单调 +1 同尺）。
+     */
+    class AppConfig internal constructor(
+        internal val applyRuntimeWindow: (version: Long, enabled: Boolean, startMinute: Int, endMinute: Int) -> Boolean,
+        internal val persistedRuntimeWindow: () -> PersistedRuntimeWindow?,
+        private val authorization: () -> LogUploadAuthorization?,
+        private val client: OkHttpClient = PortHttpClients.appConfig,
+    ) : AppConfigPort {
+        constructor(
+            context: Context,
+            authorization: () -> LogUploadAuthorization?,
+            client: OkHttpClient = PortHttpClients.appConfig,
+        ) : this(
+            applyRuntimeWindow = { v, e, s, t -> AppSettings(context).applyRuntimeWindowConfig(v, e, s, t) },
+            persistedRuntimeWindow = {
+                val settings = AppSettings(context)
+                PersistedRuntimeWindow(
+                    settings.runtimeWindowConfigVersion, settings.runtimeWindowEnabled,
+                    settings.runtimeWindowStartMinute, settings.runtimeWindowEndMinute,
+                )
+            },
+            authorization = authorization, client = client,
+        )
+
+        /** 已落盘运行时段读回值（307 校验/读回用；version=null=从未经服务端配置）。 */
+        internal data class PersistedRuntimeWindow(
+            val version: Long?, val enabled: Boolean, val startMinute: Int, val endMinute: Int,
+        )
+
+        override fun refreshRemoteConfig(): Boolean = runCatching { refreshNow() }.getOrDefault(false)
+
+        private fun refreshNow(): Boolean {
+            val auth = authorization()?.takeIf { it.isCurrent() } ?: return false
+            if (!auth.isCurrent() || auth.deviceId.isBlank() || auth.tokenHex.isBlank()) return false
+            val base = auth.baseUrl.toHttpUrl()
+            // Device credentials require TLS. Only literal loopback permits HTTP for local diagnostics.
+            if (!base.isHttps && base.host != "127.0.0.1" && base.host != "::1") return false
+            // Never inherit userinfo, query credentials or fragments from a configured address.
+            if (base.username.isNotEmpty() || base.password.isNotEmpty() || base.query != null || base.fragment != null)
+                return false
+            val req = okhttp3.Request.Builder()
+                .url(base.newBuilder().addPathSegments("api/v2/device-config").build())
+                .header("Authorization", "Bearer " + auth.tokenHex)
+                .header("X-Device-ID", auth.deviceId)
+                .get().build()
+            if (!auth.isCurrent()) return false
+            client.newCall(req).execute().use { response ->
+                if (!response.isSuccessful) return false
+                val body = response.body?.string() ?: return false
+                if (body.length > 64 * 1024) return false
+                if (!auth.isCurrent()) return false
+                return applySnapshot(body)
+            }
+        }
+
+        /** 校验快照并原子落盘+读回；返回 true 仅当读回与快照全匹配。 */
+        private fun applySnapshot(body: String): Boolean {
+            val validated = parseRuntimeWindowSnapshot(body) ?: return false
+            val persisted = persistedRuntimeWindow()
+            if (persisted?.version != null && validated.version < persisted.version) return false
+            if (!applyRuntimeWindow(validated.version, validated.enabled, validated.startMinute, validated.endMinute)) return false
+            val readBack = persistedRuntimeWindow() ?: return false
+            return readBack.version == validated.version && readBack.enabled == validated.enabled &&
+                readBack.startMinute == validated.startMinute && readBack.endMinute == validated.endMinute
+        }
+
+        /** 严格解析快照：顶层恰 {deviceId, domains}；域恰一条且 domain=runtime_window、
+         *  version 正整数、runtimeWindow 恰 {enabled,startMinute,endMinute}、分钟 0..1439。
+         *  未知字段/未知域/空 domains=null（保持旧配置）。 */
+        internal companion object {
+            internal fun parseRuntimeWindowSnapshot(body: String): Snapshot? {
+                val payload = runCatching { Json.parseToJsonElement(body) }.getOrNull() as? JsonObject ?: return null
+                // 严格形状：顶层恰 {deviceId, domains}；未知顶层字段=不可完整应用→拒。
+                if (payload.size != 2 || "domains" !in payload || "deviceId" !in payload) return null
+                val domains = payload["domains"] as? JsonArray ?: return null
+                if (domains.size != 1) return null
+                val domain = domains[0] as? JsonObject ?: return null
+                if (domain.size != 3 || domain.stringOf("domain") != "runtime_window") return null
+                val version = domain.longOf("version") ?: return null
+                if (version <= 0) return null
+                val window = domain["runtimeWindow"] as? JsonObject ?: return null
+                if (window.size != 3) return null
+                val enabled = window.boolOf("enabled") ?: return null
+                val start = window.intOf("startMinute") ?: return null
+                val end = window.intOf("endMinute") ?: return null
+                if (start !in 0..1439 || end !in 0..1439) return null
+                return Snapshot(version, enabled, start, end)
+            }
+
+            internal data class Snapshot(val version: Long, val enabled: Boolean, val startMinute: Int, val endMinute: Int)
+
+            private fun JsonObject.stringOf(key: String): String? =
+                (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+            private fun JsonObject.longOf(key: String): Long? =
+                (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toLongOrNull()
+
+            private fun JsonObject.intOf(key: String): Int? =
+                (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull()
+
+            private fun JsonObject.boolOf(key: String): Boolean? =
+                (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toBooleanStrictOrNull()
+        }
     }
 
     /** 223：当前企业名（UI 域未接线 → null=未知，见类注）。 */

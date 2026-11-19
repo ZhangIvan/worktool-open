@@ -269,6 +269,15 @@ func (c *v1Conn) flushQueued(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	// 管理面暂停门（v2 同尺，2026-11-19 生产收敛 WF1：v1 兼容面此前缺此检查——
+	// paused 设备经 v1 连接仍会收到派发，与 admin 409 提交门/ v2 派发门不对称）。
+	if len(cmds) > 0 {
+		if paused, perr := c.hub.pauseSkipDispatch(ctx, c.target, len(cmds)); perr != nil {
+			return 0, perr
+		} else if paused {
+			return 0, nil
+		}
+	}
 	n := 0
 	for _, cmd := range cmds {
 		if cmd.CreatedAt.Before(c.hub.Pipeline.Now().UTC().Add(-scheduler.QueuedTTLDefault)) {

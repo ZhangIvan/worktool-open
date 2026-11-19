@@ -156,6 +156,8 @@ func NewServeMux(opts ...Options) *http.ServeMux {
 	reg("POST /api/v2/pair", s.HandlePair)
 	reg("/api/v2/device-sessions", s.Hub.HandleCreateSession) // POST（方法守卫在 handler）
 	reg("/api/v2/device-sessions/{sessionId}", s.Hub.HandleDeviceSessionWS)
+	// 307 配置更新的"通知即全量重拉"拉取面（设备凭据认证，只读；2026-11-19 WF1）。
+	reg("GET /api/v2/device-config", s.HandleDeviceConfigSnapshot)
 	// H-2（安全审计 TOP5）：v1 兼容面默认不挂载（Options.EnableV1Compat 显式开启）。
 	if enableV1Compat {
 		reg("/webserver/wework/{robotId}", s.Hub.HandleV1)
