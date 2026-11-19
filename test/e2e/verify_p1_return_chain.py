@@ -45,7 +45,7 @@ def main():
                GOMAXPROCS="2", TMP=str(temp), TEMP=str(temp))
     record = {"sourceCommit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root).decode().strip(),
               "scope": "Kotlin-produced 904 journal_replay report original bytes through the real Go authenticated entry into an isolated file DB; not a device or deployed-service test",
-              "limits": "Plaintext encryptTypeMax=0 negotiation only; encrypted 904 and reliable-plane paths NOT_RUN. Kotlin journal is InMemoryJournalStore (only implementation in repo): App-restart persistence NOT covered. Real clocks everywhere (no server clock injection); the stage-0 gradle warm-up keeps stage1->stage2b and stage2b->stage3 frame ages inside the ±30s windows, guarded in-test by a 25s drift budget. No check is disabled.",
+              "limits": "Plaintext encryptTypeMax=0 negotiation only; encrypted 904 and reliable-plane paths NOT_RUN. P1 test uses InMemoryJournalStore; production SessionRuntime wires SqliteJournalStore; production App-store reopen/restart NOT covered by this P1 run. Real clocks everywhere (no server clock injection); the stage-0 gradle warm-up keeps stage1->stage2b and stage2b->stage3 frame ages inside the ±30s windows, guarded in-test by a 25s drift budget. No check is disabled.",
               "stages": []}
     sources = ["test/e2e/verify_p1_return_chain.py",
                "server/internal/gateway/p1_export_test.go",

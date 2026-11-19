@@ -6479,7 +6479,7 @@ function renderBatches() {
     // 焦点不丢）。
     function rowStateHtml(i, msgs, dupOf) {
       var r = draft[i];
-      var st = msgs.length ? "<span class='pill st-rejected'>invalid</span>" : (dupOf !== undefined ? "<span class='pill warn'>重复行</span>" : "<span class='pill st-succeeded'>ready</span>");
+      var st = msgs.length ? "<span class='pill st-rejected'>拒收</span>" : (dupOf !== undefined ? "<span class='pill warn'>重复行</span>" : "<span class='pill st-succeeded'>ready</span>");
       var note = "";
       if (msgs.length) note += "<div class='errline' style='margin-top:4px'>" + msgs.map(esc).join("；") + "</div>";
       if (dupOf !== undefined) note += "<div class='dim' style='margin-top:3px'>与第 " + (dupOf + 1) + " 行重复（目标+类型+参数相同）" + (r.dupConfirmed ? "——已确认保留两行" : "——需确认（合并/保留）") + "</div>";

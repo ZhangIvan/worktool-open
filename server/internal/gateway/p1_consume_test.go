@@ -57,9 +57,9 @@ func p1ReadFixture(t *testing.T, dir, name string) string {
 //  3. 服务端对 dispatched 命令的重发恢复（flush/resume）为真实重连行为，不干预。
 //
 // 语义断言：904 条目（outcome="" started=true，durable503 待确认）只作启动证据
-// （dispatched→acked），不产生终态/回调/虚假 success；execution_unknown 触发项
-// 不被摘要虚报；新 eventId 重报（合法重复回报形式）推进 exec_start 汇点且无
-// 重复业务副作用；同帧重发按生产契约被 seq 严格校验拒绝（4405）零副作用；
+// （dispatched→acked→running），不产生终态/回调/虚假 success；execution_unknown 触发项
+// 不被摘要虚报；新 eventId 重报保持已 running 的 exec_start 幂等汇点，
+// 不新增 command_transition；同帧重发先被 nonce 窗口拒绝（4402）零副作用；
 // DB 关闭重开后状态/审计/回调/入站事件计数逐项读回一致。
 func TestP1ConsumeKotlinReportReturnChain(t *testing.T) {
 	dir := os.Getenv("WT_P1_CONSUME_DIR")
@@ -249,14 +249,19 @@ func TestP1ConsumeKotlinReportReturnChain(t *testing.T) {
 		t.Errorf("触发项不得被摘要虚报: %s", got)
 	}
 
+	runningAudits := count(`SELECT count(*) FROM audit_log WHERE subject=? AND kind='command_transition'`, reportCtx.CommandID)
+
 	// ② 新 eventId 重报（同 token 合成重发，显式非 Kotlin 原字节——合法的重复
-	// 回报形式）：acked → running（exec_start 幂等汇点），无终态/回调/重复执行。
+	// 回报形式）：已 running 保持 exec_start 幂等汇点，无新增迁移/终态/回调。
 	repeat := c.buildFrame(wire.SocketMessageList, journalReplayList(t,
 		journalEntry(reportCtx.CommandID, reportCtx.Epoch, true, "")), "", nil)
 	c.send(repeat)
 	c.settleInbound(t, ta)
 	if got := count(`SELECT state FROM commands WHERE command_id=?`, reportCtx.CommandID); got != "running" {
-		t.Errorf("重报应推进 exec_start 汇点: %s", got)
+		t.Errorf("重报应保持 running: %s", got)
+	}
+	if got := count(`SELECT count(*) FROM audit_log WHERE subject=? AND kind='command_transition'`, reportCtx.CommandID); got != runningAudits {
+		t.Errorf("重报新增迁移审计: before=%s after=%s", runningAudits, got)
 	}
 	if got := count(`SELECT ifnull(terminal_state,'') FROM commands WHERE command_id=?`, reportCtx.CommandID); got != "" {
 		t.Errorf("重报不得产生终态: %s", got)
@@ -264,7 +269,6 @@ func TestP1ConsumeKotlinReportReturnChain(t *testing.T) {
 	if got := count(`SELECT count(*) FROM outbox WHERE command_id=?`, reportCtx.CommandID); got != "0" {
 		t.Errorf("重报不得产生回调: %s", got)
 	}
-	runningAudits := count(`SELECT count(*) FROM audit_log WHERE subject=? AND kind='command_transition'`, reportCtx.CommandID)
 
 	// ③ 同帧重发（Kotlin 原字节再次发送）：按生产契约 §5.2.4 顺序被 nonce 窗口
 	// 拒绝（4402，先于 seq 检查；连接关闭；合法重复回报走新帧=②）——拒帧路径

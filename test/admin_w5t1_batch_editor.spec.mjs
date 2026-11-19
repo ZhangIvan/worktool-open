@@ -123,6 +123,8 @@ const CATALOG = {
   ok(s.el("bt-gate-status").textContent.includes("创建已禁用"), "D1 缺 target → 门禁文案「创建已禁用」");
   ok(s.el("bt-gate-status").textContent.includes("target 必填"), "D1 就地错误含具体原因（不压成一块）");
   ok(s.el("bt-create-go").disabled === true, "D1 invalid 行在 → 创建按钮禁用");
+  ok(s.el("bt-draft-body").textContent.includes("拒收"), "D1 无效草稿显示中文拒收徽标");
+  ok(!s.el("bt-draft-body").textContent.includes("invalid"), "D1 无效草稿不泄露英文状态");
   const before = s.requests.length;
   s.el("bt-create-go").click(); await settle();
   ok(s.requests.length === before, "D1 禁用态点击不发 POST", s.requests.length);
