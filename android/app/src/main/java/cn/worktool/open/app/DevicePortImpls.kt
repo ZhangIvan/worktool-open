@@ -263,21 +263,36 @@ object DevicePortImpls {
             if (!auth.isCurrent()) return false
             client.newCall(req).execute().use { response ->
                 if (!response.isSuccessful) return false
-                val body = response.body?.string() ?: return false
-                if (body.length > 64 * 1024) return false
-                if (!auth.isCurrent()) return false
-                return applySnapshot(body)
+                val responseBody = response.body ?: return false
+                if (responseBody.contentLength() > MAX_SNAPSHOT_BYTES) return false
+                // Bound decoded response bytes before constructing a String. This also limits
+                // unknown-length/chunked bodies and transparent gzip responses.
+                val bytes = ByteArray(MAX_SNAPSHOT_BYTES + 1)
+                var count = 0
+                val input = responseBody.byteStream()
+                while (count < bytes.size) {
+                    val read = input.read(bytes, count, bytes.size - count)
+                    if (read == -1) break
+                    if (read == 0) return false
+                    count += read
+                }
+                if (count > MAX_SNAPSHOT_BYTES || !auth.isCurrent()) return false
+                return applySnapshot(String(bytes, 0, count, Charsets.UTF_8), auth)
             }
         }
 
         /** 校验快照并原子落盘+读回；返回 true 仅当读回与快照全匹配。 */
-        private fun applySnapshot(body: String): Boolean {
+        private fun applySnapshot(body: String, auth: LogUploadAuthorization): Boolean {
             val validated = parseRuntimeWindowSnapshot(body) ?: return false
+            if (validated.deviceId != auth.deviceId) return false
             val persisted = persistedRuntimeWindow()
             if (persisted?.version != null && validated.version < persisted.version) return false
+            // Recheck after parsing/readback, immediately before the write. This is a
+            // validity check, not a lock shared with session credential rotation.
+            if (!auth.isCurrent()) return false
             if (!applyRuntimeWindow(validated.version, validated.enabled, validated.startMinute, validated.endMinute)) return false
             val readBack = persistedRuntimeWindow() ?: return false
-            return readBack.version == validated.version && readBack.enabled == validated.enabled &&
+            return auth.isCurrent() && readBack.version == validated.version && readBack.enabled == validated.enabled &&
                 readBack.startMinute == validated.startMinute && readBack.endMinute == validated.endMinute
         }
 
@@ -285,10 +300,13 @@ object DevicePortImpls {
          *  version 正整数、runtimeWindow 恰 {enabled,startMinute,endMinute}、分钟 0..1439。
          *  未知字段/未知域/空 domains=null（保持旧配置）。 */
         internal companion object {
+            private const val MAX_SNAPSHOT_BYTES = 64 * 1024
+
             internal fun parseRuntimeWindowSnapshot(body: String): Snapshot? {
                 val payload = runCatching { Json.parseToJsonElement(body) }.getOrNull() as? JsonObject ?: return null
                 // 严格形状：顶层恰 {deviceId, domains}；未知顶层字段=不可完整应用→拒。
                 if (payload.size != 2 || "domains" !in payload || "deviceId" !in payload) return null
+                val deviceId = payload.stringOf("deviceId")?.takeIf { it.isNotBlank() } ?: return null
                 val domains = payload["domains"] as? JsonArray ?: return null
                 if (domains.size != 1) return null
                 val domain = domains[0] as? JsonObject ?: return null
@@ -301,10 +319,10 @@ object DevicePortImpls {
                 val start = window.intOf("startMinute") ?: return null
                 val end = window.intOf("endMinute") ?: return null
                 if (start !in 0..1439 || end !in 0..1439) return null
-                return Snapshot(version, enabled, start, end)
+                return Snapshot(deviceId, version, enabled, start, end)
             }
 
-            internal data class Snapshot(val version: Long, val enabled: Boolean, val startMinute: Int, val endMinute: Int)
+            internal data class Snapshot(val deviceId: String, val version: Long, val enabled: Boolean, val startMinute: Int, val endMinute: Int)
 
             private fun JsonObject.stringOf(key: String): String? =
                 (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
