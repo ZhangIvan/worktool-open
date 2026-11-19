@@ -5,10 +5,12 @@ SessionCrypto derive + FrameVerifier + DeviceSessionLoop), and the Kotlin-produc
 encrypted 904 report original bytes return through the SAME live Go session (HMAC
 on ciphertext digest -> GCM decrypt -> attribution gate -> scheduler -> isolated
 DB read-back). Negatives: wrong-key GCM, wrong-session ciphertext, cross-device
-entries. Live-session file bridge with bounded budgets (Kotlin input wait 150s,
-Go reply wait 180s, heartbeat keepalive); any timeout fails explicitly - no
-production time window is widened. Synthetic identities and keys only; Kotlin
-transport remains an in-memory stand-in (no real network/device).
+entries. Live-session file bridge with bounded budgets (Kotlin readiness wait
+150s before the session starts, Go reply wait 40s inside the 45s session
+deadline - no frames are sent while waiting, heartbeats only backfill seq
+2..K-1 after the reply arrives); any timeout fails explicitly - no production
+time window is widened. Synthetic identities and keys only; Kotlin transport
+remains an in-memory stand-in (no real network/device).
 """
 import argparse
 import hashlib
@@ -47,6 +49,9 @@ def main():
                GOPROXY="off", GOSUMDB="off", GOTOOLCHAIN="local", CGO_ENABLED="0",
                GOMAXPROCS="2", TMP=str(temp), TEMP=str(temp))
     record = {"sourceCommit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root).decode().strip(),
+              "sourceTreeDirty": subprocess.run(["git", "status", "--porcelain"], cwd=root,
+                                                capture_output=True, text=True,
+                                                encoding="utf-8").stdout.strip() or "clean",
               "scope": "encrypted 904 both directions through one live negotiated session via file bridge; not a device or deployed-service test",
               "limits": "encryptTypeMax=2 GCM session crypto only; reliable-plane 904 NOT_RUN. Kotlin transport is in-memory (no network); Kotlin journal is InMemoryJournalStore (App-restart persistence NOT covered). All uplink/downlink checks (HMAC/nonce/seq/ts/GCM/attribution) run as production code with real clocks; bridge waits are bounded and fail on timeout.",
               "stages": []}
@@ -112,7 +117,8 @@ def main():
                              stdout=(out / "02-go-bridge.log").open("wb"),
                              stderr=subprocess.STDOUT, shell=False)
     record["stages"].append({"name": "02-go-bridge", "executable": "go",
-                             "arguments": ["test", "-run", "^TestBEncrypted904Bridge$"],
+                             "arguments": ["test", "-p=1", "-json", "./internal/gateway", "-run",
+                                           "^TestBEncrypted904Bridge$", "-count=1", "-timeout=400s"],
                              "exit": go_proc.returncode})
     save()
     # Join Kotlin (bounded): it should finish right after writing the report.
