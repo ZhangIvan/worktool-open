@@ -1528,7 +1528,10 @@ class DeviceSessionLoop(
             type = MessageTypes.JOURNAL_REPLAY,
             extras = mapOf("entries" to buildJsonArray { entries.forEach { add(it) } }),
         )
-        val accepted=session.sendReport(bean)
+        // 加密会话（activeCrypto 非空）下 904 回报走 encryptType=2（FrameBuilder
+        // 复用 SessionCrypto.encryptList）；明文会话 crypto==null 时按现有形态
+        // 回落明文帧，行为不变（P1 明文链契约保持）。
+        val accepted=session.sendReport(bean, encrypt = true)
         if(reliableMode != null && !accepted) { reliableMode.hold("replay_backpressure");onEvent?.invoke("904 not admitted") }
         onEvent?.invoke("904 补报已入队：${entries.size} 条")
     }
