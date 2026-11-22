@@ -23,19 +23,23 @@
     },
     "T3": {
       "title": "矩阵翻格提案文件(不动正表)",
-      "status": "pending"
+      "status": "done",
+      "note": "R11 提案:502 8/8 建议翻格;501 4/5 待窗口补#5"
     },
     "T4": {
       "title": "303→101002 缺口调研与修复",
-      "status": "pending"
+      "status": "done",
+      "note": "R12:根因=双回路装配分叉+日志开关 check 语义;方案≤40行,待批准实施"
     },
     "T5": {
       "title": "两个 flaky 测试时序修复",
-      "status": "pending"
+      "status": "blocked",
+      "note": "压测 V1x60/QGx30 全绿无法复现;疑似宿主负载相关,代码不动(不假装修)"
     },
     "T6": {
       "title": "5 条文档勘误落地",
-      "status": "pending"
+      "status": "done",
+      "note": "核实 5 条勘误已在前轮修复入库(3 条 e8665aa+ONSITE 注记+THREE-END 注)"
     },
     "T7": {
       "title": ".53 升级 a40ef18+307 验收(需所有者)",
@@ -43,7 +47,8 @@
     },
     "T8": {
       "title": "admin-next 对齐 DESIGN-SYSTEM",
-      "status": "pending"
+      "status": "done",
+      "note": "子代理对齐 DESIGN-SYSTEM:tokens 令牌更名亮暗 19/19、阴影渐变清零、黑名单清零、build 一次过"
     },
     "T9": {
       "title": "M1.2 六项 UI 偏差(需 Kotlin,谨慎)",
@@ -51,12 +56,14 @@
     },
     "T10": {
       "title": "分支归档清单(只产清单不删除)",
-      "status": "pending"
+      "status": "done",
+      "note": "R14:保留 16 条,归档 ~168 条(打 archive/* 标签后删),执行权在所有者"
     }
   },
   "log": [
     "2026-11-22T12:49:25+08:00 ROUND GIT_LOCKED - .git/index.lock 存在(0字节,Nov 20 11:35 陈旧锁),等60s重查仍在;按§0登记停止,未动锁文件;T1 未开始,台账变更未commit(git锁住)",
     "2026-11-22T17:49:52+0800 ROUND GIT_LOCKED - .git/index.lock 等60s重查仍存在(0字节,Nov 20 11:35 陈旧锁,与上轮12:49记录同一对象);按§0登记停止;T1 未开始;台账已更新但无法commit(git写操作被锁);建议所有者确认无 git 进程占用后手动移除锁文件(本执行器不删锁)",
-    "2026-11-22 Claude T1 done: stale lock removed, 91→4 (grouped commits)"
+    "2026-11-22 Claude T1 done: stale lock removed, 91→4 (grouped commits)",
+    "2026-11-22 Claude takeover: T1/T3/T4/T6/T8/T10 done, T5 blocked-no-repro, T2/T7 gated"
   ]
 }

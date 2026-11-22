@@ -65,7 +65,7 @@ export default function Queue() {
     <div>
       <div className="page-head">
         <h2>派发队列</h2>
-        <span className="page-sub">{rows.length} 条等待冲刷 · 6s 节拍</span>
+        <span className="page-sub">{rows.length} 条等待冲刷</span>
         <span className="spacer" />
         <Freshness lastAt={poll.lastAt} onRefresh={poll.refresh} />
         <button
@@ -77,7 +77,7 @@ export default function Queue() {
         </button>
       </div>
 
-      <DataTable columns={cols} rows={rows} loading={poll.loading} rowKey={(r) => r.commandId} emptyHint="队列干净——派发泵跟得上" emptyTitle="无排队指令" />
+      <DataTable columns={cols} rows={rows} loading={poll.loading} rowKey={(r) => r.commandId} emptyHint="队列为空;新指令会先在此排队,随设备会话发出" emptyTitle="无排队指令" />
 
       <div className="section-gap" />
       <div className="panel">

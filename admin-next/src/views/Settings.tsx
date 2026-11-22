@@ -48,7 +48,7 @@ export default function Settings() {
     <div>
       <div className="page-head">
         <h2>治理设置</h2>
-        <span className="page-sub">动作少而重 · 全部入审计</span>
+        <span className="page-sub">全部操作入审计</span>
         <span className="spacer" />
         <Freshness lastAt={st.lastAt} onRefresh={st.refresh} />
       </div>
@@ -99,7 +99,7 @@ function PrefixRotate({ disabled, onRotate }: { disabled: boolean; onRotate: (pr
   const [p, setP] = useState('')
   return (
     <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
-      <input value={p} onChange={(e) => setP(e.target.value)} placeholder="hash 前 8 位" className="mono" style={{ padding: '6px 9px', border: '1px solid var(--hairline-strong)', borderRadius: 6 }} />
+      <input value={p} onChange={(e) => setP(e.target.value)} placeholder="hash 前 8 位" className="mono fb-input" style={{ width: 'auto', flex: 1 }} />
       <button className="btn btn-danger" disabled={disabled || p.length < 4} onClick={() => onRotate(p.trim())}>轮换</button>
     </div>
   )

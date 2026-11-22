@@ -85,7 +85,7 @@ export default function Cron() {
     <div>
       <div className="page-head">
         <h2>定时任务</h2>
-        <span className="page-sub">{rows.length} 个 · 10s 节拍</span>
+        <span className="page-sub">{rows.length} 个</span>
         <span className="spacer" />
         <Freshness lastAt={poll.lastAt} onRefresh={poll.refresh} />
       </div>
@@ -110,7 +110,7 @@ export default function Cron() {
           <button className="btn btn-primary" disabled={creating} onClick={doCreate}>按此创建骨架</button>
         </div>
         {preview && <pre className="codeblock">{preview}</pre>}
-        <p className="field-hint">注:创建完整任务需 command 载荷;骨架创建后经服务端/批次车道补全(R8-C2 收紧项)。</p>
+        <p className="field-hint">创建完整任务需 command 载荷;可先建骨架,再补全 command 字段。</p>
       </div>
     </div>
   )

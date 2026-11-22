@@ -1,4 +1,4 @@
-// 轮询钩子:页面不可见时暂停(reduced-motion/省流纪律),错误计数退避。
+// 轮询钩子:页面不可见时暂停(省流),错误计数退避。
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 export interface Polling<T> {

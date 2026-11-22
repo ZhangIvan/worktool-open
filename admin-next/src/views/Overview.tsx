@@ -84,7 +84,7 @@ export default function Overview() {
     <div>
       <div className="page-head">
         <h2>调度总览</h2>
-        <span className="page-sub">舰桥视角 · 8s 节拍</span>
+        <span className="page-sub">8s 自动刷新</span>
         <span className="spacer" />
         <Freshness lastAt={ov.lastAt} onRefresh={ov.refresh} />
       </div>
@@ -92,7 +92,7 @@ export default function Overview() {
       {ov.error && <div className="notice is-fault">总览拉取失败:{ov.error.message}</div>}
 
       <div className="panel" style={{ padding: '14px 16px 6px' }}>
-        <div className="panel-title">舰队带 · {devices.length} 台</div>
+        <div className="panel-title">舰队带 <span className="cnt">{devices.length} 台</span></div>
         {dev.loading && !dev.data ? (
           <div className="skel" style={{ height: 90, marginBottom: 12 }} />
         ) : devices.length === 0 ? (
@@ -113,25 +113,25 @@ export default function Overview() {
 
       <div className="section-gap" />
       <div className="gates">
-        <Link to="/approvals" style={{ textDecoration: 'none', color: 'inherit' }}>
+        <Link to="/approvals" className="gate-link">
           <div className={`gate${(d?.pendingApprovals ?? 0) > 0 ? ' is-warm' : ''}`}>
             <div className="g-label">待审批</div>
             <div className="g-num">{d?.pendingApprovals ?? '—'}</div>
-            <div className="g-sub">L2 闸 · 需 approver 令牌</div>
+            <div className="g-sub">需审批令牌决议</div>
           </div>
         </Link>
-        <Link to="/queue" style={{ textDecoration: 'none', color: 'inherit' }}>
+        <Link to="/queue" className="gate-link">
           <div className={`gate${(d?.queuedCommands ?? 0) > 0 ? ' is-warm' : ''}`}>
             <div className="g-label">排队指令</div>
             <div className="g-num">{d?.queuedCommands ?? '—'}</div>
             <div className="g-sub">等设备会话冲刷</div>
           </div>
         </Link>
-        <Link to="/callbacks" style={{ textDecoration: 'none', color: 'inherit' }}>
+        <Link to="/callbacks" className="gate-link">
           <div className={`gate${(d?.pendingCallbacks ?? 0) > 0 ? ' is-warm' : ''}`}>
             <div className="g-label">待投递回调</div>
             <div className="g-num">{d?.pendingCallbacks ?? '—'}</div>
-            <div className="g-sub">outbox · 1/2/4s 重试</div>
+            <div className="g-sub">1/2/4s 重试</div>
           </div>
         </Link>
         <div className={`gate${(d?.todayErrorRate ?? 0) > 0.2 ? ' is-hot' : ''}`}>

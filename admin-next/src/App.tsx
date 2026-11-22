@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { HashRouter, Link, NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import { AuthProvider, useAuth } from './state/auth'
+import { isDark, toggleTheme } from './state/theme'
 import { ToastProvider } from './ui/Toast'
 import { getServerVersion, getOverview } from './api/endpoints'
 import type { ServerVersion } from './api/types'
@@ -59,6 +60,20 @@ const TITLES: Record<string, string> = Object.fromEntries(
   NAV.flatMap((g) => g.items.map((i) => [i.to, i.label])),
 )
 
+function ThemeToggle() {
+  const [dark, setDark] = useState(isDark)
+  return (
+    <button
+      className="btn btn-sm"
+      onClick={() => setDark(toggleTheme())}
+      aria-label={dark ? '切换为浅色主题' : '切换为深色主题'}
+      title={dark ? '切换为浅色主题' : '切换为深色主题'}
+    >
+      {dark ? '浅色' : '深色'}
+    </button>
+  )
+}
+
 function Jump({ items }: { items: NavDef[] }) {
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
@@ -90,7 +105,12 @@ function Jump({ items }: { items: NavDef[] }) {
 
   return (
     <div className="jump" ref={boxRef}>
-      <span className="jump-glyph">⌕</span>
+      <span className="jump-glyph" aria-hidden>
+        <svg className="i i-sm" viewBox="0 0 24 24">
+          <circle cx="10.5" cy="10.5" r="6.5" />
+          <path d="m15.5 15.5 4 4" />
+        </svg>
+      </span>
       <input
         placeholder="跳转…"
         value={q}
@@ -166,7 +186,7 @@ function Shell() {
           </div>
         ))}
         <div className="spine-foot">
-          <div>管理面 · 双令牌分持</div>
+          <div>管理台</div>
           <div className="mono">{ver?.version ? `server ${ver.version}` : 'server 版本未知'}</div>
           <button className="btn btn-sm btn-ghost" style={{ marginTop: 8 }} onClick={auth.signOut}>
             退出
@@ -183,6 +203,7 @@ function Shell() {
               令牌已失效
             </span>
           )}
+          <ThemeToggle />
           <Jump items={flatItems} />
           <span className="kbd">⌘K</span>
           <span className="env-chip" title="同源部署:API 与页面同源">
@@ -221,7 +242,7 @@ function NotFound() {
 
 export default function App() {
   useEffect(() => {
-    // 全局兜底:未捕获的 Promise 拒绝只记不炸(诚实降级)
+    // 全局兜底:未捕获的 Promise 拒绝只记日志,不中断页面
     const onRej = (e: PromiseRejectionEvent) => console.warn('unhandled rejection:', errMessage(e.reason))
     window.addEventListener('unhandledrejection', onRej)
     return () => window.removeEventListener('unhandledrejection', onRej)

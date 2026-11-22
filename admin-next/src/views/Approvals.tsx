@@ -92,7 +92,7 @@ export default function Approvals() {
       <div className="page-head">
         <h2>审批闸</h2>
         <span className="page-sub">
-          {auth.approverToken ? '持审批令牌' : '只读模式(未持 approver 令牌)'} · {rows.length} 件待决
+          {auth.approverToken ? '持审批令牌' : '只读(未持审批令牌)'};待决 {rows.length} 件
         </span>
         <span className="spacer" />
         <Freshness lastAt={poll.lastAt} onRefresh={poll.refresh} />
@@ -100,7 +100,7 @@ export default function Approvals() {
 
       {!auth.approverToken && (
         <div className="notice is-warn">
-          决议需要独立的审批令牌;管理令牌在本面结构性 403(消灭自批)。退出后用双令牌重新启封即可。
+          决议需要审批令牌;管理令牌在本页只读。退出后补填审批令牌再进入即可。
         </div>
       )}
 
@@ -109,8 +109,8 @@ export default function Approvals() {
         rows={rows}
         loading={poll.loading}
         rowKey={(r) => r.approvalId}
-        emptyHint="没有待决的 L2 指令"
-        emptyTitle="闸门清净"
+        emptyHint="没有待决的高风险指令"
+        emptyTitle="无待决审批"
       />
 
       <div className="section-gap" />

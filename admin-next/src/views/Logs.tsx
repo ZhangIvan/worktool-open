@@ -2,12 +2,14 @@
 import { useMemo, useState } from 'react'
 import { auditExportUrl, getAuditLogs, getExecutionLogs } from '../api/endpoints'
 import { usePolling } from '../state/live'
+import { cmdLabel, useCatalog } from '../state/catalog'
 import { DataTable, Freshness } from '../ui/kit'
 import type { Column } from '../ui/kit'
 import { fmtMs } from '../ui/util'
 import type { AuditLogRow, ExecutionLogRow } from '../api/types'
 
 export default function Logs() {
+  const cat = useCatalog()
   const [tab, setTab] = useState<'exec' | 'audit'>('exec')
   const exec = usePolling(getExecutionLogs, 8000)
   const audit = usePolling(getAuditLogs, 12000)
@@ -20,11 +22,11 @@ export default function Logs() {
       { key: 't', header: '时间', render: (r) => <span className="num muted" style={{ fontSize: 12 }}>{fmtMs(r.atMs)}</span> },
       { key: 'cmd', header: '指令', render: (r) => <span className="mono">{r.commandId || '—'}</span> },
       { key: 'target', header: '目标', render: (r) => <span className="mono muted">{r.target || '—'}</span> },
-      { key: 'type', header: '类型', render: (r) => <span className="tag">{String(r.type ?? '—')}</span> },
+      { key: 'type', header: '类型', render: (r) => <span className="tag">{cmdLabel(cat, r.type)}</span> },
       { key: 'state', header: '状态', render: (r) => String(r.state ?? '—') },
       { key: 'detail', header: '细节', render: (r) => <span className="muted" style={{ fontSize: 12 }}>{r.detail || '—'}</span> },
     ],
-    [],
+    [cat],
   )
 
   const auditCols = useMemo<Column<AuditLogRow>[]>(
@@ -59,7 +61,7 @@ export default function Logs() {
       {tab === 'exec' ? (
         <DataTable columns={execCols} rows={execRows} loading={exec.loading} rowKey={(r, i) => `${r.commandId}-${i}`} emptyHint="尚无执行轨迹" />
       ) : (
-        <DataTable columns={auditCols} rows={auditRows} loading={audit.loading} rowKey={(r, i) => `${r.id ?? i}`} emptyHint="审计台账为空(谁在何时做了什么,SR-12)" />
+        <DataTable columns={auditCols} rows={auditRows} loading={audit.loading} rowKey={(r, i) => `${r.id ?? i}`} emptyHint="暂无审计记录" />
       )}
     </div>
   )

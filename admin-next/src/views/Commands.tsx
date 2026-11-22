@@ -4,7 +4,7 @@ import { useSearchParams } from 'react-router-dom'
 import { getCatalog, getCommandDetail, getCommands, submitCommand } from '../api/endpoints'
 import type { CatalogEntry, CommandDetail, CommandItem } from '../api/types'
 import { usePolling } from '../state/live'
-import { cmdName, requiredText, riskText, stateText, useCatalog } from '../state/catalog'
+import { cmdLabel, cmdName, requiredText, riskText, stateText, useCatalog } from '../state/catalog'
 import { DataTable, Drawer, Freshness, Glyph, Pager } from '../ui/kit'
 import type { Column } from '../ui/kit'
 import { useToast } from '../ui/Toast'
@@ -108,8 +108,8 @@ function SubmitPanel({ onDone }: { onDone: () => void }) {
       {selected && (
         <div className="field-hint" style={{ marginTop: -6, marginBottom: 10 }}>
           {selected.name}
-          {selected.risk ? ` · ${riskText(cat, selected.risk)}` : ''}
-          {selected.required && selected.required.length > 0 ? ` · 必填参数:${selected.required.join(', ')}` : ''}
+          {selected.risk ? `;${riskText(cat, selected.risk)}` : ''}
+          {selected.required && selected.required.length > 0 ? `;必填参数:${selected.required.join(', ')}` : ''}
         </div>
       )}
       <div className="field">
@@ -162,7 +162,7 @@ function DetailDrawer({ commandId, onClose }: { commandId: string; onClose: () =
             <Glyph {...stateGlyph(d.terminalState || d.state)} />
             {d.dryRun && <span className="tag is-dry">dry-run</span>}
             {d.riskClass ? <span className="tag">{riskText(cat, String(d.riskClass))}</span> : null}
-            <span className="tag mono">{String(d.type ?? '—')}</span>
+            <span className="tag">{cmdLabel(cat, d.type)}</span>
           </div>
           {(() => {
             const name = cmdName(cat, d.type as number)
@@ -183,7 +183,7 @@ function DetailDrawer({ commandId, onClose }: { commandId: string; onClose: () =
             <dt>创建</dt>
             <dd>{fmtMs(d.createdAtMs)}</dd>
             <dt>终态</dt>
-            <dd>{fmtMs(d.terminalAtMs)} · {String(d.terminalState ?? '—')}</dd>
+            <dd>{fmtMs(d.terminalAtMs)} {stateText(cat, d.terminalState)}</dd>
             {d.errorCode !== undefined && d.errorCode !== null && (
               <>
                 <dt>设备执行码</dt>
@@ -197,7 +197,7 @@ function DetailDrawer({ commandId, onClose }: { commandId: string; onClose: () =
               </>
             ) : null}
           </dl>
-          <div className="panel-title" style={{ marginTop: 18 }}>轨迹(E01→E18)</div>
+          <div className="panel-title" style={{ marginTop: 18 }}>事件轨迹</div>
           {events.length === 0 ? (
             <div className="field-hint">暂无事件(轨迹随执行推进,5s 节拍刷新)</div>
           ) : (
@@ -212,7 +212,7 @@ function DetailDrawer({ commandId, onClose }: { commandId: string; onClose: () =
                     <span className="node" aria-hidden />
                     <span className="what">
                       <b className="mono">{code}</b>
-                      {ev.detail ? <span className="sub"> · {String(ev.detail)}</span> : null}
+                      {ev.detail ? <span className="sub">{String(ev.detail)}</span> : null}
                     </span>
                   </li>
                 )
@@ -284,7 +284,7 @@ export default function Commands() {
     <div>
       <div className="page-head">
         <h2>指令台账</h2>
-        <span className="page-sub">审计流 · 时间倒序</span>
+        <span className="page-sub">时间倒序</span>
         <span className="spacer" />
         <Freshness lastAt={poll.lastAt} onRefresh={poll.refresh} />
       </div>

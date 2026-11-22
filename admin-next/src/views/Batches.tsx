@@ -63,7 +63,7 @@ export default function Batches() {
     <div>
       <div className="page-head">
         <h2>批次</h2>
-        <span className="page-sub">{rows.length} 个 · 10s 节拍</span>
+        <span className="page-sub">{rows.length} 个</span>
         <span className="spacer" />
         <Freshness lastAt={poll.lastAt} onRefresh={poll.refresh} />
       </div>

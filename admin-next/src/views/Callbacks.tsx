@@ -65,7 +65,7 @@ export default function Callbacks() {
     <div>
       <div className="page-head">
         <h2>回调投递</h2>
-        <span className="page-sub">HMAC 签名 · 1/2/4s 重试 · 第 4 次死信</span>
+        <span className="page-sub">重试 1/2/4s,第 4 次入死信</span>
         <span className="spacer" />
         <Freshness lastAt={logs.lastAt} onRefresh={logs.refresh} />
       </div>

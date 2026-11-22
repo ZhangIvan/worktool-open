@@ -99,7 +99,7 @@ export default function Devices() {
     <div>
       <div className="page-head">
         <h2>设备台账</h2>
-        <span className="page-sub">{devices.length} 台 · 10s 节拍</span>
+        <span className="page-sub">{devices.length} 台</span>
         <span className="spacer" />
         <Freshness lastAt={poll.lastAt} onRefresh={poll.refresh} />
         <button className="btn btn-primary" disabled={busy} onClick={issue}>
@@ -109,7 +109,7 @@ export default function Devices() {
 
       {pairing && (
         <div className="notice">
-          新配对码:<b className="mono" style={{ fontSize: 16, letterSpacing: '0.12em' }}>{pairing.pairingCode}</b>
+          新配对码:<b className="paircode">{pairing.pairingCode}</b>
           {pairing.expiresInMs ? <span className="muted">(有效期 {Math.round(pairing.expiresInMs / 1000)}s)</span> : null}
           <div className="field-hint">App 配对面填:服务器地址 + 此码;单次有效,泄露即作废。</div>
           <button className="btn btn-sm btn-ghost" style={{ marginTop: 6 }} onClick={() => setPairing(null)}>收起</button>
@@ -154,7 +154,7 @@ export default function Devices() {
             <button className="btn btn-danger" onClick={() => act(sel, 'unbind')}>解绑</button>
           </div>
           <p className="field-hint" style={{ marginTop: 14 }}>
-            暂停语义:管理面提交门 409 拒收 + v2 网关跳过本轮冲刷(v1 兼容面不检查,如实登记)。
+            暂停后的行为:新指令提交返回 409 拒收,v2 网关跳过本轮冲刷;v1 兼容面不检查此状态。
           </p>
         </Drawer>
       )}

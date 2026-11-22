@@ -31,7 +31,7 @@ export default function Capture() {
     <div>
       <div className="page-head">
         <h2>采集观测</h2>
-        <span className="page-sub">消息观察面 · 授权留痕</span>
+        <span className="page-sub">授权与读回均入审计</span>
         <span className="spacer" />
         <Freshness lastAt={obs.lastAt} onRefresh={obs.refresh} />
       </div>
@@ -85,8 +85,8 @@ function GrantOps({ disabled, onRevoke }: { disabled: boolean; onRevoke: (grantI
         value={id}
         onChange={(e) => setId(e.target.value)}
         placeholder="grantId(取自上方列表)"
-        className="mono"
-        style={{ padding: '6px 9px', border: '1px solid var(--hairline-strong)', borderRadius: 6 }}
+        className="mono fb-input"
+        style={{ width: 'auto', flex: 1 }}
       />
       <button className="btn btn-sm btn-danger" disabled={disabled || id.length < 4} onClick={() => onRevoke(id.trim())}>
         撤销授权

@@ -38,7 +38,7 @@ export function DataTable<T extends object>(props: {
     return (
       <div className="ledger-empty">
         {emptyTitle ?? '暂无记录'}
-        <div className="hint">{emptyHint ?? '台账如实登记:没有数据就是没有数据'}</div>
+        <div className="hint">{emptyHint ?? '调整过滤条件或稍后刷新'}</div>
       </div>
     )
   }

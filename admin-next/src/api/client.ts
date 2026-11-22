@@ -1,5 +1,5 @@
 // fetch 封装:Bearer 鉴权、超时、结构化错误、401 回调。
-// 纪律与单文件版一致:全部同源相对路径,零外联。
+// 全部同源相对路径,无外部请求。
 
 export class ApiError extends Error {
   constructor(
