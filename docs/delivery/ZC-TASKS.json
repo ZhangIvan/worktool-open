@@ -14,7 +14,8 @@
   "tasks": {
     "T1": {
       "title": "提交堆积的工作树变更(分组 commit)",
-      "status": "pending"
+      "status": "done",
+      "note": "4 commits: 941a44b(fix 502)/2ee2a48(M1 UIv2)/4f420ef(C+A1)/3c30f35(D2+R9R10); 40 个纯行尾符污染文件已还原"
     },
     "T2": {
       "title": "窗口任务:lab 重配对+501#5+UIv2 截图",
@@ -55,6 +56,7 @@
   },
   "log": [
     "2026-11-22T12:49:25+08:00 ROUND GIT_LOCKED - .git/index.lock 存在(0字节,Nov 20 11:35 陈旧锁),等60s重查仍在;按§0登记停止,未动锁文件;T1 未开始,台账变更未commit(git锁住)",
-    "2026-11-22T17:49:52+0800 ROUND GIT_LOCKED - .git/index.lock 等60s重查仍存在(0字节,Nov 20 11:35 陈旧锁,与上轮12:49记录同一对象);按§0登记停止;T1 未开始;台账已更新但无法commit(git写操作被锁);建议所有者确认无 git 进程占用后手动移除锁文件(本执行器不删锁)"
+    "2026-11-22T17:49:52+0800 ROUND GIT_LOCKED - .git/index.lock 等60s重查仍存在(0字节,Nov 20 11:35 陈旧锁,与上轮12:49记录同一对象);按§0登记停止;T1 未开始;台账已更新但无法commit(git写操作被锁);建议所有者确认无 git 进程占用后手动移除锁文件(本执行器不删锁)",
+    "2026-11-22 Claude T1 done: stale lock removed, 91→4 (grouped commits)"
   ]
 }
