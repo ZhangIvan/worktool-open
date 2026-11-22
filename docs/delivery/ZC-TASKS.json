@@ -1,0 +1,60 @@
+{
+  "order": [
+    "T1",
+    "T2",
+    "T3",
+    "T4",
+    "T5",
+    "T6",
+    "T7",
+    "T8",
+    "T9",
+    "T10"
+  ],
+  "tasks": {
+    "T1": {
+      "title": "提交堆积的工作树变更(分组 commit)",
+      "status": "pending"
+    },
+    "T2": {
+      "title": "窗口任务:lab 重配对+501#5+UIv2 截图",
+      "status": "pending"
+    },
+    "T3": {
+      "title": "矩阵翻格提案文件(不动正表)",
+      "status": "pending"
+    },
+    "T4": {
+      "title": "303→101002 缺口调研与修复",
+      "status": "pending"
+    },
+    "T5": {
+      "title": "两个 flaky 测试时序修复",
+      "status": "pending"
+    },
+    "T6": {
+      "title": "5 条文档勘误落地",
+      "status": "pending"
+    },
+    "T7": {
+      "title": ".53 升级 a40ef18+307 验收(需所有者)",
+      "status": "pending"
+    },
+    "T8": {
+      "title": "admin-next 对齐 DESIGN-SYSTEM",
+      "status": "pending"
+    },
+    "T9": {
+      "title": "M1.2 六项 UI 偏差(需 Kotlin,谨慎)",
+      "status": "pending"
+    },
+    "T10": {
+      "title": "分支归档清单(只产清单不删除)",
+      "status": "pending"
+    }
+  },
+  "log": [
+    "2026-11-22T12:49:25+08:00 ROUND GIT_LOCKED - .git/index.lock 存在(0字节,Nov 20 11:35 陈旧锁),等60s重查仍在;按§0登记停止,未动锁文件;T1 未开始,台账变更未commit(git锁住)",
+    "2026-11-22T17:49:52+0800 ROUND GIT_LOCKED - .git/index.lock 等60s重查仍存在(0字节,Nov 20 11:35 陈旧锁,与上轮12:49记录同一对象);按§0登记停止;T1 未开始;台账已更新但无法commit(git写操作被锁);建议所有者确认无 git 进程占用后手动移除锁文件(本执行器不删锁)"
+  ]
+}
