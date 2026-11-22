@@ -1,18 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 指令列表行（产品冲刺 A 车道）：标题 + 指令号/风险级 + 上次执行状态。 -->
+<!-- 指令/队列列表行（UI v2）：标题 13sp 墨字；指令号/风险与上次结果 10.5sp 石墨（数据等宽）。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
-    android:paddingHorizontal="12dp"
-    android:paddingVertical="10dp">
+    android:paddingStart="10dp"
+    android:paddingEnd="10dp"
+    android:paddingTop="10dp"
+    android:paddingBottom="10dp">
 
     <TextView
         android:id="@+id/cmd_row_title"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:textColor="@color/text_primary"
-        android:textSize="15sp" />
+        android:textColor="@color/wt_ink"
+        android:textSize="13sp" />
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -25,14 +27,16 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:textColor="@color/text_secondary"
-            android:textSize="12sp" />
+            android:fontFamily="monospace"
+            android:textColor="@color/wt_graphite_soft"
+            android:textSize="10.5sp" />
 
         <TextView
             android:id="@+id/cmd_row_last"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:textColor="@color/text_secondary"
-            android:textSize="12sp" />
+            android:layout_marginStart="8dp"
+            android:textColor="@color/wt_graphite"
+            android:textSize="10.5sp" />
     </LinearLayout>
 </LinearLayout>

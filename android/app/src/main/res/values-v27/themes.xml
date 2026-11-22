@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 主题（UI v2，亮色 API 27+）：补 windowLightNavigationBar（API 27 属性）。 -->
+<resources>
+    <style name="Theme.WorkToolOpen" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorPrimary">@color/wt_pine</item>
+        <item name="android:colorPrimaryDark">@color/wt_porcelain</item>
+        <item name="android:colorAccent">@color/wt_pine</item>
+        <item name="android:statusBarColor">@color/wt_porcelain</item>
+        <item name="android:navigationBarColor">@color/wt_panel</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowBackground">@color/wt_porcelain</item>
+        <item name="android:colorBackground">@color/wt_porcelain</item>
+    </style>
+</resources>

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 主按钮（UI v2 SPEC §3）：wt_pine 实心 + 8dp 圆角；禁用 = hairline 面。 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_enabled="false">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/wt_hairline" />
+            <corners android:radius="@dimen/wt_radius_control" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/wt_pine" />
+            <corners android:radius="@dimen/wt_radius_control" />
+        </shape>
+    </item>
+</selector>

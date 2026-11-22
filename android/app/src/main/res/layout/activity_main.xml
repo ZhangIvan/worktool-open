@@ -1,23 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  主界面（产品冲刺 A 车道）：顶部状态卡 + 中部快捷操作 + 底部标签页（状态|指令|设置）。
-  全 Android 原生组件（无第三方 UI 库，G3 零遥测）。旧空引导页（T1.2）由本布局取代；
-  节点树调试页入口保留在设置 tab（guide_open_debug）。
+  主界面（UI v2 换装，design/android-ui/ANDROID-UI-SPEC.md）：连接状态卡 + 快捷操作
+  + 标签页（状态：指令执行卡/会话与诊断事件卡；指令：分段目录/待执行；设置：分组卡）。
+  全 Android 原生组件；MainActivity findViewById 的 android:id 全部原样保留，
+  本文件只做视觉属性与静态结构调整（UI v2 令牌：瓷白面/墨字/发丝线/墨青交互色）。
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:background="@color/surface">
+    android:background="@color/wt_porcelain">
 
-    <!-- 顶部状态卡：机器人在线/离线 + server 地址 + 最后心跳 -->
+    <!-- 连接状态卡：主行状态点+状态文；链路三段（服务端—会话—无障碍）静态段标 +
+         发丝连线；各段真值由数据行承载（server 地址 / RTT / 心跳 / 企微 / 无障碍观测）。 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_margin="12dp"
+        android:layout_marginStart="14dp"
+        android:layout_marginEnd="14dp"
+        android:layout_marginTop="8dp"
+        android:layout_marginBottom="8dp"
         android:background="@drawable/bg_card"
         android:orientation="vertical"
-        android:padding="16dp">
+        android:padding="14dp">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -27,113 +32,179 @@
 
             <View
                 android:id="@+id/main_status_dot"
-                android:layout_width="12dp"
-                android:layout_height="12dp"
+                android:layout_width="9dp"
+                android:layout_height="9dp"
                 android:background="@drawable/dot_offline" />
 
             <TextView
                 android:id="@+id/main_status_text"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
+                android:layout_marginStart="10dp"
                 android:text="@string/main_status_offline"
-                android:textColor="@color/text_primary"
-                android:textSize="18sp"
+                android:textColor="@color/wt_ink"
+                android:textSize="16sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <TextView android:id="@+id/main_collection_status" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="持续消息采集：未就绪，提取规则尚未校准" android:textColor="@color/text_secondary" android:textSize="12sp" />
+        <!-- 链路三段段标（静态定位锚；状态语义见下方数据行与状态点） -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/link_server"
+                android:textColor="@color/wt_graphite_soft"
+                android:textSize="10.5sp" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1"
+                android:layout_marginStart="8dp"
+                android:layout_marginEnd="8dp"
+                android:background="@color/wt_hairline_strong" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/link_session"
+                android:textColor="@color/wt_graphite_soft"
+                android:textSize="10.5sp" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1"
+                android:layout_marginStart="8dp"
+                android:layout_marginEnd="8dp"
+                android:background="@color/wt_hairline_strong" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/link_a11y"
+                android:textColor="@color/wt_graphite_soft"
+                android:textSize="10.5sp" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/hairline" />
 
         <TextView
             android:id="@+id/main_status_server"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:textColor="@color/text_secondary"
-            android:textSize="13sp" />
+            android:layout_marginTop="10dp"
+            android:fontFamily="monospace"
+            android:textColor="@color/wt_graphite"
+            android:textSize="10.5sp" />
+
+        <!-- RTT 延迟彩条（docs/16 采纳 #8）：<100ms 绿 / <999ms 琥珀 / 其余朱 / 未知灰；
+             只染数字行，数据源 SessionStatusTracker。 -->
+        <TextView
+            android:id="@+id/main_status_rtt"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:fontFamily="monospace"
+            android:textColor="@color/wt_graphite"
+            android:textSize="10.5sp" />
 
         <TextView
             android:id="@+id/main_status_heartbeat"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:textColor="@color/text_secondary"
-            android:textSize="13sp" />
+            android:layout_marginTop="4dp"
+            android:fontFamily="monospace"
+            android:textColor="@color/wt_graphite"
+            android:textSize="10.5sp" />
 
-        <!-- RTT 延迟彩条（docs/16 优化-采纳 #8）：<100ms 绿 / <999ms 黄 / 其余红；
-             数据源 SessionStatusTracker 出向→入向配对采样（上界近似，见该类注）。 -->
-        <TextView
-            android:id="@+id/main_status_rtt"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:textColor="@color/status_online"
-            android:textSize="13sp" />
-
-        <!-- 企微版本检测行（docs/16 U6）：绿=兼容基线 / 黄=未验证 / 红=不兼容 / 灰=未安装。 -->
+        <!-- 企微版本检测行（docs/16 U6）：绿=兼容 / 琥珀=未验证 / 朱=不兼容 / 灰=未安装。 -->
         <TextView
             android:id="@+id/main_status_wecom"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:textColor="@color/text_secondary"
-            android:textSize="13sp" />
+            android:layout_marginTop="8dp"
+            android:textColor="@color/wt_graphite"
+            android:textSize="10.5sp" />
 
-        <!-- 运行时段休眠行（docs/16 U1）：非时段内可见（非模态，不弹框打断执行）。 -->
+        <!-- 运行时段休眠行（docs/16 U1）：非时段内可见（非模态）。 -->
         <TextView
             android:id="@+id/main_status_window"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
+            android:layout_marginTop="4dp"
             android:text="@string/main_window_sleeping"
-            android:textColor="@color/status_offline"
-            android:textSize="13sp"
+            android:textColor="@color/wt_graphite"
+            android:textSize="10.5sp"
             android:visibility="gone" />
 
-        <!-- 无障碍服务观测（CR UI-02 + W2G-1 三态）：未连接时按 enabled 设置项快照区分
-             「未授权」（默认文案+系统设置入口）与「已授权未绑定」（BP-3 陷阱态，warn 文案）；
-             已连接时整块隐藏（默认 gone，由 MainActivity 按 tick 观测切换）。 -->
+        <!-- 无障碍服务观测（CR UI-02 + W2G-1 三态）：未连接时可见，已连接整块隐藏。 -->
         <TextView
             android:id="@+id/main_status_a11y"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:text="@string/main_a11y_off"
-            android:textColor="@color/status_offline"
-            android:textSize="13sp"
+            android:textColor="@color/wt_graphite"
+            android:textSize="11sp"
             android:visibility="gone" />
 
         <Button
             android:id="@+id/main_btn_open_a11y"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
+            android:layout_height="40dp"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_btn_pine"
+            android:stateListAnimator="@null"
             android:text="@string/main_a11y_open"
+            android:textColor="@color/btn_text_pine"
+            android:textSize="13sp"
             android:visibility="gone" />
     </LinearLayout>
 
-    <!-- 中部快捷操作：暂停/恢复（FR-52）+ 干跑开关（FR-54 端侧干跑门） -->
+    <!-- 快捷操作（跨标签页常驻）：暂停/恢复（FR-52 两步状态机）+ dry-run 开关（FR-54） -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginStart="12dp"
-        android:layout_marginEnd="12dp"
+        android:layout_marginStart="14dp"
+        android:layout_marginEnd="14dp"
+        android:layout_marginBottom="4dp"
+        android:background="@drawable/bg_card"
         android:gravity="center_vertical"
-        android:orientation="horizontal">
+        android:orientation="horizontal"
+        android:padding="10dp">
 
         <Button
             android:id="@+id/main_btn_pause"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="40dp"
             android:layout_weight="1"
-            android:text="@string/main_pause" />
+            android:background="@drawable/bg_btn_outline"
+            android:stateListAnimator="@null"
+            android:text="@string/main_pause"
+            android:textColor="@color/btn_text_outline"
+            android:textSize="13sp" />
 
         <Button
             android:id="@+id/main_btn_cancel_resume"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:layout_height="40dp"
             android:layout_marginStart="8dp"
+            android:background="@drawable/bg_btn_outline"
+            android:stateListAnimator="@null"
             android:text="@string/main_resume_cancel"
+            android:textColor="@color/btn_text_outline"
+            android:textSize="13sp"
             android:visibility="gone" />
 
         <Switch
@@ -142,20 +213,23 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="12dp"
             android:text="@string/main_dry_run_switch"
-            android:textSize="13sp" />
+            android:textColor="@color/wt_ink"
+            android:textSize="13sp"
+            android:track="@drawable/switch_track"
+            android:thumb="@drawable/switch_thumb"
+            android:textOn=""
+            android:textOff="" />
     </LinearLayout>
 
-    <!-- 干跑语义说明（FR-54）：让用户在快捷操作区即可读出开关后果，不必进指令 tab -->
     <TextView
         android:id="@+id/main_dry_run_summary"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginStart="12dp"
-        android:layout_marginEnd="12dp"
-        android:layout_marginTop="4dp"
+        android:layout_marginStart="14dp"
+        android:layout_marginEnd="14dp"
         android:text="@string/main_dry_run_summary"
-        android:textColor="@color/text_secondary"
-        android:textSize="11sp" />
+        android:textColor="@color/wt_graphite_soft"
+        android:textSize="10.5sp" />
 
     <!-- 标签内容区 -->
     <FrameLayout
@@ -164,47 +238,92 @@
         android:layout_weight="1"
         android:layout_marginTop="8dp">
 
-        <!-- 状态 tab -->
+        <!-- 状态 tab：指令执行卡 + 会话与诊断事件卡 -->
         <ScrollView
             android:id="@+id/main_tab_status_content"
             android:layout_width="match_parent"
-            android:layout_height="match_parent">
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:paddingBottom="16dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:padding="12dp">
+                android:layout_marginStart="14dp"
+                android:layout_marginEnd="14dp"
+                android:orientation="vertical">
 
-                <TextView
-                    android:id="@+id/main_session_detail"
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="13sp" />
+                    android:layout_marginBottom="8dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="14dp">
 
-                <Button
-                    android:id="@+id/main_btn_toggle_events"
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/section_exec"
+                        android:textColor="@color/wt_graphite"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/main_collection_status"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:lineSpacingExtra="2dp"
+                        android:text="@string/main_collection_idle"
+                        android:textColor="@color/wt_graphite"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="@string/main_show_events" />
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="14dp">
 
-                <TextView
-                    android:id="@+id/main_event_log"
-                    android:visibility="gone"
-                    android:saveEnabled="false"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:fontFamily="monospace"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11sp" />
+                    <TextView
+                        android:id="@+id/main_session_detail"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:lineSpacingExtra="2dp"
+                        android:textColor="@color/wt_graphite"
+                        android:textSize="12sp" />
+
+                    <Button
+                        android:id="@+id/main_btn_toggle_events"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_btn_outline"
+                        android:stateListAnimator="@null"
+                        android:text="@string/main_show_events"
+                        android:textColor="@color/btn_text_outline"
+                        android:textSize="13sp" />
+
+                    <TextView
+                        android:id="@+id/main_event_log"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_panel_deep"
+                        android:fontFamily="monospace"
+                        android:padding="10dp"
+                        android:textColor="@color/wt_graphite"
+                        android:textIsSelectable="true"
+                        android:textSize="10.5sp"
+                        android:visibility="gone"
+                        android:saveEnabled="false" />
+                </LinearLayout>
             </LinearLayout>
         </ScrollView>
 
-        <!-- 指令 tab（docs/16 U3）：顶部分段「目录 / 待执行」——目录 = P0 指令列表；
-             待执行 = 暂停期间只入队不执行的指令（PauseManager.deferred）+ 清空按钮
-             （FR-37 设备侧面；服务端 queued 队列清空走服务端管理面，不在端上）。 -->
+        <!-- 指令 tab（docs/16 U3）：分段「目录 / 待执行」+ 目录列表；待执行段默认 gone -->
         <LinearLayout
             android:id="@+id/main_tab_commands_content"
             android:layout_width="match_parent"
@@ -214,36 +333,56 @@
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="horizontal"
-                android:paddingStart="12dp"
-                android:paddingEnd="12dp"
-                android:paddingTop="4dp">
+                android:layout_marginStart="14dp"
+                android:layout_marginEnd="14dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_seg_group"
+                android:orientation="horizontal">
 
                 <Button
                     android:id="@+id/main_cmd_seg_catalog"
                     style="?android:attr/buttonBarButtonStyle"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="36dp"
                     android:layout_weight="1"
-                    android:text="@string/main_cmd_seg_catalog" />
+                    android:text="@string/main_cmd_seg_catalog"
+                    android:textColor="@color/wt_pine"
+                    android:textSize="12sp" />
 
                 <Button
                     android:id="@+id/main_cmd_seg_queue"
                     style="?android:attr/buttonBarButtonStyle"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="36dp"
                     android:layout_weight="1"
-                    android:text="@string/main_cmd_seg_queue" />
+                    android:text="@string/main_cmd_seg_queue"
+                    android:textColor="@color/wt_pine"
+                    android:textSize="12sp" />
             </LinearLayout>
 
-            <ListView
-                android:id="@+id/main_command_list"
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
-                android:divider="@color/outline"
-                android:dividerHeight="1dp"
-                android:padding="8dp" />
+                android:layout_marginStart="14dp"
+                android:layout_marginEnd="14dp"
+                android:layout_marginTop="8dp"
+                android:layout_marginBottom="8dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp">
+
+                <ListView
+                    android:id="@+id/main_command_list"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:divider="@drawable/hairline"
+                    android:dividerHeight="1dp"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="4dp" />
+            </LinearLayout>
 
             <!-- 待执行段（默认 gone；分段切换显隐） -->
             <LinearLayout
@@ -251,258 +390,436 @@
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
+                android:layout_marginStart="14dp"
+                android:layout_marginEnd="14dp"
+                android:layout_marginTop="8dp"
+                android:layout_marginBottom="8dp"
                 android:orientation="vertical"
-                android:padding="12dp"
                 android:visibility="gone">
 
-                <TextView
-                    android:id="@+id/main_queue_summary"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="13sp" />
-
-                <ListView
-                    android:id="@+id/main_queue_list"
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="0dp"
                     android:layout_weight="1"
-                    android:divider="@color/outline"
-                    android:dividerHeight="1dp" />
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="14dp">
+
+                    <TextView
+                        android:id="@+id/main_queue_summary"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:textColor="@color/wt_graphite"
+                        android:textSize="11sp" />
+
+                    <ListView
+                        android:id="@+id/main_queue_list"
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_weight="1"
+                        android:layout_marginTop="8dp"
+                        android:divider="@drawable/hairline"
+                        android:dividerHeight="1dp" />
+                </LinearLayout>
 
                 <Button
                     android:id="@+id/main_btn_clear_queue"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
+                    android:layout_height="40dp"
                     android:layout_marginTop="8dp"
-                    android:text="@string/main_queue_clear" />
+                    android:background="@drawable/bg_btn_fault"
+                    android:stateListAnimator="@null"
+                    android:text="@string/main_queue_clear"
+                    android:textColor="@color/btn_text_fault"
+                    android:textSize="13sp" />
             </LinearLayout>
         </LinearLayout>
 
-        <!-- 设置 tab -->
+        <!-- 设置 tab：分组卡（服务器 / 调度 / 诊断 / 会话 / 关于） -->
         <ScrollView
             android:id="@+id/main_tab_settings_content"
             android:layout_width="match_parent"
-            android:layout_height="match_parent">
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:paddingBottom="16dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:padding="12dp">
+                android:layout_marginStart="14dp"
+                android:layout_marginEnd="14dp"
+                android:orientation="vertical">
 
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/settings_server_title"
-                    android:textColor="@color/text_primary"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/main_settings_server_value"
+                <!-- 服务器 -->
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="13sp" />
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="14dp">
 
-                <Button
-                    android:id="@+id/main_btn_change_server"
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_server_title"
+                        android:textColor="@color/wt_graphite"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/main_settings_server_value"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:fontFamily="monospace"
+                        android:textColor="@color/wt_ink"
+                        android:textSize="11sp" />
+
+                    <Button
+                        android:id="@+id/main_btn_change_server"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="4dp"
+                        android:background="?android:attr/selectableItemBackground"
+                        android:gravity="start|center_vertical"
+                        android:text="@string/settings_change_server"
+                        android:textColor="@color/wt_ink"
+                        android:textSize="13sp" />
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:background="@drawable/hairline" />
+
+                    <Button
+                        android:id="@+id/main_btn_unpair"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:background="?android:attr/selectableItemBackground"
+                        android:gravity="start|center_vertical"
+                        android:text="@string/settings_unpair"
+                        android:textColor="@color/wt_fault"
+                        android:textSize="13sp" />
+                </LinearLayout>
+
+                <!-- 调度：日志 / 运行时段 / 悬浮窗 / 跳过过期 -->
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="@string/settings_change_server" />
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="14dp">
 
-                <Button
-                    android:id="@+id/main_btn_unpair"
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/section_dispatch"
+                        android:textColor="@color/wt_graphite"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/settings_log_switch"
+                            android:textColor="@color/wt_ink"
+                            android:textSize="13sp" />
+
+                        <Switch
+                            android:id="@+id/main_settings_log_switch"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:track="@drawable/switch_track"
+                            android:thumb="@drawable/switch_thumb"
+                            android:textOn=""
+                            android:textOff="" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginTop="4dp"
+                        android:background="@drawable/hairline" />
+
+                    <!-- 运行时段（docs/16 U1）：总开关 + 双 TimePicker（开始/结束）。 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/settings_window_switch"
+                            android:textColor="@color/wt_ink"
+                            android:textSize="13sp" />
+
+                        <Switch
+                            android:id="@+id/main_settings_window_switch"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:track="@drawable/switch_track"
+                            android:thumb="@drawable/switch_thumb"
+                            android:textOn=""
+                            android:textOff="" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/main_btn_window_start"
+                            style="?android:attr/buttonBarButtonStyle"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_weight="1"
+                            android:text="@string/settings_window_start"
+                            android:textColor="@color/wt_pine"
+                            android:textSize="12sp" />
+
+                        <Button
+                            android:id="@+id/main_btn_window_end"
+                            style="?android:attr/buttonBarButtonStyle"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_weight="1"
+                            android:text="@string/settings_window_end"
+                            android:textColor="@color/wt_pine"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/main_settings_window_summary"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:textColor="@color/wt_graphite_soft"
+                        android:textSize="10.5sp" />
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginTop="4dp"
+                        android:background="@drawable/hairline" />
+
+                    <!-- 悬浮窗开关（docs/16 U2 / FR-50 最小集）。 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/settings_float_switch"
+                            android:textColor="@color/wt_ink"
+                            android:textSize="13sp" />
+
+                        <Switch
+                            android:id="@+id/main_settings_float_switch"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:track="@drawable/switch_track"
+                            android:thumb="@drawable/switch_thumb"
+                            android:textOn=""
+                            android:textOff="" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginTop="4dp"
+                        android:background="@drawable/hairline" />
+
+                    <!-- 跳过过期指令（docs/16 U4）：默认开，TTL 默认 2h（点行可调）。 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/settings_skip_expired_switch"
+                            android:textColor="@color/wt_ink"
+                            android:textSize="13sp" />
+
+                        <Switch
+                            android:id="@+id/main_settings_skip_expired_switch"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:track="@drawable/switch_track"
+                            android:thumb="@drawable/switch_thumb"
+                            android:textOn=""
+                            android:textOff="" />
+                    </LinearLayout>
+
+                    <Button
+                        android:id="@+id/main_btn_ttl_hours"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:background="?android:attr/selectableItemBackground"
+                        android:gravity="start|center_vertical"
+                        android:text="@string/settings_ttl_button"
+                        android:textColor="@color/wt_ink"
+                        android:textSize="13sp" />
+                </LinearLayout>
+
+                <!-- 诊断：采集重试 / 通知深链 / 采集同意 / 恢复历史 / lab 调试入口 -->
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="@string/settings_unpair" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="14dp">
 
                     <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/settings_log_switch"
-                        android:textColor="@color/text_primary" />
-
-                    <Switch
-                        android:id="@+id/main_settings_log_switch"
                         android:layout_width="wrap_content"
-                        android:layout_height="wrap_content" />
-                </LinearLayout>
-
-                <!-- 运行时段（docs/16 U1）：总开关 + 双 TimePicker（开始/结束）；
-                     非时段内机器人休眠（暂停联动，指令只入队不执行）。 -->
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
-                    android:text="@string/settings_window_title"
-                    android:textColor="@color/text_primary"
-                    android:textStyle="bold" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/settings_window_switch"
-                        android:textColor="@color/text_primary" />
-
-                    <Switch
-                        android:id="@+id/main_settings_window_switch"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:orientation="horizontal">
+                        android:text="@string/section_diag"
+                        android:textColor="@color/wt_graphite"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
 
                     <Button
-                        android:id="@+id/main_btn_window_start"
-                        style="?android:attr/buttonBarButtonStyle"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/settings_window_start" />
+                        android:id="@+id/main_btn_retry_count"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="4dp"
+                        android:background="?android:attr/selectableItemBackground"
+                        android:gravity="start|center_vertical"
+                        android:text="@string/settings_retry_button"
+                        android:textColor="@color/wt_ink"
+                        android:textSize="13sp" />
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:background="@drawable/hairline" />
 
                     <Button
-                        android:id="@+id/main_btn_window_end"
-                        style="?android:attr/buttonBarButtonStyle"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/settings_window_end" />
+                        android:id="@+id/main_btn_notification_settings"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:background="?android:attr/selectableItemBackground"
+                        android:gravity="start|center_vertical"
+                        android:text="@string/settings_notification_link"
+                        android:textColor="@color/wt_ink"
+                        android:textSize="13sp" />
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:background="@drawable/hairline" />
+
+                    <Button
+                        android:id="@+id/main_btn_capture_consent"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:background="?android:attr/selectableItemBackground"
+                        android:gravity="start|center_vertical"
+                        android:text="@string/capture_consent_title"
+                        android:textColor="@color/wt_ink"
+                        android:textSize="13sp" />
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:background="@drawable/hairline" />
+
+                    <Button
+                        android:id="@+id/main_btn_recovery"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:background="?android:attr/selectableItemBackground"
+                        android:gravity="start|center_vertical"
+                        android:text="@string/settings_recovery_history"
+                        android:textColor="@color/wt_ink"
+                        android:textSize="13sp" />
+
+                    <!-- DEC-4/E8：默认 gone（release/debug 无调试活动）；lab 变体由
+                         LabNodeTreeDebugEntry 绑定器恢复可见。 -->
+                    <Button
+                        android:id="@+id/main_btn_open_debug"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:background="?android:attr/selectableItemBackground"
+                        android:gravity="start|center_vertical"
+                        android:text="@string/guide_open_debug"
+                        android:textColor="@color/wt_ink"
+                        android:textSize="13sp"
+                        android:visibility="gone" />
                 </LinearLayout>
 
-                <TextView
-                    android:id="@+id/main_settings_window_summary"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="12sp" />
-
-                <!-- 悬浮窗开关（docs/16 U2 / FR-50 最小集：暂停/恢复两钮）。 -->
+                <!-- 会话：启动（墨青描边）/ 停止（破坏性描边） -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="14dp">
 
                     <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/settings_float_switch"
-                        android:textColor="@color/text_primary" />
-
-                    <Switch
-                        android:id="@+id/main_settings_float_switch"
                         android:layout_width="wrap_content"
-                        android:layout_height="wrap_content" />
-                </LinearLayout>
-
-                <!-- 跳过过期指令（docs/16 U4）：默认开，TTL 默认 2h（点行可调）。 -->
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/settings_skip_expired_switch"
-                        android:textColor="@color/text_primary" />
+                        android:text="@string/section_session"
+                        android:textColor="@color/wt_graphite"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
 
-                    <Switch
-                        android:id="@+id/main_settings_skip_expired_switch"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content" />
+                    <Button
+                        android:id="@+id/main_btn_start_session"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_btn_pineo"
+                        android:stateListAnimator="@null"
+                        android:text="@string/settings_start_session"
+                        android:textColor="@color/btn_text_pineo"
+                        android:textSize="13sp" />
+
+                    <Button
+                        android:id="@+id/main_btn_stop_session"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_btn_fault"
+                        android:stateListAnimator="@null"
+                        android:text="@string/settings_stop_session"
+                        android:textColor="@color/btn_text_fault"
+                        android:textSize="13sp" />
                 </LinearLayout>
-
-                <Button
-                    android:id="@+id/main_btn_ttl_hours"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="@string/settings_ttl_button" />
-
-                <!-- 513本地资源采集失败重试次数（docs/16 优化-采纳 #12，可配 0~5；默认 0=首错即停）。 -->
-                <Button
-                    android:id="@+id/main_btn_retry_count"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:text="@string/settings_retry_button" />
-
-                <!-- W2G-5 通知权限拒绝恢复：深链系统应用通知设置页（一次性提示 toast 之外的常驻入口）。 -->
-                <Button
-                    android:id="@+id/main_btn_notification_settings"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="@string/settings_notification_link" />
-
-                <!-- 停止会话（docs/16 优化-采纳 #11：强停映射 SessionRuntime.stop，
-                     不用 System.exit；恢复连接须使用明确启动入口，进程重启边界另见说明）。 -->
-                <Button
-                    android:id="@+id/main_btn_start_session"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/settings_start_session" />
-
-                <Button
-                    android:id="@+id/main_btn_stop_session"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:text="@string/settings_stop_session" />
-
-                <Button android:id="@+id/main_btn_capture_consent" android:layout_width="match_parent"
-                    android:layout_height="wrap_content" android:text="@string/capture_consent_title" />
-                <Button android:id="@+id/main_btn_recovery" android:layout_width="match_parent"
-                    android:layout_height="wrap_content" android:text="@string/settings_recovery_history" />
-
-                <!-- DEC-4/E8：默认 gone（release/debug 无调试活动）；lab 变体由
-                     LabNodeTreeDebugEntry 绑定器恢复可见。 -->
-                <Button
-                    android:id="@+id/main_btn_open_debug"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:visibility="gone"
-                    android:text="@string/guide_open_debug" />
 
                 <!-- 关于 -->
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
+                    android:layout_marginTop="12dp"
+                    android:layout_marginStart="2dp"
                     android:text="@string/about_title"
-                    android:textColor="@color/text_primary"
+                    android:textColor="@color/wt_graphite_soft"
+                    android:textSize="10.5sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -510,16 +827,18 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="13sp" />
+                    android:layout_marginStart="2dp"
+                    android:textColor="@color/wt_graphite_soft"
+                    android:textSize="10.5sp" />
             </LinearLayout>
         </ScrollView>
     </FrameLayout>
 
-    <!-- 底部标签栏：状态|指令|设置 -->
+    <!-- 底部标签栏：状态|指令|设置（选中态由 MainActivity 染墨青） -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="48dp"
+        android:layout_height="56dp"
+        android:background="@drawable/bg_tabbar"
         android:orientation="horizontal">
 
         <TextView
@@ -529,7 +848,8 @@
             android:layout_weight="1"
             android:gravity="center"
             android:text="@string/main_tab_status"
-            android:textSize="14sp" />
+            android:textColor="@color/wt_graphite"
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/main_tab_btn_commands"
@@ -538,7 +858,8 @@
             android:layout_weight="1"
             android:gravity="center"
             android:text="@string/main_tab_commands"
-            android:textSize="14sp" />
+            android:textColor="@color/wt_graphite"
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/main_tab_btn_settings"
@@ -547,6 +868,7 @@
             android:layout_weight="1"
             android:gravity="center"
             android:text="@string/main_tab_settings"
-            android:textSize="14sp" />
+            android:textColor="@color/wt_graphite"
+            android:textSize="12sp" />
     </LinearLayout>
 </LinearLayout>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 状态描边圈（UI v2 状态语法）：圈 = 未证实（warn 描边版）。 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+    <solid android:color="#00000000" />
+    <stroke android:width="@dimen/wt_dot_ring_stroke" android:color="@color/wt_warn" />
+    <size android:width="@dimen/wt_dot" android:height="@dimen/wt_dot" />
+</shape>

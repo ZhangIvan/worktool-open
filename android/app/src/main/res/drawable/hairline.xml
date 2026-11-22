@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 发丝分隔线（UI v2）：1dp wt_hairline；作 View 背景时由布局定高/宽。 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="@color/wt_hairline" />
+</shape>

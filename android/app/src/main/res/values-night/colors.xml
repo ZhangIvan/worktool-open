@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  UI v2 暗色令牌（MIUI 深色，SPEC §1.1）：面板不透明（半透明在 MIUI 深色下露底）。
+  只覆盖 wt_*；values/colors.xml 的旧名别名解析到本套，随配置自动生效。
+-->
+<resources>
+    <color name="wt_porcelain">#131714</color>
+    <color name="wt_panel">#1B211E</color>
+    <color name="wt_panel_deep">#232A26</color>
+    <color name="wt_ink">#E6EBE7</color>
+    <color name="wt_ink_strong">#F4F7F4</color>
+    <color name="wt_graphite">#A4AEA8</color>
+    <color name="wt_graphite_soft">#74807A</color>
+    <color name="wt_hairline">#2C3430</color>
+    <color name="wt_hairline_strong">#3E4844</color>
+    <color name="wt_pine">#6FB8AD</color>
+    <color name="wt_pine_deep">#9BD2C8</color>
+    <color name="wt_pine_tint">#1C2E2A</color>
+    <color name="wt_on_pine">#0C1F1C</color>
+    <color name="wt_ok">#4CB39A</color>
+    <color name="wt_warn">#D2A24A</color>
+    <color name="wt_fault">#E0756A</color>
+    <color name="wt_idle">#7C8680</color>
+</resources>

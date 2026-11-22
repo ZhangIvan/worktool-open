@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 墨青描边按钮文字（UI v2）：wt_pine；禁用转 graphite_soft。 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_enabled="false" android:color="@color/wt_graphite_soft" />
+    <item android:color="@color/wt_pine" />
+</selector>

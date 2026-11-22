@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- UI v2 字阶（SPEC §1.2，字重仅 400/500；等宽数据另用 fontFamily="monospace"）。 -->
+<resources>
+    <dimen name="wt_font_display">20sp</dimen><!-- 页面大标题（配对/引导） -->
+    <dimen name="wt_font_title">16sp</dimen><!-- 连接状态主行 -->
+    <dimen name="wt_font_body">14sp</dimen><!-- 正文/设置行标签 -->
+    <dimen name="wt_font_row">13sp</dimen><!-- 指令行标题/按钮 -->
+    <dimen name="wt_font_secondary">12sp</dimen><!-- 说明/状态行/分组标题 -->
+    <dimen name="wt_font_data">11sp</dimen><!-- 数据/说明值 -->
+    <dimen name="wt_font_caption">10.5sp</dimen><!-- 分组标签/时间戳 -->
+</resources>

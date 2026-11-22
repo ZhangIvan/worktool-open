@@ -37,13 +37,13 @@
     <string name="main_a11y_pending_bound">系统无障碍开关已开启，但自动化服务尚未连接（部分系统（如 MIUI）绑定有延迟）：可稍候观察，或重启一次应用。</string>
     <string name="main_a11y_open">检查无障碍服务</string>
 
-    <!-- 快捷操作（FR-52 暂停/恢复 + FR-54 干跑开关） -->
+    <!-- 快捷操作（FR-52 暂停/恢复 + FR-54 dry-run 开关） -->
     <string name="main_pause">暂停机器人</string>
     <string name="main_resume_request">发起恢复</string>
     <string name="main_resume_confirm">确认恢复</string>
     <string name="main_resume_cancel">撤回恢复</string>
-    <string name="main_dry_run_switch">干跑</string>
-    <string name="main_dry_run_summary">仅预览操作步骤，不执行真实动作；后台结果会标记为预览。</string>
+    <string name="main_dry_run_switch">dry-run</string>
+    <string name="main_dry_run_summary">仅预览操作步骤，不执行真实动作。</string>
 
     <!-- 底部标签页 -->
     <string name="main_tab_status">状态</string>
@@ -54,6 +54,16 @@
     <string name="main_session_detail">设备：%1$s\n配对时会话：%2$s（非当前连接状态）</string>
     <string name="main_event_log_title">本进程最近事件（最多200条、显示末尾4000字符；非持久历史）</string>
     <string name="main_credential_revoked">服务端已撤销本设备凭据，请重新配对</string>
+
+    <!-- UI v2 静态段标/分组标题（activity_main.xml） -->
+    <string name="link_server">服务端</string>
+    <string name="link_session">会话</string>
+    <string name="link_a11y">无障碍</string>
+    <string name="section_exec">指令执行</string>
+    <string name="section_dispatch">调度</string>
+    <string name="section_diag">诊断</string>
+    <string name="section_session">会话</string>
+    <string name="main_collection_idle">未就绪</string>
 
     <!-- 指令 tab（列表行 + 详情） -->
     <string name="cmd_row_types">%1$s · 风险 %2$s</string>
@@ -92,8 +102,8 @@
     <string name="pair_address_hint">wss://your-server.example.com</string>
     <string name="pair_address_next">下一步</string>
     <string name="pair_a11y_title">无障碍服务</string>
-    <string name="pair_a11y_status_off">尚未连接——页面操作需要此服务，请检查系统设置</string>
-    <string name="pair_a11y_status_on">已开启 ✓</string>
+    <string name="pair_a11y_status_off">尚未连接，页面操作需要此服务；请检查系统设置</string>
+    <string name="pair_a11y_status_on">已开启</string>
     <string name="pair_a11y_enable">去开启</string>
     <string name="pair_a11y_enable_done">已开启</string>
     <string name="pair_addr_error_format">地址格式：wss://host[:port]（或 https://）</string>
@@ -126,21 +136,21 @@
 
     <!-- 设置引导页（SetupGuideActivity，配对前置页：三卡全绿→完成） -->
     <string name="guide_page_title">启动前设置引导</string>
-    <string name="guide_page_subtitle">机器人需要以下系统设置才能持续在线并执行指令。每项完成后自动显示绿勾；全部完成后进入配对。</string>
+    <string name="guide_page_subtitle">每项完成后自动显示绿勾；全部完成后进入配对。</string>
     <string name="guide_card_a11y_title">1 · 无障碍服务</string>
-    <string name="guide_card_a11y_off">未开启——指令执行的唯一通道（MIUI 提示：系统设置里开启后若状态反复，请重启一次应用）</string>
-    <string name="guide_card_a11y_on">已开启 ✓</string>
+    <string name="guide_card_a11y_off">未开启（MIUI 开启后若状态反复，重启一次应用）</string>
+    <string name="guide_card_a11y_on">已开启</string>
     <string name="guide_card_a11y_action">去开启</string>
     <string name="guide_card_battery_title">2 · 电池优化豁免</string>
     <string name="guide_card_battery_desc">加入电池优化白名单，熄屏/后台才不会被系统杀掉</string>
-    <string name="guide_card_battery_on">已豁免 ✓</string>
+    <string name="guide_card_battery_on">已豁免</string>
     <string name="guide_card_battery_action">去设置</string>
     <string name="guide_card_battery_failed">本系统未提供电池白名单入口（可在系统设置的电池页手动设置）</string>
     <string name="guide_card_miui_title">3 · MIUI 自启动授权</string>
-    <string name="guide_card_miui_desc">指引：安全中心 → 应用管理 → 自启动 → 允许本应用（后台弹出权限如有也一并允许）。系统未提供该授权的检测接口，设置完成后请点击右侧确认。</string>
+    <string name="guide_card_miui_desc">安全中心 → 应用管理 → 自启动 → 允许本应用；完成后点「我已完成设置」</string>
     <string name="guide_card_miui_confirm">我已完成设置</string>
-    <string name="guide_card_miui_confirmed">已确认（用户自述）✓</string>
-    <string name="guide_card_miui_na">非 MIUI 设备，无需此设置 ✓</string>
+    <string name="guide_card_miui_confirmed">已手动确认</string>
+    <string name="guide_card_miui_na">非 MIUI 设备，无需此设置</string>
     <string name="guide_done">完成，去配对</string>
     <string name="guide_done_to_main">完成，进入主界面</string>
 
@@ -189,7 +199,7 @@
     <string name="settings_ttl_title">过期阈值（小时）</string>
 
     <!-- U6 企微版本检测（docs/05 兼容矩阵） -->
-    <string name="main_wecom_compatible">企微 %1$s · 兼容 ✓</string>
+    <string name="main_wecom_compatible">企微 %1$s · 兼容</string>
     <string name="main_wecom_unverified">企微 %1$s · 矩阵内未验证（无用户确认基线）</string>
     <string name="main_wecom_incompatible">企微 %1$s · 当前企微版本不在兼容范围，功能可能异常（兼容矩阵见 docs/05）</string>
     <string name="main_wecom_not_installed">未检测到企业微信</string>
@@ -222,9 +232,9 @@
     <string name="pair_probe_button">测试连接</string>
     <string name="pair_probe_running">探测中…</string>
     <string name="pair_probe_title">连接测试结果</string>
-    <string name="pair_probe_overall_ok">三层探测通过 ✓</string>
+    <string name="pair_probe_overall_ok">三层探测通过</string>
     <string name="pair_probe_overall_fail">探测未通过（失败层：%1$s）</string>
-    <string name="ui_events_empty">本进程尚无事件记录；重启进程后不保留历史。</string>
+    <string name="ui_events_empty">暂无诊断事件；会话启动后此处显示心跳与回执。</string>
     <string name="main_session_load_failed">读取本机连接信息失败，请返回后重试；账号与配对未变更。</string>
     <string name="settings_start_session">连接设备 / 重试连接</string>
     <string name="settings_recovery_history">查看历史恢复记录（只读）</string>

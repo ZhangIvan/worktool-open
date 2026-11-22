@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  配对引导流（产品冲刺 A 车道，首次启动入口）：三步单 Activity 切换
-  （地址 → 6 位配对码 → 成功）。全 Android 原生组件，零外部 UI 库（ask ④）。
-  id 契约见 PairingActivity：pair_step_* 三容器 + pair_address_*/pair_code_*/pair_*。
+  配对引导流（UI v2 换装）：三步单 Activity 切换（地址 → 6 位配对码 → 成功）。
+  全 Android 原生组件；PairingActivity 的 id 契约（pair_step_* / pair_address_* /
+  pair_code_* / pair_*）原样保留，本文件只做视觉属性调整（发丝线输入框 + 墨青主按钮）。
 -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
@@ -13,90 +13,103 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="24dp">
+        android:padding="20dp">
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/pair_title"
-            android:textColor="@color/primary"
-            android:textSize="22sp"
-            android:textStyle="bold" />
+            android:textColor="@color/wt_ink_strong"
+            android:textSize="20sp" />
 
         <!-- 步骤 1：server 地址 -->
         <LinearLayout
             android:id="@+id/pair_step_address"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="28dp"
+            android:layout_marginTop="20dp"
             android:orientation="vertical">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/pair_step_address_title"
-                android:textColor="@color/text_primary"
-                android:textSize="14sp"
+                android:textColor="@color/wt_graphite"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <EditText
                 android:id="@+id/pair_address_input"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
+                android:layout_height="46dp"
+                android:layout_marginTop="8dp"
                 android:autofillHints=""
+                android:background="@drawable/bg_input"
+                android:fontFamily="monospace"
                 android:hint="@string/pair_address_hint"
-                android:inputType="textUri" />
+                android:inputType="textUri"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textColor="@color/wt_ink"
+                android:textColorHint="@color/wt_graphite_soft"
+                android:textSize="13sp" />
 
             <TextView
                 android:id="@+id/pair_address_error"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:textColor="@color/status_offline"
-                android:textSize="12sp" />
+                android:layout_marginTop="6dp"
+                android:textColor="@color/wt_fault"
+                android:textSize="11sp" />
 
             <Button
                 android:id="@+id/pair_address_next"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/pair_address_next" />
+                android:layout_height="40dp"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_btn_pine"
+                android:stateListAnimator="@null"
+                android:text="@string/pair_address_next"
+                android:textColor="@color/btn_text_pine"
+                android:textSize="13sp" />
 
             <!-- U5 连接探针（docs/16）：TCP/TLS/HTTP 三层探测 + 结果逐层显示；
                  失败不阻断「下一步」（配对码流程独立）。 -->
             <Button
                 android:id="@+id/pair_probe_button"
-                style="?android:attr/buttonBarButtonStyle"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="40dp"
                 android:layout_marginTop="8dp"
-                android:text="@string/pair_probe_button" />
+                android:background="@drawable/bg_btn_outline"
+                android:stateListAnimator="@null"
+                android:text="@string/pair_probe_button"
+                android:textColor="@color/btn_text_outline"
+                android:textSize="13sp" />
 
-            <!-- 无障碍检测卡（FR-56 前置 + docs/12 BP-3）：用户配对前必须开启无障碍，
-                 否则配对成功也执行不了指令（会话 2 实证）。实时状态 + 一键直达系统设置。 -->
+            <!-- 无障碍检测卡（FR-56 前置 + docs/12 BP-3）：配对前必须开启无障碍。
+                 实时状态 + 一键直达系统设置；图标位由 PairingActivity 轮询驱动。 -->
             <LinearLayout
                 android:id="@+id/pair_a11y_card"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="20dp"
-                android:orientation="horizontal"
+                android:layout_marginTop="16dp"
+                android:background="@drawable/bg_card"
                 android:gravity="center_vertical"
-                android:padding="12dp"
-                android:background="@android:drawable/dialog_holo_light_frame">
+                android:orientation="horizontal"
+                android:padding="12dp">
 
                 <TextView
                     android:id="@+id/pair_a11y_icon"
-                    android:layout_width="wrap_content"
+                    android:layout_width="24dp"
                     android:layout_height="wrap_content"
-                    android:textSize="20sp"
-                    android:text="⚠️" />
+                    android:gravity="center"
+                    android:textSize="14sp" />
 
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
                     android:layout_weight="1"
-                    android:layout_marginStart="10dp"
                     android:orientation="vertical">
 
                     <TextView
@@ -104,8 +117,8 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="@string/pair_a11y_title"
-                        android:textColor="@color/text_primary"
-                        android:textSize="14sp"
+                        android:textColor="@color/wt_ink"
+                        android:textSize="13sp"
                         android:textStyle="bold" />
 
                     <TextView
@@ -114,15 +127,21 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
                         android:text="@string/pair_a11y_status_off"
-                        android:textColor="@color/status_offline"
-                        android:textSize="12sp" />
+                        android:textColor="@color/wt_graphite"
+                        android:textSize="11sp" />
                 </LinearLayout>
 
                 <Button
                     android:id="@+id/pair_a11y_enable"
                     android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/pair_a11y_enable" />
+                    android:layout_height="36dp"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:background="@drawable/bg_btn_outline"
+                    android:stateListAnimator="@null"
+                    android:text="@string/pair_a11y_enable"
+                    android:textColor="@color/btn_text_outline"
+                    android:textSize="12sp" />
             </LinearLayout>
         </LinearLayout>
 
@@ -131,7 +150,7 @@
             android:id="@+id/pair_step_code"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="28dp"
+            android:layout_marginTop="20dp"
             android:orientation="vertical"
             android:visibility="gone">
 
@@ -139,34 +158,46 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/pair_step_code_title"
-                android:textColor="@color/text_primary"
-                android:textSize="14sp"
+                android:textColor="@color/wt_graphite"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <EditText
                 android:id="@+id/pair_code_input"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
+                android:layout_height="46dp"
+                android:layout_marginTop="8dp"
                 android:autofillHints=""
+                android:background="@drawable/bg_input"
+                android:fontFamily="monospace"
                 android:hint="@string/pair_code_hint"
                 android:inputType="number"
-                android:maxLength="6" />
+                android:letterSpacing="0.2"
+                android:maxLength="6"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textColor="@color/wt_ink"
+                android:textColorHint="@color/wt_graphite_soft"
+                android:textSize="15sp" />
 
             <TextView
                 android:id="@+id/pair_code_error"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:textColor="@color/status_offline"
-                android:textSize="12sp" />
+                android:layout_marginTop="6dp"
+                android:textColor="@color/wt_fault"
+                android:textSize="11sp" />
 
             <Button
                 android:id="@+id/pair_button"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/pair_button" />
+                android:layout_height="40dp"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_btn_pine"
+                android:stateListAnimator="@null"
+                android:text="@string/pair_button"
+                android:textColor="@color/btn_text_pine"
+                android:textSize="13sp" />
         </LinearLayout>
 
         <!-- 步骤 3：成功 → 进主界面 -->
@@ -174,18 +205,18 @@
             android:id="@+id/pair_step_done"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="28dp"
+            android:layout_marginTop="20dp"
             android:background="@drawable/bg_card"
             android:orientation="vertical"
-            android:padding="16dp"
+            android:padding="14dp"
             android:visibility="gone">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/pair_step_done_title"
-                android:textColor="@color/status_online"
-                android:textSize="18sp"
+                android:textColor="@color/wt_ok"
+                android:textSize="16sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -193,24 +224,29 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:textColor="@color/text_secondary"
-                android:textSize="13sp" />
+                android:fontFamily="monospace"
+                android:textColor="@color/wt_graphite"
+                android:textSize="11sp" />
 
-            <!-- 指令前置条件提示（CR UI-02）：配对成功 ≠ 机器人可用，无障碍服务须开启 -->
+            <!-- 指令前置条件提示（CR UI-02）：配对成功 ≠ 机器人可用 -->
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
                 android:text="@string/pair_done_a11y_hint"
-                android:textColor="@color/status_offline"
-                android:textSize="12sp" />
+                android:textColor="@color/wt_graphite_soft"
+                android:textSize="11sp" />
 
             <Button
                 android:id="@+id/pair_done"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/pair_done" />
+                android:layout_height="40dp"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_btn_pine"
+                android:stateListAnimator="@null"
+                android:text="@string/pair_done"
+                android:textColor="@color/btn_text_pine"
+                android:textSize="13sp" />
         </LinearLayout>
     </LinearLayout>
 </ScrollView>

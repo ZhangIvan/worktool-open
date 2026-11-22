@@ -1,27 +1,43 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  色板（产品冲刺 A 车道）：Material 3 色彩角色（light 方案）在本仓「零外部 UI 库」
-  约束（ask ④）下的平台落地——M3 设计令牌取值、平台 android:Theme.Material 挂载
-  （Material Components 库 = 外部 UI 库，禁引入；见 themes.xml 注）。
+  UI v2 设计令牌（design/android-ui/ANDROID-UI-SPEC.md §1.1）：瓷白面 + 墨字 + 发丝线，
+  墨青（wt_pine）为唯一交互色，彩色只表达状态。暗色全套在 values-night/colors.xml
+  同名覆盖。旧 M3 命名（primary/surface/status_* 等）保留为别名——MainActivity 等
+  以 R.color 引用，逻辑零改动；别名运行时解析到 wt_*，随亮/暗配置自动切换。
 -->
 <resources>
-    <!-- M3 primary（品牌蓝） -->
-    <color name="primary">#1E6FFF</color>
-    <color name="on_primary">#FFFFFF</color>
-    <color name="primary_container">#D8E2FF</color>
-    <!-- M3 surface 族 -->
-    <color name="surface">#F7F8FC</color>
-    <color name="surface_container">#FFFFFF</color>
-    <color name="on_surface">#1A1C20</color>
-    <color name="on_surface_variant">#44474E</color>
-    <color name="outline">#DDDFE5</color>
-    <!-- 语义文本色（布局引用别名） -->
-    <color name="text_primary">#1A1C20</color>
-    <color name="text_secondary">#5A5E66</color>
-    <!-- 状态卡圆点 -->
-    <color name="status_online">#1FA463</color>
-    <color name="status_offline">#9AA0A8</color>
-    <!-- 语义扩展（docs/16 T4.9）：RTT 彩条黄/红 + 企微版本行黄/红 -->
-    <color name="status_warn">#B26A00</color>
-    <color name="status_error">#D93025</color>
+    <!-- 17 枚 wt_*（亮色） -->
+    <color name="wt_porcelain">#F3F5F2</color>
+    <color name="wt_panel">#FFFFFF</color>
+    <color name="wt_panel_deep">#FAFBFA</color>
+    <color name="wt_ink">#1B211E</color>
+    <color name="wt_ink_strong">#101512</color>
+    <color name="wt_graphite">#59635D</color>
+    <color name="wt_graphite_soft">#8A948E</color>
+    <color name="wt_hairline">#E2E6E1</color>
+    <color name="wt_hairline_strong">#CCD3CC</color>
+    <color name="wt_pine">#0D5A53</color>
+    <color name="wt_pine_deep">#093F3A</color>
+    <color name="wt_pine_tint">#E7EFEC</color>
+    <color name="wt_on_pine">#FFFFFF</color>
+    <color name="wt_ok">#0E7A64</color>
+    <color name="wt_warn">#96660A</color>
+    <color name="wt_fault">#BA3A2B</color>
+    <color name="wt_idle">#6E7873</color>
+
+    <!-- 旧名 alias（布局/Kotlin 零改动兼容） -->
+    <color name="primary">@color/wt_pine</color>
+    <color name="on_primary">@color/wt_on_pine</color>
+    <color name="primary_container">@color/wt_pine_tint</color>
+    <color name="surface">@color/wt_porcelain</color>
+    <color name="surface_container">@color/wt_panel</color>
+    <color name="on_surface">@color/wt_ink</color>
+    <color name="on_surface_variant">@color/wt_graphite</color>
+    <color name="outline">@color/wt_hairline</color>
+    <color name="text_primary">@color/wt_ink</color>
+    <color name="text_secondary">@color/wt_graphite</color>
+    <color name="status_online">@color/wt_ok</color>
+    <color name="status_offline">@color/wt_idle</color>
+    <color name="status_warn">@color/wt_warn</color>
+    <color name="status_error">@color/wt_fault</color>
 </resources>

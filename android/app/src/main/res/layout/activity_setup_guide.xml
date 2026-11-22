@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  设置引导页（BP-7/SP-3，配对前置页）：三张检测卡（无障碍 / 电池优化豁免 /
-  MIUI 自启动指引）+ 完成按钮（三卡全绿才可用）。全 Android 原生组件，零外部
-  UI 库；卡面样式沿用 activity_pairing 的 pair_a11y_card 形态。
-  id 契约见 SetupGuideActivity：guide_a11y_* / guide_battery_* / guide_miui_* / guide_done。
+  设置引导页（BP-7/SP-3，配对前置页，UI v2 换装）：三张检测卡（无障碍 / 电池优化豁免 /
+  MIUI 自启动指引）+ 完成按钮（三卡全绿才可用）。SetupGuideActivity 的 id 契约
+  （guide_a11y_* / guide_battery_* / guide_miui_* / guide_done）原样保留；
+  卡内图标位由 Kotlin 轮询驱动。
 -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
@@ -14,30 +14,29 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="24dp">
+        android:padding="20dp">
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/guide_page_title"
-            android:textColor="@color/primary"
-            android:textSize="22sp"
-            android:textStyle="bold" />
+            android:textColor="@color/wt_ink_strong"
+            android:textSize="20sp" />
 
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:text="@string/guide_page_subtitle"
-            android:textColor="@color/text_secondary"
-            android:textSize="13sp" />
+            android:textColor="@color/wt_graphite"
+            android:textSize="12sp" />
 
         <!-- 卡 a：无障碍服务（5s 轮询 enabled_accessibility_services → 绿勾） -->
         <LinearLayout
             android:id="@+id/guide_a11y_card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
+            android:layout_marginTop="16dp"
             android:background="@drawable/bg_card"
             android:gravity="center_vertical"
             android:orientation="horizontal"
@@ -45,15 +44,15 @@
 
             <TextView
                 android:id="@+id/guide_a11y_icon"
-                android:layout_width="wrap_content"
+                android:layout_width="24dp"
                 android:layout_height="wrap_content"
-                android:textSize="20sp"
-                android:text="⚠️" />
+                android:gravity="center"
+                android:textSize="14sp" />
 
             <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
+                android:layout_marginStart="8dp"
                 android:layout_weight="1"
                 android:orientation="vertical">
 
@@ -61,8 +60,8 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="@string/guide_card_a11y_title"
-                    android:textColor="@color/text_primary"
-                    android:textSize="14sp"
+                    android:textColor="@color/wt_ink"
+                    android:textSize="13sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -71,24 +70,30 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
                     android:text="@string/guide_card_a11y_off"
-                    android:textColor="@color/status_offline"
-                    android:textSize="12sp" />
+                    android:textColor="@color/wt_graphite"
+                    android:textSize="11sp" />
 
-                <!-- U7 不再询问（docs/16）：只影响启动路由强制，不影响卡内检测与主界面警示 -->
+                <!-- U7 不再询问（docs/16）：只影响启动路由强制，不影响卡内检测 -->
                 <CheckBox
                     android:id="@+id/guide_a11y_skip"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
                     android:text="@string/guide_skip_checkbox"
-                    android:textSize="12sp" />
+                    android:textColor="@color/wt_graphite"
+                    android:textSize="11sp" />
             </LinearLayout>
 
             <Button
                 android:id="@+id/guide_a11y_action"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/guide_card_a11y_action" />
+                android:layout_height="36dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:background="@drawable/bg_btn_outline"
+                android:stateListAnimator="@null"
+                android:text="@string/guide_card_a11y_action"
+                android:textColor="@color/btn_text_outline"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <!-- 卡 b：电池优化豁免（PowerManager.isIgnoringBatteryOptimizations 检测） -->
@@ -96,7 +101,7 @@
             android:id="@+id/guide_battery_card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="8dp"
             android:background="@drawable/bg_card"
             android:gravity="center_vertical"
             android:orientation="horizontal"
@@ -104,15 +109,15 @@
 
             <TextView
                 android:id="@+id/guide_battery_icon"
-                android:layout_width="wrap_content"
+                android:layout_width="24dp"
                 android:layout_height="wrap_content"
-                android:textSize="20sp"
-                android:text="⚠️" />
+                android:gravity="center"
+                android:textSize="14sp" />
 
             <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
+                android:layout_marginStart="8dp"
                 android:layout_weight="1"
                 android:orientation="vertical">
 
@@ -120,8 +125,8 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="@string/guide_card_battery_title"
-                    android:textColor="@color/text_primary"
-                    android:textSize="14sp"
+                    android:textColor="@color/wt_ink"
+                    android:textSize="13sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -130,23 +135,29 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
                     android:text="@string/guide_card_battery_desc"
-                    android:textColor="@color/status_offline"
-                    android:textSize="12sp" />
+                    android:textColor="@color/wt_graphite"
+                    android:textSize="11sp" />
 
                 <CheckBox
                     android:id="@+id/guide_battery_skip"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
                     android:text="@string/guide_skip_checkbox"
-                    android:textSize="12sp" />
+                    android:textColor="@color/wt_graphite"
+                    android:textSize="11sp" />
             </LinearLayout>
 
             <Button
                 android:id="@+id/guide_battery_action"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/guide_card_battery_action" />
+                android:layout_height="36dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:background="@drawable/bg_btn_outline"
+                android:stateListAnimator="@null"
+                android:text="@string/guide_card_battery_action"
+                android:textColor="@color/btn_text_outline"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <!-- 卡 c：MIUI 自启动指引（系统无检测 API → 指引文案 + 用户手动确认） -->
@@ -154,7 +165,7 @@
             android:id="@+id/guide_miui_card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="8dp"
             android:background="@drawable/bg_card"
             android:gravity="center_vertical"
             android:orientation="horizontal"
@@ -162,15 +173,15 @@
 
             <TextView
                 android:id="@+id/guide_miui_icon"
-                android:layout_width="wrap_content"
+                android:layout_width="24dp"
                 android:layout_height="wrap_content"
-                android:textSize="20sp"
-                android:text="ℹ️" />
+                android:gravity="center"
+                android:textSize="14sp" />
 
             <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
+                android:layout_marginStart="8dp"
                 android:layout_weight="1"
                 android:orientation="vertical">
 
@@ -178,8 +189,8 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="@string/guide_card_miui_title"
-                    android:textColor="@color/text_primary"
-                    android:textSize="14sp"
+                    android:textColor="@color/wt_ink"
+                    android:textSize="13sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -188,32 +199,42 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
                     android:text="@string/guide_card_miui_desc"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="12sp" />
+                    android:textColor="@color/wt_graphite"
+                    android:textSize="11sp" />
 
                 <CheckBox
                     android:id="@+id/guide_miui_skip"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
                     android:text="@string/guide_skip_checkbox"
-                    android:textSize="12sp" />
+                    android:textColor="@color/wt_graphite"
+                    android:textSize="11sp" />
             </LinearLayout>
 
             <Button
                 android:id="@+id/guide_miui_action"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/guide_card_miui_confirm" />
+                android:layout_height="36dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:background="@drawable/bg_btn_outline"
+                android:stateListAnimator="@null"
+                android:text="@string/guide_card_miui_confirm"
+                android:textColor="@color/btn_text_outline"
+                android:textSize="12sp" />
         </LinearLayout>
 
-        <!-- 三卡全绿才可用（SetupGuideCards.allGreen） -->
+        <!-- 三卡全绿才可用（SetupGuideCards.allGreen；skipNote 由 Kotlin 插入本按钮前） -->
         <Button
             android:id="@+id/guide_done"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
+            android:layout_height="44dp"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/bg_btn_pine"
+            android:stateListAnimator="@null"
             android:enabled="false"
-            android:text="@string/guide_done" />
+            android:text="@string/guide_done"
+            android:textColor="@color/btn_text_pine"
+            android:textSize="13sp" />
     </LinearLayout>
 </ScrollView>

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 开关轨道（UI v2 SPEC §3）：40×22 胶囊（绘制含呼吸位 44×26）；开 wt_pine / 关 hairline_strong。 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_checked="true">
+        <shape android:shape="rectangle">
+            <corners android:radius="13dp" />
+            <solid android:color="@color/wt_pine" />
+            <size android:width="@dimen/wt_switch_track_w" android:height="@dimen/wt_switch_track_h" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="13dp" />
+            <solid android:color="@color/wt_hairline_strong" />
+            <size android:width="@dimen/wt_switch_track_w" android:height="@dimen/wt_switch_track_h" />
+        </shape>
+    </item>
+</selector>

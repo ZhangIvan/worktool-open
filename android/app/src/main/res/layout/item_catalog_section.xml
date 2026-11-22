@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 指令 tab 分组标题（D2+P3）：P0 置顶快捷段 / 服务端权威目录全量段。 -->
+<!-- 指令 tab 分组标签（UI v2）：10.5sp/500 石墨灰 + 0.08em 字距，置于卡外。 -->
 <TextView xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/catalog_section_title"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="@color/outline"
-    android:paddingHorizontal="12dp"
-    android:paddingVertical="6dp"
-    android:textColor="@color/text_secondary"
-    android:textSize="13sp"
+    android:letterSpacing="0.08"
+    android:paddingStart="10dp"
+    android:paddingEnd="10dp"
+    android:paddingTop="8dp"
+    android:paddingBottom="4dp"
+    android:textColor="@color/wt_graphite_soft"
+    android:textSize="10.5sp"
     android:textStyle="bold" />

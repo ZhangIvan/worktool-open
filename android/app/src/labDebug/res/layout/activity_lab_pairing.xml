@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- lab 配对最小面（仅 labDebug 构型）：host + 6 位配对码 + 状态区。 -->
+<!-- lab 配对最小面（仅 labDebug 构型，UI v2 换装）：host + 6 位配对码 + 状态区。 -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -9,52 +9,81 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="24dp">
+        android:padding="20dp">
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/lab_pairing_title"
-            android:textColor="@color/primary"
-            android:textSize="22sp"
-            android:textStyle="bold" />
+            android:textColor="@color/wt_ink_strong"
+            android:textSize="20sp" />
 
         <EditText
             android:id="@+id/lab_host"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
-            android:hint="@string/lab_host_hint"
-            android:text="@string/lab_host_default"
+            android:layout_height="46dp"
+            android:layout_marginTop="20dp"
             android:autofillHints=""
-            android:inputType="textUri" />
+            android:background="@drawable/bg_input"
+            android:fontFamily="monospace"
+            android:hint="@string/lab_host_hint"
+            android:inputType="textUri"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:text="@string/lab_host_default"
+            android:textColor="@color/wt_ink"
+            android:textColorHint="@color/wt_graphite_soft"
+            android:textSize="13sp" />
 
         <EditText
             android:id="@+id/lab_code"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:hint="@string/lab_code_hint"
+            android:layout_height="46dp"
+            android:layout_marginTop="8dp"
             android:autofillHints=""
+            android:background="@drawable/bg_input"
+            android:fontFamily="monospace"
+            android:hint="@string/lab_code_hint"
             android:inputType="number"
-            android:maxLength="6" />
+            android:letterSpacing="0.2"
+            android:maxLength="6"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:textColor="@color/wt_ink"
+            android:textColorHint="@color/wt_graphite_soft"
+            android:textSize="15sp" />
 
         <Button
             android:id="@+id/lab_pair_button"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="@string/lab_pair_button" />
+            android:layout_height="40dp"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_btn_pine"
+            android:stateListAnimator="@null"
+            android:text="@string/lab_pair_button"
+            android:textColor="@color/btn_text_pine"
+            android:textSize="13sp" />
 
-        <Button android:id="@+id/lab_recovery" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="203 synthetic read-only recovery (off by default)" />
+        <Button
+            android:id="@+id/lab_recovery"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_btn_outline"
+            android:stateListAnimator="@null"
+            android:text="203 synthetic read-only recovery (off by default)"
+            android:textColor="@color/btn_text_outline"
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/lab_status"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
+            android:fontFamily="monospace"
             android:text="@string/lab_status_idle"
-            android:textSize="13sp"
-            android:textIsSelectable="true" />
+            android:textColor="@color/wt_graphite"
+            android:textIsSelectable="true"
+            android:textSize="10.5sp" />
     </LinearLayout>
 </ScrollView>

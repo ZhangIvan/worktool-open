@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 卡内嵌区（UI v2）：panel_deep 面 + 8dp 圆角（事件日志/预览块）。 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="@color/wt_panel_deep" />
+    <corners android:radius="@dimen/wt_radius_control" />
+</shape>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 状态点家族（UI v2 状态语法）：实心 fault = 已发生的故障。 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+    <solid android:color="@color/wt_fault" />
+    <size android:width="@dimen/wt_dot" android:height="@dimen/wt_dot" />
+</shape>
