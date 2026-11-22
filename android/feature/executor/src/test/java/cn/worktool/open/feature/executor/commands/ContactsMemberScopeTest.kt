@@ -122,4 +122,56 @@ class ContactsMemberScopeTest {
         assertTrue(sink.results.isEmpty())
         assertEquals(0,world.driver.actionLog.count { it.startsWith("scroll(") })
     }
+
+    // —— 富行形状(WeCom 5.0.13(84802) 通讯录首屏实证,session21 uitree-contacts.xml):
+    //    lqg[kh5 头像, ic0>ich>hlo 名字, hlp 箭头];名字锚在子树内而非行内唯一直接孩子 ——
+
+    private fun richRow(name: String): FakeExecutorNode = fakeNode(resId="com.tencent.wework:id/lqg",cls=VIEW_GROUP) {
+        add(fakeNode(resId="com.tencent.wework:id/kh5",cls="android.widget.ImageView"))
+        add(fakeNode(resId="com.tencent.wework:id/ic0",cls=VIEW_GROUP) {
+            add(fakeNode(resId="com.tencent.wework:id/ich",cls="android.widget.LinearLayout") {
+                add(fakeNode(text=name,resId="com.tencent.wework:id/hlo",cls="android.widget.TextView"))
+            })
+        })
+        add(fakeNode(resId="com.tencent.wework:id/hlp",cls="android.widget.ImageView"))
+    }
+
+    @Test fun richRowsReadNamesFromSubtreeAnchor() {
+        val page=fakeNode(resId="com.tencent.wework:id/l_8",cls="androidx.recyclerview.widget.RecyclerView") {
+            add(fakeNode(text="企业通讯录",cls="android.widget.TextView"))
+            add(richRow("哒哒哒"))
+            add(richRow("ovan"))
+            add(fakeNode(resId="",cls=VIEW_GROUP) {
+                add(fakeNode(text="邀请同事",resId="com.tencent.wework:id/mid1Txt",cls="android.widget.TextView"))
+            })
+        }
+        assertEquals(listOf("哒哒哒","ovan"),ContactsMemberScope.read(page)!!.map { it.text })
+    }
+
+    @Test fun richRowWithAmbiguousSecondAnchorIsRejected() {
+        val page=fakeNode(resId="com.tencent.wework:id/l_8",cls="androidx.recyclerview.widget.RecyclerView") {
+            add(fakeNode(text="企业通讯录",cls="android.widget.TextView"))
+            add(richRow("哒哒哒"))
+            add(fakeNode(resId="com.tencent.wework:id/lqg",cls=VIEW_GROUP) {
+                add(fakeNode(resId="com.tencent.wework:id/kh5",cls="android.widget.ImageView"))
+                add(fakeNode(resId="com.tencent.wework:id/ic0",cls=VIEW_GROUP) {
+                    add(fakeNode(resId="com.tencent.wework:id/ich",cls="android.widget.LinearLayout") {
+                        add(fakeNode(text="ova",resId="com.tencent.wework:id/hlo",cls="android.widget.TextView"))
+                        add(fakeNode(text="n",resId="com.tencent.wework:id/hlo",cls="android.widget.TextView"))
+                    })
+                })
+            })
+        }
+        assertNull(ContactsMemberScope.read(page))
+    }
+
+    @Test fun richRowWithForeignDirectChildIsRejected() {
+        val row=richRow("哒哒哒")
+        row.add(fakeNode(text="unknown",cls="android.widget.TextView"))
+        val page=fakeNode(resId="com.tencent.wework:id/l_8",cls="androidx.recyclerview.widget.RecyclerView") {
+            add(fakeNode(text="企业通讯录",cls="android.widget.TextView"))
+            add(row)
+        }
+        assertNull(ContactsMemberScope.read(page))
+    }
 }
