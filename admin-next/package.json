@@ -1,0 +1,27 @@
+{
+  "name": "worktool-admin-next",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "WorkTool-Open 管理台下一代实现(R8 车道 C):以 server/internal/admin 66 路由为唯一契约的全新前端。设计概念「调度台账」。",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc -b --noEmit"
+  },
+  "dependencies": {
+    "@fontsource-variable/instrument-sans": "^5.3.0",
+    "@fontsource-variable/spline-sans-mono": "^5.3.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.26.2"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.10",
+    "@types/react-dom": "^18.3.0",
+    "@vitejs/plugin-react": "^4.3.2",
+    "typescript": "^5.6.2",
+    "vite": "^5.4.8"
+  }
+}

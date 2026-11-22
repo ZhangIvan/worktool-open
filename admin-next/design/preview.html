@@ -1,0 +1,1233 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WorkTool 管理台 admin-next v2</title>
+<script>
+/* 主题初始:跟随系统 prefers-color-scheme,用户手动切换后记忆(亮色为默认展示) */
+(function () {
+  try {
+    var s = localStorage.getItem('wt-theme');
+    var dark = s ? s === 'dark' : false; /* 亮色为主:无记忆时从亮色开始 */
+    if (dark) document.documentElement.classList.add('dark');
+  } catch (e) {}
+})();
+</script>
+<style>
+/* ============================================================
+   admin-next v2
+   瓷白为面,墨黑为文,发丝线为界;彩色只表达状态;
+   实心圆点 = 已发生 / 在线;描边空圈 = 未证实 / 离线;
+   数字一律等宽右对齐;无渐变、无阴影。
+   ============================================================ */
+
+:root {
+  /* 面与墨 */
+  --surface-0: #f1f3f0;         /* 页面底:瓷 */
+  --surface-1: #ffffff;         /* 面板:白瓷 */
+  --surface-2: #f6f8f5;         /* 内嵌区:青白 */
+  --text-primary: #1c221f;      /* 墨 */
+  --text-secondary: #59635d;    /* 石墨 */
+  --text-muted: #8a948e;        /* 浅石墨 */
+  --border: #dfe4dd;            /* 发丝线 */
+  --border-strong: #c6cfc6;     /* 强发丝线 */
+
+  /* 墨青:唯一交互色 */
+  --accent: #0d5a53;
+  --accent-deep: #093f3a;
+  --accent-tint: #e6efec;
+  --accent-ink: #0a4c46;        /* 青底上的墨 */
+  --on-accent: #ffffff;         /* 青面上的字 */
+
+  /* 状态四色:发生 = 实,未证 = 描边 */
+  --ok: #0e7a64;
+  --warn: #96660a;
+  --fault: #b23a2b;
+  --idle: #76817a;
+
+  /* 提示浮层(暗面反转,无阴影,靠描边立住) */
+  --toast-bg: #1c221f;
+  --toast-fg: #f2f5f1;
+
+  /* 字体 */
+  --font-ui: system-ui, -apple-system, 'Segoe UI', 'PingFang SC',
+    'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei', sans-serif;
+  --font-mono: ui-monospace, 'Cascadia Mono', 'SF Mono', Consolas,
+    'Roboto Mono', monospace;
+
+  /* 尺寸 */
+  --r-ctl: 8px;    /* 控件 */
+  --r-card: 12px;  /* 卡片 */
+  --spine-w: 232px;
+
+  --hairline: 0.5px solid var(--border);
+  --hairline-strong: 0.5px solid var(--border-strong);
+}
+
+html.dark {
+  --surface-0: #101412;
+  --surface-1: #171c19;
+  --surface-2: #1d2320;
+  --text-primary: #e8ece8;
+  --text-secondary: #a3ada6;
+  --text-muted: #7f8983;
+  --border: #272e2a;
+  --border-strong: #3b453e;
+
+  --accent: #4cc4ae;
+  --accent-deep: #6bd4c0;
+  --accent-tint: rgba(76, 196, 174, 0.13);
+  --accent-ink: #bfe9df;
+  --on-accent: #0d1a16;
+
+  --ok: #41bd9c;
+  --warn: #d2a03e;
+  --fault: #e2694f;
+  --idle: #8a958e;
+
+  --toast-bg: #e8ece8;
+  --toast-fg: #171c19;
+}
+
+/* ---------- 基础 ---------- */
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--surface-0);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+::selection { background: var(--accent-tint); color: var(--accent-ink); }
+h1, h2, h3 { font-weight: 500; margin: 0; }
+h1 { font-size: 22px; letter-spacing: -0.01em; }
+h2 { font-size: 18px; letter-spacing: -0.01em; }
+h3 { font-size: 16px; }
+b, strong { font-weight: 500; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+}
+.mono { font-family: var(--font-mono); font-size: 0.94em; }
+.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+td.num, th.num { text-align: right; }
+td.num.ta-l, th.num.ta-l, .ta-l { text-align: left; }
+.muted { color: var(--text-secondary); }
+.soft { color: var(--text-muted); }
+* { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after {
+    animation-duration: 0.001s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001s !important;
+  }
+}
+
+/* ---------- 图标:手绘极简内联 SVG(1.5px 描边,24 视窗) ----------
+   尺寸只由 .i / .i-sm 控制;描边属性设在 svg 上靠继承穿透 use 影子树 */
+.i {
+  width: 16px; height: 16px; flex: none; display: inline-block; vertical-align: -2.5px;
+  fill: none; stroke: currentColor;
+  stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
+}
+.ic { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.i-sm { width: 14px; height: 14px; vertical-align: -2px; }
+.i-lg { width: 18px; height: 18px; vertical-align: -3.5px; }
+
+/* ---------- 预览稿外壳(非产品构件) ---------- */
+.pv-bar {
+  position: sticky; top: 0; z-index: 100;
+  display: flex; align-items: center; gap: 18px;
+  height: 56px; padding: 0 26px;
+  background: var(--surface-1);
+  border-bottom: var(--hairline);
+}
+.pv-brand { display: flex; align-items: baseline; gap: 10px; }
+.pv-brand .mark { font-family: var(--font-ui); font-weight: 500; font-size: 14px; color: var(--accent); letter-spacing: -0.01em; }
+.pv-brand .sub { font-size: 11.5px; color: var(--text-muted); }
+.pv-nav { display: flex; gap: 4px; margin-left: auto; }
+.pv-nav a {
+  font-size: 12.5px; color: var(--text-secondary);
+  padding: 5px 10px; border-radius: var(--r-ctl);
+  display: inline-flex; gap: 7px; align-items: baseline;
+}
+.pv-nav a .no { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); }
+.pv-nav a:hover { background: var(--surface-2); color: var(--text-primary); text-decoration: none; }
+
+.tgl {
+  display: inline-flex; align-items: center; gap: 7px;
+  height: 30px; padding: 0 12px;
+  font-family: var(--font-ui); font-size: 12.5px; font-weight: 500;
+  color: var(--text-primary);
+  background: var(--surface-1); border: var(--hairline-strong);
+  border-radius: 999px; cursor: pointer;
+  transition: background 90ms ease;
+}
+.tgl:hover { background: var(--surface-2); }
+.tgl .lab-light, html.dark .tgl .lab-dark { display: inline; }
+html.dark .tgl .lab-light, .tgl .lab-dark { display: none; }
+.tgl .ic-sun { display: none; }
+html.dark .tgl .ic-sun { display: inline-block; }
+html.dark .tgl .ic-moon { display: none; }
+
+.pv { max-width: 1280px; margin: 0 auto; padding: 30px 26px 90px; }
+.pv-item { scroll-margin-top: 72px; }
+.pv-note {
+  display: flex; align-items: baseline; gap: 12px;
+  padding: 0 2px 10px;
+}
+.pv-note .no { font-family: var(--font-mono); font-size: 12px; color: var(--accent); }
+.pv-note .name { font-size: 13px; font-weight: 500; }
+.pv-note .route { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); }
+.pv-foot {
+  max-width: 1280px; margin: 0 auto; padding: 0 26px 40px;
+  font-family: var(--font-mono); font-size: 11px; color: var(--text-muted);
+  display: flex; gap: 8px; flex-wrap: wrap;
+}
+
+/* ---------- 应用骨架 ---------- */
+.frame {
+  display: grid; grid-template-columns: var(--spine-w) 1fr;
+  min-width: 960px;
+  background: var(--surface-1);
+  border: var(--hairline);
+  border-radius: var(--r-card);
+  overflow: hidden;
+}
+
+/* 书脊导航 */
+.spine {
+  display: flex; flex-direction: column;
+  padding: 14px 12px;
+  border-right: var(--hairline);
+  background: var(--surface-1);
+}
+.spine-brand { display: flex; align-items: baseline; gap: 8px; padding: 6px 10px 14px; }
+.spine-brand .mark { font-family: var(--font-ui); font-weight: 500; font-size: 14px; color: var(--accent); letter-spacing: -0.01em; }
+.spine-brand .sub { font-size: 11.5px; color: var(--text-muted); }
+.capsule {
+  display: flex; align-items: center; gap: 8px;
+  margin: 0 4px 14px; padding: 8px 10px;
+  border: var(--hairline-strong); border-radius: var(--r-ctl);
+  background: var(--surface-2); font-size: 12px; color: var(--text-secondary);
+}
+.capsule b { color: var(--text-primary); font-weight: 500; }
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.dot-ok { background: var(--ok); animation: pulse 2.8s ease-in-out infinite; }
+.dot-idle { background: none; border: 1.5px solid var(--idle); animation: none; }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+.spine-group { font-size: 11px; color: var(--text-muted); padding: 12px 10px 4px; letter-spacing: 0.08em; }
+.spine a.nav {
+  display: flex; align-items: center; gap: 9px;
+  padding: 6px 10px; border-radius: var(--r-ctl);
+  color: var(--text-secondary); font-size: 13px;
+  border-left: 2px solid transparent;
+}
+.spine a.nav .i { color: var(--text-muted); }
+.spine a.nav:hover { background: var(--surface-2); color: var(--text-primary); text-decoration: none; }
+.spine a.nav.active { background: var(--accent-tint); color: var(--accent-ink); border-left-color: var(--accent); }
+.spine a.nav.active .i { color: var(--accent); }
+.nav-count { margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); }
+.spine a.nav.active .nav-count { color: var(--accent); }
+.spine-foot { margin-top: auto; padding: 12px 10px 4px; font-size: 11px; color: var(--text-muted); }
+.spine-foot .ln { margin-top: 2px; }
+
+/* 主区 */
+.main { display: flex; flex-direction: column; min-width: 0; }
+.topbar {
+  display: flex; align-items: center; gap: 14px;
+  height: 52px; padding: 0 22px; flex: none;
+  border-bottom: var(--hairline);
+}
+.topbar h1 { font-size: 15px; letter-spacing: 0.01em; }
+.topbar .crumb { font-family: var(--font-mono); font-size: 11.5px; color: var(--text-muted); }
+.topbar-spacer { flex: 1; }
+.jump { position: relative; display: flex; align-items: center; }
+.jump .i { position: absolute; left: 9px; color: var(--text-muted); width: 14px; height: 14px; }
+.jump input {
+  width: 200px; padding: 5.5px 10px 5.5px 30px;
+  font-family: var(--font-ui); font-size: 12.5px;
+  color: var(--text-primary); background: var(--surface-1);
+  border: var(--hairline-strong); border-radius: var(--r-ctl);
+}
+.jump input::placeholder { color: var(--text-muted); }
+.kbd {
+  font-family: var(--font-mono); font-size: 10.5px; color: var(--text-secondary);
+  border: var(--hairline-strong); border-bottom-width: 2px;
+  border-radius: 4px; padding: 1px 5px; background: var(--surface-2);
+}
+.env-chip {
+  font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary);
+  border: 0.5px dashed var(--border-strong); border-radius: 999px; padding: 2px 9px;
+}
+.content { padding: 22px 26px 40px; min-width: 0; }
+
+/* ---------- 页头 ---------- */
+.page-head { display: flex; align-items: baseline; gap: 14px; margin: 2px 0 18px; }
+.page-head .page-sub { font-size: 12.5px; color: var(--text-secondary); }
+.page-head .spacer { flex: 1; }
+.fresh { display: inline-flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--text-muted); }
+.fresh .num { font-size: 11.5px; }
+
+/* ---------- 按钮 ---------- */
+.btn {
+  appearance: none; cursor: pointer;
+  font-family: var(--font-ui); font-size: 12.5px; font-weight: 500;
+  border-radius: var(--r-ctl); border: var(--hairline-strong);
+  background: var(--surface-1); color: var(--text-primary);
+  padding: 6px 13px;
+  display: inline-flex; align-items: center; gap: 7px;
+  transition: background 90ms ease, border-color 90ms ease;
+}
+.btn:hover { background: var(--surface-2); border-color: var(--text-muted); }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.btn-primary:hover { background: var(--accent-deep); border-color: var(--accent-deep); }
+.btn-danger { color: var(--fault); border-color: var(--fault); background: transparent; }
+.btn-danger:hover { background: var(--surface-2); border-color: var(--fault); }
+.btn-ghost { border-color: transparent; background: transparent; color: var(--text-secondary); }
+.btn-ghost:hover { background: var(--surface-2); border-color: var(--border-strong); color: var(--text-primary); }
+.btn-sm { padding: 3px 9px; font-size: 11.5px; }
+.btn-icon { padding: 4px; border-color: transparent; background: transparent; color: var(--text-muted); }
+.btn-icon:hover { background: var(--surface-2); border-color: var(--border-strong); color: var(--text-primary); }
+
+/* ---------- 状态徽记:实心 = 已发生,描边 = 未证实 ---------- */
+.glyph { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; }
+.glyph::before { content: ''; width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.g-ok::before { background: var(--ok); }
+.g-warn::before { background: var(--warn); }
+.g-fault::before { background: var(--fault); }
+.g-idle::before { background: none; border: 1.5px solid var(--idle); }
+.g-run::before { background: var(--accent); animation: pulse 1.9s ease-in-out infinite; }
+.g-ok { color: var(--ok); }
+.g-warn { color: var(--warn); }
+.g-fault { color: var(--fault); }
+.g-idle { color: var(--text-secondary); }
+.g-run { color: var(--accent); }
+
+.tag {
+  display: inline-block; font-family: var(--font-mono); font-size: 10.5px;
+  border: var(--hairline-strong); border-radius: 4px;
+  padding: 0.5px 5px; color: var(--text-secondary); background: var(--surface-2);
+  white-space: nowrap;
+}
+.tag-dry { border-style: dashed; color: var(--warn); }
+.tag-warn { color: var(--warn); }
+.tag-fault { color: var(--fault); }
+.tag-acc { color: var(--accent); }
+
+/* ---------- 面板 ---------- */
+.panel {
+  background: var(--surface-1); border: var(--hairline);
+  border-radius: var(--r-card); padding: 16px 18px;
+}
+.panel + .panel, .section-gap { margin-top: 16px; }
+.panel-title { font-size: 12px; font-weight: 500; color: var(--text-secondary); letter-spacing: 0.06em; margin: 0 0 12px; }
+.panel-title .cnt { font-family: var(--font-mono); color: var(--text-muted); font-weight: 400; }
+
+/* ---------- 数据表 ---------- */
+.ledger { width: 100%; border-collapse: collapse; background: var(--surface-1); }
+.ledger thead th {
+  position: sticky; top: 0; z-index: 2;
+  background: var(--surface-2);
+  font-size: 11.5px; font-weight: 500; color: var(--text-secondary);
+  text-align: left; padding: 8px 12px;
+  border-bottom: var(--hairline-strong);
+  white-space: nowrap;
+}
+.ledger tbody td {
+  padding: 8px 12px; vertical-align: top;
+  border-bottom: var(--hairline); font-size: 13px;
+}
+.ledger tbody tr:last-child td { border-bottom: none; }
+.ledger tbody tr { transition: background 90ms ease; }
+.ledger tbody tr:hover { background: var(--surface-2); }
+.ledger .cell-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 1px; }
+.ledger-scroll { border: var(--hairline); border-radius: var(--r-ctl); overflow: auto; max-height: 460px; }
+.ledger-scroll .ledger tbody tr:last-child td { border-bottom: var(--hairline); }
+.fault-text { color: var(--fault); }
+tr.is-hidden { display: none; }
+
+/* ---------- 设备条 ---------- */
+.fleet-band { display: flex; gap: 10px; padding: 2px 2px 8px; flex-wrap: wrap; }
+.fleet-cell {
+  flex: 0 0 180px; cursor: pointer;
+  background: var(--surface-1); border: var(--hairline);
+  border-radius: var(--r-ctl); padding: 12px 14px;
+  color: inherit; display: block;
+  transition: border-color 90ms ease;
+}
+.fleet-cell:hover { border-color: var(--accent); text-decoration: none; }
+.fc-name { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fc-id { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-muted); margin-top: 1px; }
+.fc-bars { display: flex; gap: 2.5px; align-items: flex-end; height: 18px; margin: 10px 0 9px; }
+.fc-bars i { width: 5px; height: 3px; border-radius: 1px; background: var(--accent); display: block; }
+.fleet-cell.is-off .fc-bars i { background: var(--idle); opacity: 0.45; height: 3px !important; }
+.fc-row { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--text-secondary); }
+.fc-row .ago { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); }
+
+/* ---------- 指标格 ---------- */
+.gates {
+  display: grid; grid-template-columns: repeat(4, 1fr);
+  border: var(--hairline); border-radius: var(--r-ctl);
+  background: var(--surface-1); overflow: hidden;
+}
+.gate { padding: 14px 18px 12px; border-right: var(--hairline); }
+.gate:last-child { border-right: none; }
+.g-label { font-size: 12px; color: var(--text-secondary); }
+.g-num {
+  font-family: var(--font-mono); font-variant-numeric: tabular-nums;
+  font-size: 26px; font-weight: 500; letter-spacing: -0.02em;
+  margin-top: 2px; color: var(--text-primary);
+}
+.gate.is-warm .g-num { color: var(--warn); }
+.gate.is-hot .g-num { color: var(--fault); }
+.g-sub { font-size: 11px; color: var(--text-muted); margin-top: 3px; }
+a.gate-link { color: inherit; }
+a.gate-link:hover { background: var(--surface-2); text-decoration: none; }
+a.gate-link:hover .g-num { color: var(--accent); }
+
+/* ---------- 提示条 / 空态 / toast ---------- */
+.notice {
+  border: var(--hairline-strong); border-left: 3px solid var(--accent);
+  border-radius: var(--r-ctl); background: var(--surface-1);
+  padding: 10px 14px; font-size: 12.5px; margin-bottom: 14px;
+}
+.notice.is-warn { border-left-color: var(--warn); }
+.notice .paircode {
+  font-family: var(--font-mono); font-size: 16px; letter-spacing: 0.12em;
+  color: var(--accent); padding: 0 2px;
+}
+.empty {
+  padding: 34px 20px; text-align: center; color: var(--text-secondary);
+  background: var(--surface-1); border: 0.5px dashed var(--border-strong);
+  border-radius: var(--r-ctl); font-size: 13px;
+}
+.empty .hint { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
+.toast-dock { position: fixed; right: 20px; bottom: 20px; z-index: 200; display: flex; flex-direction: column; gap: 8px; }
+.toast {
+  background: var(--toast-bg); color: var(--toast-fg);
+  border: 0.5px solid var(--border-strong);
+  border-radius: var(--r-ctl); padding: 9px 14px; font-size: 12.5px;
+  max-width: 380px; animation: rise 220ms cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+.toast.is-fault { border-color: var(--fault); }
+@keyframes rise { from { transform: translateY(8px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* ---------- 过滤条 ---------- */
+.filterbar { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; align-items: center; }
+.seg { display: inline-flex; border: var(--hairline-strong); border-radius: var(--r-ctl); overflow: hidden; background: var(--surface-1); }
+.seg button {
+  appearance: none; border: none; cursor: pointer;
+  font-family: var(--font-mono); font-size: 11.5px;
+  color: var(--text-secondary); background: transparent;
+  padding: 5px 11px; border-right: var(--hairline);
+}
+.seg button:last-child { border-right: none; }
+.seg button:hover { background: var(--surface-2); color: var(--text-primary); }
+.seg button[aria-pressed="true"] { background: var(--accent-tint); color: var(--accent-ink); }
+.fb-input {
+  font-family: var(--font-mono); font-size: 12px; color: var(--text-primary);
+  background: var(--surface-1); border: var(--hairline-strong);
+  border-radius: var(--r-ctl); padding: 5px 9px;
+}
+.fb-input::placeholder { color: var(--text-muted); }
+.fb-label { font-size: 11.5px; color: var(--text-muted); }
+
+/* ---------- 抽屉(静态示意)与轨迹 ---------- */
+.drawer-demo { background: var(--surface-2); border: var(--hairline); border-radius: var(--r-ctl); padding: 16px 18px; }
+.kv { display: grid; grid-template-columns: 120px 1fr; gap: 6px 14px; font-size: 12.5px; }
+.kv dt { color: var(--text-secondary); }
+.kv dd { margin: 0; font-family: var(--font-mono); font-size: 12px; word-break: break-all; }
+.trail { list-style: none; margin: 10px 0 0; padding: 0; }
+.trail li { display: grid; grid-template-columns: 52px 16px 1fr; gap: 8px; padding: 4.5px 0; font-size: 12.5px; align-items: baseline; position: relative; }
+.trail .t { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); }
+.trail .node { position: relative; top: 1px; }
+.trail .node::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--text-secondary); }
+.trail li:not(:last-child) .node::after {
+  content: ''; position: absolute; left: 3.5px; top: 11px; bottom: -8px;
+  width: 1px; background: var(--border-strong);
+}
+.trail li.warn .node::before { background: var(--warn); }
+.trail li.fault .node::before { background: var(--fault); }
+.trail li.pending .node::before { background: var(--surface-2); border: 1.5px solid var(--idle); }
+.trail .code { font-family: var(--font-mono); font-size: 11.5px; color: var(--text-primary); }
+.trail li.fault .code { color: var(--fault); }
+.trail .sub { color: var(--text-muted); font-size: 11.5px; }
+pre.codeblock {
+  font-family: var(--font-mono); font-size: 11.5px; line-height: 1.6;
+  background: var(--surface-2); border: var(--hairline);
+  border-radius: var(--r-ctl); padding: 10px 13px; overflow-x: auto;
+  margin: 10px 0 0; white-space: pre-wrap; word-break: break-all;
+}
+
+/* ---------- 指令展开行 ---------- */
+tr.cmd-detail td { background: var(--surface-2); padding: 0; }
+.detail { padding: 14px 16px 16px; display: grid; gap: 14px; }
+.detail-head { display: flex; align-items: center; gap: 8px; }
+.detail-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+@media (max-width: 1080px) { .detail-grid { grid-template-columns: 1fr; } }
+
+/* ---------- 表单 ---------- */
+.field { display: flex; flex-direction: column; gap: 4px; }
+.field > label { font-size: 12px; color: var(--text-secondary); }
+.field input, .field select, .field textarea {
+  font-family: var(--font-ui); font-size: 13px; color: var(--text-primary);
+  border: var(--hairline-strong); border-radius: var(--r-ctl);
+  background: var(--surface-1); padding: 6.5px 10px; width: 100%;
+}
+.field textarea { font-family: var(--font-mono); font-size: 12px; }
+.field .field-hint { font-size: 11.5px; color: var(--text-muted); }
+.field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.check { display: inline-flex; gap: 7px; align-items: center; font-size: 12.5px; color: var(--text-primary); cursor: pointer; }
+.check input { accent-color: var(--accent); }
+
+/* ---------- 分页 ---------- */
+.pager { display: flex; align-items: center; gap: 8px; justify-content: flex-end; margin-top: 10px; font-size: 12px; color: var(--text-secondary); }
+.pager .pages { display: inline-flex; border: var(--hairline-strong); border-radius: var(--r-ctl); overflow: hidden; }
+.pager .pages button {
+  appearance: none; border: none; border-right: var(--hairline); cursor: pointer;
+  background: transparent; font-family: var(--font-mono); font-size: 11.5px;
+  color: var(--text-secondary); padding: 3px 9px;
+}
+.pager .pages button:last-child { border-right: none; }
+.pager .pages button:hover { background: var(--surface-2); }
+.pager .pages button[aria-current="page"] { background: var(--accent-tint); color: var(--accent-ink); }
+
+/* ---------- 审批卡 ---------- */
+.appr-card { background: var(--surface-1); border: var(--hairline); border-radius: var(--r-card); padding: 18px 20px; }
+.appr-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; }
+.appr-head .id { font-family: var(--font-mono); font-size: 13px; }
+.appr-head .meta { margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); }
+.appr-line { font-size: 12.5px; color: var(--text-secondary); }
+.appr-line b { color: var(--text-primary); font-weight: 500; }
+.appr-actions { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
+.appr-actions .fb-input { flex: 1; }
+</style>
+</head>
+<body>
+
+<!-- 手绘极简图标:1.5px 描边,24 视窗,无填充 -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-gauge" viewBox="0 0 24 24"><path class="ic" d="M5.5 19a8.5 8.5 0 1 1 13 0"/><path class="ic" d="M12 15.5 15.8 10"/><circle class="ic" cx="12" cy="15.5" r="1"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect class="ic" x="7" y="3" width="10" height="18" rx="2.5"/><path class="ic" d="M11 17.5h2"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle class="ic" cx="12" cy="12" r="8.5"/><path class="ic" d="M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path class="ic" d="m12 4 8 4-8 4-8-4z"/><path class="ic" d="m4 12 8 4 8-4"/><path class="ic" d="m4 16 8 4 8-4"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect class="ic" x="3.5" y="5" width="17" height="14" rx="2"/><path class="ic" d="m7.5 10 2.5 2-2.5 2"/><path class="ic" d="M12.5 14h4"/></symbol>
+    <symbol id="i-queue" viewBox="0 0 24 24"><path class="ic" d="M4 6.5h16M4 12h11M4 17.5h16"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path class="ic" d="M12 3.5 19 6v5c0 4.6-3 7.6-7 9.2-4-1.6-7-4.6-7-9.2V6z"/><path class="ic" d="m9.3 11.8 2 2 3.6-3.8"/></symbol>
+    <symbol id="i-outbound" viewBox="0 0 24 24"><path class="ic" d="M13 5H6.5A1.5 1.5 0 0 0 5 6.5v11A1.5 1.5 0 0 0 6.5 19H13"/><path class="ic" d="M10.5 12H20"/><path class="ic" d="m16.5 8 4 4-4 4"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path class="ic" d="M7 3.5h7l4 4V20.5H7z"/><path class="ic" d="M14 3.5v4h4"/><path class="ic" d="M10 12.5h5M10 16h5"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path class="ic" d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle class="ic" cx="12" cy="12" r="2.5"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path class="ic" d="M4 7h16M4 12h16M4 17h16"/><circle class="ic" cx="9" cy="7" r="1.8"/><circle class="ic" cx="15" cy="12" r="1.8"/><circle class="ic" cx="7.5" cy="17" r="1.8"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle class="ic" cx="11" cy="11" r="6"/><path class="ic" d="m15.5 15.5 4.5 4.5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle class="ic" cx="12" cy="12" r="4"/><path class="ic" d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path class="ic" d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path class="ic" d="M20 12a8 8 0 1 1-2.4-5.7"/><path class="ic" d="M20 4v4.5h-4.5"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path class="ic" d="M9.5 5.5v13M14.5 5.5v13"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path class="ic" d="M8.5 5.8v12.4L18.5 12z"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path class="ic" d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path class="ic" d="m5.5 12.5 4.5 4.5 9-11"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect class="ic" x="9" y="9" width="11" height="11" rx="2"/><path class="ic" d="M5.5 15V6.5A2 2 0 0 1 7.5 4.5H16"/></symbol>
+    <symbol id="i-chev" viewBox="0 0 24 24"><path class="ic" d="m7 10 5 5 5-5"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle class="ic" cx="8" cy="14.5" r="4"/><path class="ic" d="m11 11.5 9-9M17 4l2.5 2.5M14.5 6.5 17 9"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ 预览稿书档条(非产品界面) ============ -->
+<header class="pv-bar">
+  <div class="pv-brand">
+    <span class="mark">WorkTool</span>
+    <span class="sub">admin-next v2 2026-11-20</span>
+  </div>
+  <nav class="pv-nav" aria-label="屏导航">
+    <a href="#scr-1"><span class="no">①</span>总览</a>
+    <a href="#scr-2"><span class="no">②</span>设备</a>
+    <a href="#scr-3"><span class="no">③</span>指令</a>
+    <a href="#scr-4"><span class="no">④</span>审批</a>
+  </nav>
+  <button class="tgl" id="themeToggle" aria-pressed="false" aria-label="切换深浅主题">
+    <svg class="i i-sm ic-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+    <svg class="i i-sm ic-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+    <span class="lab-light">深色</span>
+    <span class="lab-dark">浅色</span>
+  </button>
+</header>
+
+<main class="pv">
+
+<!-- ============================================================
+     屏 ① 总览
+     ============================================================ -->
+<section class="pv-item" id="scr-1">
+  <div class="pv-note">
+    <span class="no">屏 ①</span><span class="name">总览</span>
+    <span class="route">GET /overview</span>
+  </div>
+  <div class="frame">
+    <nav class="spine" aria-label="主导航">
+      <div class="spine-brand"><span class="mark">WorkTool</span><span class="sub">admin</span></div>
+      <div class="capsule"><span class="dot dot-ok" aria-hidden="true"></span><span>在线 <b class="num ta-l">1</b>/<span class="num ta-l">2</span></span></div>
+      <a class="nav active" href="#scr-1"><svg class="i" aria-hidden="true"><use href="#i-gauge"/></svg>总览</a>
+      <div class="spine-group">设备</div>
+      <a class="nav" href="#scr-2"><svg class="i" aria-hidden="true"><use href="#i-phone"/></svg>设备</a>
+      <a class="nav" href="#scr-1"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg>定时任务</a>
+      <a class="nav" href="#scr-1"><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg>批次</a>
+      <div class="spine-group">调度</div>
+      <a class="nav" href="#scr-3"><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg>指令</a>
+      <a class="nav" href="#scr-3"><svg class="i" aria-hidden="true"><use href="#i-queue"/></svg>队列<span class="nav-count">3</span></a>
+      <a class="nav" href="#scr-4"><svg class="i" aria-hidden="true"><use href="#i-shield"/></svg>审批<span class="nav-count">1</span></a>
+      <div class="spine-group">观测</div>
+      <a class="nav" href="#scr-1"><svg class="i" aria-hidden="true"><use href="#i-outbound"/></svg>回调</a>
+      <a class="nav" href="#scr-1"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>日志与审计</a>
+      <a class="nav" href="#scr-1"><svg class="i" aria-hidden="true"><use href="#i-eye"/></svg>采集观测</a>
+      <div class="spine-group">设置</div>
+      <a class="nav" href="#scr-1"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg>设置</a>
+      <div class="spine-foot">
+        <div class="ln mono">server 0.1.0-lab-a40ef18</div>
+      </div>
+    </nav>
+    <div class="main">
+      <header class="topbar">
+        <h1>总览</h1><span class="crumb">/ overview</span>
+        <span class="topbar-spacer"></span>
+        <span class="jump"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input placeholder="跳转…" aria-label="页面跳转"></span>
+        <span class="kbd">Ctrl K</span>
+        <span class="env-chip">lab</span>
+      </header>
+      <div class="content">
+        <div class="page-head">
+          <h2>总览</h2>
+          <span class="page-sub">8s 自动刷新</span>
+          <span class="spacer"></span>
+          <span class="fresh">同步于 <span class="num ta-l">14:32:07</span>
+            <button class="btn btn-icon" data-demo="已刷新(演示)" aria-label="手动刷新"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+          </span>
+        </div>
+
+        <div class="panel" style="padding:14px 16px 8px">
+          <div class="panel-title">设备 <span class="cnt">2 台</span></div>
+          <div class="fleet-band">
+            <a class="fleet-cell" href="#scr-2" title="客服主号机 wtdev-7f3a91c2e4d8">
+              <div class="fc-name">客服主号机</div>
+              <div class="fc-id">wtdev-7f3a91c2</div>
+              <div class="fc-bars" aria-hidden="true"><i style="height:9px"></i><i style="height:13px"></i><i style="height:6px"></i><i style="height:15px"></i><i style="height:11px"></i><i style="height:17px"></i><i style="height:8px"></i><i style="height:14px"></i><i style="height:10px"></i></div>
+              <div class="fc-row"><span class="glyph g-run">在线</span><span class="ago">3m 前</span></div>
+            </a>
+            <a class="fleet-cell is-off" href="#scr-2" title="社群值班机 wtdev-b28e60f1a973">
+              <div class="fc-name">社群值班机</div>
+              <div class="fc-id">wtdev-b28e60f1</div>
+              <div class="fc-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="fc-row"><span class="glyph g-idle">已暂停</span><span class="ago">2h 前</span></div>
+            </a>
+          </div>
+        </div>
+
+        <div class="section-gap"></div>
+        <div class="gates">
+          <a class="gate gate-link is-warm" href="#scr-4">
+            <div class="g-label">待审批</div>
+            <div class="g-num">1</div>
+            <div class="g-sub">最长等待 6m</div>
+          </a>
+          <div class="gate is-warm">
+            <div class="g-label">排队指令</div>
+            <div class="g-num">3</div>
+            <div class="g-sub">最老 9s</div>
+          </div>
+          <div class="gate">
+            <div class="g-label">待投递回调</div>
+            <div class="g-num">1</div>
+            <div class="g-sub">重试 1/2/4s</div>
+          </div>
+          <div class="gate is-hot">
+            <div class="g-label">今日错误率</div>
+            <div class="g-num">4.2%</div>
+            <div class="g-sub">24 条中 1 失败</div>
+          </div>
+        </div>
+
+        <div class="section-gap"></div>
+        <div class="panel" style="padding:0;overflow:auto">
+          <div style="padding:14px 18px 0">
+            <div class="panel-title" style="margin:0">最近回调</div>
+          </div>
+          <table class="ledger" style="margin-top:10px">
+            <thead><tr>
+              <th>时间</th><th>类型</th><th>指令</th><th>投递</th><th class="num">重试</th><th>最后错误</th>
+            </tr></thead>
+            <tbody>
+              <tr><td class="num ta-l" style="text-align:left">14:31:02</td><td><span class="tag">command.result</span></td><td><a class="mono" href="#scr-3" style="font-size:12px">cmd-9b41f6e75c</a></td><td><span class="glyph g-ok">已投递</span></td><td class="num">1</td><td><span class="soft mono" style="font-size:11.5px">—</span></td></tr>
+              <tr><td class="num ta-l" style="text-align:left">14:26:13</td><td><span class="tag">approval.requested</span></td><td><a class="mono" href="#scr-4" style="font-size:12px">cmd-9f30c2ab51</a></td><td><span class="glyph g-ok">已投递</span></td><td class="num">1</td><td><span class="soft mono" style="font-size:11.5px">—</span></td></tr>
+              <tr><td class="num ta-l" style="text-align:left">09:20:10</td><td><span class="tag">command.result</span></td><td><a class="mono" href="#scr-3" style="font-size:12px">cmd-e80516cf43</a></td><td><span class="glyph g-warn">重试中</span></td><td class="num">6</td><td><span class="mono muted" style="font-size:11.5px">502 Bad Gateway,每 5m 重试</span></td></tr>
+              <tr><td class="num ta-l" style="text-align:left">11-19 22:23:40</td><td><span class="tag">command.result</span></td><td><a class="mono" href="#scr-3" style="font-size:12px">cmd-3d77aa9b28</a></td><td><span class="glyph g-ok">已投递</span></td><td class="num">1</td><td><span class="soft mono" style="font-size:11.5px">—</span></td></tr>
+              <tr><td class="num ta-l" style="text-align:left">11-19 20:12:31</td><td><span class="tag">command.result</span></td><td><a class="mono" href="#scr-3" style="font-size:12px">cmd-a46d2b98f7</a></td><td><span class="glyph g-ok">已投递</span></td><td class="num">1</td><td><span class="soft mono" style="font-size:11.5px">—</span></td></tr>
+              <tr><td class="num ta-l" style="text-align:left">11-17 16:05:58</td><td><span class="tag">session.flush</span></td><td><span class="soft mono" style="font-size:12px">—</span></td><td><span class="glyph g-ok">已投递</span></td><td class="num">1</td><td><span class="soft mono" style="font-size:11.5px">—</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================
+     屏 ② 设备
+     ============================================================ -->
+<section class="pv-item" id="scr-2" style="margin-top:34px">
+  <div class="pv-note">
+    <span class="no">屏 ②</span><span class="name">设备</span>
+    <span class="route">GET /devices</span>
+  </div>
+  <div class="frame">
+    <nav class="spine" aria-label="主导航">
+      <div class="spine-brand"><span class="mark">WorkTool</span><span class="sub">admin</span></div>
+      <div class="capsule"><span class="dot dot-ok" aria-hidden="true"></span><span>在线 <b class="num ta-l">1</b>/<span class="num ta-l">2</span></span></div>
+      <a class="nav" href="#scr-1"><svg class="i" aria-hidden="true"><use href="#i-gauge"/></svg>总览</a>
+      <div class="spine-group">设备</div>
+      <a class="nav active" href="#scr-2"><svg class="i" aria-hidden="true"><use href="#i-phone"/></svg>设备<span class="nav-count">2</span></a>
+      <a class="nav" href="#scr-2"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg>定时任务</a>
+      <a class="nav" href="#scr-2"><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg>批次</a>
+      <div class="spine-group">调度</div>
+      <a class="nav" href="#scr-3"><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg>指令</a>
+      <a class="nav" href="#scr-3"><svg class="i" aria-hidden="true"><use href="#i-queue"/></svg>队列<span class="nav-count">3</span></a>
+      <a class="nav" href="#scr-4"><svg class="i" aria-hidden="true"><use href="#i-shield"/></svg>审批<span class="nav-count">1</span></a>
+      <div class="spine-group">观测</div>
+      <a class="nav" href="#scr-2"><svg class="i" aria-hidden="true"><use href="#i-outbound"/></svg>回调</a>
+      <a class="nav" href="#scr-2"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>日志与审计</a>
+      <a class="nav" href="#scr-2"><svg class="i" aria-hidden="true"><use href="#i-eye"/></svg>采集观测</a>
+      <div class="spine-group">设置</div>
+      <a class="nav" href="#scr-2"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg>设置</a>
+      <div class="spine-foot">
+        <div class="ln mono">server 0.1.0-lab-a40ef18</div>
+      </div>
+    </nav>
+    <div class="main">
+      <header class="topbar">
+        <h1>设备</h1><span class="crumb">/ devices</span>
+        <span class="topbar-spacer"></span>
+        <span class="jump"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input placeholder="跳转…" aria-label="页面跳转"></span>
+        <span class="kbd">Ctrl K</span>
+        <span class="env-chip">lab</span>
+      </header>
+      <div class="content">
+        <div class="page-head">
+          <h2>设备</h2>
+          <span class="page-sub">共 2 台</span>
+          <span class="spacer"></span>
+          <span class="fresh">同步于 <span class="num ta-l">14:32:11</span>
+            <button class="btn btn-icon" data-demo="已刷新(演示)" aria-label="手动刷新"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+          </span>
+          <button class="btn btn-primary" data-demo="配对码已生成(演示)"><svg class="i i-sm" aria-hidden="true"><use href="#i-key"/></svg>签发配对码</button>
+        </div>
+
+        <div class="notice">
+          配对码 <span class="paircode">F2K7QM</span><span class="muted">,600s 内有效,单次有效</span>
+        </div>
+
+        <div class="ledger-scroll" style="max-height:none">
+          <table class="ledger">
+            <thead><tr>
+              <th>设备</th><th>会话</th><th>状态</th><th>客户端</th><th>企微</th>
+              <th class="num">epoch</th><th class="num">tokenV</th><th>最近会话</th><th>操作</th>
+            </tr></thead>
+            <tbody>
+              <tr>
+                <td><b>客服主号机</b><div class="cell-sub mono">wtdev-7f3a91c2e4d8</div></td>
+                <td><span class="glyph g-run">在线</span></td>
+                <td><span class="glyph g-ok">active</span></td>
+                <td><span class="mono" style="font-size:12px">0.1.0-lab-a40ef18</span><div class="cell-sub mono">报于 11-19 18:40</div></td>
+                <td><span class="mono" style="font-size:12px">5.0.13</span></td>
+                <td class="num">14</td><td class="num">3</td>
+                <td><span class="num ta-l" style="text-align:left">3m 前</span></td>
+                <td><span style="display:inline-flex;gap:6px">
+                  <button class="btn btn-sm" data-demo="已暂停(演示)"><svg class="i i-sm" aria-hidden="true"><use href="#i-pause"/></svg>暂停</button>
+                  <button class="btn btn-sm btn-danger" data-demo="已解绑(演示)"><svg class="i i-sm" aria-hidden="true"><use href="#i-x"/></svg>解绑</button>
+                </span></td>
+              </tr>
+              <tr>
+                <td><b>社群值班机</b><div class="cell-sub mono">wtdev-b28e60f1a973</div></td>
+                <td><span class="glyph g-idle">离线</span></td>
+                <td><span class="glyph g-warn">paused</span></td>
+                <td><span class="mono" style="font-size:12px">0.1.0-lab-a40ef18</span><div class="cell-sub mono">报于 11-20 09:12</div></td>
+                <td><span class="mono" style="font-size:12px">5.0.13</span></td>
+                <td class="num">9</td><td class="num">2</td>
+                <td><span class="num ta-l" style="text-align:left">2h 前</span></td>
+                <td><span style="display:inline-flex;gap:6px">
+                  <button class="btn btn-sm" data-demo="已恢复(演示)"><svg class="i i-sm" aria-hidden="true"><use href="#i-play"/></svg>恢复</button>
+                  <button class="btn btn-sm btn-danger" data-demo="已解绑(演示)"><svg class="i i-sm" aria-hidden="true"><use href="#i-x"/></svg>解绑</button>
+                </span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="section-gap"></div>
+        <div class="drawer-demo">
+          <div style="display:flex;align-items:baseline;gap:10px;margin-bottom:12px">
+            <h3>客服主号机</h3>
+            <span style="margin-left:auto"><button class="btn btn-icon" data-demo="静态示意(演示)" aria-label="关闭抽屉"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></span>
+          </div>
+          <dl class="kv">
+            <dt>设备 ID</dt><dd>wtdev-7f3a91c2e4d8</dd>
+            <dt>绑定机器人</dt><dd>wxid_168703a2</dd>
+            <dt>状态</dt><dd style="font-family:var(--font-ui)"><span class="glyph g-ok">active</span></dd>
+            <dt>会话</dt><dd style="font-family:var(--font-ui)"><span class="glyph g-run">在线</span></dd>
+            <dt>tokenVersion</dt><dd>3</dd>
+            <dt>epoch</dt><dd>14</dd>
+            <dt>配对于</dt><dd>2026-10-03 11:24</dd>
+            <dt>客户端 / 企微</dt><dd>0.1.0-lab-a40ef18 / 5.0.13</dd>
+          </dl>
+          <div style="margin-top:14px;display:flex;gap:8px">
+            <button class="btn" data-demo="已暂停(演示)"><svg class="i i-sm" aria-hidden="true"><use href="#i-pause"/></svg>暂停</button>
+            <button class="btn btn-danger" data-demo="已解绑(演示)"><svg class="i i-sm" aria-hidden="true"><use href="#i-x"/></svg>解绑</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================
+     屏 ③ 指令
+     ============================================================ -->
+<section class="pv-item" id="scr-3" style="margin-top:34px">
+  <div class="pv-note">
+    <span class="no">屏 ③</span><span class="name">指令</span>
+    <span class="route">GET /commands</span>
+  </div>
+  <div class="frame">
+    <nav class="spine" aria-label="主导航">
+      <div class="spine-brand"><span class="mark">WorkTool</span><span class="sub">admin</span></div>
+      <div class="capsule"><span class="dot dot-ok" aria-hidden="true"></span><span>在线 <b class="num ta-l">1</b>/<span class="num ta-l">2</span></span></div>
+      <a class="nav" href="#scr-1"><svg class="i" aria-hidden="true"><use href="#i-gauge"/></svg>总览</a>
+      <div class="spine-group">设备</div>
+      <a class="nav" href="#scr-2"><svg class="i" aria-hidden="true"><use href="#i-phone"/></svg>设备<span class="nav-count">2</span></a>
+      <a class="nav" href="#scr-3"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg>定时任务</a>
+      <a class="nav" href="#scr-3"><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg>批次</a>
+      <div class="spine-group">调度</div>
+      <a class="nav active" href="#scr-3"><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg>指令</a>
+      <a class="nav" href="#scr-3"><svg class="i" aria-hidden="true"><use href="#i-queue"/></svg>队列<span class="nav-count">3</span></a>
+      <a class="nav" href="#scr-4"><svg class="i" aria-hidden="true"><use href="#i-shield"/></svg>审批<span class="nav-count">1</span></a>
+      <div class="spine-group">观测</div>
+      <a class="nav" href="#scr-3"><svg class="i" aria-hidden="true"><use href="#i-outbound"/></svg>回调</a>
+      <a class="nav" href="#scr-3"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>日志与审计</a>
+      <a class="nav" href="#scr-3"><svg class="i" aria-hidden="true"><use href="#i-eye"/></svg>采集观测</a>
+      <div class="spine-group">设置</div>
+      <a class="nav" href="#scr-3"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg>设置</a>
+      <div class="spine-foot">
+        <div class="ln mono">server 0.1.0-lab-a40ef18</div>
+      </div>
+    </nav>
+    <div class="main">
+      <header class="topbar">
+        <h1>指令</h1><span class="crumb">/ commands</span>
+        <span class="topbar-spacer"></span>
+        <span class="jump"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input placeholder="跳转…" aria-label="页面跳转"></span>
+        <span class="kbd">Ctrl K</span>
+        <span class="env-chip">lab</span>
+      </header>
+      <div class="content">
+        <div class="page-head">
+          <h2>指令</h2>
+          <span class="page-sub">时间倒序</span>
+          <span class="spacer"></span>
+          <span class="fresh">同步于 <span class="num ta-l">14:32:15</span>
+            <button class="btn btn-icon" data-demo="已刷新(演示)" aria-label="手动刷新"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+          </span>
+        </div>
+
+        <div class="filterbar">
+          <span class="seg" role="group" aria-label="按状态过滤" id="cmdFilter">
+            <button aria-pressed="true" data-f="all">全部</button>
+            <button aria-pressed="false" data-f="queued">queued</button>
+            <button aria-pressed="false" data-f="dispatching">dispatching</button>
+            <button aria-pressed="false" data-f="succeeded">succeeded</button>
+            <button aria-pressed="false" data-f="failed">failed</button>
+          </span>
+          <span class="fb-label">指令</span><select class="fb-input" style="width:230px" aria-label="按指令过滤"><option>全部类型</option><optgroup label="消息·发送"><option>发送文本消息(203)</option><option>引用回复消息(204)</option></optgroup><optgroup label="查询"><option>查询群信息(按名单)(501)</option><option>查询好友列表(502)</option></optgroup></select>
+          <span class="fb-label">目标</span><input class="fb-input" style="width:170px" placeholder="deviceId" aria-label="按目标过滤">
+          <span class="fb-label" style="margin-left:auto" id="cmdCount">8 条</span>
+        </div>
+
+        <div class="ledger-scroll">
+          <table class="ledger">
+            <thead><tr>
+              <th>指令</th><th class="num" style="text-align:left">指令类型</th><th>目标</th><th>状态</th><th>风险</th>
+              <th class="num">执行码</th><th>创建</th><th>终态时间</th>
+            </tr></thead>
+            <tbody>
+              <tr class="cmd" data-state="queued">
+                <td><span class="mono" style="font-size:12px">cmd-7c19e0f2ab</span></td>
+                <td><b style="font-weight:500">批量发送</b> <span class="tag">229</span></td>
+                <td><span class="mono muted" style="font-size:12px">wtdev-7f3a…</span></td>
+                <td><span class="glyph g-idle">排队中</span></td>
+                <td><span class="muted" style="font-size:12px">只读</span></td>
+                <td class="num">—</td>
+                <td><span class="mono muted" style="font-size:11.5px">14:31:58</span></td>
+                <td><span class="mono muted" style="font-size:11.5px">—</span></td>
+              </tr>
+              <tr class="cmd" data-state="dispatching">
+                <td><span class="mono" style="font-size:12px">cmd-52a80c3d91</span></td>
+                <td><b style="font-weight:500">新消息读取上报</b> <span class="tag">101</span></td>
+                <td><span class="mono muted" style="font-size:12px">wtdev-7f3a…</span></td>
+                <td><span class="glyph g-run">执行中</span></td>
+                <td><span class="muted" style="font-size:12px">低风险写</span></td>
+                <td class="num">—</td>
+                <td><span class="mono muted" style="font-size:11.5px">14:30:12</span></td>
+                <td><span class="mono muted" style="font-size:11.5px">—</span></td>
+              </tr>
+              <tr class="cmd" data-state="succeeded">
+                <td><span class="mono" style="font-size:12px">cmd-9b41f6e75c</span></td>
+                <td><b style="font-weight:500">发送文本消息</b> <span class="tag">203</span></td>
+                <td><span class="mono muted" style="font-size:12px">wtdev-7f3a…</span></td>
+                <td><span class="glyph g-ok">成功</span></td>
+                <td><span class="muted" style="font-size:12px">只读</span></td>
+                <td class="num">—</td>
+                <td><span class="mono muted" style="font-size:11.5px">14:28:40</span></td>
+                <td><span class="mono muted" style="font-size:11.5px">14:29:07</span></td>
+              </tr>
+              <tr class="cmd" data-state="succeeded">
+                <td><span class="mono" style="font-size:12px">cmd-3d77aa9b28</span></td>
+                <td><b style="font-weight:500">清空待执行队列</b> <span class="tag">304</span></td>
+                <td><span class="mono muted" style="font-size:12px">wtdev-7f3a…</span></td>
+                <td><span class="glyph g-ok">成功</span> <span class="tag tag-acc">经审批</span></td>
+                <td><span class="muted" style="font-size:12px">高风险</span></td>
+                <td class="num">—</td>
+                <td><span class="mono muted" style="font-size:11.5px">11-19 22:22:47</span></td>
+                <td><span class="mono muted" style="font-size:11.5px">11-19 22:23:31</span></td>
+              </tr>
+              <tr class="cmd" data-state="failed" id="rowFailed">
+                <td>
+                  <span style="display:inline-flex;align-items:center;gap:6px">
+                    <button class="btn btn-icon" data-x aria-expanded="true" aria-label="展开或收起详情" style="padding:2px"><svg class="i i-sm" aria-hidden="true" style="transform:rotate(180deg)"><use href="#i-chev"/></svg></button>
+                    <span class="mono" style="font-size:12px">cmd-e80516cf43</span>
+                  </span>
+                </td>
+                <td><b style="font-weight:500">发送文本消息</b> <span class="tag">203</span></td>
+                <td><span class="mono muted" style="font-size:12px">wtdev-b28e…</span></td>
+                <td><span class="glyph g-fault">失败</span></td>
+                <td><span class="muted" style="font-size:12px">只读</span></td>
+                <td class="num fault-text">3021</td>
+                <td><span class="mono muted" style="font-size:11.5px">09:19:03</span></td>
+                <td><span class="mono muted" style="font-size:11.5px">09:19:44</span></td>
+              </tr>
+              <tr class="cmd-detail" id="rowFailedDetail">
+                <td colspan="8">
+                  <div class="detail">
+                    <div class="detail-head">
+                      <span class="glyph g-fault">失败</span>
+                      <span class="tag tag-fault">errCode 3021</span>
+                      <span class="tag">发送文本消息 203</span>
+                      <span class="tag">L1 白名单</span>
+                    </div>
+                    <div class="detail-grid">
+                      <div>
+                        <dl class="kv">
+                          <dt>指令 ID</dt><dd>cmd-e80516cf437a5d29 <button class="btn btn-icon i-sm" data-copy="cmd-e80516cf437a5d29" aria-label="复制指令 ID" style="padding:1px"><svg class="i i-sm" aria-hidden="true"><use href="#i-copy"/></svg></button></dd>
+                          <dt>目标</dt><dd>wtdev-b28e60f1a973 社群值班机</dd>
+                          <dt>创建</dt><dd>2026-11-20 09:19:03</dd>
+                          <dt>终态</dt><dd>2026-11-20 09:19:44 failed</dd>
+                          <dt>设备执行码</dt><dd class="fault-text">3021</dd>
+                          <dt>最后错误</dt><dd class="fault-text">会话在执行中断开</dd>
+                        </dl>
+                      </div>
+                      <div>
+                        <div class="panel-title" style="margin:0 0 2px">轨迹</div>
+                        <ul class="trail">
+                          <li><span class="t">09:19:03</span><span class="node" aria-hidden="true"></span><span><span class="code">E01</span> 受理</span></li>
+                          <li><span class="t">09:19:03</span><span class="node" aria-hidden="true"></span><span><span class="code">E02</span> 风险分级 <span class="sub">L1 放行</span></span></li>
+                          <li><span class="t">09:19:04</span><span class="node" aria-hidden="true"></span><span><span class="code">E03</span> 入队 <span class="sub">前方 2 条</span></span></li>
+                          <li><span class="t">09:19:21</span><span class="node" aria-hidden="true"></span><span><span class="code">E05</span> 下发 <span class="sub">v2 网关</span></span></li>
+                          <li><span class="t">09:19:24</span><span class="node" aria-hidden="true"></span><span><span class="code">E06</span> 设备确认 <span class="sub">ACK b28e60f1</span></span></li>
+                          <li><span class="t">09:19:26</span><span class="node" aria-hidden="true"></span><span><span class="code">E08</span> 开始执行 <span class="sub">0.1.0-lab-a40ef18</span></span></li>
+                          <li class="warn"><span class="t">09:19:41</span><span class="node" aria-hidden="true"></span><span><span class="code">E10</span> 心跳丢失 <span class="sub">连续 3 次未达</span></span></li>
+                          <li class="fault"><span class="t">09:19:44</span><span class="node" aria-hidden="true"></span><span><span class="code">E11</span> 终态 <span class="sub">failed 3021</span></span></li>
+                        </ul>
+                      </div>
+                    </div>
+                    <pre class="codeblock">{
+  "groupId": "wrOc7b2f8e91",
+  "content": "下午到的先别发,等我确认单号",
+  "delayMs": 500
+}</pre>
+                  </div>
+                </td>
+              </tr>
+              <tr class="cmd" data-state="succeeded">
+                <td><span class="mono" style="font-size:12px">cmd-a46d2b98f7</span></td>
+                <td><b style="font-weight:500">查询群信息(按名单)</b> <span class="tag">501</span></td>
+                <td><span class="mono muted" style="font-size:12px">wtdev-b28e…</span></td>
+                <td><span class="glyph g-ok">成功</span> <span class="tag tag-dry">dry-run</span></td>
+                <td><span class="muted" style="font-size:12px">只读</span></td>
+                <td class="num">—</td>
+                <td><span class="mono muted" style="font-size:11.5px">11-19 20:12:21</span></td>
+                <td><span class="mono muted" style="font-size:11.5px">11-19 20:12:22</span></td>
+              </tr>
+              <tr class="cmd" data-state="succeeded">
+                <td><span class="mono" style="font-size:12px">cmd-08fa37c5d2</span></td>
+                <td><b style="font-weight:500">引用回复消息</b> <span class="tag">204</span></td>
+                <td><span class="mono muted" style="font-size:12px">wtdev-b28e…</span></td>
+                <td><span class="glyph g-ok">成功</span></td>
+                <td><span class="muted" style="font-size:12px">低风险写</span></td>
+                <td class="num">—</td>
+                <td><span class="mono muted" style="font-size:11.5px">11-19 18:05:19</span></td>
+                <td><span class="mono muted" style="font-size:11.5px">11-19 18:05:52</span></td>
+              </tr>
+              <tr class="cmd" data-state="failed">
+                <td><span class="mono" style="font-size:12px">cmd-c31b84e6aa</span></td>
+                <td><b style="font-weight:500">删除联系人</b> <span class="tag">234</span></td>
+                <td><span class="mono muted" style="font-size:12px">wtdev-7f3a…</span></td>
+                <td><span class="glyph g-fault">已驳回</span></td>
+                <td><span class="muted" style="font-size:12px">只读</span></td>
+                <td class="num">—</td>
+                <td><span class="mono muted" style="font-size:11.5px">11-19 17:58:33</span></td>
+                <td><span class="mono muted" style="font-size:11.5px">11-19 17:59:01</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="pager">
+          <span>共 24 条,每页 8</span>
+          <span class="pages">
+            <button data-demo="翻页不可用(演示)" aria-label="上一页">‹</button>
+            <button aria-current="page">1</button>
+            <button data-demo="翻页不可用(演示)">2</button>
+            <button data-demo="翻页不可用(演示)">3</button>
+            <button data-demo="翻页不可用(演示)" aria-label="下一页">›</button>
+          </span>
+        </div>
+
+        <div class="section-gap"></div>
+        <div class="panel">
+          <div class="panel-title">下发指令</div>
+          <div class="field-row">
+            <div class="field">
+              <label for="f-target">目标设备 ID</label>
+              <input id="f-target" class="mono" value="wtdev-7f3a91c2e4d8">
+            </div>
+            <div class="field">
+              <label for="f-type">指令类型</label>
+              <select id="f-type">
+                <option>203 群发消息(L1)</option>
+                <option>101 心跳探活(L0)</option>
+                <option>305 定向触达(L2 审批)</option>
+              </select>
+            </div>
+          </div>
+          <div class="field" style="margin-top:12px">
+            <label for="f-params">参数 JSON</label>
+            <textarea id="f-params" rows="3" spellcheck="false">{
+  "groupId": "wrOc7b2f8e91",
+  "content": "下午到的先别发,等我确认单号",
+  "delayMs": 500
+}</textarea>
+          </div>
+          <div style="display:flex;gap:12px;align-items:center;margin-top:12px">
+            <label class="check"><input type="checkbox"> dry-run</label>
+            <span style="flex:1"></span>
+            <button class="btn btn-primary" data-demo="已提交(演示)">提交</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================
+     屏 ④ 审批
+     ============================================================ -->
+<section class="pv-item" id="scr-4" style="margin-top:34px">
+  <div class="pv-note">
+    <span class="no">屏 ④</span><span class="name">审批</span>
+    <span class="route">GET /approvals</span>
+  </div>
+  <div class="frame">
+    <nav class="spine" aria-label="主导航">
+      <div class="spine-brand"><span class="mark">WorkTool</span><span class="sub">admin</span></div>
+      <div class="capsule"><span class="dot dot-ok" aria-hidden="true"></span><span>在线 <b class="num ta-l">1</b>/<span class="num ta-l">2</span></span></div>
+      <a class="nav" href="#scr-1"><svg class="i" aria-hidden="true"><use href="#i-gauge"/></svg>总览</a>
+      <div class="spine-group">设备</div>
+      <a class="nav" href="#scr-2"><svg class="i" aria-hidden="true"><use href="#i-phone"/></svg>设备<span class="nav-count">2</span></a>
+      <a class="nav" href="#scr-4"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg>定时任务</a>
+      <a class="nav" href="#scr-4"><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg>批次</a>
+      <div class="spine-group">调度</div>
+      <a class="nav" href="#scr-3"><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg>指令</a>
+      <a class="nav" href="#scr-3"><svg class="i" aria-hidden="true"><use href="#i-queue"/></svg>队列<span class="nav-count">3</span></a>
+      <a class="nav active" href="#scr-4"><svg class="i" aria-hidden="true"><use href="#i-shield"/></svg>审批<span class="nav-count">1</span></a>
+      <div class="spine-group">观测</div>
+      <a class="nav" href="#scr-4"><svg class="i" aria-hidden="true"><use href="#i-outbound"/></svg>回调</a>
+      <a class="nav" href="#scr-4"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>日志与审计</a>
+      <a class="nav" href="#scr-4"><svg class="i" aria-hidden="true"><use href="#i-eye"/></svg>采集观测</a>
+      <div class="spine-group">设置</div>
+      <a class="nav" href="#scr-4"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg>设置</a>
+      <div class="spine-foot">
+        <div class="ln mono">server 0.1.0-lab-a40ef18</div>
+      </div>
+    </nav>
+    <div class="main">
+      <header class="topbar">
+        <h1>审批</h1><span class="crumb">/ approvals</span>
+        <span class="topbar-spacer"></span>
+        <span class="jump"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input placeholder="跳转…" aria-label="页面跳转"></span>
+        <span class="kbd">Ctrl K</span>
+        <span class="env-chip">lab</span>
+      </header>
+      <div class="content">
+        <div class="page-head">
+          <h2>审批</h2>
+          <span class="page-sub">1 件待决</span>
+          <span class="spacer"></span>
+          <span class="fresh">同步于 <span class="num ta-l">14:32:19</span>
+            <button class="btn btn-icon" data-demo="已刷新(演示)" aria-label="手动刷新"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+          </span>
+        </div>
+
+        <div class="appr-card">
+          <div class="appr-head">
+            <span class="id">apr-4c82e9d1b76a</span>
+            <span class="tag tag-warn">L2 审批</span>
+            <span class="meta">创建 14:26:11,等待 6m</span>
+          </div>
+          <div class="appr-line" style="margin-bottom:10px">
+            <b>定向触达 305</b> 客服主号机 <span class="mono soft">wtdev-7f3a91c2</span>
+          </div>
+          <pre class="codeblock" style="margin:0">{
+  "groupId": "wrOc3d91a2c6",
+  "content": "今晚 22 点盘点,期间别出单,有问题群里说",
+  "delayMs": 500
+}</pre>
+          <div class="appr-actions" style="margin-top:14px">
+            <input class="fb-input" placeholder="驳回理由(可选)" aria-label="驳回理由">
+            <button class="btn btn-primary" data-demo="已批准(演示)"><svg class="i i-sm" aria-hidden="true"><use href="#i-check"/></svg>批准</button>
+            <button class="btn btn-danger" data-demo="已驳回(演示)"><svg class="i i-sm" aria-hidden="true"><use href="#i-x"/></svg>驳回</button>
+          </div>
+        </div>
+
+        <div class="section-gap"></div>
+        <div class="panel" style="padding:0;overflow:auto">
+          <div style="padding:14px 18px 0">
+            <div class="panel-title" style="margin:0">决议历史</div>
+          </div>
+          <table class="ledger" style="margin-top:10px">
+            <thead><tr>
+              <th>审批号</th><th>结果</th><th>风险</th><th>指令摘要</th><th>决议时间</th><th>理由</th>
+            </tr></thead>
+            <tbody>
+              <tr><td><span class="mono" style="font-size:12px">apr-31c8f0a29e</span></td><td><span class="glyph g-ok">已批准</span></td><td><span class="muted" style="font-size:12px">高风险</span></td><td><span class="mono muted" style="font-size:12px">305 wtdev-7f3a…</span></td><td><span class="mono muted" style="font-size:11.5px">11-19 22:25:12</span></td><td><span class="soft">—</span></td></tr>
+              <tr><td><span class="mono" style="font-size:12px">apr-90d47c31bb</span></td><td><span class="glyph g-fault">已驳回</span></td><td><span class="muted" style="font-size:12px">L3 高危</span></td><td><span class="mono muted" style="font-size:12px">311 wtdev-7f3a…</span></td><td><span class="mono muted" style="font-size:11.5px">11-19 17:59:01</span></td><td><span class="muted" style="font-size:12px">话术与白名单不符,重写后再提</span></td></tr>
+              <tr><td><span class="mono" style="font-size:12px">apr-6a21b58f70</span></td><td><span class="glyph g-ok">已批准</span></td><td><span class="muted" style="font-size:12px">高风险</span></td><td><span class="mono muted" style="font-size:12px">305 wtdev-b28e…</span></td><td><span class="mono muted" style="font-size:11.5px">11-18 11:36:05</span></td><td><span class="soft">—</span></td></tr>
+              <tr><td><span class="mono" style="font-size:12px">apr-77b9d3e6c4</span></td><td><span class="glyph g-ok">已批准</span></td><td><span class="muted" style="font-size:12px">高风险</span></td><td><span class="mono muted" style="font-size:12px">305 wtdev-7f3a…</span></td><td><span class="mono muted" style="font-size:11.5px">11-18 09:20:47</span></td><td><span class="soft">—</span></td></tr>
+              <tr><td><span class="mono" style="font-size:12px">apr-52e0a871f9</span></td><td><span class="glyph g-ok">已批准</span></td><td><span class="muted" style="font-size:12px">高风险</span></td><td><span class="mono muted" style="font-size:12px">305 wtdev-7f3a…</span></td><td><span class="mono muted" style="font-size:11.5px">11-17 16:02:19</span></td><td><span class="soft">—</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="pv-foot">
+  <span>瓷白 · 墨字 · 发丝线 · 墨青一处</span>
+  <span>彩色只表状态(实心=已发生 / 描边=未证实)</span>
+  <span>数字一律等宽右对齐</span>
+  <span>四屏 · 亮暗双模式</span>
+</footer>
+
+<div class="toast-dock" id="toastDock" aria-live="polite"></div>
+
+<script>
+/* ---------- 主题切换(纯 class 翻转,两套令牌都已在 CSS 调好) ---------- */
+(function () {
+  var root = document.documentElement;
+  var btn = document.getElementById('themeToggle');
+  function apply(dark) {
+    root.classList.toggle('dark', dark);
+    btn.setAttribute('aria-pressed', String(dark));
+    try { localStorage.setItem('wt-theme', dark ? 'dark' : 'light'); } catch (e) {}
+  }
+  apply(root.classList.contains('dark'));
+  btn.addEventListener('click', function () { apply(!root.classList.contains('dark')); });
+})();
+
+/* ---------- toast(演示稿内一切"危险"动作只弹提示,不真正提交) ---------- */
+(function () {
+  var dock = document.getElementById('toastDock');
+  window.wtToast = function (msg, kind) {
+    var t = document.createElement('div');
+    t.className = 'toast' + (kind === 'fault' ? ' is-fault' : '');
+    t.textContent = msg;
+    dock.appendChild(t);
+    setTimeout(function () { t.remove(); }, 2600);
+  };
+  document.addEventListener('click', function (e) {
+    var el = e.target.closest('[data-demo]');
+    if (el) wtToast(el.getAttribute('data-demo'));
+  });
+})();
+
+/* ---------- 复制 ---------- */
+document.addEventListener('click', function (e) {
+  var el = e.target.closest('[data-copy]');
+  if (!el) return;
+  var v = el.getAttribute('data-copy');
+  function ok() { wtToast('已复制 ' + v.slice(0, 14) + '…'); }
+  function fail() { wtToast('此环境不允许剪贴板,请手动选择复制', 'fault'); }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(v).then(ok, fail);
+  } else fail();
+});
+
+/* ---------- 指令台账:状态过滤(纯前端演示,数据为静态投影) ---------- */
+(function () {
+  var seg = document.getElementById('cmdFilter');
+  if (!seg) return;
+  var rows = document.querySelectorAll('tr.cmd');
+  var count = document.getElementById('cmdCount');
+  var detail = document.getElementById('rowFailedDetail');
+  seg.addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-f]');
+    if (!b) return;
+    seg.querySelectorAll('button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+    var f = b.getAttribute('data-f');
+    var n = 0;
+    rows.forEach(function (r) {
+      var hit = f === 'all' || r.getAttribute('data-state') === f;
+      r.classList.toggle('is-hidden', !hit);
+      if (hit) n++;
+    });
+    count.textContent = n + ' 条';
+    /* 失败行被滤掉时,收起其展开详情 */
+    var failedHit = f === 'all' || f === 'failed';
+    detail.classList.toggle('is-hidden', !failedHit);
+  });
+})();
+
+/* ---------- 指令台账:失败行展开/收起 ---------- */
+(function () {
+  var btn = document.querySelector('[data-x]');
+  if (!btn) return;
+  var detail = document.getElementById('rowFailedDetail');
+  var chev = btn.querySelector('svg');
+  btn.addEventListener('click', function () {
+    var open = detail.classList.toggle('is-hidden') === false;
+    btn.setAttribute('aria-expanded', String(open));
+    chev.style.transform = open ? 'rotate(180deg)' : 'none';
+  });
+})();
+</script>
+</body>
+</html>
