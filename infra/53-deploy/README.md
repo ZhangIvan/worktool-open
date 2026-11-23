@@ -2,8 +2,9 @@
 
 > 适用症状:A 批取证全部 `execution_unknown`(命令事件只有 E01→E03→E17,设备 0.1~3s 已回 query_result 但结果帧不进状态机)、`/readyz` 返回 503(`db: context deadline exceeded`、各泵 stalled)、L2 提交 409「指令冻结」。
 > 已查实的两层病因(详见 `local-private/evidence/2026-11-23/abatch/incident-2026-11-23-freeze.md` 与本文末「诊断依据」):
-> 1. **主机级**:盘 99% 满 → SQLite WAL 无法 checkpoint → 写事务超时(结果帧的多语句事务失败、小写入侥幸成功),12:2x 那次「未登记重启」即同病因。**改码救不了,必须先清盘再优雅重启。**
-> 2. **产品级**:FR-53 冻结没有合规解冻出口(E15 人工裁决调度器在册、admin 无路由)+ A 批本地型未登记被当 L2。已修:`fd8b2fe` 部署件。
+> 1. **主机级**:盘 99% 满 → SQLite WAL 无法 checkpoint → 写事务超时,12:2x 那次「未登记重启」即同病因。**必须先清盘再优雅重启。**
+>    叠加一个**产品缺陷(已修 33bbcfd)**:实时结果路径在结果事务前同步执行 O(保留查询数) 写事务串的保留期 Sweep,失败/超慢即拒结果且仅日志;重连 journal 重放不过 Sweep 照常对账——所以表现为「设备秒回 query_result,exec_result 却迟到 18~90 分钟」。
+> 2. **产品级**:FR-53 冻结没有合规解冻出口(E15 人工裁决调度器在册、admin 无路由)+ A 批本地型未登记被当 L2。已修:`33bbcfd` 部署件。
 
 ## 0. 两把钥匙(一次性,让所有会话直通)
 
@@ -35,11 +36,11 @@ ssh friend@192.168.5.53 "df -h /srv; ls -la /srv/worktool-open/server/worktool.d
 
 ```powershell
 cd C:\Users\ivans\PycharmProjects\WorkTool
-scp local-private/build/wtos-linux-amd64-fd8b2fe friend@192.168.5.53:/srv/worktool-open/server/wtos-r15
+scp local-private/build/wtos-linux-amd64-33bbcfd friend@192.168.5.53:/srv/worktool-open/server/wtos-r15
 scp infra/53-deploy/deploy-53.sh friend@192.168.5.53:/tmp/deploy-53.sh
 ```
 
-部署件身份:`fd8b2fe` / sha256 `c7fdfb8c256f2530beac2d61ea7e3a60d6864d487dddaf4c6acae565189800a3`(在 .53 上脚本会再核一遍)。内容:E15 人工裁决路由 + 102/283/301/302/306 登记 L0(305 维持 L2 门);全仓 `go test ./...` 除已知 flaky 外全绿。
+部署件身份:`33bbcfd` / sha256 `974d7740246f245ee3d4dbeb52f9daad02ad25a2a7109a65e7fcfaf0568592f4`(在 .53 上脚本会再核一遍)。内容:①实时 exec_result 摄入根因面修复(Sweep 节流+尽力而为、毒化容忍、逐行隔离、失败审计)②readyz 新增 `query_retention` 探针 ③E15 人工裁决路由 ④102/283/301/302/306 登记 L0(305 维持 L2 门)。全仓 `go test ./...` 除已知 flaky 外全绿。
 
 ## 3. 重启 / 部署(二选一)
 
@@ -48,12 +49,12 @@ scp infra/53-deploy/deploy-53.sh friend@192.168.5.53:/tmp/deploy-53.sh
 ssh friend@192.168.5.53 "MODE=restart bash /tmp/deploy-53.sh"
 
 # 3B 一步到位:换新二进制并重启(推荐;失败自动回滚到备份二进制)
-ssh friend@192.168.5.53 "MODE=deploy EXPECT_SHA=c7fdfb8c256f2530beac2d61ea7e3a60d6864d487dddaf4c6acae565189800a3 bash /tmp/deploy-53.sh"
+ssh friend@192.168.5.53 "MODE=deploy EXPECT_SHA=974d7740246f245ee3d4dbeb52f9daad02ad25a2a7109a65e7fcfaf0568592f4 bash /tmp/deploy-53.sh"
 ```
 
 脚本行为:盘量预检 → 捕获运行进程的 argv/cwd/env → 备份二进制 → SIGTERM 优雅停机 → 换件 → 原样拉起 → 等 `/healthz`+`/readyz` ready(≤90s)→ 失败自动回滚。**不碰数据库、不伪造任何指令终态。** 可加 `CHECKPOINT=1` 在停机窗口做 `PRAGMA wal_checkpoint(TRUNCATE)`(需 .53 装了 `sqlite3` CLI;WAL 大时耗时数分钟)。
 
-期望输出末行:`OK: healthz ok + readyz ready; pid=… sha256=c7fdfb8c…`。
+期望输出末行:`OK: healthz ok + readyz ready; pid=… sha256=974d7740…`。
 
 ## 4. 部署后验证 + 解冻(会话侧,自动)
 
@@ -77,5 +78,5 @@ ssh friend@192.168.5.53 "cd /srv/worktool-open/server && tail -n 600 server.log 
 
 - 19:44 `/readyz` → `liveness: dead`,`db: context deadline exceeded`,callback_worker/dispatch_pump/cron_loop 全 `stalled`;随后 TLS 直接 EOF。
 - 15:4x~18:44 四轮看门逐条核对:enqueue→dispatch 0.4~0.8s,dispatch→query_result 0.13~3s(status=delivered),命令事件恒为 E01→E03→E17 → 推送可达、端侧已执行,**丢的是结果帧进状态机这一步**。
-- 12:2x 前同二进制 a40ef18 正常(11:35 的 503:succeeded,E05/E09/E10 齐全)→ 非代码回归,是运行环境劣化后暴露的服务端静默丢弃面。
+- 12:2x 前同二进制 a40ef18 正常(11:35 的 503:succeeded,E05/E09/E10 齐全)→ 同一二进制在环境劣化后暴露的结构缺陷:实时路径 `handleOrdinaryResultAfterDispatch→HandleResultFromTarget` 在结果事务前同步 `QueryRetention.Sweep`(lock→capture 清理→全表扫描→逐行 ReleaseTx),失败即 `return err`;重放路径 `reconcileOne` 单事务无 Sweep。outbox 落库时刻是铁证:513 cb5a35ed 的 query_result 行 20:46:21.776(派发后 0.2s),exec_result 行 21:04:41.151(与 E12 同毫秒);E12 全部成批出现在设备重连时刻(17:30:59×5/19:18:07×2/21:04:41×1)。
 - 12:22:14 的 102 行重启后 404 消失 → 那次重启丢了未 checkpoint 的 WAL(盘满/非优雅停机的典型症状)。
