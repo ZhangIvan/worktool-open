@@ -638,6 +638,13 @@ class MainActivity : Activity() {
     private fun showCommandsSegment(catalog: Boolean) {
         commandListView.visibility = if (catalog) View.VISIBLE else View.GONE
         queueContent.visibility = if (catalog) View.GONE else View.VISIBLE
+        // UI v2（R14-M1.2-②）：分段选中染色，与底栏 selectTab 同语法（粗体+pine，未选=石墨）。
+        val segCatalog = findViewById<Button>(R.id.main_cmd_seg_catalog)
+        val segQueue = findViewById<Button>(R.id.main_cmd_seg_queue)
+        segCatalog.setTypeface(null, if (catalog) Typeface.BOLD else Typeface.NORMAL)
+        segCatalog.setTextColor(getColor(if (catalog) R.color.primary else R.color.text_secondary))
+        segQueue.setTypeface(null, if (!catalog) Typeface.BOLD else Typeface.NORMAL)
+        segQueue.setTextColor(getColor(if (!catalog) R.color.primary else R.color.text_secondary))
         if (!catalog) refreshQueueSegment()
     }
 
