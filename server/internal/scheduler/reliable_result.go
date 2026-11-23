@@ -133,7 +133,9 @@ func (s *Service) markQueryReceiptConflictTx(ctx context.Context, tx *sql.Tx, cm
 	// Also cover internal caller-owned terminal paths. Ordinary/reliable owners
 	// independently maintain expiry before entering a transaction that can fail.
 	if err := s.QueryRetention.ReleaseTx(ctx, tx, cmd.CommandID, s.Now()); err != nil {
-		return false, err
+		if err = s.retentionPoisonTolerant(ctx, tx, cmd.CommandID, "conflict_release", err); err != nil {
+			return false, err
+		}
 	}
 	if (r.ErrorCode == 0 && cmd.State == "succeeded") || (r.ErrorCode != 0 && cmd.State == "failed") {
 		return false, nil
@@ -143,7 +145,9 @@ func (s *Service) markQueryReceiptConflictTx(ctx context.Context, tx *sql.Tx, cm
 		return false, err
 	}
 	if err := s.QueryRetention.MarkTerminalConflictTx(ctx, tx, cmd.CommandID, s.Now()); err != nil {
-		return false, err
+		if err = s.retentionPoisonTolerant(ctx, tx, cmd.CommandID, "terminal_conflict", err); err != nil {
+			return false, err
+		}
 	}
 	return true, nil
 }

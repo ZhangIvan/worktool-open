@@ -852,8 +852,16 @@ func (h *Hub) dispatchV2Payload(ctx context.Context, s *v2Session, env *wire.Env
 				h.Log.Printf("gateway: 结果帧缺 commandId（meta.commandId / metaJson.dispatchId）")
 				continue
 			}
+			started := time.Now()
 			if _, err := h.handleOrdinaryResultAfterDispatch(ctx, s.DeviceID, commandID, r); err != nil {
 				h.Log.Printf("gateway: 结果处理 commandId=%s: %v", commandID, err)
+				// 2026-11-23：结果摄入失败此前仅日志——实时 exec_result 被静默丢弃 9 小时
+				// 无从定谳。审计留痕含耗时与错误（会话 ctx 多半已取消，用独立短窗 ctx），
+				// /api/v1/admin/logs/audit 即可区分「慢（拖过读超时）」与「错（确定性拒绝）」。
+				actx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				_ = h.DB.InsertAudit(actx, nil, "result_ingest_rejected", commandID,
+					fmt.Sprintf("err=%q durationMs=%d", err.Error(), time.Since(started).Milliseconds()), now)
+				cancel()
 				if errors.Is(err, scheduler.ErrResultSourceTarget) || errors.Is(err, sqlite.ErrQueryOwnerChanged) || errors.Is(err, sqlite.ErrQueryEventOwnerMissing) {
 					resultOwnerRejected = true
 				}

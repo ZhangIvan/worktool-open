@@ -186,7 +186,7 @@ func (q *QueryRetention) transaction(ctx context.Context, f func(*sql.Tx) error)
 	}
 	defer func() {
 		if rollback := tx.Rollback(); rollback != nil && !errors.Is(rollback, sql.ErrTxDone) {
-			q.poisoned.Store(true)
+			q.poison(errors.Join(err, rollback))
 			err = errors.Join(err, rollback)
 		}
 	}()
@@ -195,9 +195,27 @@ func (q *QueryRetention) transaction(ctx context.Context, f func(*sql.Tx) error)
 	}
 	e = tx.Commit()
 	if e != nil {
-		q.poisoned.Store(true)
+		q.poison(e)
 	}
 	return e
+}
+
+// Poisoned 报告保留面 owner 是否因不确定提交而被持有（此后所有 owner 自有事务
+// fail-closed，须 reopen）。/readyz 据此报 not_ready——2026-11-23 事故：毒化后
+// 实时结果被拒 9 小时且无任何管理面可见信号。
+func (q *QueryRetention) Poisoned() bool { return q.poisoned.Load() }
+
+// poison 置位并首次留审计（best-effort、异步：不阻塞失败路径、不触碰已失败事务）。
+func (q *QueryRetention) poison(reason error) {
+	if !q.poisoned.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = q.db.InsertAudit(ctx, nil, "query_retention_poisoned", "",
+			"uncertain commit; retention owner held until reopen: "+reason.Error(), time.Now().UTC())
+	}()
 }
 func (q *QueryRetention) lock(ctx context.Context, tx *sql.Tx) error {
 	if tx == nil {
@@ -625,9 +643,18 @@ func (q *QueryRetention) SweepTx(ctx context.Context, tx *sql.Tx, now time.Time)
 	if e != nil {
 		return e
 	}
+	// 逐行隔离（2026-11-23）：单行 ReleaseTx 失败不得中止整轮清理——此前任一行
+	// 报错都会让 Sweep 恒败，而实时结果路径把 Sweep 当前置，等于一行坏数据
+	// 拒绝全部实时结果。失败行留审计（每轮仅首行，防刷屏），其余行照常清理。
+	rowFailed := false
 	for _, id := range ids {
 		if e = q.ReleaseTx(ctx, tx, id, now); e != nil {
-			return e
+			if !rowFailed {
+				rowFailed = true
+				_ = q.db.InsertAudit(ctx, tx, "retention_sweep_row_failed", id,
+					"ReleaseTx failed; row skipped this round: "+e.Error(), now)
+			}
+			e = nil
 		}
 	}
 	// Terminal commands that never admitted a result do not leave permanent

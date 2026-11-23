@@ -62,7 +62,7 @@ type Server struct {
 	Outbox         *OutboxWorker
 
 	// Alerts P0 告警最小面（W9 L2；nil=零行为——flag 默认空装配形态）。
-	Alerts         *notify.Dedup
+	Alerts *notify.Dedup
 
 	// pairGuard 为 POST /api/v2/pair 的 per-IP 防爆破闸（H-1，安全审计 TOP5：
 	// 5 次/分钟/IP + 连续 20 次失败封 15 分钟；NewServer 装配，勿手工置 nil）。
@@ -303,6 +303,18 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 		st := loopProbe(nowMs, lastTick, period)
 		checks["cron_loop"] = st
 		live = live && st["ok"] == true
+	}
+	// 保留面 owner 毒化（不确定提交后 fail-closed，须 reopen）：2026-11-23 该态让
+	// 实时结果被拒且无任何管理面信号——就绪探针显式暴露，运维一眼可见「须重启」。
+	// 注意：r15 起毒化不再阻塞命令终态落库，仅保留面簿记/503 持久回执停摆。
+	if s.QueryRetention != nil {
+		if s.QueryRetention.Poisoned() {
+			checks["query_retention"] = map[string]any{"ok": false,
+				"detail": "retention owner held after uncertain commit; reopen required"}
+			ready = false
+		} else {
+			checks["query_retention"] = map[string]any{"ok": true, "detail": ""}
+		}
 	}
 	ready = ready && live
 	liveness := "alive"

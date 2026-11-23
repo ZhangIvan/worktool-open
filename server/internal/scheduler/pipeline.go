@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -63,6 +64,11 @@ type Service struct {
 	// ——探针与循环 goroutine 并发。
 	cronPeriodMs   atomic.Int64
 	cronLastTickMs atomic.Int64
+
+	// 结果前保留期清理的节流状态（见 sweepRetentionBeforeResult）：sweepMu 保护
+	// lastSweep；节流窗以注入时钟 s.Now() 评估（测试可推进时钟解除节流）。
+	sweepMu   sync.Mutex
+	lastSweep time.Time
 }
 
 // New 创建管线服务。
@@ -631,11 +637,7 @@ func (s *Service) HandleExecStart(ctx context.Context, commandID, evidence strin
 func (s *Service) HandleResult(ctx context.Context, commandID string, r *wire.ExecResult) (string, error) {
 	// A terminal replay or rejected result must not defer or roll back expiry of
 	// retained query copies. Execution-state errors retain their existing meaning.
-	if s.QueryRetention != nil {
-		if err := s.QueryRetention.Sweep(ctx, s.Now().UTC()); err != nil {
-			return "", err
-		}
-	}
+	s.sweepRetentionBeforeResult(ctx, commandID)
 
 	var state string
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
@@ -772,10 +774,27 @@ func (s *Service) handleResultTxMode(ctx context.Context, tx *sql.Tx, commandID 
 	}
 	if s.QueryRetention != nil {
 		if err := s.QueryRetention.ReleaseTx(ctx, tx, commandID, now); err != nil {
-			return "", err
+			// owner 被毒化（不确定提交后 fail-closed，须 reopen）时不得连带拒绝执行
+			// 结果：命令终态是用户可见的事实，保留面簿记可在 reopen 后由 Sweep 对
+			// 全表重算（幂等）。其余 ReleaseTx 错误维持原语义（整笔回滚）。
+			if err = s.retentionPoisonTolerant(ctx, tx, commandID, "release", err); err != nil {
+				return "", err
+			}
 		}
 	}
 	return edge.To, nil
+}
+
+// retentionPoisonTolerant：owner 毒化（不确定提交后 fail-closed，须 reopen）时，保留面
+// 簿记步骤（ReleaseTx/anchor/terminal_conflict）的失败不阻断执行结果落库——审计留痕
+// （retention_step_skipped）后返回 nil；未毒化原样返回错误。只容忍毒化这一种确定性
+// 原因：其余错误（数据/约束）维持整笔回滚语义。
+func (s *Service) retentionPoisonTolerant(ctx context.Context, tx *sql.Tx, commandID, step string, err error) error {
+	if err == nil || s.QueryRetention == nil || !s.QueryRetention.Poisoned() {
+		return err
+	}
+	return s.db.InsertAudit(ctx, tx, "retention_step_skipped", commandID,
+		fmt.Sprintf("step=%s; retention owner poisoned (reopen required); result processed anyway: %v", step, err), s.Now().UTC())
 }
 
 // outboxEffect 为终态结果的回调 outbox 入队（与迁移同事务，不变量②；
