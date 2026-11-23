@@ -19,7 +19,8 @@
     },
     "T2": {
       "title": "窗口任务:lab 重配对+501#5+UIv2 截图",
-      "status": "pending"
+      "status": "done",
+      "note": "重配对(914d4fe5)+501#5 succeeded(91023651 前台门拦截→dcd7c2e5 succeeded 1.9s)+UIv2 状态页截图(uiv2-final.png); 501 5/5+502 8/8 达标, b1Complete=true"
     },
     "T3": {
       "title": "矩阵翻格提案文件(不动正表)",
@@ -66,6 +67,7 @@
     "2026-11-22T17:49:52+0800 ROUND GIT_LOCKED - .git/index.lock 等60s重查仍存在(0字节,Nov 20 11:35 陈旧锁,与上轮12:49记录同一对象);按§0登记停止;T1 未开始;台账已更新但无法commit(git写操作被锁);建议所有者确认无 git 进程占用后手动移除锁文件(本执行器不删锁)",
     "2026-11-22 Claude T1 done: stale lock removed, 91→4 (grouped commits)",
     "2026-11-22 Claude takeover: T1/T3/T4/T6/T8/T10 done, T5 blocked-no-repro, T2/T7 gated",
-    "2026-11-23 Claude T7 done: .53 upgraded to a40ef18 (disk-full root cause fixed by restart+13GB WAL noted), 307 chain verified"
+    "2026-11-23 Claude T7 done: .53 upgraded to a40ef18 (disk-full root cause fixed by restart+13GB WAL noted), 307 chain verified",
+    "2026-11-23 Claude T2 done: repair + 501#5 + UIv2 shots; B1 complete"
   ]
 }
