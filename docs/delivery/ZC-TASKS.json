@@ -1,75 +1,76 @@
 {
-  "order": [
-    "T1",
-    "T2",
-    "T3",
-    "T4",
-    "T5",
-    "T6",
-    "T7",
-    "T8",
-    "T9",
-    "T10"
-  ],
-  "tasks": {
-    "T1": {
-      "title": "提交堆积的工作树变更(分组 commit)",
-      "status": "done",
-      "note": "4 commits: 941a44b(fix 502)/2ee2a48(M1 UIv2)/4f420ef(C+A1)/3c30f35(D2+R9R10); 40 个纯行尾符污染文件已还原"
-    },
-    "T2": {
-      "title": "窗口任务:lab 重配对+501#5+UIv2 截图",
-      "status": "done",
-      "note": "重配对(914d4fe5)+501#5 succeeded(91023651 前台门拦截→dcd7c2e5 succeeded 1.9s)+UIv2 状态页截图(uiv2-final.png); 501 5/5+502 8/8 达标, b1Complete=true"
-    },
-    "T3": {
-      "title": "矩阵翻格提案文件(不动正表)",
-      "status": "done",
-      "note": "R11 提案:502 8/8 建议翻格;501 4/5 待窗口补#5"
-    },
-    "T4": {
-      "title": "303→101002 缺口调研与修复",
-      "status": "done",
-      "note": "R12:根因=双回路装配分叉+日志开关 check 语义;方案≤40行,待批准实施"
-    },
-    "T5": {
-      "title": "两个 flaky 测试时序修复",
-      "status": "blocked",
-      "note": "压测 V1x60/QGx30 全绿无法复现;疑似宿主负载相关,代码不动(不假装修)"
-    },
-    "T6": {
-      "title": "5 条文档勘误落地",
-      "status": "done",
-      "note": "核实 5 条勘误已在前轮修复入库(3 条 e8665aa+ONSITE 注记+THREE-END 注)"
-    },
-    "T7": {
-      "title": ".53 升级 a40ef18+307 验收(需所有者)",
-      "status": "done",
-      "note": "S1 sha256 预验一致; S2 备份 rollback-a40ef18-20261123/(281MB gzip); S3 二进制替换+boot 断言更新+启动; 三证全过(server-version production-closure-rc1@a40ef18, readyz 全 ok); S6 307 链: PUT→入队→设备应用(ec=0, 440ms)✓; runtime 版本推进缝隙登记(301 未携 configVersions, 待查 AppConfig 数据源)"
-    },
-    "T8": {
-      "title": "admin-next 对齐 DESIGN-SYSTEM",
-      "status": "done",
-      "note": "子代理对齐 DESIGN-SYSTEM:tokens 令牌更名亮暗 19/19、阴影渐变清零、黑名单清零、build 一次过"
-    },
-    "T9": {
-      "title": "M1.2 六项 UI 偏差(需 Kotlin,谨慎)",
-      "status": "partial",
-      "note": "②分段选中染色 done(commit+装机实测); ①③④⑤⑥ DEFERRED(需图标接线/产品决策/数据源,详见 R14 附录或 M1 报告已知偏差)"
-    },
-    "T10": {
-      "title": "分支归档清单(只产清单不删除)",
-      "status": "done",
-      "note": "R14:保留 16 条,归档 ~168 条(打 archive/* 标签后删),执行权在所有者"
-    }
+ "order": [
+  "T1",
+  "T2",
+  "T3",
+  "T4",
+  "T5",
+  "T6",
+  "T7",
+  "T8",
+  "T9",
+  "T10"
+ ],
+ "tasks": {
+  "T1": {
+   "title": "提交堆积的工作树变更(分组 commit)",
+   "status": "done",
+   "note": "4 commits: 941a44b(fix 502)/2ee2a48(M1 UIv2)/4f420ef(C+A1)/3c30f35(D2+R9R10); 40 个纯行尾符污染文件已还原"
   },
-  "log": [
-    "2026-11-22T12:49:25+08:00 ROUND GIT_LOCKED - .git/index.lock 存在(0字节,Nov 20 11:35 陈旧锁),等60s重查仍在;按§0登记停止,未动锁文件;T1 未开始,台账变更未commit(git锁住)",
-    "2026-11-22T17:49:52+0800 ROUND GIT_LOCKED - .git/index.lock 等60s重查仍存在(0字节,Nov 20 11:35 陈旧锁,与上轮12:49记录同一对象);按§0登记停止;T1 未开始;台账已更新但无法commit(git写操作被锁);建议所有者确认无 git 进程占用后手动移除锁文件(本执行器不删锁)",
-    "2026-11-22 Claude T1 done: stale lock removed, 91→4 (grouped commits)",
-    "2026-11-22 Claude takeover: T1/T3/T4/T6/T8/T10 done, T5 blocked-no-repro, T2/T7 gated",
-    "2026-11-23 Claude T7 done: .53 upgraded to a40ef18 (disk-full root cause fixed by restart+13GB WAL noted), 307 chain verified",
-    "2026-11-23 Claude T2 done: repair + 501#5 + UIv2 shots; B1 complete",
-    "2026-11-23 Claude T9 partial: seg tint done+deployed; docs/05 501/502 appended re-verification"
-  ]
+  "T2": {
+   "title": "窗口任务:lab 重配对+501#5+UIv2 截图",
+   "status": "done",
+   "note": "重配对(914d4fe5)+501#5 succeeded(91023651 前台门拦截→dcd7c2e5 succeeded 1.9s)+UIv2 状态页截图(uiv2-final.png); 501 5/5+502 8/8 达标, b1Complete=true"
+  },
+  "T3": {
+   "title": "矩阵翻格提案文件(不动正表)",
+   "status": "done",
+   "note": "R11 提案:502 8/8 建议翻格;501 4/5 待窗口补#5"
+  },
+  "T4": {
+   "title": "303→101002 缺口调研与修复",
+   "status": "done",
+   "note": "R12:根因=双回路装配分叉+日志开关 check 语义;方案≤40行,待批准实施"
+  },
+  "T5": {
+   "title": "两个 flaky 测试时序修复",
+   "status": "blocked",
+   "note": "压测 V1x60/QGx30 全绿无法复现;疑似宿主负载相关,代码不动(不假装修)"
+  },
+  "T6": {
+   "title": "5 条文档勘误落地",
+   "status": "done",
+   "note": "核实 5 条勘误已在前轮修复入库(3 条 e8665aa+ONSITE 注记+THREE-END 注)"
+  },
+  "T7": {
+   "title": ".53 升级 a40ef18+307 验收(需所有者)",
+   "status": "done",
+   "note": "S1 sha256 预验一致; S2 备份 rollback-a40ef18-20261123/(281MB gzip); S3 二进制替换+boot 断言更新+启动; 三证全过(server-version production-closure-rc1@a40ef18, readyz 全 ok); S6 307 链: PUT→入队→设备应用(ec=0, 440ms)✓; runtime 版本推进缝隙登记(301 未携 configVersions, 待查 AppConfig 数据源)"
+  },
+  "T8": {
+   "title": "admin-next 对齐 DESIGN-SYSTEM",
+   "status": "done",
+   "note": "子代理对齐 DESIGN-SYSTEM:tokens 令牌更名亮暗 19/19、阴影渐变清零、黑名单清零、build 一次过"
+  },
+  "T9": {
+   "title": "M1.2 六项 UI 偏差(需 Kotlin,谨慎)",
+   "status": "partial",
+   "note": "②分段选中染色 done; ⑤探针✓/✗着色 done(2026-11-23 R15,Spannable+wt_ok/wt_fault/wt_idle,文本逐字符不变); ①底栏图标/③三段链路状态点/④图标ImageView化/⑥最近指令卡 = DEFERRED(缺图标资产/M1原规格/编译验证,非风险)"
+  },
+  "T10": {
+   "title": "分支归档清单(只产清单不删除)",
+   "status": "done",
+   "note": "R14:保留 16 条,归档 ~168 条(打 archive/* 标签后删),执行权在所有者"
+  }
+ },
+ "log": [
+  "2026-11-22T12:49:25+08:00 ROUND GIT_LOCKED - .git/index.lock 存在(0字节,Nov 20 11:35 陈旧锁),等60s重查仍在;按§0登记停止,未动锁文件;T1 未开始,台账变更未commit(git锁住)",
+  "2026-11-22T17:49:52+0800 ROUND GIT_LOCKED - .git/index.lock 等60s重查仍存在(0字节,Nov 20 11:35 陈旧锁,与上轮12:49记录同一对象);按§0登记停止;T1 未开始;台账已更新但无法commit(git写操作被锁);建议所有者确认无 git 进程占用后手动移除锁文件(本执行器不删锁)",
+  "2026-11-22 Claude T1 done: stale lock removed, 91→4 (grouped commits)",
+  "2026-11-22 Claude takeover: T1/T3/T4/T6/T8/T10 done, T5 blocked-no-repro, T2/T7 gated",
+  "2026-11-23 Claude T7 done: .53 upgraded to a40ef18 (disk-full root cause fixed by restart+13GB WAL noted), 307 chain verified",
+  "2026-11-23 Claude T2 done: repair + 501#5 + UIv2 shots; B1 complete",
+  "2026-11-23 Claude T9 partial: seg tint done+deployed; docs/05 501/502 appended re-verification",
+  "2026-11-23(R15) T9-⑤ done: PairingActivity 探针结果按 wt_* 令牌着色;R12 同窗实施(r12 commit)"
+ ]
 }

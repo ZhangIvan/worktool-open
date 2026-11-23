@@ -11,6 +11,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
@@ -178,24 +181,33 @@ class PairingActivity : Activity() {
     }
 
     private fun showProbeResult(url: String, result: cn.worktool.open.core.protocol.transport.ConnectionProbe.ProbeResult) {
-        val tcp = result.tcpMs?.let { "✓ ${it}ms" } ?: "✗"
-        val tls = when (result.tlsOk) {
-            true -> "✓"
-            false -> "✗"
-            null -> "—（明文端点或未到达）"
+        // UI v2（R14-M1.2-⑤）：探针结果按设计令牌着色——✓=wt_ok、✗=wt_fault、
+        // —=wt_idle（中性说明），不再裸字面量；文本内容与原实现逐字符一致。
+        val ok = getColor(R.color.wt_ok)
+        val fault = getColor(R.color.wt_fault)
+        val idle = getColor(R.color.wt_idle)
+        val body = SpannableStringBuilder()
+        fun seg(text: String, color: Int? = null) {
+            val start = body.length
+            body.append(text)
+            color?.let { body.setSpan(ForegroundColorSpan(it), start, body.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
         }
-        val http = result.httpCode?.let { code -> "✓ $code${result.httpMs?.let { "（${it}ms）" } ?: ""}" } ?: "✗"
-        val body = buildString {
-            append("URL：").append(url).append('\n')
-            append("① TCP 连接　 ").append(tcp)
-            result.reason?.takeIf { result.failedLayer == "tcp" }?.let { append("　").append(it) }
-            append('\n')
-            append("② TLS 握手　 ").append(tls)
-            result.reason?.takeIf { result.failedLayer == "tls" }?.let { append("　").append(it) }
-            append('\n')
-            append("③ HTTP /healthz　 ").append(http)
-            result.reason?.takeIf { result.failedLayer == "http" }?.let { append("　").append(it) }
+        seg("URL："); seg(url); seg("\n")
+        seg("① TCP 连接　 ")
+        result.tcpMs?.let { seg("✓ ${it}ms", ok) } ?: seg("✗", fault)
+        result.reason?.takeIf { result.failedLayer == "tcp" }?.let { seg("　$it", idle) }
+        seg("\n")
+        seg("② TLS 握手　 ")
+        when (result.tlsOk) {
+            true -> seg("✓", ok)
+            false -> seg("✗", fault)
+            null -> seg("—（明文端点或未到达）", idle)
         }
+        result.reason?.takeIf { result.failedLayer == "tls" }?.let { seg("　$it", idle) }
+        seg("\n")
+        seg("③ HTTP /healthz　 ")
+        result.httpCode?.let { code -> seg("✓ $code${result.httpMs?.let { "（${it}ms）" } ?: ""}", ok) } ?: seg("✗", fault)
+        result.reason?.takeIf { result.failedLayer == "http" }?.let { seg("　$it", idle) }
         val title = if (result.allOk) getString(R.string.pair_probe_overall_ok)
         else getString(R.string.pair_probe_overall_fail, result.failedLayer ?: "?")
         AlertDialog.Builder(this)
