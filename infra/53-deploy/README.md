@@ -56,6 +56,15 @@ ssh friend@192.168.5.53 "MODE=deploy EXPECT_SHA=974d7740246f245ee3d4dbeb52f9daad
 
 期望输出末行:`OK: healthz ok + readyz ready; pid=… sha256=974d7740…`。
 
+## 3b. 管理台静态件(可选,与部署同窗)
+
+admin-next 新增了指令详情里的「人工裁决(E15)」面板与「待核(执行未知)」筛选。dist 不入库,需单独同步到服务端 `-admin-ui` 指向的目录(第 3 步脚本输出会打印运行参数 `argv=… -admin-ui <目录> …`):
+
+```powershell
+npm --prefix admin-next run build          # tsc -b && vite build(约 6s)
+scp -r admin-next/dist/* "friend@192.168.5.53:<上面的 -admin-ui 目录>/"
+```
+
 ## 4. 部署后验证 + 解冻(会话侧,自动)
 
 告诉任一会话「.53 已部署,跑 unblock」,或你自己跑(需 Python):

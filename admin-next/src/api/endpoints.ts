@@ -65,6 +65,15 @@ export interface SubmitCommandBody {
 export const submitCommand = (body: SubmitCommandBody) =>
   api<Loose & { commandId?: string; approvalId?: string }>(`${B}/commands`, { method: 'POST', body })
 
+// —— 人工裁决(E15):execution_unknown→failed。approver 令牌(裁决人≠申请主体);
+// 服务端只接受零持久证据行,且只允许裁为失败(无证据不得定性成功)。——
+export const resolveCommand = (commandId: string, basis: string, approverToken?: string) =>
+  api<Loose & { commandId?: string; edge?: string; state?: string; adjudicator?: string }>(`${B}/commands/${commandId}/resolve`, {
+    method: 'POST',
+    bearer: approverToken,
+    body: { resolution: 'failed', basis },
+  })
+
 // —— 队列面 ——
 export const getQueue = (q: { target?: string } = {}) => api<{ rows?: QueueRow[] } & Loose>(`${B}/queue`, { query: q })
 export const queuePriority = (commandId: string) =>

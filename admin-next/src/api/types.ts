@@ -76,6 +76,8 @@ export interface CommandDetail {
   dryRun?: boolean
   payload?: unknown
   events?: CommandEvent[]
+  /** outbox 结果行(exec_result/query_result…):非空=已有持久证据,E15 不可裁决 */
+  results?: Array<Record<string, unknown>>
   terminalState?: string
   errorCode?: number | null
   lastError?: string

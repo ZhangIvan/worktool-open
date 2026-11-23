@@ -1,8 +1,9 @@
 // 指令台账:过滤 + 分页 + 详情抽屉(E01→E18 轨迹)+ 下发面板(目录驱动参数表单)。
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { getCatalog, getCommandDetail, getCommands, submitCommand } from '../api/endpoints'
+import { getCatalog, getCommandDetail, getCommands, resolveCommand, submitCommand } from '../api/endpoints'
 import type { CatalogEntry, CommandDetail, CommandItem } from '../api/types'
+import { useAuth } from '../state/auth'
 import { usePolling } from '../state/live'
 import { cmdLabel, cmdName, requiredText, riskText, stateText, useCatalog } from '../state/catalog'
 import { DataTable, Drawer, Freshness, Glyph, Pager } from '../ui/kit'
@@ -133,8 +134,14 @@ function SubmitPanel({ onDone }: { onDone: () => void }) {
 
 function DetailDrawer({ commandId, onClose }: { commandId: string; onClose: () => void }) {
   const cat = useCatalog()
+  const auth = useAuth()
+  const toast = useToast()
   const [d, setD] = useState<CommandDetail | null>(null)
   const [err, setErr] = useState<string | null>(null)
+  const [nonce, setNonce] = useState(0)
+  // E15 人工裁决面板状态
+  const [basis, setBasis] = useState('')
+  const [resolving, setResolving] = useState(false)
 
   useEffect(() => {
     let stop = false
@@ -148,9 +155,30 @@ function DetailDrawer({ commandId, onClose }: { commandId: string; onClose: () =
       stop = true
       clearInterval(t)
     }
-  }, [commandId])
+  }, [commandId, nonce])
 
   const events = Array.isArray(d?.events) ? d!.events : []
+  const unknown = d?.state === 'execution_unknown'
+  const evidence = Array.isArray(d?.results) ? d!.results!.length : 0
+
+  // E15:execution_unknown→failed(approver 令牌;依据必填入审计;解除同类冻结)。
+  const resolve = async () => {
+    if (!auth.approverToken) {
+      toast.say('未持审批令牌:到登录页填 approver 令牌(管理令牌不能裁决)', 'fault')
+      return
+    }
+    setResolving(true)
+    try {
+      const r = await resolveCommand(commandId, basis.trim(), auth.approverToken)
+      toast.say(`已裁决为 ${String(r.state ?? 'failed')}(E15,审计已留)`)
+      setBasis('')
+      setNonce((n) => n + 1)
+    } catch (e) {
+      toast.say(errMessage(e), 'fault')
+    } finally {
+      setResolving(false)
+    }
+  }
 
   return (
     <Drawer title={`指令 ${shortId(commandId, 10)}`} onClose={onClose}>
@@ -218,6 +246,45 @@ function DetailDrawer({ commandId, onClose }: { commandId: string; onClose: () =
                 )
               })}
             </ul>
+          )}
+          {unknown && (
+            <div className="panel" style={{ marginTop: 16 }}>
+              <div className="panel-title">人工裁决(E15)</div>
+              {evidence > 0 ? (
+                <div className="notice is-warn">
+                  该指令已有 {evidence} 条持久结果证据:不得人工定性,须等结果对账(E12/E14)落地。
+                </div>
+              ) : (
+                <>
+                  <div className="field-hint" style={{ marginBottom: 8 }}>
+                    执行未知且无持久证据时,可裁决为<b>失败</b>:落终态、留审计(裁决人/依据),并解除同风险级冻结(FR-53)。
+                    只能裁为失败——无证据不得定性成功;须审批令牌(管理令牌不能裁决)。
+                  </div>
+                  <div className="field">
+                    <label>裁决依据(必填,入审计;≤512 字)</label>
+                    <textarea
+                      rows={2}
+                      value={basis}
+                      onChange={(e) => setBasis(e.target.value.slice(0, 512))}
+                      className="mono"
+                      spellCheck={false}
+                      placeholder="例:派发进死 socket,端侧 journal 零证据;事故台账 incident-…md"
+                    />
+                  </div>
+                  <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                    {!auth.approverToken && <span className="field-hint">未持审批令牌:本面板只读</span>}
+                    <span className="spacer" style={{ flex: 1 }} />
+                    <button
+                      className="btn btn-danger"
+                      disabled={resolving || !auth.approverToken || !basis.trim()}
+                      onClick={resolve}
+                    >
+                      {resolving ? '裁决中…' : '裁决为失败(E15)'}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
           )}
           <div className="panel-title" style={{ marginTop: 18 }}>载荷</div>
           <pre className="codeblock">{JSON.stringify(d.payload ?? {}, null, 2)}</pre>
@@ -295,6 +362,7 @@ export default function Commands() {
           <option value="">全部</option>
           <option value="queued">已入队</option>
           <option value="dispatching">下发中</option>
+          <option value="execution_unknown">待核(执行未知)</option>
           <option value="succeeded">成功</option>
           <option value="failed">失败</option>
         </select>
