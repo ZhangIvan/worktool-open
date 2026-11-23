@@ -82,6 +82,17 @@ object RiskLevels {
         // 零企微 UI 副作用——与服务端 plannedActionNames 名单内 L0 同级
         //（两表同指令同级纪律；RuntimeWindowConfigExecutor.riskLevel 同 L0）。
         MessageTypes.DEVICE_RUNTIME_WINDOW,
+        // R15 A 批本地型登记（2026-11-23，与服务端 dryrun.go plannedActionNames 名单同步，
+        // 两表同指令同级）：102 控制台提示 / 301 运行日志 / 302 错误日志（纯本地上报面，
+        // 零企微 UI 副作用）。283/306 的常量在 feature:executor ExtendedCommandTypes
+        //（本模块不可依赖）→ 按号登记：283 触发接收新消息（只读扫描上报）/
+        // 306 查询待执行队列（纯本地队列面）。执行器均已实现并自报 L0。
+        // 305 移除待执行指令刻意不登记：服务端 REV-SRV-05「305 同 304 L2 门」
+        //（队列操作须独立 approver），端侧兜底同 L2。
+        MessageTypes.TYPE_CONSOLE_TOAST,
+        MessageTypes.ROBOT_LOG,
+        MessageTypes.ROBOT_ERROR_LOG,
+        283, 306,
         -> RiskLevel.L0
 
         // 未登记类型 → L2 fail-closed（FR-53 裁决②；与服务端 riskUnregistered

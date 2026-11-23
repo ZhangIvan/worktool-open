@@ -151,5 +151,15 @@ class DryRunRunnerTest {
         assertEquals(RiskLevel.L0, RiskLevels.of(MessageTypes.GET_FRIEND_INFO))
         assertEquals(RiskLevel.L0, RiskLevels.of(MessageTypes.GET_LOCAL_FILE))
         assertEquals(RiskLevel.L2, RiskLevels.of(MessageTypes.GET_MY_INFO))
+        // R15 A 批本地型（2026-11-23）：102/301/302/283/306 端侧执行器已实现且纯本地
+        //（零企微 UI 副作用）→ 与服务端 plannedActionNames 名单登记同步为 L0
+        //（此前未登记 → 端侧兜底 L2，致服务端按 L2 fail-closed 逐发审批并受 FR-53 冻结）。
+        // 305 移除待执行指令维持 L2（服务端 REV-SRV-05「305 同 304 L2 门」，队列操作须审批）。
+        assertEquals(RiskLevel.L0, RiskLevels.of(MessageTypes.TYPE_CONSOLE_TOAST))
+        assertEquals(RiskLevel.L0, RiskLevels.of(MessageTypes.ROBOT_LOG))
+        assertEquals(RiskLevel.L0, RiskLevels.of(MessageTypes.ROBOT_ERROR_LOG))
+        assertEquals(RiskLevel.L0, RiskLevels.of(283))
+        assertEquals(RiskLevel.L0, RiskLevels.of(306))
+        assertEquals(RiskLevel.L2, RiskLevels.of(305))
     }
 }
