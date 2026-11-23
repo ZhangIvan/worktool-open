@@ -54,7 +54,8 @@
     },
     "T9": {
       "title": "M1.2 六项 UI 偏差(需 Kotlin,谨慎)",
-      "status": "pending"
+      "status": "partial",
+      "note": "②分段选中染色 done(commit+装机实测); ①③④⑤⑥ DEFERRED(需图标接线/产品决策/数据源,详见 R14 附录或 M1 报告已知偏差)"
     },
     "T10": {
       "title": "分支归档清单(只产清单不删除)",
@@ -68,6 +69,7 @@
     "2026-11-22 Claude T1 done: stale lock removed, 91→4 (grouped commits)",
     "2026-11-22 Claude takeover: T1/T3/T4/T6/T8/T10 done, T5 blocked-no-repro, T2/T7 gated",
     "2026-11-23 Claude T7 done: .53 upgraded to a40ef18 (disk-full root cause fixed by restart+13GB WAL noted), 307 chain verified",
-    "2026-11-23 Claude T2 done: repair + 501#5 + UIv2 shots; B1 complete"
+    "2026-11-23 Claude T2 done: repair + 501#5 + UIv2 shots; B1 complete",
+    "2026-11-23 Claude T9 partial: seg tint done+deployed; docs/05 501/502 appended re-verification"
   ]
 }
