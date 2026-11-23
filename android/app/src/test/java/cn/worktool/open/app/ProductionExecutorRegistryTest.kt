@@ -22,12 +22,35 @@ class ProductionExecutorRegistryTest {
         assertEquals(cn.worktool.open.feature.executor.exec.StepOutcome.Success, plan.steps.single().action(ProfileDriver()))
         assertEquals(1, lines.size)
         assertFalse(lines.single().contains("sensitive-name"))
+        // R12 三态码级断言：接收器缺=101002(缺陷);用户关日志=101020(可操作);其他写失败=STEP_ERROR。
         val missing = ProductionExecutorRegistry(f.loader()).create(b).executorFor(303)!!
             .buildPlan(CommandIntent.RobotControllerTest())
-        assertTrue(missing.steps.single().action(ProfileDriver()) is cn.worktool.open.feature.executor.exec.StepOutcome.Failure)
-        val disabled = ProductionExecutorRegistry(f.loader(), controllerLog = { error("logging-disabled") }).create(b)
+        val missingFailure = missing.steps.single().action(ProfileDriver())
+                as cn.worktool.open.feature.executor.exec.StepOutcome.Failure
+        assertEquals(ExecutorErrorCodes.COMMAND_UNSUPPORTED, missingFailure.errorCode)
+        val disabled = ProductionExecutorRegistry(f.loader(),
+            controllerLog = { throw cn.worktool.open.feature.executor.exec.ControllerLogDisabledException() }).create(b)
             .executorFor(303)!!.buildPlan(CommandIntent.RobotControllerTest())
-        assertTrue(disabled.steps.single().action(ProfileDriver()) is cn.worktool.open.feature.executor.exec.StepOutcome.Failure)
+        val disabledFailure = disabled.steps.single().action(ProfileDriver())
+                as cn.worktool.open.feature.executor.exec.StepOutcome.Failure
+        assertEquals(ExecutorErrorCodes.LOCAL_LOG_CHANNEL_DISABLED, disabledFailure.errorCode)
+        val broken = ProductionExecutorRegistry(f.loader(), controllerLog = { error("storage broken") }).create(b)
+            .executorFor(303)!!.buildPlan(CommandIntent.RobotControllerTest())
+        val brokenFailure = broken.steps.single().action(ProfileDriver())
+                as cn.worktool.open.feature.executor.exec.StepOutcome.Failure
+        assertEquals(ExecutorErrorCodes.STEP_ERROR, brokenFailure.errorCode)
+    }
+
+    @Test fun labLoopUsesSameControllerLogAssembly() {
+        // R12 回归：lab 配对回路必须与产品主回路共用 ControllerLogSink（装配分叉根因）。
+        val source = File("src/labDebug/java/cn/worktool/open/app/lab/LabPairingActivity.kt").readText()
+        assertTrue("Lab 回路必须经 ControllerLogSink 装配 controllerLog",
+            source.contains("ControllerLogSink.of("))
+        assertEquals("主 registry 与 queryRegistry 两处装配都必须显式传 controllerLog",
+            2, Regex("controllerLog = controllerLog").findAll(source).count())
+        val runtime = File("src/main/java/cn/worktool/open/app/SessionRuntime.kt").readText()
+        assertTrue("产品主回路必须同样经 ControllerLogSink 装配",
+            runtime.contains("controllerLog = ControllerLogSink.of({ logEnabled }, logsDir, clock))"))
     }
 
     @Test fun exactPackagedCalibrationSelectsDrawerPlanInProductionRegistry() {

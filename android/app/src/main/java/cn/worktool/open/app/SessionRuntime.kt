@@ -428,11 +428,8 @@ class SessionRuntime(
                 // 三键+版本同 commit）；301 configVersions 数据源同源。
                 deviceConfig = DevicePortImpls.DeviceConfig(appContext),
         )
-        val executorRegistries = ProductionExecutorRegistry.fromContext(appContext, controllerLog = { line ->
-            check(logEnabled) { "Local device logging disabled" }
-            val stamp = java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US).format(Date(clock()))
-            LogStoreWriter.appendLineChecked(logsDir, clock, "[$stamp] $line")
-        })
+        // R12：controllerLog 唯一装配源=ControllerLogSink（lab 配对回路同源,装配分叉根因消除）。
+        val executorRegistries = ProductionExecutorRegistry.fromContext(appContext, controllerLog = ControllerLogSink.of({ logEnabled }, logsDir, clock))
         fun queryRegistry(querySink: QueryResultSink,
             structured: cn.worktool.open.feature.executor.ports.StructuredResultSink) =
             executorRegistries.create(bindings.withQueryOutputs(querySink, structured))

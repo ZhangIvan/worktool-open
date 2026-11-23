@@ -293,8 +293,12 @@ class RobotControllerTestExecutor(
         try {
             consumer(line)
             StepOutcome.Success
+        } catch (_: cn.worktool.open.feature.executor.exec.ControllerLogDisabledException) {
+            // R12 语义拆分：用户关闭日志开关=可操作失败（101020），非装配缺陷。
+            StepOutcome.Failure(ExecutorErrorCodes.LOCAL_LOG_CHANNEL_DISABLED,
+                "本地日志通道被用户关闭（开启设备日志开关后重试）")
         } catch (_: Exception) {
-            StepOutcome.Failure(ExecutorErrorCodes.STEP_ERROR, "设备日志未确认写入（日志已关闭或存储不可用）")
+            StepOutcome.Failure(ExecutorErrorCodes.STEP_ERROR, "设备日志未确认写入（存储不可用或写入失败）")
         }
     }
 }

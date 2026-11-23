@@ -11,6 +11,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
 import cn.worktool.open.app.AccessibilityUiDriver
+import cn.worktool.open.app.AppSettings
 import cn.worktool.open.app.DevicePortImpls
 import cn.worktool.open.app.LogStoreWriter
 import kotlinx.serialization.json.put
@@ -249,10 +250,16 @@ class LabPairingActivity : Activity() {
                 // M3-4 设备域试点（WAVE5-T2a）：601 配置指令落盘口（Lab 同产品装配）。
                 deviceConfig = DevicePortImpls.DeviceConfig(applicationContext),
         )
+        // R12：303 controllerLog 与产品主回路同源装配（ControllerLogSink）——修复
+        // lab 回路 receiver=null → 101002 的装配分叉;日志开关关闭如实 101020。
+        val controllerLog = cn.worktool.open.app.ControllerLogSink.of(
+            { AppSettings(this).logEnabled }, labFileDir, System::currentTimeMillis)
         fun queryRegistry(querySink: QueryResultSink,
             structured: cn.worktool.open.feature.executor.ports.StructuredResultSink) =
-            ExecutorRegistry.defaultFullBatch(bindings.withQueryOutputs(querySink, structured), rules = calibratedRules)
-        val registry = ExecutorRegistry.defaultFullBatch(bindings, rules = calibratedRules)
+            ExecutorRegistry.defaultFullBatch(bindings.withQueryOutputs(querySink, structured), rules = calibratedRules,
+                controllerLog = controllerLog)
+        val registry = ExecutorRegistry.defaultFullBatch(bindings, rules = calibratedRules,
+            controllerLog = controllerLog)
         val l = DeviceSessionLoop(
             credentials = credentials,
             baseUrl = host,

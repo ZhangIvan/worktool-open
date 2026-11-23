@@ -35,6 +35,15 @@ object ExecutorErrorCodes {
     /** 互斥单飞冲突（清理进行中/日志采集进行中再触发；上游 101012 族）。 */
     const val MUTEX_BUSY = 101006
 
+    /**
+     * 303 专用：本地日志通道被用户设置关闭（可操作：开启设备日志开关后重试）。
+     * R12（2026-11-22 分析,2026-11-23 实施）语义拆分：「接收器未装配」=缺陷
+     * （COMMAND_UNSUPPORTED 101002），「用户关闭日志」=可操作失败（本码）。
+     * 取值 101020 避开上游码块 101011-101018（101015 历史跳号不得复用,
+     * errors-b3.md §⑤；101009/101010 已被端侧队列/查询回执语义占用）。
+     */
+    const val LOCAL_LOG_CHANNEL_DISABLED = 101020
+
     /** 目标节点未在当前界面找到（含界面根不可得）。 */
     const val NODE_NOT_FOUND = 201001
 
@@ -77,3 +86,11 @@ data class ExecutorFailure(
     /** 失败发生步骤 ID（报告回填用）。 */
     val stepId: String? = null,
 )
+
+/**
+ * 303 echo 装配源统一抛出：本地日志通道被用户设置关闭（R12 语义拆分——
+ * 执行面映射 [ExecutorErrorCodes.LOCAL_LOG_CHANNEL_DISABLED]，可操作；
+ * 与「接收器未装配」（101002,缺陷语义）分离）。装配侧（产品 SessionRuntime
+ * 主回路与 lab 配对回路的 ControllerLogSink）唯一抛本类型。
+ */
+class ControllerLogDisabledException : IllegalStateException("controller log disabled by user setting")
