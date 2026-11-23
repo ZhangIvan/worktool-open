@@ -156,6 +156,23 @@ var plannedActionNames = map[int]string{
 	// 设备侧收到后 GET /api/v2/device-config 全量重拉（校验+原子落盘+读回）。
 	// 设备本地配置读，零企微 UI 副作用 → L0。
 	307: "配置更新通知（全量重拉）",
+	// R15 A 批本地型登记（2026-11-23）：端侧事件/纯本地队列面——REST 兼容面不收
+	// （openapi_registry 注记，同 212/307 先例：执行器已实现、经管理台提交面
+	// /admin/commands 直提）。此前未登记 → ClassifyRisk 判「未登记」→ L2
+	// fail-closed：每发需两阶段审批，且任一行 execution_unknown 即触发 FR-53
+	// 冻结**全部 L2**（2026-11-23 事故：2 行 102 冻结整个 A 批本地型，见
+	// local-private/evidence/2026-11-23/abatch/incident-2026-11-23-freeze.md）。
+	// 五型均零企微 UI 副作用（docs/delivery/R15-MATRIX.md L0 行；端侧执行器
+	// 自报 L0；core:task-engine RiskLevels 兜底表同步登记，两表同指令同级）。
+	// **305 移除待执行指令刻意不登记**：REV-SRV-05「305 同 304 L2 门」——队列操作
+	// 须经独立 approver（DELETE /admin/queue/{id} 未携审批=202 待批，
+	// TestOpenAPIQueueOpsRequireApproval 锁定）；其 L2 由「未登记 fail-closed」
+	// 兜底生效，登记即拆门（2026-11-23 实施时测试证伪后回退）。
+	102: "控制台提示",
+	283: "触发接收新消息（只读扫描上报）",
+	301: "运行日志上报",
+	302: "错误日志上报",
+	306: "查询待执行队列",
 }
 
 func plannedAction(commandType int) string {

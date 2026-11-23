@@ -136,6 +136,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	amux.HandleFunc("GET /api/v1/admin/commands", s.handleCommands)
 	amux.HandleFunc("GET /api/v1/admin/approvals", s.handleApprovals)
 	amux.HandleFunc("POST /api/v1/admin/approvals/{approvalId}/decision", s.handleApprovalDecision)
+	// E15 人工裁决（2026-11-23 R15）：execution_unknown→failed，approver 身份车道。
+	amux.HandleFunc("POST /api/v1/admin/commands/{commandId}/resolve", s.handleCommandResolve)
 	amux.HandleFunc("/api/v1/admin/robots/{robotId}/openapi-tokens", s.handleOpenAPITokens)
 	// —— W-P0 完整管理后台数据面（console.go）——
 	amux.HandleFunc("GET /api/v1/admin/overview", s.handleOverview)
@@ -875,6 +877,106 @@ func (s *Server) handleApprovalDecision(w http.ResponseWriter, r *http.Request) 
 	s.log.Printf("admin: 审批 %s 决议 %s（approver=%s actor=%s）", approvalID, status, approver, a.Actor)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"approvalId": approvalID, "status": status, "approver": approver, "actor": a.Actor,
+	})
+}
+
+// ---- POST /api/v1/admin/commands/{commandId}/resolve（E15 人工裁决） ----
+
+type resolveRequest struct {
+	Resolution string `json:"resolution"` // 仅 "failed"（规格 §F09：无持久证据不得定性成功）
+	Approver   string `json:"approver"`   // 可选展示后缀（≤64；身份=令牌派生）
+	Basis      string `json:"basis"`      // 裁决依据/证据引用（必填 ≤512，入审计与事件 detail）
+}
+
+// handleCommandResolve 落 E15（权威件 protocol/state-transitions.csv:16：
+// execution_unknown→failed「运维人工裁决（仅当持久证据穷尽后；裁决记录入审计）；
+// 落终态+审计（裁决人/依据）；解除同类冻结」）。调度器 ManualResolve 自 T3.2
+// 在册，本路由是其管理面入口——此前缺口：FR-53 冻结（同风险级存在
+// execution_unknown 即拒新 L1/L2）后**无合规解冻出口**，派发进死 socket 的指令
+// 永无端侧证据，冻结永续（2026-11-23 事故，abatch/incident-2026-11-23-freeze.md
+// 遗留②）。
+//
+// 门（全部 fail-closed）：
+//   - 鉴权=只认 approver scope 令牌（与审批决议同一身份车道；admin 令牌 403
+//     APPROVER_SCOPE_REQUIRED——裁决人≠申请主体结构性成立）；
+//   - 仅 execution_unknown 可裁决（409 STATE_NOT_UNKNOWN）；
+//   - 持久证据穷尽：outbox 存在该指令任何结果行即拒（409 EVIDENCE_PRESENT——
+//     有证据须走 E12/E14 结果对账，不得人工定性；含「迟到证据已落库但状态机
+//     未消费」形态，该形态另案修复，不借 E15 掩盖）；
+//   - resolution 仅 failed（400 INVALID_RESOLUTION）；basis 必填 ≤512。
+//
+// 副作用：落终态 failed（不计熔断样本——非真实执行终态）+ 事件 detail（裁决人/
+// 依据）+ 审计 admin_manual_resolve；无 outbox 回调（权威件未定义）。竞态窗口
+// （预检与裁决之间到达结果帧）由状态机非法迁移兜底（409），不伪造成败。
+func (s *Server) handleCommandResolve(w http.ResponseWriter, r *http.Request) {
+	tok := s.requireApprover(w, r)
+	if tok == nil {
+		return
+	}
+	commandID := r.PathValue("commandId")
+	if commandID == "" {
+		(&adminError{http.StatusBadRequest, "INVALID_COMMAND_ID", "commandId 不能为空"}).write(w)
+		return
+	}
+	var req resolveRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		(&adminError{http.StatusBadRequest, "INVALID_BODY", "请求体解析失败/含未定义字段（须为 {resolution, approver?, basis}）"}).write(w)
+		return
+	}
+	req.Approver = strings.TrimSpace(req.Approver)
+	req.Basis = strings.TrimSpace(req.Basis)
+	if req.Resolution != "failed" {
+		(&adminError{http.StatusBadRequest, "INVALID_RESOLUTION", "E15 仅允许 resolution=failed（无持久证据不得定性成功，规格 §F09）"}).write(w)
+		return
+	}
+	if len(req.Approver) > 64 {
+		(&adminError{http.StatusBadRequest, "INVALID_APPROVER", "approver 留空=仅以裁决令牌身份留痕；填写时 ≤64 字符（展示后缀）"}).write(w)
+		return
+	}
+	if req.Basis == "" || len(req.Basis) > 512 {
+		(&adminError{http.StatusBadRequest, "INVALID_BASIS", "basis 必填且 ≤512 字符（裁决依据/证据引用，入审计）"}).write(w)
+		return
+	}
+	ctx := r.Context()
+	cmd, ok, err := s.db.GetCommand(ctx, commandID)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	if !ok {
+		(&adminError{http.StatusNotFound, "COMMAND_NOT_FOUND", "指令 " + commandID + " 不存在"}).write(w)
+		return
+	}
+	if cmd.State != "execution_unknown" {
+		(&adminError{http.StatusConflict, "STATE_NOT_UNKNOWN",
+			fmt.Sprintf("指令 %s state=%s（E15 仅 execution_unknown 可人工裁决）", commandID, cmd.State)}).write(w)
+		return
+	}
+	rows, err := s.db.QueryDump(ctx, `SELECT COUNT(*) FROM outbox WHERE command_id = ?`, commandID)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	if len(rows) == 1 && atoiDefault(rows[0][0]) > 0 {
+		(&adminError{http.StatusConflict, "EVIDENCE_PRESENT",
+			fmt.Sprintf("指令 %s 已有 %s 条持久结果证据（outbox）——须走 E12/E14 结果对账，不得人工裁决", commandID, rows[0][0])}).write(w)
+		return
+	}
+	adjudicator := scopedIdentity("approver-token:", tok.TokenHash, req.Approver)
+	if err := s.pipeline.ManualResolve(ctx, commandID, req.Resolution, adjudicator, req.Basis); err != nil {
+		(&adminError{http.StatusConflict, "RESOLVE_REJECTED", err.Error()}).write(w)
+		return
+	}
+	now := s.now().UTC()
+	_ = s.db.InsertAudit(ctx, nil, "admin_manual_resolve", commandID,
+		fmt.Sprintf("E15 人工裁决 type=%d risk=%s 裁决=%s 裁决人=%s 依据=%s",
+			cmd.CommandType, cmd.RiskClass, req.Resolution, adjudicator, req.Basis), now)
+	s.log.Printf("admin: 指令 %s E15 人工裁决 %s（adjudicator=%s basis=%q）", commandID, req.Resolution, adjudicator, req.Basis)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"commandId": commandID, "edge": "E15", "state": "failed", "terminalState": "failed",
+		"adjudicator": adjudicator,
 	})
 }
 
