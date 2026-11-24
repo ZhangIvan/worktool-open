@@ -6,6 +6,15 @@
 >    叠加一个**产品缺陷(已修 33bbcfd)**:实时结果路径在结果事务前同步执行 O(保留查询数) 写事务串的保留期 Sweep,失败/超慢即拒结果且仅日志;重连 journal 重放不过 Sweep 照常对账——所以表现为「设备秒回 query_result,exec_result 却迟到 18~90 分钟」。
 > 2. **产品级**:FR-53 冻结没有合规解冻出口(E15 人工裁决调度器在册、admin 无路由)+ A 批本地型未登记被当 L2。已修:`33bbcfd` 部署件。
 
+## 0′. 一键版(推荐)
+
+```powershell
+cd C:\Users\ivans\PycharmProjects\WorkTool
+powershell -ExecutionPolicy Bypass -File infra\53-deploy\takeover.ps1
+```
+
+脚本做两件事:①把你本机的 adbkey 复制进 `local-private\keys\android\`;②把会话专用公钥(`local-private\keys\ssh\wt_53.pub`,私钥同目录、git 忽略)授权到 `friend@192.168.5.53`(可能提示一次密码)。跑完告诉会话「钥匙已好」,之后的部署、日志、重启、设备操作全部由会话自主完成。下面 §0 是手工等价步骤。
+
 ## 0. 两把钥匙(一次性,让所有会话直通)
 
 沙箱每个会话生成的 adb/SSH 密钥对设备而言都是「另一台电脑」——你本机「一直允许」的是**宿主机的 key**。把宿主 key 放进仓库私有目录(`local-private/` 整体 git 忽略),此后任何会话都能用:
