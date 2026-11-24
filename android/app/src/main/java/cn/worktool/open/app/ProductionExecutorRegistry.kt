@@ -20,7 +20,17 @@ internal class ProductionExecutorRegistry(private val profileRules: ProductionPr
     fun create(bindings: ExecutorBindings): ExecutorRegistry = ExecutorRegistry.defaultFullBatch(
         bindings,
         controllerLog = controllerLog,
-        myInfoExecutor = object : TypedCommandExecutor<CommandIntent.GetMyInfo>() {
+        myInfoExecutor = myInfoExecutor(bindings),
+    )
+
+    /**
+     * 503 唯一装配（产品 SessionRuntime 与 lab 配对回路共用，2026-11-24）：此前仅产品回路注入，
+     * lab 回路（LabPairingActivity 重配对后常驻）落到通用 GetMyInfoExecutor——其首步找底栏「我」Tab，
+     * 而企微 5.0.13 该账号形态底栏为「消息/邮件/文档/工作台/通讯录」无「我」Tab（个人页在左上抽屉），
+     * 503 在 lab 回路恒 NODE_NOT_FOUND（2026-11-24 真机实证，screen-message-home.png）。
+     */
+    fun myInfoExecutor(bindings: ExecutorBindings): TypedCommandExecutor<CommandIntent.GetMyInfo> =
+        object : TypedCommandExecutor<CommandIntent.GetMyInfo>() {
             override val commandType = MessageTypes.GET_MY_INFO
             override fun riskLevel(intent: CommandIntent) = RiskLevel.L0
             override fun buildTypedPlan(intent: CommandIntent.GetMyInfo): ExecutionPlan {
@@ -39,8 +49,7 @@ internal class ProductionExecutorRegistry(private val profileRules: ProductionPr
                             ProductionProfileRules.UNAVAILABLE_REASON)
                     }))
             }
-        },
-    )
+        }
 
     companion object {
         fun fromContext(context: Context, controllerLog: ((String) -> Unit)? = null) =

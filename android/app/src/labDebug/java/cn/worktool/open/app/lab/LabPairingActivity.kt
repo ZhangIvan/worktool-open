@@ -254,12 +254,16 @@ class LabPairingActivity : Activity() {
         // lab 回路 receiver=null → 101002 的装配分叉;日志开关关闭如实 101020。
         val controllerLog = cn.worktool.open.app.ControllerLogSink.of(
             { AppSettings(this).logEnabled }, labFileDir, System::currentTimeMillis)
+        // 2026-11-24：503 与产品主回路同一装配源（ProductionExecutorRegistry.myInfoExecutor：
+        // 校准 profile 链，走左上抽屉；通用执行器找底栏「我」Tab 在 5.0.13 恒败）。其余指令仍用
+        // lab 校准规则（calibratedRules）。
+        val production503 = cn.worktool.open.app.ProductionExecutorRegistry.fromContext(this, controllerLog)
         fun queryRegistry(querySink: QueryResultSink,
             structured: cn.worktool.open.feature.executor.ports.StructuredResultSink) =
             ExecutorRegistry.defaultFullBatch(bindings.withQueryOutputs(querySink, structured), rules = calibratedRules,
-                controllerLog = controllerLog)
+                controllerLog = controllerLog, myInfoExecutor = production503.myInfoExecutor(bindings.withQueryOutputs(querySink, structured)))
         val registry = ExecutorRegistry.defaultFullBatch(bindings, rules = calibratedRules,
-            controllerLog = controllerLog)
+            controllerLog = controllerLog, myInfoExecutor = production503.myInfoExecutor(bindings))
         val l = DeviceSessionLoop(
             credentials = credentials,
             baseUrl = host,
