@@ -213,6 +213,10 @@ class LabPairingActivity : Activity() {
         // 登记边界（审计 2026-11-04）：hub 的 201/202 走 task PauseManager（队列/
         // 暂停语义面），而 lab 回路执行门=NeverPausedPauseManager（W-M4 观测语义）——
         // 201 暂停在 lab 不拦截后续指令执行（产品 SessionRuntime 两处同源无此分叉）。
+        // 2026-11-24 lab 接线补齐:homeNavigationActive 默认 { false } → 201 的接管暂停许可恒被拒
+        // (真机 5 发 201 全无终态回执:Paused 不出回执→E17)。产品运行时按 homeNavigationGeneration
+        // + loop 存活判定;lab 以「回路已 attach」等价表达(配对页即会话所有者)。
+        var hubRef: RuntimePortHub? = null
         val portHub = RuntimePortHub(
             pauseManager = cn.worktool.open.core.task.PauseManager(System::currentTimeMillis),
             clock = System::currentTimeMillis,
@@ -220,11 +224,16 @@ class LabPairingActivity : Activity() {
                 runOnUiThread { log("控制台提示 [$errorCode] $errorReason") }
             },
             onEvent = { line -> log(line) },
+            homeNavigationActive = { hubRef?.loop != null },
         )
+        hubRef = portHub
         val bindings = cn.worktool.open.feature.executor.ports.ExecutorBindings(
                 querySink = QueryResultSink { _, _ -> error("No query execution owner") },
                 files = object : LocalFilePort {
-                    override fun defaultLogFilePath(): String = File(labFileDir, "worktool-lab.log").absolutePath
+                    // 2026-11-24:此前写死不存在的 worktool-lab.log → 509 恒「本地文件不存在」;
+                    // 与产品回路同口径=当日会话日志文件(LogStoreWriter.fileFor)。
+                    override fun defaultLogFilePath(): String =
+                        cn.worktool.open.app.LogStoreWriter.fileFor(labFileDir).absolutePath
                     override fun stat(path: String): FileInfo? = File(path).takeIf { it.isFile }?.let {
                         FileInfo(it.name, it.absolutePath, it.length())
                     }
