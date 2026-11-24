@@ -703,10 +703,10 @@ class CorpDrawerFixture(
     withDrawer: Boolean = true,
 ) {
     val drawerEntry: FakeExecutorNode? =
-        if (withDrawer) fakeNode(resId = "com.tencent.wework:id/home_drawer_entry", clickable = true) else null
+        if (withDrawer) fakeNode(resId = "com.tencent.wework:id/o7p", clickable = true) else null
 
     val corpNodes: Map<String, FakeExecutorNode> = corps.associateWith {
-        fakeNode(text = it, resId = "com.tencent.wework:id/corp_list_item_name", cls = TEXT_VIEW, clickable = true)
+        fakeNode(text = it, resId = "com.tencent.wework:id/ick", cls = TEXT_VIEW, clickable = true)
     }
 
     val homeCorpNode: FakeExecutorNode = fakeNode(

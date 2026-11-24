@@ -13,7 +13,7 @@ import org.junit.Test
 
 /** Synthetic layout contracts, NOT evidence of any supported WeCom version. */
 class CorpListScopeTest {
-    private fun item(name: String) = fakeNode(text = name, resId = "com.tencent.wework:id/corp_list_item_name")
+    private fun item(name: String) = fakeNode(text = name, resId = "com.tencent.wework:id/ick")
     private fun list(vararg names: String) = fakeNode(cls = "androidx.recyclerview.widget.RecyclerView") {
         names.forEach { add(item(it)) }
     }
@@ -146,4 +146,23 @@ class CorpListScopeTest {
         })
         assertTrue(loaded)
     }
+
+    // ---- 5.0.13(84802) 实测抽屉结构（2026-11-24 真机校准）：容器 d88 > 行 > 企业名 ick ----
+    // 合成树按 local-private/evidence/2026-11-24 抽屉 dump 形态建模；仍非任何版本的验收证据。
+    private fun corpRow(name: String, extra: FakeExecutorNode? = null) = fakeNode(cls = "android.widget.LinearLayout") {
+        add(fakeNode(text = name, resId = "com.tencent.wework:id/ick", cls = TEXT_VIEW))
+        add(fakeNode(cls = "android.widget.ImageView"))
+        extra?.let { add(it) }
+    }
+    private fun calibrated(vararg rows: FakeExecutorNode) = fakeNode(cls = VIEW_GROUP) {
+        add(fakeNode(text = "哒哒哒", cls = TEXT_VIEW)) // 页眉用户名（非企业行）
+        add(fakeNode(text = "斗金金", resId = "com.tencent.wework:id/deq", cls = TEXT_VIEW)) // 页眉当前企业名
+        add(fakeNode(resId = "com.tencent.wework:id/d88", cls = "android.widget.RelativeLayout") { rows.forEach { add(it) } })
+    }
+    @Test fun calibratedSingleEnterprise() = run(calibrated(corpRow("斗金金")), listOf("斗金金"))
+    @Test fun calibratedMultipleEnterprises() = run(calibrated(corpRow("A"), corpRow("B")), listOf("A", "B"))
+    @Test fun calibratedRowWithExtraTextIsRejected() = run(calibrated(corpRow("A", extra = fakeNode(text = "Unknown"))), null)
+    @Test fun calibratedTwoContainersAreAmbiguous() = run(fakeNode(cls = VIEW_GROUP) { add(calibrated(corpRow("A"))); add(calibrated(corpRow("B"))) }, null)
+    @Test fun calibratedBlankNameIsRejected() = run(calibrated(fakeNode(cls = "android.widget.LinearLayout") { add(fakeNode(text = "", resId = "com.tencent.wework:id/ick", cls = TEXT_VIEW)) }), null)
+    @Test fun calibratedContainerIsRootIsRejected() = run(fakeNode(resId = "com.tencent.wework:id/d88", cls = "android.widget.RelativeLayout") { add(corpRow("A")) }, null)
 }

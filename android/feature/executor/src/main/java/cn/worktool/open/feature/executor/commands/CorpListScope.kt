@@ -18,6 +18,30 @@ internal object CorpListScope {
 
     fun read(root: UiNode, rules: WeworkScreenRules): List<String>? {
         val tree = snapshot(root, null, intArrayOf(0), 0) ?: return null
+        // 5.0.13(84802) 实测抽屉（2026-11-24 真机校准，WeworkScreenRules 注释）：
+        // 无「我的企业」标题——企业区 = 容器 d88 > 行 dfi > 企业名 ick（+勾选 ImageView，无文本）。
+        // 仍守保守边界：容器须唯一且非根；每行恰一个企业名且行内无其它文本/desc 节点；
+        // 任一不满足即拒绝（不输出空、不混入页眉当前企业名 deq）。
+        // findAll 经快照拓扑遍历，返回的即 RegionNode 实例（与下方 nodes 身份比较同一前提）。
+        val containers = rules.findAll(tree, WeworkSelectorIds.CORP_LIST_CONTAINER).filterIsInstance<RegionNode>()
+        if (containers.size > 1) return null
+        if (containers.size == 1) {
+            val container = containers.single()
+            if (container === tree) return null
+            if (container.flatten().any { it.className == "android.widget.ProgressBar" }) return null
+            val rows = (0 until container.childCount).mapNotNull { container.childAt(it) as? RegionNode }
+            if (rows.isEmpty()) return null
+            val names = mutableListOf<String>()
+            for (row in rows) {
+                val items = rules.findAll(row, WeworkSelectorIds.CORP_LIST_ITEM).filterIsInstance<RegionNode>()
+                if (items.size != 1 || items.single().text.isNullOrBlank()) return null
+                val item = items.single()
+                if (row.flatten().any { it !== item && (!it.text.isNullOrBlank() || !it.contentDescription.isNullOrBlank()) }) return null
+                names += item.text!!.trim()
+            }
+            return names.distinct()
+        }
+        // 旧结构（标题「我的企业」+ RecyclerView/ListView）路径保留为兼容分支。
         val titles = tree.flatten().filter { it.text == TITLE }
         if (titles.size != 1) return null
         val title = titles.single()

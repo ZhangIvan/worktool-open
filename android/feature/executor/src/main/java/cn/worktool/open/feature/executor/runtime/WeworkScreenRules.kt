@@ -292,6 +292,8 @@ object WeworkSelectorIds {
 
     /** 抽屉企业条目名称文本（223/506）。 */
     const val CORP_LIST_ITEM = "wework.drawer.corp_item"
+    /** 企业列表容器（5.0.13 抽屉：d88 > 行 dfi > 企业名 ick + 勾选 ImageView；无「我的企业」标题）。 */
+    const val CORP_LIST_CONTAINER = "wework.drawer.corp_list_container"
 
     /** 消息页当前企业名文本（223 切换后校验）。 */
     const val HOME_CORP_NAME = "wework.home.corp_name"
@@ -778,11 +780,20 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
                 resourceId = "com.tencent.wework:id/meeting_detail_organizer",
                 className = TEXT_VIEW,
             ),
+            // 2026-11-24 真机校准（Redmi K30 / 企微 5.0.13(84802)，证据
+            // local-private/evidence/2026-11-24/uitree-after-506-fail.xml 与
+            // uitree-me-tab-after-505-fail.xml[抽屉打开态]）：此前三处均为占位 id，
+            // 506「抽屉入口缺失」恒败。入口=消息页左上菜单 TextView o7p（desc「菜单，…，按钮」，
+            // desc 随提醒状态变化故不参与匹配；与 503 profile 的 wework.profile503.menu 同源）。
             WeworkSelectorIds.DRAWER_ENTRY to sel(
-                resourceId = "com.tencent.wework:id/home_drawer_entry",
+                resourceId = "com.tencent.wework:id/o7p",
+                className = TEXT_VIEW,
+            ),
+            WeworkSelectorIds.CORP_LIST_CONTAINER to sel(
+                resourceId = "com.tencent.wework:id/d88",
             ),
             WeworkSelectorIds.CORP_LIST_ITEM to sel(
-                resourceId = "com.tencent.wework:id/corp_list_item_name",
+                resourceId = "com.tencent.wework:id/ick",
                 className = TEXT_VIEW,
             ),
             WeworkSelectorIds.HOME_CORP_NAME to sel(

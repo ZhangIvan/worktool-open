@@ -227,7 +227,7 @@ class EfficiencyExecutorsTest {
         val drawer = CorpDrawerFixture(corps = listOf("A公司"), currentCorp = "A公司")
         val hiddenCorp = cn.worktool.open.feature.executor.fake.fakeNode(
             text = "B公司",
-            resId = "com.tencent.wework:id/corp_list_item_name",
+            resId = "com.tencent.wework:id/ick",
             cls = "android.widget.TextView",
             clickable = true,
         )

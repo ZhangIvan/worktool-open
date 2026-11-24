@@ -20,7 +20,7 @@ class CorpListInterruptionTest {
             add(fakeNode(text = "\u6211\u7684\u4f01\u4e1a"))
             add(fakeNode(cls = "androidx.recyclerview.widget.RecyclerView") {
                 names.forEach { name ->
-                    add(fakeNode(text = name, resId = "com.tencent.wework:id/corp_list_item_name"))
+                    add(fakeNode(text = name, resId = "com.tencent.wework:id/ick"))
                 }
             })
         })
