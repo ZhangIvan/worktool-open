@@ -7,6 +7,7 @@ import cn.worktool.open.feature.executor.fake.FakeExecutorNode
 import cn.worktool.open.feature.executor.fake.TEXT_VIEW
 import cn.worktool.open.feature.executor.fake.VIEW_GROUP
 import cn.worktool.open.feature.executor.fake.fakeNode
+import cn.worktool.open.core.accessibility.tree.NodeRect
 import cn.worktool.open.feature.executor.runtime.WeworkScreenRules
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -59,15 +60,26 @@ class GroupSettingsRowsTest {
         names.forEach { add(fakeNode(cls = "android.widget.LinearLayout") { add(fakeNode(cls = TEXT_VIEW, text = it)) }) }
         add(fakeNode(cls = "android.widget.LinearLayout") { add(fakeNode(cls = "android.view.View")) })
     }
-    @Test fun memberGridReadsNamesAndSkipsAddCell() {
-        val page = fakeNode(cls = VIEW_GROUP) { add(memberGrid("朱杰", "哒哒哒", "ovan", "嘻嘻哈哈")) }
-        assertEquals(listOf("朱杰", "哒哒哒", "ovan", "嘻嘻哈哈"), GroupSettingsRows.memberNames(page))
+    /** 实测页眉区:成员网格(top 249,bottom 580) 在「查看全部群成员」行(top 625)之上;页尾另有快捷行(top 1563)。 */
+    private fun memberRow(label: String, top: Int, texts: List<String>) = fakeNode(cls = "androidx.recyclerview.widget.RecyclerView", bounds = NodeRect(33, top, 1047, top + 331)) {
+        texts.forEach { add(fakeNode(cls = "android.widget.LinearLayout", bounds = NodeRect(0, top + 55, 166, top + 287)) { add(fakeNode(cls = TEXT_VIEW, text = it)) }) }
     }
-    @Test fun twoCandidateGridsAreAmbiguousAndYieldNothing() {
-        val page = fakeNode(cls = VIEW_GROUP) { add(memberGrid("A")); add(memberGrid("B")) }
-        assertEquals(emptyList<String>(), GroupSettingsRows.memberNames(page))
+    @Test fun memberGridAboveMemberRowIsReadAndToolsRowIgnored() {
+        val page = fakeNode(cls = VIEW_GROUP) {
+            add(fakeNode(text = "聊天信息(4)", cls = TEXT_VIEW, bounds = NodeRect(132, 129, 381, 193)))
+            add(memberRow("grid", 249, listOf("朱杰", "哒哒哒", "ovan", "嘻嘻哈哈")))
+            add(fakeNode(text = "查看全部群成员", cls = TEXT_VIEW, bounds = NodeRect(66, 625, 395, 689)))
+            add(memberRow("tools", 1563, listOf("文件", "图片/视频", "链接", "群工具", "小程序")))
+        }
+        assertEquals(listOf("朱杰", "哒哒哒", "ovan", "嘻嘻哈哈"), GroupSettingsRows.memberNames(page, rules))
     }
-    @Test fun noGridYieldsNothing() {
-        assertEquals(emptyList<String>(), GroupSettingsRows.memberNames(fakeNode(cls = VIEW_GROUP) { add(fakeNode(text = "x", cls = TEXT_VIEW)) }))
+    @Test fun twoHeaderGridsOrMissingBoundaryYieldNothing() {
+        val two = fakeNode(cls = VIEW_GROUP) {
+            add(memberRow("a", 100, listOf("A"))); add(memberRow("b", 450, listOf("B")))
+            add(fakeNode(text = "查看全部群成员", cls = TEXT_VIEW, bounds = NodeRect(66, 900, 395, 960)))
+        }
+        assertEquals(emptyList<String>(), GroupSettingsRows.memberNames(two, rules))
+        val noBoundary = fakeNode(cls = VIEW_GROUP) { add(memberRow("a", 100, listOf("A"))) }
+        assertEquals(emptyList<String>(), GroupSettingsRows.memberNames(noBoundary, rules))
     }
 }

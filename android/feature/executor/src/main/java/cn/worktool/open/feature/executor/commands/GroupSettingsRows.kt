@@ -33,13 +33,20 @@ internal object GroupSettingsRows {
     /**
      * 群成员名（结构校准，2026-11-24 真机：成员网格全无资源 id）：
      * 横向 RecyclerView(无 id) > LinearLayout 单元 > ≤1 个文本 TextView；末尾「+」添加单元
-     * 无文本不计。候选网格须唯一（多个=歧义→空，不猜）；有校准选择器命中时调用方优先用选择器。
+     * 无文本不计。候选须为「查看全部群成员」行之上唯一的页眉网格（多个/缺失=歧义→空，不猜）；
+     * 有校准选择器命中时调用方优先用选择器。
      */
-    fun memberNames(root: UiNode): List<String> {
+    fun memberNames(root: UiNode, rules: WeworkScreenRules): List<String> {
         val grids = walk(root).filter {
             it.className == "androidx.recyclerview.widget.RecyclerView" && it.viewIdResourceName.isNullOrBlank()
         }
-        val candidates = grids.mapNotNull { grid ->
+        // 页面另有「文件/图片视频/链接/群工具/小程序」同形快捷行(真机实证第二个无 id 网格);
+        // 成员网格在页眉区——以「查看全部群成员」行顶边为界,只取其上方者(该行缺失=不猜)。
+        val boundary = rules.findByText(root, "查看全部群成员")?.bounds?.top
+            ?: return emptyList()
+        val header = grids.filter { g -> g.bounds.let { !it.isEmpty && it.bottom <= boundary } }
+        if (header.size != 1) return emptyList()
+        val candidates = header.mapNotNull { grid ->
             val cells = (0 until grid.childCount).mapNotNull { grid.childAt(it) }
             if (cells.isEmpty()) return@mapNotNull null
             val cellTexts = cells.map { cell -> walk(cell).mapNotNull { it.text?.takeIf(String::isNotBlank) } }

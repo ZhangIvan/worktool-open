@@ -100,7 +100,7 @@ class GetGroupMemberInfoExecutor(
             .mapNotNull { it.text?.trim() }
             .filter { it.isNotEmpty() }
             // 2026-11-24 真机：成员网格无资源 id（group_member_item 为占位）→ 结构校准兜底（GroupSettingsRows）。
-            .ifEmpty { GroupSettingsRows.memberNames(root) }
+            .ifEmpty { GroupSettingsRows.memberNames(root, rules) }
         structured.onStructuredResult(
             commandType,
             buildJsonObject {
