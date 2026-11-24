@@ -27,7 +27,7 @@ class CommonStepsOpenConversationTest {
 
     private fun conversationRow(text: String, clickable: Boolean = true) = fakeNode(
         text = text,
-        resId = "com.tencent.wework:id/n45",
+        resId = "com.tencent.wework:id/ibi",
         cls = TEXT_VIEW,
         clickable = clickable,
     )

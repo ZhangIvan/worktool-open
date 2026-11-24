@@ -22,11 +22,11 @@ class RecentQueryResultTest {
             )
             if (duplicateTitle) add(fakeNode(text = title, resId = "com.tencent.wework:id/o6j"))
             if (container) add(fakeNode(cls = "androidx.recyclerview.widget.RecyclerView", resId = "com.tencent.wework:id/db5") {
-                names.forEach { add(fakeNode(text = it, resId = "com.tencent.wework:id/n45")) }
+                names.forEach { add(fakeNode(text = it, resId = "com.tencent.wework:id/ibi")) }
                 if (loading) add(fakeNode(cls = "android.widget.ProgressBar"))
             })
             if (duplicateContainer) add(fakeNode(cls = "androidx.recyclerview.widget.RecyclerView", resId = "com.tencent.wework:id/db5"))
-            outside.forEach { add(fakeNode(text = it, resId = "com.tencent.wework:id/n45")) }
+            outside.forEach { add(fakeNode(text = it, resId = "com.tencent.wework:id/ibi")) }
         }
         val sink = RecordingStructuredSink()
         val driver = FakeUiDriver().apply { show(FakeScreen("synthetic-home", root)) }

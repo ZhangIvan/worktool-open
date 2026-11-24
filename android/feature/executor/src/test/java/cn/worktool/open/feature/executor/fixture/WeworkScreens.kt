@@ -62,7 +62,7 @@ class HomeFixture(
     val conversationNodes: Map<String, FakeExecutorNode> = conversations.associateWith { name ->
         fakeNode(
             text = name,
-            resId = "com.tencent.wework:id/n45",
+            resId = "com.tencent.wework:id/ibi",
             cls = TEXT_VIEW,
             clickable = true,
         )

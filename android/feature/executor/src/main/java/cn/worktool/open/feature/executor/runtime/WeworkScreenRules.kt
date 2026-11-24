@@ -15,11 +15,11 @@ import cn.worktool.open.core.accessibility.tree.UiNode
 /** 企微界面选择器 ID（执行器引用键；值可被外置规则配置覆盖，docs/01 R1 缓解）。 */
 object WeworkSelectorIds {
     /**
-     * 会话列表项名称文本（203/207/225 定位目标会话；G5 校准 2026-11-12，WeCom
-     * 5.0.13(84802)：会话标题 TextView `n45`、时间 `ibi`、预览 `gnv`（证据
-     * g4-evidence/CALIB-STRUCTURES.json 01-message-main；三族跨版本稳定）——`ibi`
-     * 同时是底部 Tab 标签 ID，运行期定位先走 findByText 精确文本，ID 仅回退且带
-     * text 复核（CommonSteps.openConversation），误中底栏无副作用）。
+     * 会话列表项名称文本（203/207/225 定位目标会话；2026-11-24 真机更正：会话标题
+     * TextView `ibi`、时间 `gnv`、预览 `n45`——G5(11-12) 记录的「标题 n45/时间 ibi/
+     * 预览 gnv」与实测树角色互换。`ibi` 同时是底部 Tab 标签 ID（零边界）：运行期
+     * 定位先走 findByText 精确文本，ID 仅回退且带 text 复核（CommonSteps.openConversation），
+     * 误中底栏无副作用）。
      */
     const val CONVERSATION_LIST_CONTAINER = "wework.conversation.list_container"
     const val CONVERSATION_ITEM_NAME = "wework.conversation.item_name"
@@ -538,8 +538,13 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
                 resourceId = "com.tencent.wework:id/db5",
                 className = "androidx.recyclerview.widget.RecyclerView",
             ),
+            // 2026-11-24 真机校准更正（RIG78 / 5.0.13(84802)，uitree 逐行核对 7 行一致）：
+            // 会话标题 = TextView ibi、时间 = gnv、预览 = n45——G5 记录的「标题 n45」把
+            // 预览行 id 误记为标题，致 512/515/214 唯一匹配路径恒不命中（501 走 findByText
+            // 不受影响）。ibi 同时是底栏 Tab 标签 id（零边界）：列表内匹配受 db5 容器限定，
+            // 全树匹配一律带 text 复核（openConversation/RecentListScope 既有纪律）。
             WeworkSelectorIds.CONVERSATION_ITEM_NAME to sel(
-                resourceId = "com.tencent.wework:id/n45",
+                resourceId = "com.tencent.wework:id/ibi",
                 className = TEXT_VIEW,
             ),
             // G5 校准 2026-11-12（WeCom 5.0.13(84802)）：底栏容器 ibe（LinearLayout）；

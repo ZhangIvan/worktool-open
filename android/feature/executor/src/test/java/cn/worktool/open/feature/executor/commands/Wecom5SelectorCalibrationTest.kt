@@ -116,7 +116,7 @@ class Wecom5SelectorCalibrationTest {
                 scrollable = true, bounds = NodeRect(0, 227, 1080, 2201)) {
                 conversationTitles.forEach { title ->
                     add(fakeNode(cls = VIEW_GROUP, clickable = true) {
-                        add(fakeNode(text = title, resId = "com.tencent.wework:id/n45", cls = TEXT_VIEW))
+                        add(fakeNode(text = title, resId = "com.tencent.wework:id/ibi", cls = TEXT_VIEW))
                         add(fakeNode(text = "12:00", resId = "com.tencent.wework:id/ibi", cls = TEXT_VIEW))
                         add(fakeNode(text = "预览", resId = "com.tencent.wework:id/gnv", cls = TEXT_VIEW))
                     })
