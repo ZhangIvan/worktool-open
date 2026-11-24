@@ -1,29 +1,63 @@
-# takeover.ps1 -- WorkTool .53 全面接管:两条一次性授权(各几秒),之后会话可自主部署/取日志/重启/动设备。
-# 用法(PowerShell):
+# takeover.ps1 -- WorkTool .53 takeover: two one-time authorizations, then the session
+# can deploy / read logs / restart .53 and drive the phone by itself.
+#
+# Usage (Windows PowerShell 5.1 or PowerShell 7+):
 #   cd C:\Users\ivans\PycharmProjects\WorkTool
 #   powershell -ExecutionPolicy Bypass -File infra\53-deploy\takeover.ps1
+#
+# Deliberately ASCII-only in code and messages: Windows PowerShell 5.1 decodes a
+# BOM-less UTF-8 script as the system ANSI code page, and non-ASCII text corrupts
+# string parsing. Parameters exist for sandbox acceptance tests; defaults = production.
+param(
+  [string]$Root = 'C:\Users\ivans\PycharmProjects\WorkTool',
+  [string]$SshTarget = 'friend@192.168.5.53',
+  [string]$UserProfile = $env:USERPROFILE
+)
 $ErrorActionPreference = 'Continue'
-$root = 'C:\Users\ivans\PycharmProjects\WorkTool'
-Set-Location $root
+Set-Location -LiteralPath $Root
 
-# (1) adb: 把宿主 adbkey(手机已「一律允许」的那把)复制进仓库私有目录(local-private 整体 git 忽略)。
-#     沙箱每个会话自生成的 key 对手机而言是「另一台电脑」,必须用宿主 key 才能免弹窗直通。
-$androidDir = "$root\local-private\keys\android"
-New-Item -ItemType Directory -Force $androidDir | Out-Null
-$src = "$env:USERPROFILE\.android"
+# (1) adb: copy the HOST adbkey (the key the phone already trusts) into the repo's
+#     git-ignored private folder. Every sandbox session generates its own adb key, which
+#     the phone treats as a different computer, hence "unauthorized" until this is done.
+$androidDir = [IO.Path]::Combine($Root, 'local-private', 'keys', 'android')
+New-Item -ItemType Directory -Force -Path $androidDir | Out-Null
+$src = [IO.Path]::Combine($UserProfile, '.android')
+$adbOk = $false
 foreach ($f in @('adbkey', 'adbkey.pub')) {
-  if (Test-Path "$src\$f") { Copy-Item "$src\$f" "$androidDir\$f" -Force }
+  $p = [IO.Path]::Combine($src, $f)
+  if (Test-Path -LiteralPath $p) {
+    Copy-Item -LiteralPath $p -Destination ([IO.Path]::Combine($androidDir, $f)) -Force
+    if ($f -eq 'adbkey') { $adbOk = $true }
+  }
 }
-if (Test-Path "$androidDir\adbkey") { Write-Host "[adb] OK  宿主 adbkey 已就位 -> local-private\keys\android" }
-else { Write-Host "[adb] 未找到 $src\adbkey(本机没开过 USB 调试?)——会话连手机时若弹「允许 USB 调试」,勾「一律允许」后点允许即可" }
+if ($adbOk) {
+  Write-Host '[adb] OK    host adbkey copied to local-private\keys\android'
+} else {
+  Write-Host "[adb] WARN  $src\adbkey not found (USB debugging never enabled on this PC?)"
+  Write-Host '[adb]       If the phone shows an Allow USB debugging prompt later, tick Always allow.'
+}
 
-# (2) SSH: 把会话专用公钥授权到 .53(只需一次;私钥留在 local-private\keys\ssh\wt_53,git 忽略)。
-$pubPath = "$root\local-private\keys\ssh\wt_53.pub"
-if (-not (Test-Path $pubPath)) { Write-Host "[ssh] 缺 $pubPath"; exit 1 }
-$key = (Get-Content $pubPath -Raw).Trim()
-if ($key -notmatch '^ssh-ed25519 AAAA[0-9A-Za-z+/=]+ ') { Write-Host "[ssh] 公钥格式异常:$key"; exit 1 }
-$remote = "mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && (grep -qF '$key' ~/.ssh/authorized_keys && echo SSH-ALREADY || (echo '$key' >> ~/.ssh/authorized_keys && echo SSH-AUTH-OK))"
-Write-Host "[ssh] 用你本机对 friend@192.168.5.53 的访问授权会话公钥(可能提示密码)..."
-ssh -o StrictHostKeyChecking=accept-new friend@192.168.5.53 $remote
-if ($LASTEXITCODE -eq 0) { Write-Host "[ssh] 完成。告诉会话「钥匙已好」,部署/日志/重启全部由会话接管。" }
-else { Write-Host "[ssh] 失败(退出码 $LASTEXITCODE):确认本机能 ssh friend@192.168.5.53 后重跑本脚本" }
+# (2) SSH: authorize the session public key on .53 (once). The private key stays in
+#     local-private\keys\ssh\wt_53 (git-ignored) and is shared by sandbox sessions.
+$pubPath = [IO.Path]::Combine($Root, 'local-private', 'keys', 'ssh', 'wt_53.pub')
+if (-not (Test-Path -LiteralPath $pubPath)) {
+  Write-Host "[ssh] ERROR  missing $pubPath"
+  exit 1
+}
+$key = (Get-Content -LiteralPath $pubPath -Raw).Trim()
+if ($key -notmatch '^ssh-ed25519 AAAA[0-9A-Za-z+/=]+ ') {
+  Write-Host "[ssh] ERROR  unexpected public key format: $key"
+  exit 1
+}
+# Remote command is bash with ';' and if/else only. The key is single-quoted on the
+# remote side ('' inside a PowerShell single-quoted string): PowerShell 5.1 does not
+# escape embedded double quotes when passing arguments to native executables.
+$remote = 'mkdir -p ~/.ssh; chmod 700 ~/.ssh; touch ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys; if grep -qF ''__KEY__'' ~/.ssh/authorized_keys; then echo SSH-ALREADY; else echo ''__KEY__'' >> ~/.ssh/authorized_keys; echo SSH-AUTH-OK; fi'
+$remote = $remote.Replace('__KEY__', $key)
+Write-Host "[ssh] authorizing the session key on $SshTarget (you may be asked for a password once)..."
+ssh -o StrictHostKeyChecking=accept-new $SshTarget $remote
+if ($LASTEXITCODE -eq 0) {
+  Write-Host '[ssh] DONE. Tell the session: keys ready.'
+} else {
+  Write-Host "[ssh] FAILED (exit $LASTEXITCODE). Make sure 'ssh $SshTarget' works from this PC, then re-run."
+}
