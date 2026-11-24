@@ -69,7 +69,10 @@ say "argv=${ARGV[*]}"
 # setsid: the server must not stay attached to this script's session/process group
 # (2026-11-24: on .53 the started server remained a child of the script and the ssh
 # invocation never returned; the original launcher also used setsid nohup).
-start(){ ( cd "$CWD" && env -i "${ENVARGS[@]}" setsid nohup "${ARGV[@]}" >> server.log 2>&1 < /dev/null & ) > /dev/null 2>&1 ; }
+# Structure matters: bash 5.3 (on .53) keeps a "( cmd & )" subshell's parent blocked in
+# wait() forever (2026-11-24 reproduced with a minimal script); a plain "job & disown"
+# returns immediately. exec inside the subshell makes the server a direct, disowned child.
+start(){ ( cd "$CWD" && exec env -i "${ENVARGS[@]}" setsid nohup "${ARGV[@]}" >> server.log 2>&1 < /dev/null ) > /dev/null 2>&1 & disown; }
 # server_healthy_now: independent re-check used before any rollback, so a probe
 # hiccup can never replace a healthy new binary with the old one.
 server_healthy_now(){
