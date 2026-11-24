@@ -53,4 +53,21 @@ class GroupSettingsRowsTest {
     @Test fun missingLabelYieldsNull() {
         assertNull(GroupSettingsRows.rowValue(livePage("x"), rules, "不存在的行"))
     }
+
+    /** 实测成员网格:横向 RecyclerView(无 id)>LinearLayout 单元>名字 TextView;末尾「+」单元无文本。 */
+    private fun memberGrid(vararg names: String) = fakeNode(cls = "androidx.recyclerview.widget.RecyclerView") {
+        names.forEach { add(fakeNode(cls = "android.widget.LinearLayout") { add(fakeNode(cls = TEXT_VIEW, text = it)) }) }
+        add(fakeNode(cls = "android.widget.LinearLayout") { add(fakeNode(cls = "android.view.View")) })
+    }
+    @Test fun memberGridReadsNamesAndSkipsAddCell() {
+        val page = fakeNode(cls = VIEW_GROUP) { add(memberGrid("朱杰", "哒哒哒", "ovan", "嘻嘻哈哈")) }
+        assertEquals(listOf("朱杰", "哒哒哒", "ovan", "嘻嘻哈哈"), GroupSettingsRows.memberNames(page))
+    }
+    @Test fun twoCandidateGridsAreAmbiguousAndYieldNothing() {
+        val page = fakeNode(cls = VIEW_GROUP) { add(memberGrid("A")); add(memberGrid("B")) }
+        assertEquals(emptyList<String>(), GroupSettingsRows.memberNames(page))
+    }
+    @Test fun noGridYieldsNothing() {
+        assertEquals(emptyList<String>(), GroupSettingsRows.memberNames(fakeNode(cls = VIEW_GROUP) { add(fakeNode(text = "x", cls = TEXT_VIEW)) }))
+    }
 }

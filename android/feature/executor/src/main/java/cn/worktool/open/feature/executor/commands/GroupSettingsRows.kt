@@ -30,6 +30,34 @@ internal object GroupSettingsRows {
     /** 「群聊名称」行的占位值：无显式群名。 */
     const val UNNAMED = "未命名"
 
+    /**
+     * 群成员名（结构校准，2026-11-24 真机：成员网格全无资源 id）：
+     * 横向 RecyclerView(无 id) > LinearLayout 单元 > ≤1 个文本 TextView；末尾「+」添加单元
+     * 无文本不计。候选网格须唯一（多个=歧义→空，不猜）；有校准选择器命中时调用方优先用选择器。
+     */
+    fun memberNames(root: UiNode): List<String> {
+        val grids = walk(root).filter {
+            it.className == "androidx.recyclerview.widget.RecyclerView" && it.viewIdResourceName.isNullOrBlank()
+        }
+        val candidates = grids.mapNotNull { grid ->
+            val cells = (0 until grid.childCount).mapNotNull { grid.childAt(it) }
+            if (cells.isEmpty()) return@mapNotNull null
+            val cellTexts = cells.map { cell -> walk(cell).mapNotNull { it.text?.takeIf(String::isNotBlank) } }
+            if (cellTexts.any { it.size > 1 }) null
+            else cellTexts.mapNotNull { it.singleOrNull() }
+        }
+        return candidates.singleOrNull().orEmpty()
+    }
+
+    private fun walk(node: UiNode): List<UiNode> {
+        val out = ArrayList<UiNode>(); val stack = ArrayDeque<UiNode>(); stack.add(node); var budget = 4096
+        while (stack.isNotEmpty() && budget-- > 0) {
+            val n = stack.removeLast(); out.add(n)
+            for (i in n.childCount - 1 downTo 0) n.childAt(i)?.let(stack::add)
+        }
+        return out
+    }
+
     /** 行标签是否存在（页面标记用；歧义/缺失在取值阶段判定，保持 201004 语义）。 */
     fun hasLabel(root: UiNode, rules: WeworkScreenRules, labelText: String): Boolean =
         rules.findByText(root, labelText) != null

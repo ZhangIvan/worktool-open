@@ -226,6 +226,7 @@ class ShowGroupInfoExecutor(
         val members = rules.findAll(root, WeworkSelectorIds.GROUP_MEMBER_LIST_ITEM)
             .mapNotNull { it.text?.trim() }
             .filter { it.isNotEmpty() }
+            .ifEmpty { GroupSettingsRows.memberNames(root) }
         structured.onStructuredResult(
             commandType,
             buildJsonObject {
