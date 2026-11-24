@@ -7,6 +7,7 @@
 #                    ssh friend@192.168.5.53 "MODE=deploy EXPECT_SHA=<sha256> bash /tmp/deploy-53.sh"
 #   optional env   : CHECKPOINT=1  run "PRAGMA wal_checkpoint(TRUNCATE)" while stopped (needs sqlite3 CLI)
 #                    FORCE=1       skip the disk-space preflight (not recommended)
+#                    EXTRA_ARGS="..."  append launch flags (e.g. -enable-query-514 -enable-query-508)
 #
 # Flow: preflight disk -> capture argv/cwd/env of the running process -> backup binary ->
 #       SIGTERM (graceful shutdown, SQLite checkpoints on close) -> [swap] -> start with the
@@ -61,6 +62,14 @@ CWD=$(readlink "/proc/$PID/cwd")
 tr '\0' '\n' < "/proc/$PID/cmdline" > /tmp/wt-argv.txt
 grep -zE '^(PATH|HOME|USER|LANG|LC_ALL|TZ|GOMAXPROCS|GOGC|WT_[A-Z_]*)=' "/proc/$PID/environ" | tr '\0' '\n' > /tmp/wt-env.txt
 mapfile -t ARGV < /tmp/wt-argv.txt
+# EXTRA_ARGS: extra launch flags appended to the captured argv (e.g. a new query flag).
+# Kept on the next restart because the relaunch argv is what gets captured then.
+ORIG_ARGV=("${ARGV[@]}")   # rollback target: the argv that was running before this deploy
+if [ -n "${EXTRA_ARGS:-}" ]; then
+  read -r -a extra <<< "$EXTRA_ARGS"
+  ARGV+=("${extra[@]}")
+  say "argv(+EXTRA_ARGS): ${ARGV[*]}"
+fi
 ENVARGS=(); while IFS= read -r l; do [ -n "$l" ] && ENVARGS+=("$l"); done < /tmp/wt-env.txt
 say "pid=$PID cwd=$CWD"
 say "argv=${ARGV[*]}"
@@ -93,7 +102,11 @@ healthy(){
   return 1
 }
 kill_server(){ for kp in $(pgrep -f -- "$BIN -listen"); do if is_server "$kp"; then kill -KILL "$kp" 2>/dev/null; fi; done; }
-rollback(){ say "ROLLBACK: restoring $BAK"; kill_server; sleep 1; cp -p "$BAK" "$BIN" && start; }
+# Rollback always relaunches with ORIG_ARGV (2026-11-24: .53 refused
+# "-enable-robot-registry" at boot; the first rollback reused the argv WITH the
+# extra flag, so the "rolled back" server refused to start too and .53 stayed down).
+start_with(){ ( cd "$CWD" && exec env -i "${ENVARGS[@]}" setsid nohup "$@" >> server.log 2>&1 < /dev/null ) > /dev/null 2>&1 & disown; }
+rollback(){ say "ROLLBACK: restoring $BAK + original argv (no EXTRA_ARGS)"; kill_server; sleep 1; cp -p "$BAK" "$BIN" && start_with "${ORIG_ARGV[@]}"; }
 
 # ---- 3. backup / stage ----
 BAK="$BIN.bak-$(date +%Y%m%d-%H%M%S)"
