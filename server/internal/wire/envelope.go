@@ -29,7 +29,14 @@ const (
 	TypeJournalReplay      = 904 // JOURNAL_REPLAY（端→云离线 journal 补报，spec §5.4.5）
 
 	minExecCallbackType = 201 // ExecCallbackBean.type 下界（schema exec-callback）
-	maxCommandType      = 509 // 指令/结果 type 上界（上游还原段）
+	// maxCommandType 为指令/结果 type 上界：上游还原段到 509，**我方扩展段 510~515**
+	// （510 上传日志包/511 会议信息/512 群成员/513 设备资源/514 日志片段/515 群名，
+	// feature:executor ExtendedCommandTypes）此前落在上界之外——其 exec_result 回执帧
+	// 被 IsExecResult 判否、在 dispatchV2Payload 落入「未消费载荷」静默丢弃，命令只能
+	// 等设备重连时的 904 journal 重放（不过 IsExecResult）补进（2026-11-23 事故：513
+	// 实时回执 0.2s 到达却迟到 18~90 分钟；证据=设备 outbound 表 st=3 帧 + 服务端
+	// server.log「未消费载荷 type=513」）。
+	maxCommandType = 515 // 指令/结果 type 上界（上游 509 + 扩展段 510~515）
 
 	// TypeDeviceRuntimeWindow 601 设备运行时段配置下发（M3-4 设备域试点，
 	// WAVE5-T2a；docs/17 §4.4）。6xx 段为 WorkTool-Open 设备配置扩展段（上游
