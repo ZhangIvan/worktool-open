@@ -86,7 +86,10 @@ class CalibratedMyInfoExecutorTest {
         assertEquals("Value-8",got["job"]?.jsonPrimitive?.content)
         assertEquals("",got["phone"]?.jsonPrimitive?.content)
         assertEquals("Value-0 Value-5",got["sumInfo"]?.jsonPrimitive?.content)
-        assertEquals(4,d.actions.size);assertEquals(0,d.backs)
+        // 进入阶段零 Back;归位步(profile-return-home,2026-11-24)在结果发出后最多 RETURN_HOME_MAX_BACKS 次 Back
+        //——假驱动的 Back 不翻页(仍停在个人信息页),故 4 次耗尽;点击动作仍恰 4 次。
+        assertEquals(4,d.actions.count { it.first != "back" })
+        assertTrue("归位步 Back 次数须在 0..RETURN_HOME_MAX_BACKS(本假驱动 Back 被拒即止)", d.backs in 0..CalibratedMyInfoExecutor.RETURN_HOME_MAX_BACKS)
         assertTrue(d.actions.zipWithNext().all { (a,b)->b.second-a.second>=800 })
         assertTrue(d.time-d.actions.last().second>=800)
         assertEquals("",d.actions.first().first) // Actual clickable parent has no resource ID.
@@ -110,7 +113,7 @@ class CalibratedMyInfoExecutorTest {
     }
     @Test fun oneBackMaximumAndPacing() {
         val d=Driver();d.replacement=page("profile-fields");d.backRestores=true
-        assertEquals(ExecutionStatus.SUCCEEDED,run(d).status);assertEquals(1,d.backs)
+        assertEquals(ExecutionStatus.SUCCEEDED,run(d).status);assertEquals(1 + CalibratedMyInfoExecutor.RETURN_HOME_MAX_BACKS,d.backs) // 1 次进入 + 归位 4 次
         assertTrue(d.actions.zipWithNext().all { (a,b)->b.second-a.second>=800 })
         output.clear();val no=Driver();no.replacement=page("profile-fields")
         assertEquals(ExecutionStatus.FAILED,run(no).status);assertEquals(1,no.backs);assertTrue(output.isEmpty())

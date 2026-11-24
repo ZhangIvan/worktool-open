@@ -170,7 +170,10 @@ class CommandRunner(
         // Bind a new query-only scope to this execution, never a mutable mode on the shared driver.
         val queryDriver = if (intent.commandType in setOf(502, 503, 505, 506, 507, 508, 511))
             (driver as? QueryWindowDriverFactory)?.openQueryWindowDriver() else null
-        if (plan.commandType == cn.worktool.open.core.protocol.MessageTypes.GET_MY_INFO) {
+        // 2026-11-24：506（左上抽屉导航）同样 opt-in 导航沉降——抽屉展开动画期间窗口清单在
+        // 变，守卫的双读观测会抛 WINDOW_CONTEXT_CHANGED 且黏性毒化整发（真机 2/5 发实证）。
+        if (plan.commandType == cn.worktool.open.core.protocol.MessageTypes.GET_MY_INFO ||
+            plan.commandType == cn.worktool.open.core.protocol.MessageTypes.GET_CORP_LIST) {
             queryDriver?.prepareProfileNavigation()
         }
         if (intent.commandType == cn.worktool.open.core.protocol.MessageTypes.GET_ALL_GROUP_INFO) {

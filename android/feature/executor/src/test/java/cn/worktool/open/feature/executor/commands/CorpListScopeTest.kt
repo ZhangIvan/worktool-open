@@ -165,4 +165,18 @@ class CorpListScopeTest {
     @Test fun calibratedTwoContainersAreAmbiguous() = run(fakeNode(cls = VIEW_GROUP) { add(calibrated(corpRow("A"))); add(calibrated(corpRow("B"))) }, null)
     @Test fun calibratedBlankNameIsRejected() = run(calibrated(fakeNode(cls = "android.widget.LinearLayout") { add(fakeNode(text = "", resId = "com.tencent.wework:id/ick", cls = TEXT_VIEW)) }), null)
     @Test fun calibratedContainerIsRootIsRejected() = run(fakeNode(resId = "com.tencent.wework:id/d88", cls = "android.widget.RelativeLayout") { add(corpRow("A")) }, null)
+    // 实测形态：容器内除企业行外还有独立勾选标记容器（mmu，仅 ImageView）——必须接受。
+    private fun checkMark(extra: FakeExecutorNode? = null) = fakeNode(cls = "android.widget.LinearLayout") {
+        add(fakeNode(cls = "android.widget.ImageView"))
+        extra?.let { add(it) }
+    }
+    @Test fun calibratedSiblingCheckMarkIsAccepted() = run(fakeNode(cls = VIEW_GROUP) {
+        add(fakeNode(resId = "com.tencent.wework:id/d88", cls = "android.widget.RelativeLayout") { add(corpRow("A")); add(checkMark()) })
+    }, listOf("A"))
+    @Test fun calibratedSiblingWithTextIsRejected() = run(fakeNode(cls = VIEW_GROUP) {
+        add(fakeNode(resId = "com.tencent.wework:id/d88", cls = "android.widget.RelativeLayout") { add(corpRow("A")); add(checkMark(fakeNode(text = "Unknown"))) })
+    }, null)
+    @Test fun calibratedChildWithoutItemIsNotARow() = run(fakeNode(cls = VIEW_GROUP) {
+        add(fakeNode(resId = "com.tencent.wework:id/d88", cls = "android.widget.RelativeLayout") { add(corpRow("A")); add(fakeNode(cls = "android.widget.LinearLayout")) })
+    }, listOf("A"))
 }

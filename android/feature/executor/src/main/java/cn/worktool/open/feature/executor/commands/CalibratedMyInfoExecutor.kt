@@ -108,6 +108,22 @@ class CalibratedMyInfoExecutor(
                     })
                     StepOutcome.Success
                 },
+                // 2026-11-24 真机实证:成功读取后界面停在「个人信息」页;由此一次 Back 落到企微
+                // 设置页、两次 Back 回到「抽屉打开」的主界面——下一发 503 的 home-once 前置
+                // 无法满足(实测 S-F-F-S 节律,3/7)。归位只做有界 Back、零点击;结果已发出,
+                // 任何失败都不改变本发回执。
+                PlanStep("profile-return-home", "Best-effort cleanup: bounded Backs to the calibrated home markers; never fails the command") { driver ->
+                    repeat(RETURN_HOME_MAX_BACKS) {
+                        val root = safeRoot(driver) ?: return@PlanStep StepOutcome.Success
+                        // 抽屉盖在首页上时树里同时含首页标题/Tab 节点(真机 2026-11-24 实证)——须抽屉标记亦消失才算到家。
+                        if (matches(root, "message").size == 1 && matches(root, "contacts").size == 1 && matches(root, "drawer").isEmpty()) return@PlanStep StepOutcome.Success
+                        // 与链内动作节奏一致:每个动作(含 Back)之后固定 ≥800ms 再观测/判定。
+                        val left = driver.goBack()
+                        driver.sleep(800)
+                        if (!left) return@PlanStep StepOutcome.Success
+                    }
+                    StepOutcome.Success
+                },
             ))
     }
 
@@ -136,6 +152,8 @@ class CalibratedMyInfoExecutor(
         "503 calibrated page/row missing, ambiguous, loading, unreadable or action rejected; no result emitted")
 
     companion object {
+        /** 归位步(profile-return-home)的最大 Back 次数——测试据此把归位与进入阶段的 Back 计数分离。 */
+        const val RETURN_HOME_MAX_BACKS = 4
         const val PREFIX = "wework.profile503."
         private const val PACKAGE = "com.tencent.wework"
         private const val ANCESTRY_LIMIT = 6

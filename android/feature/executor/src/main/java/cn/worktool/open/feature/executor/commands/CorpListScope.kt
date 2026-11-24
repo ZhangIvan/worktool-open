@@ -29,8 +29,11 @@ internal object CorpListScope {
             val container = containers.single()
             if (container === tree) return null
             if (container.flatten().any { it.className == "android.widget.ProgressBar" }) return null
-            val rows = (0 until container.childCount).mapNotNull { container.childAt(it) as? RegionNode }
+            val children = (0 until container.childCount).mapNotNull { container.childAt(it) as? RegionNode }
+            // 行 = 含企业名的直接子节点；其余子节点（实测：勾选标记容器 mmu，仅 ImageView）必须无文本/desc。
+            val rows = children.filter { rules.findAll(it, WeworkSelectorIds.CORP_LIST_ITEM).isNotEmpty() }
             if (rows.isEmpty()) return null
+            if (children.filter { it !in rows }.any { c -> c.flatten().any { !it.text.isNullOrBlank() || !it.contentDescription.isNullOrBlank() } }) return null
             val names = mutableListOf<String>()
             for (row in rows) {
                 val items = rules.findAll(row, WeworkSelectorIds.CORP_LIST_ITEM).filterIsInstance<RegionNode>()

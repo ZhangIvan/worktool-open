@@ -61,7 +61,7 @@ class ProductionExecutorRegistryTest {
             .buildPlan(CommandIntent.GetMyInfo())
         assertEquals(listOf("profile-home-once", "profile-pace-back", "profile-message-tab",
             "profile-pace-message", "profile-menu", "profile-pace-menu", "profile-drawer-name",
-            "profile-pace-drawer", "profile-card-name", "profile-pace-card", "profile-read-visible-fields"),
+            "profile-pace-drawer", "profile-card-name", "profile-pace-card", "profile-read-visible-fields", "profile-return-home"),
             plan.steps.map { it.id })
         assertTrue(output.isEmpty())
         assertTrue(plan.paramsSummary.contains("phone=unobserved"))
