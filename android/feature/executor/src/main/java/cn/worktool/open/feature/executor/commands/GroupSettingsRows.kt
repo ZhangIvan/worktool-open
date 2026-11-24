@@ -1,0 +1,68 @@
+/*
+ * Copyright 2026 WorkTool-Open 贡献者（Apache-2.0，见仓库根 LICENSE）。
+ */
+package cn.worktool.open.feature.executor.commands
+
+import cn.worktool.open.core.accessibility.tree.UiNode
+import cn.worktool.open.feature.executor.runtime.WeworkScreenRules
+import cn.worktool.open.feature.executor.runtime.WeworkSelectorIds
+
+/**
+ * 群设置页（聊天信息页）行值读取（512/515/214 共用；2026-11-24 真机校准，RIG78 /
+ * 企微 5.0.13(84802)，证据 local-private/evidence/2026-11-24/uitree-after-512-fail.xml）。
+ *
+ * 实测行结构（「群聊名称」行；「群二维码」「群公告」「查看全部群成员」同形）：
+ * ```
+ * rowParent(ViewGroup, clickable)
+ * ├─ hm2(ViewGroup) ── nn5(LinearLayout) ── hn1(TextView)=标签文本
+ * └─ lkv(ViewGroup) ── lm8(TextView)=行值
+ * ```
+ * 2026-11-04 校准的 SIBLING 链（标签与 lm8 为兄弟）在今天的三层结构下失效——
+ * 从标签出发单跳到不了值；链式引擎仅支持 CHILD/SIBLING（无 PARENT），故在执行器侧
+ * 显式上溯两级到行容器再取值。兼容旧兄弟布局（JVM 夹具）。
+ *
+ * 「未命名」语义：企微对自动命名（成员名拼接）的外部群，「群聊名称」行显示「未命名」——
+ * 它表示「无显式群名」，不是身份不匹配。会话标题已由 openConversation 进页校验
+ * （CHAT_TITLE==请求名），因此未命名时以请求名作为 groupName 回推（见 [UNNAMED]）。
+ */
+internal object GroupSettingsRows {
+
+    /** 「群聊名称」行的占位值：无显式群名。 */
+    const val UNNAMED = "未命名"
+
+    /** 行标签是否存在（页面标记用；歧义/缺失在取值阶段判定，保持 201004 语义）。 */
+    fun hasLabel(root: UiNode, rules: WeworkScreenRules, labelText: String): Boolean =
+        rules.findByText(root, labelText) != null
+
+    /**
+     * 行值候选：标签文本 → 上溯两级到行容器 → 行子树内 SETTINGS_ROW_VALUE；
+     * 新布局恰一个即返回；否则回退旧布局（标签与值直接为兄弟）。多条=歧义，交调用方判 201004。
+     */
+    fun rowValues(root: UiNode, rules: WeworkScreenRules, labelText: String): List<UiNode> {
+        val label = rules.findByText(root, labelText) ?: return emptyList()
+        val labelBox = label.parent ?: return emptyList()
+        val innerRow = labelBox.parent ?: labelBox
+        val row = innerRow.parent ?: innerRow
+        val values = rules.findAll(row, WeworkSelectorIds.SETTINGS_ROW_VALUE)
+        if (values.size == 1) return values
+        val legacy = rules.findAll(labelBox, WeworkSelectorIds.SETTINGS_ROW_VALUE)
+        return if (legacy.isNotEmpty()) legacy else values
+    }
+
+    /** 唯一行值节点；零或多条 → null。 */
+    fun rowValue(root: UiNode, rules: WeworkScreenRules, labelText: String): UiNode? =
+        rowValues(root, rules, labelText).singleOrNull()
+
+    /** 行值文本（去首尾空白）；行不存在 → null。 */
+    fun rowText(root: UiNode, rules: WeworkScreenRules, labelText: String): String? =
+        rowValue(root, rules, labelText)?.text?.trim()
+
+    /**
+     * 群名解析：显式群名非空且非「未命名」→ 用显式名；否则以请求名（已由会话标题进页校验
+     * 证实）回推。两者皆不成立时返回显式值原文，交由调用方的身份比对如实失败。
+     */
+    fun resolveGroupName(root: UiNode, rules: WeworkScreenRules, requested: String): String {
+        val explicit = rowValues(root, rules, "群聊名称").singleOrNull()?.text?.trim().orEmpty()
+        return if (explicit.isEmpty() || explicit == UNNAMED) requested else explicit
+    }
+}

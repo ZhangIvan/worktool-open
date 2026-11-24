@@ -201,6 +201,8 @@ object WeworkSelectorIds {
 
     /** 群设置「群主」值文本（214/512）。 */
     const val SETTINGS_GROUP_OWNER = "wework.group.settings.owner_value"
+    /** 群设置页行值（2026-11-24 真机校准：行容器 > [hm2>nn5>标签] + [lkv>lm8 值]；GroupSettingsRows）。 */
+    const val SETTINGS_ROW_VALUE = "wework.group.settings.row_value"
 
     /** 群成员列表滚动容器（214/512 分页读取）。 */
     const val GROUP_MEMBER_LIST_CONTAINER = "wework.group.member_list_container"
@@ -710,6 +712,10 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
                         match = MatchSpec(resourceId = "com.tencent.wework:id/lm8"),
                     ),
                 ),
+            ),
+            WeworkSelectorIds.SETTINGS_ROW_VALUE to sel(
+                resourceId = "com.tencent.wework:id/lm8",
+                className = TEXT_VIEW,
             ),
             WeworkSelectorIds.SETTINGS_GROUP_OWNER to sel(
                 resourceId = "com.tencent.wework:id/group_owner_value",

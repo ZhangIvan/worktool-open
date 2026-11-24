@@ -62,8 +62,9 @@ class GetGroupMemberInfoExecutor(
         id = "read-and-push",
         description = "读群名/备注/群主/公告/成员列表并推送（空成员列表仍推送）",
     ) { driver ->
+        // 2026-11-24 真机校准：页面标记=「群聊名称」行值可读（GroupSettingsRows，三层行结构）。
         val root = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "群详情页") {
-            if (rules.find(it, WeworkSelectorIds.SETTINGS_GROUP_NAME_TITLE) != null) it else null
+            if (GroupSettingsRows.hasLabel(it, rules, "群聊名称")) it else null
         } ?: return@PlanStep StepOutcome.Failure(
             ExecutorErrorCodes.NODE_NOT_FOUND,
             "未找到群聊: ${intent.groupName}（未进入群详情页）",
@@ -71,13 +72,12 @@ class GetGroupMemberInfoExecutor(
         if (rules.findTextContains(root, "无法在已退出的群聊中发送消息") != null) {
             return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.GROUP_EXITED, "检测到已退出的群聊：${intent.groupName}")
         }
-        val titles = rules.findAllUniqueChains(root, WeworkSelectorIds.SETTINGS_GROUP_NAME_TITLE)
-            ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "群详情链路歧义或读取超限；不输出结果")
-        if (titles.size != 1) return@PlanStep StepOutcome.Failure(
-            ExecutorErrorCodes.VERIFY_FAILED, "群详情标题不唯一；不输出结果",
+        val nameRows = GroupSettingsRows.rowValues(root, rules, "群聊名称")
+        if (nameRows.size != 1) return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.VERIFY_FAILED, "群详情链路歧义或读取超限；不输出结果",
         )
-        val groupName = titles.single().text.orEmpty()
-        if (groupName.isBlank()) {
+        val groupName = GroupSettingsRows.resolveGroupName(root, rules, intent.groupName)
+        if (groupName.isBlank() || nameRows.single().text.isNullOrBlank()) {
             return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "未找到群聊: ${intent.groupName}（未读取到真实群名）")
         }
         val remarks = rules.findAllUniqueChains(root, WeworkSelectorIds.SETTINGS_GROUP_REMARK_VALUE)
@@ -152,20 +152,17 @@ class GetGroupNameInfoExecutor(
         description = "轻量读取群名/群备注（不进成员列表）并推送；已退出群聊仍成功",
     ) { driver ->
         val root = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "群详情页") {
-            if (rules.find(it, WeworkSelectorIds.SETTINGS_GROUP_NAME_TITLE) != null) it else null
+            if (GroupSettingsRows.hasLabel(it, rules, "群聊名称")) it else null
         } ?: return@PlanStep StepOutcome.Failure(
             ExecutorErrorCodes.NODE_NOT_FOUND,
             "未找到群聊: ${intent.groupName}",
         )
         // 「搜索到已退出群聊」分支显式判定（512 同一标记文本，语义相反）
         val exited = rules.findTextContains(root, "无法在已退出的群聊中发送消息") != null
-        val titles = rules.findAllUniqueChains(root, WeworkSelectorIds.SETTINGS_GROUP_NAME_TITLE)
-            ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "群详情链路歧义或读取超限；不输出结果")
-        if (titles.size != 1) return@PlanStep StepOutcome.Failure(
-            ExecutorErrorCodes.VERIFY_FAILED, "群详情标题不唯一；不输出结果",
-        )
-        val groupName = titles.single().text.orEmpty()
-        if (groupName.isBlank()) {
+        val nameRows = GroupSettingsRows.rowValues(root, rules, "群聊名称")
+        if (nameRows.size != 1) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "群详情链路歧义或读取超限；不输出结果")
+        val groupName = GroupSettingsRows.resolveGroupName(root, rules, intent.groupName)
+        if (groupName.isBlank() || nameRows.single().text.isNullOrBlank()) {
             // 退群 + 群名不可读：对照上游 201104「未找到群聊」失败（不虚构成功）
             return@PlanStep StepOutcome.Failure(
                 ExecutorErrorCodes.NODE_NOT_FOUND,

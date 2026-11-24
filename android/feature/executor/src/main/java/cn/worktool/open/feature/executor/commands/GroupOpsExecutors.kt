@@ -212,7 +212,7 @@ class ShowGroupInfoExecutor(
         description = "读取群名/群主/公告/成员列表并结构化推送",
     ) { driver ->
         val root = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "群设置页") {
-            if (rules.find(it, WeworkSelectorIds.SETTINGS_GROUP_NAME_TITLE) != null) it else null
+            if (GroupSettingsRows.hasLabel(it, rules, "群聊名称")) it else null
         } ?: return@PlanStep StepOutcome.Failure(
             ExecutorErrorCodes.NODE_NOT_FOUND,
             "群设置页未就绪（未进入群成员列表页族）",
@@ -220,7 +220,7 @@ class ShowGroupInfoExecutor(
         if (rules.findTextContains(root, "无法在已退出的群聊中发送消息") != null) {
             return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.GROUP_EXITED, "检测到已退出的群聊：${intent.groupName}")
         }
-        val groupName = rules.find(root, WeworkSelectorIds.SETTINGS_GROUP_NAME_TITLE)?.text.orEmpty()
+        val groupName = GroupSettingsRows.resolveGroupName(root, rules, intent.groupName)
         val owner = rules.find(root, WeworkSelectorIds.SETTINGS_GROUP_OWNER)?.text.orEmpty()
         val announcement = rules.find(root, WeworkSelectorIds.SETTINGS_ANNOUNCEMENT_VALUE)?.text.orEmpty()
         val members = rules.findAll(root, WeworkSelectorIds.GROUP_MEMBER_LIST_ITEM)
