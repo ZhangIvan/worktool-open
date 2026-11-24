@@ -42,8 +42,13 @@ class StopAndGoHomeExecutor(
                     val window = factory.openQueryWindowDriver()
                     try {
                         checkpoint()
+                        // 2026-11-24 真机校准（企微 5.0.13）：底栏 Tab 标签（ibi）不在 ibe 容器内且为零边界，
+                        // 容器限定的 bottomBarTab 恒 null → 永远判「未到家」→ 有界 Back 把企微退到桌面
+                        // （3 发 201 实证：2 execution_unknown + 1 dispatched）。到家证据改为文本标记：
+                        // 「消息」文本节点（顶栏标题 o6j / 底栏标签均可）与「通讯录」标签（仅底栏存在）同在。
                         val home = if (homeEvidence) {
-                            rules.bottomBarTab(window.currentRoot(), WeworkSelectorIds.CONTACTS_TAB) != null
+                            val r = window.currentRoot()
+                            rules.findByText(r, "消息") != null && rules.findByText(r, "通讯录") != null
                         } else false
                         window.verifyWindow()
                         checkpoint()
