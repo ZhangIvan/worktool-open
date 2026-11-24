@@ -66,7 +66,20 @@ say "pid=$PID cwd=$CWD"
 say "argv=${ARGV[*]}"
 
 # ---- helpers ----
-start(){ ( cd "$CWD" && env -i "${ENVARGS[@]}" nohup "${ARGV[@]}" >> server.log 2>&1 < /dev/null & ) ; }
+# setsid: the server must not stay attached to this script's session/process group
+# (2026-11-24: on .53 the started server remained a child of the script and the ssh
+# invocation never returned; the original launcher also used setsid nohup).
+start(){ ( cd "$CWD" && env -i "${ENVARGS[@]}" setsid nohup "${ARGV[@]}" >> server.log 2>&1 < /dev/null & ) > /dev/null 2>&1 ; }
+# server_healthy_now: independent re-check used before any rollback, so a probe
+# hiccup can never replace a healthy new binary with the old one.
+server_healthy_now(){
+  local found=""
+  for hp in $(pgrep -f -- "$BIN -listen"); do if is_server "$hp"; then found=$hp; break; fi; done
+  [ -n "$found" ] || return 1
+  curl -sk --max-time 3 "$SCHEME://127.0.0.1:$PORT/healthz" | grep -q '"ok"' || return 1
+  curl -sk --max-time 6 "$SCHEME://127.0.0.1:$PORT/readyz" | grep -q '"readiness":"ready"' || return 1
+  return 0
+}
 healthy(){
   for _ in $(seq 1 45); do
     if curl -sk --max-time 3 "$SCHEME://127.0.0.1:$PORT/healthz" | grep -q '"ok"'; then
@@ -117,6 +130,10 @@ if healthy; then
   NP="${NP:-$(pgrep -n -f -- "$BIN -listen")}"
   say "OK: healthz ok + readyz ready; pid=$NP sha256=$(sha256sum "$BIN" | cut -c1-16) started=$(date -u +%FT%TZ)"
   say "next: from the admin side GET /api/v1/admin/server-version and confirm revision/buildTime, then run unblock-53.py"
+  exit 0
+fi
+if server_healthy_now; then
+  say "OK(late): server is healthy on re-check (pid=$(pgrep -f -- "$BIN -listen" | head -1) sha256=$(sha256sum "$BIN" | cut -c1-16)); not rolling back"
   exit 0
 fi
 say "FAIL: not healthy within ~90s. Last server.log lines:"
