@@ -23,10 +23,15 @@ const (
 const (
 	TypeHeartbeat          = 11  // HEART_BEAT（v1 裸形态 {"type":11} 亦须接受）
 	TypeReceiveMessageList = 101 // TYPE_RECEIVE_MESSAGE_LIST（端→云上报）
-	TypeRobotLog           = 301
-	TypeRobotErrorLog      = 302
-	TypeResyncRequest      = 903 // RESYNC_REQUEST（服务端在 4405 关闭前下发，spec §5.4.4）
-	TypeJournalReplay      = 904 // JOURNAL_REPLAY（端→云离线 journal 补报，spec §5.4.5）
+	// TypeConsoleToast = 102 双重身份：上游同号为群变更事件（item 带 groupName/roomType，
+	// 无 errorCode）；我方扩展为「控制台提示」指令（ConsoleToastExecutor），其 exec_result
+	// 回执 {type:102,errorCode:0,...} 此前因低于 minExecCallbackType(201) 被判「未消费
+	// 载荷」丢弃（2026-11-24 server.log 实证）——IsExecResult 对 102 以 errorCode 非空判别。
+	TypeConsoleToast  = 102 // 控制台提示（指令回执）/ 群变更事件（上报）
+	TypeRobotLog      = 301
+	TypeRobotErrorLog = 302
+	TypeResyncRequest = 903 // RESYNC_REQUEST（服务端在 4405 关闭前下发，spec §5.4.4）
+	TypeJournalReplay = 904 // JOURNAL_REPLAY（端→云离线 journal 补报，spec §5.4.5）
 
 	minExecCallbackType = 201 // ExecCallbackBean.type 下界（schema exec-callback）
 	// maxCommandType 为指令/结果 type 上界：上游还原段到 509，**我方扩展段 510~515**
@@ -302,9 +307,10 @@ type ExecResult struct {
 	RawMsg string `json:"rawMsg,omitempty"`
 }
 
-// IsExecResult 报告载荷项是否为执行结果（type ∈ 201~509 且携带 errorCode；
-// 6xx 设备配置段 601 的回执同为 ExecCallbackBean 形态，M3-4 起一并识别——
-// 上游还原段上界 509 不动，601 为显式白名单单点，602+ 未登记不识别）。
+// IsExecResult 报告载荷项是否为执行结果（type ∈ 201~515 且携带 errorCode；扩展段 510~515
+// 自 2026-11-24 起在界内；6xx 设备配置段 601 的回执同为 ExecCallbackBean 形态，M3-4 起
+// 一并识别；102「控制台提示」指令回执以 errorCode 非空判别——同号的上游群变更事件不带
+// errorCode，不受影响；602+ 未登记不识别）。
 func IsExecResult(item json.RawMessage) bool {
 	var probe struct {
 		Type      *int `json:"type"`
@@ -317,7 +323,8 @@ func IsExecResult(item json.RawMessage) bool {
 		return false
 	}
 	return (*probe.Type >= minExecCallbackType && *probe.Type <= maxCommandType) ||
-		*probe.Type == TypeDeviceRuntimeWindow
+		*probe.Type == TypeDeviceRuntimeWindow ||
+		*probe.Type == TypeConsoleToast
 }
 
 var errExecResultList = errors.New("wire/envelope: result target list must contain only strings")

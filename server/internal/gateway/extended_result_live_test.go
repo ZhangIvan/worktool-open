@@ -20,7 +20,7 @@ import (
 )
 
 func TestV2Extended513ResultReachesTerminalLive(t *testing.T) {
-	for _, typ := range []int{513, 510, 515} {
+	for _, typ := range []int{513, 510, 515, 102} {
 		a := newTestApp(t)
 		m := a.pairDevice(t)
 		c, _ := openV2Session(t, a, m, 0, 0, 0, 1)
