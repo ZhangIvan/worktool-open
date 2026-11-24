@@ -165,4 +165,58 @@ class CommonStepsOpenConversationTest {
         assertTrue("耗尽正反向滚动应如实失败，实际=$outcome", outcome is StepOutcome.Failure)
         assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, (outcome as StepOutcome.Failure).errorCode)
     }
+
+    // ---- ④ 省略号前缀匹配（2026-11-24 真机校准：企微程序性截断长会话名） ----
+
+    @Test
+    fun `省略号前缀匹配-首屏截断行命中且不滚动`() {
+        val full = "朱杰、ovan、嘻嘻哈哈、哒哒哒"
+        val truncated = conversationRow("朱杰、ovan、嘻嘻哈哈、哒…")
+        val screen = FakeScreen(name = "home", root = fakeNode(cls = VIEW_GROUP) {
+            add(fakeNode(text = "消息", cls = TEXT_VIEW, clickable = true))
+            add(fakeNode(cls = VIEW_GROUP, scrollable = true) { add(truncated) })
+        })
+        val driver = FakeUiDriver(FakeClock()).apply {
+            show(screen)
+            onClick(screen, truncated) { push(minimalChatScreen(full)) }
+        }
+        val outcome = CommonSteps.openConversation(WeworkScreenRules(), full).action(driver)
+        assertTrue("截断行应按省略号前缀命中，实际=$outcome", outcome is StepOutcome.Success)
+        assertTrue("首屏命中不应滚动", driver.actionLog.none { it.endsWith("FORWARD)") || it.endsWith("BACKWARD)") })
+    }
+
+    @Test
+    fun `省略号前缀匹配-多条同前缀视为歧义不取首项`() {
+        val full = "朱杰、ovan、嘻嘻哈哈、哒哒哒"
+        val screen = FakeScreen(name = "home", root = fakeNode(cls = VIEW_GROUP) {
+            add(fakeNode(text = "消息", cls = TEXT_VIEW, clickable = true))
+            add(fakeNode(cls = VIEW_GROUP, scrollable = true) {
+                add(conversationRow("朱杰、ovan、嘻嘻哈哈、哒…"))
+                add(conversationRow("朱杰、ovan、嘻嘻哈哈、哒…"))
+            })
+        })
+        val driver = FakeUiDriver(FakeClock()).apply { show(screen) }
+        val outcome = CommonSteps.openConversation(WeworkScreenRules(), full, requireUniqueVisibleMatch = true).action(driver)
+        assertTrue("同前缀多行须歧义失败，实际=$outcome",
+            outcome is StepOutcome.Failure && (outcome as StepOutcome.Failure).errorCode == ExecutorErrorCodes.VERIFY_FAILED)
+    }
+
+    @Test
+    fun `省略号前缀匹配-过短前缀与非前缀截断不命中`() {
+        val screen = FakeScreen(name = "home", root = fakeNode(cls = VIEW_GROUP) {
+            add(fakeNode(text = "消息", cls = TEXT_VIEW, clickable = true))
+            add(fakeNode(cls = VIEW_GROUP, scrollable = true) { add(conversationRow("朱杰、…")) })
+        })
+        val driver = FakeUiDriver(FakeClock()).apply { show(screen) }
+        val outcome = CommonSteps.openConversation(WeworkScreenRules(), "朱杰、ovan、嘻嘻哈哈、哒哒哒").action(driver)
+        assertTrue("前缀 <4 字不得命中，实际=$outcome",
+            outcome is StepOutcome.Failure && (outcome as StepOutcome.Failure).errorCode == ExecutorErrorCodes.NODE_NOT_FOUND)
+        val screen2 = FakeScreen(name = "home", root = fakeNode(cls = VIEW_GROUP) {
+            add(fakeNode(text = "消息", cls = TEXT_VIEW, clickable = true))
+            add(fakeNode(cls = VIEW_GROUP, scrollable = true) { add(conversationRow("张三、李四、王五、赵…")) })
+        })
+        val driver2 = FakeUiDriver(FakeClock()).apply { show(screen2) }
+        val outcome2 = CommonSteps.openConversation(WeworkScreenRules(), "朱杰、ovan、嘻嘻哈哈、哒哒哒").action(driver2)
+        assertTrue("非前缀截断不得命中，实际=$outcome2", outcome2 is StepOutcome.Failure)
+    }
 }
