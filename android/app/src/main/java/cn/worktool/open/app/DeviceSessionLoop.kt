@@ -1339,7 +1339,8 @@ class DeviceSessionLoop(
                 consumePausedCommand(report,
                     ledger = { started, outcome -> ledger(commandId, epoch, started, outcome) },
                     onDeferred = { onDeferred?.invoke(commandId, type, startedAt) })
-                onEvent?.invoke("commandId=$commandId 暂停拦截（${report.pausedBySource}）→ 不发终态回执（201内部中断不自动入队）")
+                // 2026-11-25 可观测性:暂停原因入事件日志(201 内部中断定位曾因只有 source=null 卡住)。
+                onEvent?.invoke("commandId=$commandId 暂停拦截（source=${report.pausedBySource}, reason=${report.errorReason}）→ 不发终态回执（201内部中断不自动入队）")
             }
             ExecutionStatus.SUCCEEDED -> {
                 // 601 落盘成功才确认：configAck 仅在真实执行成功（非干跑——干跑

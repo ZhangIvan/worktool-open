@@ -217,8 +217,28 @@ class LabPairingActivity : Activity() {
         // (真机 5 发 201 全无终态回执:Paused 不出回执→E17)。产品运行时按 homeNavigationGeneration
         // + loop 存活判定;lab 以「回路已 attach」等价表达(配对页即会话所有者)。
         var hubRef: RuntimePortHub? = null
+        // 2026-11-25:201「停止任务回首页」按产品语义 leaves business paused(FR-52 两步恢复是
+        // 所有者动作:MainActivity「暂停/恢复」);lab 配对页此前无恢复入口 → 第二发 201 许可恒被拒
+        // (设备日志「201 navigation permission refused」)。补「恢复」按钮=requestResume+confirmResume。
+        val hubPauseManager = cn.worktool.open.core.task.PauseManager(System::currentTimeMillis)
+        runOnUiThread {
+            findViewById<Button>(R.id.lab_resume)?.setOnClickListener {
+                val now = System.currentTimeMillis()
+                val line = try {
+                    when (hubPauseManager.state) {
+                        cn.worktool.open.core.task.PauseManager.State.PAUSED -> {
+                            hubPauseManager.requestResume(actor = "lab-owner", now = now)
+                            "恢复(request+confirm):暂存指令 ${hubPauseManager.confirmResume(actor = "lab-owner", now = now).size} 条已冲回"
+                        }
+                        cn.worktool.open.core.task.PauseManager.State.RESUME_PENDING -> "已在恢复中"
+                        else -> "无可恢复(当前 RUNNING)"
+                    }
+                } catch (t: Throwable) { "恢复失败:${t.message}" }
+                log(line)
+            }
+        }
         val portHub = RuntimePortHub(
-            pauseManager = cn.worktool.open.core.task.PauseManager(System::currentTimeMillis),
+            pauseManager = hubPauseManager,
             clock = System::currentTimeMillis,
             notifier = { errorCode, errorReason, _ ->
                 runOnUiThread { log("控制台提示 [$errorCode] $errorReason") }

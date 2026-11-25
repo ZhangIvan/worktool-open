@@ -37,6 +37,12 @@ class StopAndGoHomeExecutor(
                 // Reuse only the strict adapter's read capability, never currentRoot fallback.
                 // Each observation is a new stage: a legitimate BACK can change application window ID.
                 fun observeWindow(homeEvidence: Boolean): Boolean {
+                    // 2026-11-25 真机实证:BACK 后页面切换动画期间,窗口守卫的单次双读观测会抛
+                    // QueryWindowRejected(WINDOW_CONTEXT_CHANGED 等)——是瞬态观测失败,不是导航中断;
+                    // 此前落入 Throwable 分支 → Paused 无终态回执(「navigation could not be verified」)。
+                    // 现有界重试(≤3 次,间隔 pollMs),超限才按导航中断处理。
+                    var rejects = 0
+                    while (true) {
                     checkpoint()
                     val factory = driver as? QueryWindowDriverFactory ?: throw InterruptedNavigation()
                     val window = factory.openQueryWindowDriver()
@@ -53,8 +59,13 @@ class StopAndGoHomeExecutor(
                         window.verifyWindow()
                         checkpoint()
                         return home
+                    } catch (e: QueryWindowRejected) {
+                        if (++rejects > 3) throw InterruptedNavigation()
+                        checkpoint()
                     } finally {
                         window.close()
+                    }
+                    driver.sleep(timeouts.pollMs)
                     }
                 }
                 fun atHome(): Boolean = observeWindow(homeEvidence = true)
