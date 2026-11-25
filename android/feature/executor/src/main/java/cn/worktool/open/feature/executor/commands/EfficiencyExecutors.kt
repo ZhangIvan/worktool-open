@@ -183,6 +183,8 @@ class SwitchCorpExecutor(
     private val corp: CurrentCorpPort,
     private val rules: WeworkScreenRules = WeworkScreenRules(),
     private val timeouts: StepTimeouts = StepTimeouts(),
+    /** 校准完成前(默认)fail-closed;测试以 true 走完整链。 */
+    private val calibrated: Boolean = false,
 ) : TypedCommandExecutor<CommandIntent.SwitchCorp>() {
 
     override val commandType: Int get() = MessageTypes.SWITCH_CORP
@@ -195,13 +197,29 @@ class SwitchCorpExecutor(
             riskLevel = riskLevel(intent),
             target = intent.targetDescription,
             paramsSummary = "targetCorp=${intent.targetCorp}, currentCorp=${corp.currentCorpName()}",
-            steps = listOf(
+            steps = listOfNotNull(if (calibrated) null else calibrationGateStep(),
                 checkAlreadyStep(intent),
                 openDrawerStep(),
                 clickTargetCorpStep(intent),
                 verifySwitchedStep(intent),
             ),
         )
+
+    /**
+     * 2026-11-25 审计补门（fail-closed）：506 校准把 DRAWER_ENTRY 指向真实入口(o7p)后,223 从「恒败于
+     * 入口、零副作用」变成真开抽屉并点目标企业(多企业账号会真实切换),而 HOME_CORP_NAME 仍是占位、
+     * CurrentCorpPort.currentCorpName() 生产恒 null → 切换后必报失败=副作用型拦截门。校准完成前
+     * 显式 fail-closed(ILLEGAL_OPERATION),不产生任何 UI 动作。
+     */
+    private fun calibrationGateStep(): PlanStep = PlanStep(
+        id = "calibration-gate",
+        description = "223 校准门:HOME_CORP_NAME 与当前企业名提供者校准完成前拒绝执行(零 UI 动作)",
+    ) { _ ->
+        StepOutcome.Failure(
+            ExecutorErrorCodes.ILLEGAL_OPERATION,
+            "223 切换企业未校准:首页企业名选择器与当前企业名提供者待校准(R15 B/C 批),fail-closed 零副作用",
+        )
+    }
 
     /** 已在目标企业：空过成功（后续步对已成功指令零副作用口径——步自身短路）。 */
     private fun checkAlreadyStep(intent: CommandIntent.SwitchCorp): PlanStep = PlanStep(

@@ -48,13 +48,19 @@ class StopAndGoHomeExecutor(
                     val window = factory.openQueryWindowDriver()
                     try {
                         checkpoint()
-                        // 2026-11-24 真机校准（企微 5.0.13）：底栏 Tab 标签（ibi）不在 ibe 容器内且为零边界，
-                        // 容器限定的 bottomBarTab 恒 null → 永远判「未到家」→ 有界 Back 把企微退到桌面
-                        // （3 发 201 实证：2 execution_unknown + 1 dispatched）。到家证据改为文本标记：
-                        // 「消息」文本节点（顶栏标题 o6j / 底栏标签均可）与「通讯录」标签（仅底栏存在）同在。
+                        // 2026-11-25 审计修正:到家证据=顶栏标题 o6j「消息」唯一 + 会话列表容器 db5 存在
+                        //（真机 uitree-true-closed-home-1125.xml:关闭态 o6j=1/db5=1;抽屉打开态 o6j=0——
+                        // 抽屉盖在首页上时底栏「消息/通讯录」标签文本仍在树中,纯文本标记会把抽屉打开态
+                        // 误判到家,与 503 归位步/505 前置不一致)。夹具首页无 id 时回退文本标记。
                         val home = if (homeEvidence) {
                             val r = window.currentRoot()
-                            rules.findByText(r, "消息") != null && rules.findByText(r, "通讯录") != null
+                            val titles = rules.findAll(r, WeworkSelectorIds.CHAT_TITLE)
+                            if (titles.isNotEmpty() || rules.find(r, WeworkSelectorIds.CONVERSATION_LIST_CONTAINER) != null) {
+                                titles.size == 1 && titles.single().text == "消息" &&
+                                    rules.find(r, WeworkSelectorIds.CONVERSATION_LIST_CONTAINER) != null
+                            } else {
+                                rules.findByText(r, "消息") != null && rules.findByText(r, "通讯录") != null
+                            }
                         } else false
                         window.verifyWindow()
                         checkpoint()

@@ -110,4 +110,34 @@ class StopAndGoHomeExecutorTest {
         assertEquals("零接管请求", 0, session.requests.size)
         assertEquals("零界面动作", 0, driver.actionLog.size)
     }
+
+    // ---- 2026-11-25 审计补测:observeWindow 对守卫瞬态拒绝的有界重试 ----
+
+    private fun runnerWithFlakyGuard(driver: FakeUiDriver, gate: FakePauseGate, rejectFirst: Int): CommandRunner {
+        var observations = 0
+        return CommandRunner(
+            object : UiDriver by driver, QueryWindowDriverFactory {
+                override fun openQueryWindowDriver(): QueryWindowGuard = QueryWindowGuard(driver, {
+                    observations++
+                    if (observations <= rejectFirst) throw QueryWindowRejected(QueryWindowRejection.WINDOW_CONTEXT_CHANGED)
+                    driver.currentRoot()?.let { QueryWindowObservation(it, 1) }
+                }, { error("read-only 201 guard") })
+            }, gate)
+    }
+
+    @Test
+    fun `守卫瞬态拒绝-两次内重试后成功`() {
+        val (driver, gate, _) = worldInChat()
+        val report = runnerWithFlakyGuard(driver, gate, rejectFirst = 2).execute(CommandIntent.StopAndGoHome(reason = "cloud-201"), registry)
+        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertTrue("应有返回动作", driver.actionLog.any { it == "back" })
+    }
+
+    @Test
+    fun `守卫持续拒绝-超限按导航中断Paused零额外返回`() {
+        val (driver, gate, _) = worldInChat()
+        val report = runnerWithFlakyGuard(driver, gate, rejectFirst = Int.MAX_VALUE).execute(CommandIntent.StopAndGoHome(reason = "cloud-201"), registry)
+        assertEquals(ExecutionStatus.PAUSED, report.status)
+        assertTrue("持续拒绝下不得盲目返回", driver.actionLog.none { it == "back" })
+    }
 }

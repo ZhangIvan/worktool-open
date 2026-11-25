@@ -220,7 +220,16 @@ class ShowGroupInfoExecutor(
         if (rules.findTextContains(root, "无法在已退出的群聊中发送消息") != null) {
             return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.GROUP_EXITED, "检测到已退出的群聊：${intent.groupName}")
         }
+        // 2026-11-25 审计补门:214 此前缺 512 的行唯一性/身份比对门——与 512/515 同口径。
+        val nameRows = GroupSettingsRows.rowValues(root, rules, "群聊名称")
+        if (nameRows.size != 1) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "群详情链路歧义或读取超限；不输出结果")
+        val explicit = nameRows.single().text?.trim().orEmpty()
         val groupName = GroupSettingsRows.resolveGroupName(root, rules, intent.groupName)
+        if (groupName.isBlank() || (groupName != intent.groupName)) return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.VERIFY_FAILED, "群详情与请求名称或备注不匹配；不输出结果",
+        )
+        val remarks = rules.findAllUniqueChains(root, WeworkSelectorIds.SETTINGS_GROUP_REMARK_VALUE).orEmpty()
+        if (remarks.size > 1) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "群备注不唯一；不输出结果")
         val owner = rules.find(root, WeworkSelectorIds.SETTINGS_GROUP_OWNER)?.text.orEmpty()
         val announcement = rules.find(root, WeworkSelectorIds.SETTINGS_ANNOUNCEMENT_VALUE)?.text.orEmpty()
         val members = rules.findAll(root, WeworkSelectorIds.GROUP_MEMBER_LIST_ITEM)
@@ -231,10 +240,13 @@ class ShowGroupInfoExecutor(
             commandType,
             buildJsonObject {
                 put("groupName", groupName)
+                put("groupRemark", remarks.singleOrNull()?.text.orEmpty())
+                put("explicitName", explicit.isNotEmpty() && explicit != GroupSettingsRows.UNNAMED)
                 put("groupOwner", owner)
                 put("groupAnnouncement", announcement)
                 put("memberList", JsonArray(members.map { JsonPrimitive(it) }))
                 put("memberCount", members.size)
+                put("memberListPartial", GroupSettingsRows.memberListPartial(root, rules, members.size))
             },
         )
         StepOutcome.Success

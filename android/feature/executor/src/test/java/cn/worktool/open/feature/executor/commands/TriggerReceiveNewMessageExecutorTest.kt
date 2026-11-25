@@ -10,6 +10,8 @@ import cn.worktool.open.feature.executor.fake.FakeClock
 import cn.worktool.open.feature.executor.fake.FakePauseGate
 import cn.worktool.open.feature.executor.fake.FakeReportSink
 import cn.worktool.open.feature.executor.fake.FakeUiDriver
+import cn.worktool.open.feature.executor.fake.TEXT_VIEW
+import cn.worktool.open.feature.executor.fake.fakeNode
 import cn.worktool.open.feature.executor.fixture.HomeFixture
 import cn.worktool.open.feature.executor.intent.CommandIntent
 import cn.worktool.open.feature.executor.runtime.CommandRunner
@@ -93,5 +95,40 @@ class TriggerReceiveNewMessageExecutorTest {
         assertEquals(CommandIntent.TriggerReceiveNewMessage().commandType, dry.commandType)
         assertEquals(3, dry.plannedSteps.size)
         assertEquals("零上报", 0, sink.attempts.size)
+    }
+
+    // ---- 2026-11-25 审计补测:真机行结构(预览 n45 在行内 db3 分支,非标题兄弟) ----
+
+    @Test
+    fun `成功-真机行结构下预览取自行内n45分支`() {
+        // 行 = 无 id RelativeLayout > [LL > (ibi 标题)] + [RL > RL > (gnv 时间)] + [LL(db3) > n45 预览]
+        fun row(name: String, time: String, preview: String) = fakeNode(cls = "android.widget.RelativeLayout") {
+            add(fakeNode(cls = "android.widget.LinearLayout") {
+                add(fakeNode(resId = "com.tencent.wework:id/ibi", cls = TEXT_VIEW, text = name))
+            })
+            add(fakeNode(cls = "android.widget.RelativeLayout") {
+                add(fakeNode(cls = "android.widget.RelativeLayout") {
+                    add(fakeNode(resId = "com.tencent.wework:id/gnv", cls = TEXT_VIEW, text = time))
+                })
+            })
+            add(fakeNode(resId = "com.tencent.wework:id/db3", cls = "android.widget.LinearLayout") {
+                add(fakeNode(resId = "com.tencent.wework:id/n45", cls = TEXT_VIEW, text = preview))
+            })
+        }
+        val list = fakeNode(resId = "com.tencent.wework:id/db5", cls = "androidx.recyclerview.widget.RecyclerView") {
+            add(row("朱杰、ovan、嘻嘻哈哈、哒哒哒", "星期六", "666"))
+            add(row("哒哒哒", "11/16", "！！！！"))
+        }
+        val home = HomeFixture(conversations = emptyList())
+        home.screen.root.add(list)
+        val driver = FakeUiDriver(clock).apply { show(home.screen) }
+        val report = runner(driver).execute(CommandIntent.TriggerReceiveNewMessage(), registry)
+        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        val beans = sink.acceptedBeans()
+        assertEquals("真机行结构下两条会话各一条 101（此前恒 0 条空过）", 2, beans.size)
+        val byRoom = beans.associateBy { it.extraString("targetRoom") }
+        fun textOf(room: String) = byRoom.getValue(room).subMessageList!!.single().itemMessageList!!.single().text
+        assertEquals("666", textOf("朱杰、ovan、嘻嘻哈哈、哒哒哒"))
+        assertEquals("！！！！", textOf("哒哒哒"))
     }
 }

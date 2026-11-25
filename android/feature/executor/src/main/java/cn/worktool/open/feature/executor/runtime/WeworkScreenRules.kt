@@ -23,6 +23,8 @@ object WeworkSelectorIds {
      */
     const val CONVERSATION_LIST_CONTAINER = "wework.conversation.list_container"
     const val CONVERSATION_ITEM_NAME = "wework.conversation.item_name"
+    /** 会话行预览文本（5.0.13：TextView `n45`，挂在行内 `db3` 分支下——非标题兄弟）。 */
+    const val CONVERSATION_ITEM_PREVIEW = "wework.conversation.item_preview"
 
     /**
      * 主界面底部 Tab 栏容器（G5 校准 2026-11-12，WeCom 5.0.13(84802)：LinearLayout
@@ -547,6 +549,14 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
             // 全树匹配一律带 text 复核（openConversation/RecentListScope 既有纪律）。
             WeworkSelectorIds.CONVERSATION_ITEM_NAME to sel(
                 resourceId = "com.tencent.wework:id/ibi",
+                className = TEXT_VIEW,
+            ),
+            // 2026-11-25 真机校准（uitree-true-closed-home-1125.xml 7 行核对）：行=无 id RelativeLayout
+            // （db5 直接子节点）> [dan LinearLayout > (ibi 标题, dai View)] + [dan RelativeLayout >
+            // dau > (gnv 时间…)] + [db3 LinearLayout > n45 预览]。标题父节点只有标题一个文本子节点
+            // → 283 的「预览=标题兄弟」判定对每条会话恒空、零事件空过成功（审计发现）。
+            WeworkSelectorIds.CONVERSATION_ITEM_PREVIEW to sel(
+                resourceId = "com.tencent.wework:id/n45",
                 className = TEXT_VIEW,
             ),
             // G5 校准 2026-11-12（WeCom 5.0.13(84802)）：底栏容器 ibe（LinearLayout）；

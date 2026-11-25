@@ -84,6 +84,23 @@ internal object GroupSettingsRows {
         return if (legacy.isNotEmpty()) legacy else values
     }
 
+    /** 「群聊名称」行是否有显式群名（非空且非「未命名」）。 */
+    fun isExplicitName(root: UiNode, rules: WeworkScreenRules): Boolean {
+        val explicit = rowValues(root, rules, "群聊名称").singleOrNull()?.text?.trim().orEmpty()
+        return explicit.isNotEmpty() && explicit != UNNAMED
+    }
+
+    /**
+     * 成员列表是否可能不完整（2026-11-25 审计补缺）：页眉网格只显示前若干成员;页头「聊天信息(N)」
+     * 可读时与已读人数交叉校验,不一致=partial(true);页头不可读=按 partial 保守标记 true。
+     * 调用方在 members 为空时不要调用(空列表另有语义)。
+     */
+    fun memberListPartial(root: UiNode, rules: WeworkScreenRules, readCount: Int): Boolean {
+        val header = walk(root).firstOrNull { it.text?.startsWith("聊天信息(") == true }?.text?.trim() ?: return true
+        val n = Regex("""^聊天信息\((\d+)\)$""").find(header)?.groupValues?.get(1)?.toIntOrNull() ?: return true
+        return n != readCount
+    }
+
     /** 唯一行值节点；零或多条 → null。 */
     fun rowValue(root: UiNode, rules: WeworkScreenRules, labelText: String): UiNode? =
         rowValues(root, rules, labelText).singleOrNull()

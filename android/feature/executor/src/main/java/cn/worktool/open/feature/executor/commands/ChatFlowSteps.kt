@@ -76,6 +76,23 @@ internal object ChatFlowSteps {
     }
 
     /** 气泡发送人位：同父节点的相邻文本子节点（发送人昵称行）。 */
+    /**
+     * 行内预览文本（2026-11-25 真机校准）：自标题向上找 ≤4 层祖先，取祖先子树内首个
+     * [WeworkSelectorIds.CONVERSATION_ITEM_PREVIEW]（n45）的非空文本；找不到返回 null，
+     * 由调用方回退 [siblingSenderText]。只读、不点击。
+     */
+    fun rowPreviewText(node: UiNode, rules: WeworkScreenRules): String? {
+        var anc = node.parent
+        repeat(4) {
+            val a = anc ?: return null
+            rules.findAll(a, WeworkSelectorIds.CONVERSATION_ITEM_PREVIEW)
+                .firstOrNull { !it.text.isNullOrBlank() }
+                ?.let { return it.text?.trim() }
+            anc = a.parent
+        }
+        return null
+    }
+
     fun siblingSenderText(node: UiNode): String? {
         val parent = node.parent ?: return null
         for (index in 0 until parent.childCount) {

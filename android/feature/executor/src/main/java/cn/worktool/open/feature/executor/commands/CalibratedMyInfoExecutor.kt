@@ -112,17 +112,26 @@ class CalibratedMyInfoExecutor(
                 // 设置页、两次 Back 回到「抽屉打开」的主界面——下一发 503 的 home-once 前置
                 // 无法满足(实测 S-F-F-S 节律,3/7)。归位只做有界 Back、零点击;结果已发出,
                 // 任何失败都不改变本发回执。
+                // 2026-11-25 审计修正:①企微把抽屉视图以隐藏态常驻树中(截图证实的关闭态仍有「我的名片」
+                // /mfv),「抽屉标记消失」在本构建永不满足 → 会白按 4 次 Back(有退出企微风险);到家标记
+                // 统一为「消息」Tab + 「通讯录」Tab(与 201 一致)。②本步异常安全:已读字段在结果提交前
+                // 只存在于 pending(非 SUCCEEDED 即丢弃),守卫观测抛 QueryWindowRejected 若漏出本步会被
+                // runner 记 STEP_ERROR → 7 字段被丢、回执失败(真机 18:04:34 的 201099 同签名)。
                 PlanStep("profile-return-home", "Best-effort cleanup: bounded Backs to the calibrated home markers; never fails the command") { driver ->
-                    repeat(RETURN_HOME_MAX_BACKS) {
-                        val root = safeRoot(driver) ?: return@PlanStep StepOutcome.Success
-                        // 抽屉盖在首页上时树里同时含首页标题/Tab 节点(真机 2026-11-24 实证)——须抽屉标记亦消失才算到家。
-                        if (matches(root, "message").size == 1 && matches(root, "contacts").size == 1 && matches(root, "drawer").isEmpty()) return@PlanStep StepOutcome.Success
-                        // 与链内动作节奏一致:每个动作(含 Back)之后固定 ≥800ms 再观测/判定。
-                        val left = driver.goBack()
-                        driver.sleep(800)
-                        if (!left) return@PlanStep StepOutcome.Success
+                    try {
+                        repeat(RETURN_HOME_MAX_BACKS) {
+                            val root = safeRoot(driver) ?: return@PlanStep StepOutcome.Success
+                            if (matches(root, "message").size == 1 && matches(root, "contacts").size == 1) return@PlanStep StepOutcome.Success
+                            // 与链内动作节奏一致:每个动作(含 Back)之后固定 ≥800ms 再观测/判定。
+                            val left = driver.goBack()
+                            driver.sleep(800)
+                            if (!left) return@PlanStep StepOutcome.Success
+                        }
+                        StepOutcome.Success
+                    } catch (_: Throwable) {
+                        // 归位是尽力而为的清理:任何观测/动作异常都不得影响已提交前的结果。
+                        StepOutcome.Success
                     }
-                    StepOutcome.Success
                 },
             ))
     }

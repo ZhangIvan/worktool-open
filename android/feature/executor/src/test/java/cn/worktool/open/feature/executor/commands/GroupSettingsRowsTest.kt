@@ -10,7 +10,9 @@ import cn.worktool.open.feature.executor.fake.fakeNode
 import cn.worktool.open.core.accessibility.tree.NodeRect
 import cn.worktool.open.feature.executor.runtime.WeworkScreenRules
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** 群设置页行值读取（2026-11-24 真机校准）：三层行结构 + 旧兄弟布局兼容 + 未命名语义。 */
@@ -81,5 +83,23 @@ class GroupSettingsRowsTest {
         assertEquals(emptyList<String>(), GroupSettingsRows.memberNames(two, rules))
         val noBoundary = fakeNode(cls = VIEW_GROUP) { add(memberRow("a", 100, listOf("A"))) }
         assertEquals(emptyList<String>(), GroupSettingsRows.memberNames(noBoundary, rules))
+    }
+
+    @Test fun memberListPartialCrossChecksHeaderCount() {
+        fun page(header: String?, rows: Int): FakeExecutorNode {
+            val root = fakeNode(cls = VIEW_GROUP)
+            if (header != null) root.add(fakeNode(text = header, cls = TEXT_VIEW))
+            repeat(rows) { root.add(liveRow("群聊名称", if (it == 0) "未命名" else "x")) }
+            return root
+        }
+        assertFalse("页头计数一致不得标 partial", GroupSettingsRows.memberListPartial(page("聊天信息(4)", 4), rules, 4))
+        assertTrue("页头 9 人仅读到 4 须标 partial", GroupSettingsRows.memberListPartial(page("聊天信息(9)", 4), rules, 4))
+        assertTrue("页头不可读=保守标 partial", GroupSettingsRows.memberListPartial(page(null, 4), rules, 4))
+        assertTrue("页头格式异常=保守标 partial", GroupSettingsRows.memberListPartial(page("聊天信息", 4), rules, 4))
+    }
+    @Test fun explicitNameReflectsUnnamedSemantics() {
+        assertTrue(GroupSettingsRows.isExplicitName(livePage("显式群名"), rules))
+        assertFalse(GroupSettingsRows.isExplicitName(livePage("未命名"), rules))
+        assertFalse(GroupSettingsRows.isExplicitName(livePage(""), rules))
     }
 }

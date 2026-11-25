@@ -106,10 +106,12 @@ class GetGroupMemberInfoExecutor(
             buildJsonObject {
                 put("groupName", groupName)
                 put("groupRemark", remark)
+                put("explicitName", GroupSettingsRows.isExplicitName(root, rules))
                 put("groupOwner", owner)
                 put("groupAnnouncement", announcement)
                 put("memberList", JsonArray(members.map { JsonPrimitive(it) }))
                 put("memberCount", members.size)
+                put("memberListPartial", GroupSettingsRows.memberListPartial(root, rules, members.size))
             },
         )
         StepOutcome.Success
@@ -194,6 +196,7 @@ class GetGroupNameInfoExecutor(
             buildJsonObject {
                 put("groupName", groupName)
                 put("groupRemark", remark)
+                put("explicitName", GroupSettingsRows.isExplicitName(root, rules))
             },
         )
         StepOutcome.Success // 已退群仍可搜索=成功（回调搜索结果的群名/备注）

@@ -17,8 +17,6 @@ import cn.worktool.open.feature.executor.runtime.WeworkSelectorIds
  * 保持与单指令专属步骤同一 [PlanStep] 形态，干跑报告统一渲染。
  */
 internal object CommonSteps {
-    /** 省略号前缀匹配的最短前缀长度（防「…」前仅 1~3 字的宽泛前缀误命中）。 */
-    const val ELLIPSIS_MIN_PREFIX = 4
 
     /**
      * 会话列表定位目标会话（203/207/225/501 入口）：
@@ -55,29 +53,22 @@ internal object CommonSteps {
         fun ambiguityFailure() = StepOutcome.Failure(
             ExecutorErrorCodes.VERIFY_FAILED, "当前可见会话名称不唯一；停止且不选择首项",
         )
-        // 2026-11-24 真机实证（RIG78 / 企微 5.0.13）：长会话名在无障碍树里被企微**程序性截断**
-        // （text="朱杰、ovan、嘻嘻哈哈、哒…"，列表行与 a11y text 同为截断串），精确匹配对长名
-        // 恒不命中 → 512/515/214 首屏可见却 5/5「滚动定位未命中」。允许「省略号前缀匹配」：
-        // 行文本以「…」结尾且是目标名的前缀（前缀 ≥ ELLIPSIS_MIN_PREFIX 字）；唯一性纪律不变
-        //（多条同前缀=歧义失败，不取首项）。
-        fun matchesName(n: UiNode): Boolean {
-            val t = n.text ?: return false
-            if (t == conversationName) return true
-            if (!t.endsWith("…") || t.length - 1 < ELLIPSIS_MIN_PREFIX) return false
-            return conversationName.startsWith(t.dropLast(1))
-        }
+        // 2026-11-25 审计回退（5916049 的省略号前缀匹配已撤销）：其前提「a11y 文本为截断串」
+        // 被存档树证伪（会话标题 ibi 为全名，视觉省略不影响 text），而该匹配无开关地作用于
+        // 共享步 openConversation 的全部调用方（发送族 204/205/208/209/218/221/224/227~230/235/238
+        // 与群操作 207/219/220/225/226/240/244/501/504/214），且进页校验对含输入框的聊天页不比标题
+        // ——「兄弟会话同前缀」可致发错群。精确匹配恢复为唯一口径；512/515/214 的真实根因
+        // （CONVERSATION_ITEM_NAME 选择器 id 记反）已由 3290926 修正，无需放宽。
         fun findTarget(r: UiNode?): UiNode? = r?.let {
             if (requireUniqueVisibleMatch) {
                 val matches = rules.findAll(it, WeworkSelectorIds.CONVERSATION_ITEM_NAME)
-                    .filter { n -> n.isVisibleToUser != false && matchesName(n) }
+                    .filter { n -> n.isVisibleToUser != false && n.text == conversationName }
                 if (matches.size > 1) ambiguous = true
                 matches.singleOrNull()
-            } else {
-                val exact = rules.findByText(it, conversationName)
-                if (exact != null) return@let exact
-                val found = rules.findAll(it, WeworkSelectorIds.CONVERSATION_ITEM_NAME).filter { n -> matchesName(n) }
-                if (found.size > 1) { ambiguous = true; null } else found.singleOrNull()
-            }
+            } else rules.findByText(it, conversationName)
+                ?: rules.findAll(it, WeworkSelectorIds.CONVERSATION_ITEM_NAME)
+                    .filter { n -> n.text == conversationName }
+                    .let { found -> if (found.size > 1) { ambiguous = true; null } else found.singleOrNull() }
         }
 
         var node = findTarget(root)

@@ -74,7 +74,8 @@ class TriggerReceiveNewMessageExecutor(
             if (scanned.size >= max) break
             val room = nameNode.text?.trim().orEmpty()
             if (room.isEmpty()) continue
-            val preview = ChatFlowSteps.siblingSenderText(nameNode)
+            // 2026-11-25 校准：预览 n45 挂在行内 db3 分支(非标题兄弟)——先按行结构取,再回退兄弟文本。
+            val preview = ChatFlowSteps.rowPreviewText(nameNode, rules) ?: ChatFlowSteps.siblingSenderText(nameNode)
             if (preview.isNullOrBlank()) continue // 无可读正文：跳过（不虚构）
             scanned += MessageEvent(
                 origin = MessageOrigin.CONVERSATION_LIST,

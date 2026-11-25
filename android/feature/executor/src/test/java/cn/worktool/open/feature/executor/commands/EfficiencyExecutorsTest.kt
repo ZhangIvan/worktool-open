@@ -188,7 +188,7 @@ class EfficiencyExecutorsTest {
     fun `223成功-切换到目标企业并校验`() {
         val (driver, drawer, home) = corpWorld()
         val corp = FakeCurrentCorp("A公司")
-        val registry = ExecutorRegistry.of(SwitchCorpExecutor(corp, timeouts = timeouts))
+        val registry = ExecutorRegistry.of(SwitchCorpExecutor(corp, timeouts = timeouts, calibrated = true))
         val report = CommandRunner(driver, gate).execute(CommandIntent.SwitchCorp("B公司"), registry)
 
         assertEquals(ExecutionStatus.SUCCEEDED, report.status)
@@ -201,7 +201,7 @@ class EfficiencyExecutorsTest {
     fun `223成功-已在目标企业零UI动作`() {
         val (driver, _, _) = corpWorld()
         val corp = FakeCurrentCorp("B公司")
-        val registry = ExecutorRegistry.of(SwitchCorpExecutor(corp, timeouts = timeouts))
+        val registry = ExecutorRegistry.of(SwitchCorpExecutor(corp, timeouts = timeouts, calibrated = true))
         val report = CommandRunner(driver, gate).execute(CommandIntent.SwitchCorp("B公司"), registry)
 
         assertEquals(ExecutionStatus.SUCCEEDED, report.status)
@@ -212,7 +212,7 @@ class EfficiencyExecutorsTest {
     fun `223负例-目标企业不存在`() {
         val (driver, drawer, home) = corpWorld()
         val corp = FakeCurrentCorp("A公司")
-        val registry = ExecutorRegistry.of(SwitchCorpExecutor(corp, timeouts = timeouts))
+        val registry = ExecutorRegistry.of(SwitchCorpExecutor(corp, timeouts = timeouts, calibrated = true))
         val report = CommandRunner(driver, gate).execute(CommandIntent.SwitchCorp("C公司"), registry)
 
         assertEquals(ExecutionStatus.FAILED, report.status)
@@ -248,7 +248,7 @@ class EfficiencyExecutorsTest {
             onScroll(drawer.drawerScreen, scrollableList) { scrollableList.add(hiddenCorp) }
         }
         val corp = FakeCurrentCorp("A公司")
-        val registry = ExecutorRegistry.of(SwitchCorpExecutor(corp, timeouts = timeouts))
+        val registry = ExecutorRegistry.of(SwitchCorpExecutor(corp, timeouts = timeouts, calibrated = true))
         val report = CommandRunner(driver, gate).execute(CommandIntent.SwitchCorp("B公司"), registry)
 
         assertEquals(ExecutionStatus.SUCCEEDED, report.status)
@@ -260,10 +260,22 @@ class EfficiencyExecutorsTest {
     fun `223暂停拦截-L1零副作用`() {
         val (driver, _, _) = corpWorld()
         val corp = FakeCurrentCorp("A公司")
-        val registry = ExecutorRegistry.of(SwitchCorpExecutor(corp, timeouts = timeouts))
+        val registry = ExecutorRegistry.of(SwitchCorpExecutor(corp, timeouts = timeouts, calibrated = true))
         gate.paused = true
         val report = CommandRunner(driver, gate).execute(CommandIntent.SwitchCorp("A公司"), registry)
         assertEquals(ExecutionStatus.PAUSED, report.status)
         assertEquals(0, driver.actionLog.size)
+    }
+
+    // ---- 223 校准门(2026-11-25 审计补门):默认 fail-closed,零 UI 动作 ----
+
+    @Test
+    fun `223校准门-默认fail-closed零UI动作`() {
+        val (driver, _, _) = corpWorld()
+        val registry = ExecutorRegistry.of(SwitchCorpExecutor(FakeCurrentCorp("A公司"), timeouts = timeouts))
+        val report = CommandRunner(driver, gate).execute(CommandIntent.SwitchCorp("B公司"), registry)
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.ILLEGAL_OPERATION, report.errorCode)
+        assertEquals("校准前不得有任何 UI 动作", 0, driver.actionLog.size)
     }
 }
