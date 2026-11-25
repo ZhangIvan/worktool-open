@@ -28,11 +28,22 @@ import cn.worktool.open.feature.executor.runtime.WeworkSelectorIds
  * reporter=无障碍事件驱动的被动面（通知栏+会话列表双通道）；本执行器=云端/调度
  * 主动触发的补拉面（单轮、可见即报，不猜未读态）。
  *
+ * **fail-closed 门（2026-11-25 真机定谳）**：上面的「预览→101 带 subMessageList」线形态
+ * 已被协议整体淘汰——消息正文只走 capture-v1 授权通道：端侧 `ProtocolClient.sendReport`
+ * 对含 subMessageList 的 101 直接返回 false，服务端 `HandleDeviceEvent` 同样拒收
+ * （CONTINUOUS_MESSAGE_BODY_UNSUPPORTED: legacy subMessageList is not capture-v1）。
+ * 本补拉面未接入授权通道前，扫列表后的上报必败（真机实证 201003），而且列表预览≠新消息
+ * （已读会话也有「最近一条」，每次都会把旧预览当新消息重报）。故默认 [captureChannelWired]
+ * =false：立即以明确原因拒绝，零 UI 动作。目标形态=只对带未读标记（行内 lb8 TextView）
+ * 的会话走授权通道补拉，回执给不含正文的摘要——接入后把门放开。
+ *
  * 风险级（FR-53）：L0（只读扫描 + 上报，无企微副作用）。
  */
 class TriggerReceiveNewMessageExecutor(
     private val sink: MessageReportSink,
     private val rules: WeworkScreenRules = WeworkScreenRules(),
+    /** 授权采集通道接入前（默认）fail-closed；测试以 true 走既有补拉链。 */
+    private val captureChannelWired: Boolean = false,
 ) : TypedCommandExecutor<CommandIntent.TriggerReceiveNewMessage>() {
 
     override val commandType: Int get() = ExtendedCommandTypes.DO_RECEIVE_NEW_MESSAGE
@@ -49,11 +60,23 @@ class TriggerReceiveNewMessageExecutor(
             riskLevel = riskLevel(intent),
             target = intent.targetDescription,
             paramsSummary = "maxConversations=${intent.maxConversations}",
-            steps = listOf(
+            steps = listOfNotNull(
+                if (captureChannelWired) null else captureChannelGateStep(),
                 goHomeStep(),
                 scanStep(intent.maxConversations),
                 emitReportStep(),
             ),
+        )
+    }
+
+    private fun captureChannelGateStep(): PlanStep = PlanStep(
+        id = "capture-channel-gate",
+        description = "283 门:消息正文只能经 capture-v1 授权通道上报;补拉面接入前拒绝执行(零 UI 动作)",
+    ) { _ ->
+        StepOutcome.Failure(
+            ExecutorErrorCodes.ILLEGAL_OPERATION,
+            "283 触发接收新消息未接入 capture-v1 授权通道:列表预览不可作为消息正文经普通 101 上报" +
+                "(端侧隐私门与服务端均拒收 subMessageList);待办=仅对带未读标记的会话走授权通道补拉",
         )
     }
 

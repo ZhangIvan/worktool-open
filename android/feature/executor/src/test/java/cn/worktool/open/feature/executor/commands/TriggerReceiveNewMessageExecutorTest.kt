@@ -30,7 +30,8 @@ class TriggerReceiveNewMessageExecutorTest {
     private val clock = FakeClock()
     private val gate = FakePauseGate()
 
-    private val registry = ExecutorRegistry.of(TriggerReceiveNewMessageExecutor(sink))
+    // 授权通道已接入形态(走既有补拉链);默认 fail-closed 见文末门测试。
+    private val registry = ExecutorRegistry.of(TriggerReceiveNewMessageExecutor(sink, captureChannelWired = true))
 
     private fun driverWith(conversations: List<String>): FakeUiDriver {
         val home = HomeFixture(conversations = conversations)
@@ -130,5 +131,20 @@ class TriggerReceiveNewMessageExecutorTest {
         fun textOf(room: String) = byRoom.getValue(room).subMessageList!!.single().itemMessageList!!.single().text
         assertEquals("666", textOf("朱杰、ovan、嘻嘻哈哈、哒哒哒"))
         assertEquals("！！！！", textOf("哒哒哒"))
+    }
+
+    // ---- 2026-11-25 fail-closed 门:消息正文只走 capture-v1 授权通道 ----
+
+    @Test
+    fun `门-默认未接入授权通道立即拒绝且零UI动作零上报`() {
+        val driver = driverWith(listOf("外部群测试群", "工作群"))
+        val report = CommandRunner(driver, gate)
+            .execute(CommandIntent.TriggerReceiveNewMessage(), ExecutorRegistry.of(TriggerReceiveNewMessageExecutor(sink)))
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.ILLEGAL_OPERATION, report.errorCode)
+        assertEquals("capture-channel-gate", report.errorStepId)
+        assertTrue("原因须说明真实根因(授权通道),而非「通道不可投递」", report.errorReason!!.contains("capture-v1"))
+        assertEquals("门在任何 UI 动作之前", 0, driver.actionLog.size)
+        assertEquals("零上报", 0, sink.attempts.size)
     }
 }
