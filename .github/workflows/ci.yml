@@ -21,8 +21,16 @@ jobs:
 
       - name: 已知硬编码密钥门禁（G2-lite）
         run: |
+          # 门禁对象=随产物发布的源码；测试向量/金标准夹具里的假哈希（如重复的 0123456789abcdef）
+          # 不是密钥，此前使本门禁在 HEAD 恒红（2026-11-25 实证 8 个入库文件命中，全为测试与夹具）。
           dirs=$(ls -d android server admin protocol infra 2>/dev/null || true)
-          if [ -n "$dirs" ] && grep -rnE "9876543210abcdef|0123456789abcdef" $dirs; then
+          if [ -n "$dirs" ] && grep -rnE "9876543210abcdef|0123456789abcdef" $dirs \
+               --include='*.go' --include='*.kt' --include='*.java' --include='*.html' --include='*.ts' --include='*.tsx' \
+               --include='*.js' --include='*.mjs' --include='*.py' --include='*.json' --include='*.xml' --include='*.yml' \
+               --include='*.yaml' --include='*.sh' --include='*.ps1' --include='*.properties' --include='*.gradle' --include='*.kts' \
+               --exclude-dir=node_modules --exclude-dir=build --exclude-dir=.gradle --exclude-dir=dist \
+               --exclude-dir=test --exclude-dir=tests --exclude-dir=fixtures --exclude-dir=__tests__ \
+               --exclude='*_test.go' --exclude='*Test.kt' --exclude='*.spec.mjs' --exclude='*.test.ts' --exclude='*.test.tsx'; then
             echo "::error::发现已知硬编码密钥常量（见门禁 G2 / SR-02）"; exit 1
           fi
 
@@ -48,3 +56,22 @@ jobs:
           node-version: '24'
       - name: Run admin Node regressions
         run: node test/run_admin_regressions.mjs
+
+  # admin-next 是管理台的正式继任者（新功能只进 admin-next），此前完全没有 CI 门禁：
+  # 至少保证类型检查与生产构建是绿的（2026-11-25 补）。
+  admin-next:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: npm ci（依赖锁定安装）
+        run: npm ci
+        working-directory: admin-next
+      - name: 类型检查
+        run: npm run typecheck
+        working-directory: admin-next
+      - name: 生产构建
+        run: npm run build
+        working-directory: admin-next

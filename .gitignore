@@ -34,3 +34,6 @@ __pycache__/
 .DS_Store
 Thumbs.db
 server/internal/api/wt-files/
+# 会话工具的本地工作目录（草稿/缓存，含工具厂商名与 hook 字样，不入公开仓）
+.zcode/
+.mimosa/
