@@ -19,7 +19,9 @@ import (
 
 // adminCSPWant 为 L-1 冻结头值（任务卡原文；default-src 'none' 兜底，
 // script/style 放行内联——管理台为单页内联脚本形态）。
-const adminCSPWant = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'"
+// 2026-11-26：script/style 另放行同源文件（'self'）——打包型管理台 admin-next/dist 的外链 JS/CSS
+// 此前被浏览器拒绝加载、页面空白（无头浏览器 E2E 实证）；见 admin_ui_bundle_csp_test.go。
+const adminCSPWant = "default-src 'none'; script-src 'unsafe-inline' 'self'; style-src 'unsafe-inline' 'self'; connect-src 'self'"
 
 // rawCall 发起一次管理面请求，返回状态码、CSP 头与响应体原文（头/原文断言用）。
 func rawCall(t *testing.T, srv *httptest.Server, method, path, token string) (int, string, string) {

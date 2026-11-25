@@ -106,10 +106,16 @@ func New(d Deps) *Server {
 }
 
 // adminCSPHeader 为管理面响应统一 CSP（L-1）：default-src 'none' 兜底禁外联，
-// script/style 放行内联（单页内联形态），connect-src 'self' 放行管理台自身同源
-// fetch() 数据面（RC 复核 RELEASE_BLOCKER①：缺 connect-src 会经回落拦截全部
-// 同源数据请求，真实浏览器实证 FETCH_BLOCKED）。外联仍全禁（无 http(s) 源）。
-const adminCSPHeader = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'"
+// script/style 同时放行内联（旧版单文件 admin/index.html）与**同源文件**（打包型管理台
+// admin-next/dist：外链 <script type="module" src="./assets/*.js"> 与 <link rel="stylesheet">），
+// connect-src 'self' 放行管理台自身同源 fetch() 数据面（RC 复核 RELEASE_BLOCKER①：缺
+// connect-src 会经回落拦截全部同源数据请求，真实浏览器实证 FETCH_BLOCKED）。
+// 外联仍全禁（无 http(s) 源）。
+//
+// 2026-11-26（admin-next 无头浏览器 E2E 发现）：此前 script-src/style-src 只有 'unsafe-inline'，
+// 浏览器拒绝加载 admin-next 的外链 JS/CSS → 用服务端 -admin-ui 伺服 admin-next 时页面**整体空白**
+// （构建、类型检查全绿也看不出来）。'self' 只放行本服务端自己发出的文件，信任面与内联等价。
+const adminCSPHeader = "default-src 'none'; script-src 'unsafe-inline' 'self'; style-src 'unsafe-inline' 'self'; connect-src 'self'"
 
 // withCSP 为管理面统一响应中间件（L-1）：头在写响应前设置，覆盖 200/302/4xx/5xx
 // 全部响应。Register 经包内 amux 整体包出，/api/v1/admin/* 与 /admin/ 全覆盖。
