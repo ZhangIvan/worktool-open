@@ -280,6 +280,12 @@ func TestQueryResultDispatchPerType(t *testing.T) {
 			wantSub: []string{`"type":512`, `"groupName":"G"`, `"groupOwner":"群主"`, `"memberList":[]`, `"memberCount":0`, `"messageId":"msg-8"`},
 		},
 		{
+			// 2026-11-25 审计补缺:214 展示群信息推送与 512 同形,此前在旁路被当「未消费载荷」丢弃。
+			name:    "214展示群信息（与512同形,memberList透传）",
+			item:    `{"type":214,"groupName":"G","groupRemark":"","groupOwner":"","groupAnnouncement":"","memberList":["甲","乙"],"memberCount":2}`,
+			wantSub: []string{`"type":214`, `"groupName":"G"`, `"memberList":["甲","乙"]`, `"memberCount":2`},
+		},
+		{
 			name:    "513设备资源（data 透传）",
 			item:    `{"type":513,"data":{"batteryLevel":88,"storageFreeGB":12,"model":"X"}}`,
 			wantSub: []string{`"type":513`, `"batteryLevel":88`, `"storageFreeGB":12`, `"model":"X"`},

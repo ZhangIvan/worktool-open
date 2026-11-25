@@ -31,6 +31,10 @@ func TestIsExecResultExtendedTypes(t *testing.T) {
 	if IsExecResult(json.RawMessage(`{"type":101,"errorCode":0}`)) {
 		t.Fatal("101 消息上报即便带 errorCode 也不是指令回执")
 	}
+	// 2026-11-25 审计补缺:上游同号 102=群变更事件(带 groupName/roomType),不得被当成在途 102 指令的回执。
+	if IsExecResult(json.RawMessage(`{"type":102,"errorCode":0,"groupName":"新群名称","roomType":1}`)) {
+		t.Fatal("102 群变更事件即便带 errorCode 也不是指令回执")
+	}
 	// 同型查询正文（无 errorCode）不是结果；errorCode 必须为非 null 整数。
 	body := json.RawMessage(`{"type":513,"data":{"androidVersion":"12"}}`)
 	if IsExecResult(body) {

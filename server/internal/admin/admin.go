@@ -964,6 +964,15 @@ func (s *Server) handleCommandResolve(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("指令 %s 已有 %s 条持久结果证据（outbox）——须走 E12/E14 结果对账，不得人工裁决", commandID, rows[0][0])}).write(w)
 		return
 	}
+	// 可靠面收件箱中该指令的结果记录（已接纳未消费的持久证据）同样算证据（2026-11-25 审计补缺）。
+	// 表不存在（未开可靠面）或查询失败=按 0 处理并留日志，不因此放宽 outbox 门。
+	if irows, ierr := s.db.QueryDump(ctx, `SELECT COUNT(*) FROM reliable_inbox_v1 WHERE payload LIKE ? AND payload LIKE '%"purpose":"result"%'`, "%"+commandID+"%"); ierr == nil && len(irows) == 1 && atoiDefault(irows[0][0]) > 0 {
+		(&adminError{http.StatusConflict, "EVIDENCE_PRESENT",
+			fmt.Sprintf("指令 %s 在可靠收件箱已有 %s 条结果记录——须走结果对账，不得人工裁决", commandID, irows[0][0])}).write(w)
+		return
+	} else if ierr != nil {
+		s.log.Printf("admin: E15 可靠收件箱核查跳过（%v）", ierr)
+	}
 	adjudicator := scopedIdentity("approver-token:", tok.TokenHash, req.Approver)
 	if err := s.pipeline.ManualResolve(ctx, commandID, req.Resolution, adjudicator, req.Basis); err != nil {
 		(&adminError{http.StatusConflict, "RESOLVE_REJECTED", err.Error()}).write(w)

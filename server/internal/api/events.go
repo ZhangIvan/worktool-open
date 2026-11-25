@@ -56,6 +56,7 @@ const (
 	QueryPushGroupMembers   = 512 // 群成员（空成员列表仍推送）
 	QueryPushDeviceResource = 513 // 设备资源（data 14 字段透传）
 	QueryPushGroupRemark    = 515 // 群名+备注（轻量）
+	QueryPushShowGroupInfo  = 214 // 展示群信息：与 512 同形载荷（2026-11-25 审计补缺：此前推送被当「未消费载荷」丢弃）
 	// QueryPushGroupQRCode 为 504 通道群二维码结构化推送（S2 type=0 回调数据源）：
 	// 端侧 GET_GROUP_QRCODE 执行器读码后经 socketType=2 查询上报帧推送
 	// {groupName, qrcode, extraText}（239 建群活码成功后附推同通道，extraText=
@@ -319,7 +320,7 @@ func (s *Server) HandleQueryResult(ctx context.Context, target, commandID string
 		if raw.MessageID != "" {
 			body["messageId"] = raw.MessageID
 		}
-	case QueryPushGroupMembers: // {type, groupName, groupRemark, groupOwner, groupAnnouncement, memberList[], memberCount}；空成员仍推送
+	case QueryPushGroupMembers, QueryPushShowGroupInfo: // {type, groupName, groupRemark, groupOwner, groupAnnouncement, memberList[], memberCount}；空成员仍推送（214 同形）
 		var raw struct {
 			GroupName     string   `json:"groupName"`
 			GroupRemark   string   `json:"groupRemark"`
@@ -623,7 +624,7 @@ func (s *Server) HandleEventFrameItems(ctx context.Context, target, commandID st
 			if ok {
 				enqueued++
 			}
-		case 503, 505, 506, 507, QueryPushMeeting, QueryPushGroupMembers, QueryPushDeviceResource, QueryPushGroupRemark, QueryPushGroupQRCode:
+		case 503, 505, 506, 507, QueryPushMeeting, QueryPushGroupMembers, QueryPushShowGroupInfo, QueryPushDeviceResource, QueryPushGroupRemark, QueryPushGroupQRCode:
 			// 239 attached504 is isolated by exact marker/source and the opt-in D2
 			// path. Ordinary504 keeps its original command-type association.
 			ok, err := s.HandleQueryResult(ctx, target, commandID, item)

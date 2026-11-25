@@ -706,6 +706,16 @@ func (s *Service) handleResultTxMode(ctx context.Context, tx *sql.Tx, commandID 
 		if _, err := s.markQueryReceiptConflictTx(ctx, tx, cmd, r); err != nil {
 			return "", err
 		}
+		// 2026-11-25 审计补缺：E15 人工裁决后到达的持久证据留审计——「设备离线→E17→E15→重连补报
+		// 成功」是最常见时序,此前台账写 failed 而证据无痕。只对经 E15 定性的指令留痕(普通重复
+		// 回执维持零副作用的幂等纪律,TestOrdinaryResultTypeBinding 锁定);只留痕不改判。
+		var resolved int
+		if qe := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM command_events WHERE command_id=? AND edge_id='E15'`, commandID).Scan(&resolved); qe == nil && resolved > 0 {
+			if err := s.db.InsertAudit(ctx, tx, "manual_resolve_late_evidence", commandID,
+				fmt.Sprintf("E15 裁决后到达结果帧 errorCode=%d reason=%q timeCost=%d（留痕不改判；台账 failed 与本证据冲突时以本证据为真相源复核）", r.ErrorCode, r.ErrorReason, r.TimeCost), now); err != nil {
+				return "", err
+			}
+		}
 		return cmd.State, nil // 幂等：重复回执不重复副作用
 	case "queued":
 		if err := s.db.InsertAudit(ctx, tx, "orphan_result", commandID,

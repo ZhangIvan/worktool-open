@@ -894,7 +894,7 @@ func (h *Hub) dispatchV2Payload(ctx context.Context, s *v2Session, env *wire.Env
 		case t == wire.TypeHeartbeat:
 			// 信封化心跳（socketType=0 之外的 type=11 载荷）：无操作
 		default:
-			if env.SocketType == wire.SocketMessageList && h.EventBypass != nil && (t == 501 || t == 503 || t == 504 || t == 505 || t == 506 || t == 507 || t == 511 || t == 512 || t == 513 || t == 515) {
+			if env.SocketType == wire.SocketMessageList && h.EventBypass != nil && (t == 214 || t == 501 || t == 503 || t == 504 || t == 505 || t == 506 || t == 507 || t == 511 || t == 512 || t == 513 || t == 515) {
 				h.Log.Printf("gateway: 主执行分发不处理 type=%d；旁路独立处理（本行不证明接纳或投递）", t)
 			} else {
 				h.Log.Printf("gateway: 未消费载荷 type=%d", t)

@@ -313,13 +313,20 @@ type ExecResult struct {
 // errorCode，不受影响；602+ 未登记不识别）。
 func IsExecResult(item json.RawMessage) bool {
 	var probe struct {
-		Type      *int `json:"type"`
-		ErrorCode *int `json:"errorCode"`
+		Type      *int    `json:"type"`
+		ErrorCode *int    `json:"errorCode"`
+		GroupName *string `json:"groupName"`
+		RoomType  *int    `json:"roomType"`
 	}
 	if err := json.Unmarshal(item, &probe); err != nil {
 		return false
 	}
 	if probe.Type == nil || probe.ErrorCode == nil {
+		return false
+	}
+	// 102 双语义（2026-11-25 审计补缺）：上游同号为群变更事件（item 带 groupName/roomType）；
+	// 第三方设备若发带 errorCode 的 102 事件且帧 commandId 指向在途 102 指令，不得被当成其回执。
+	if *probe.Type == TypeConsoleToast && (probe.GroupName != nil || probe.RoomType != nil) {
 		return false
 	}
 	return (*probe.Type >= minExecCallbackType && *probe.Type <= maxCommandType) ||

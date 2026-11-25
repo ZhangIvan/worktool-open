@@ -313,3 +313,46 @@ func assertSourceFirstPersistence(t *testing.T, s *Service, db *sqlite.DB, befor
 		}
 	}
 }
+
+// TestManualResolveLateEvidenceAudited（2026-11-25 审计补缺）：E15 人工裁决后到达的
+// 持久结果帧只留审计、不改判——「设备离线→E17→E15→重连补报成功」须有痕迹；普通重复回执零副作用。
+func TestManualResolveLateEvidenceAudited(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	id := "late-after-terminal"
+	if e := f.db.InsertCommand(ctx, nil, sqlite.Command{CommandID: id, Target: testTarget, CommandType: 506, Payload: `{}`, State: "execution_unknown", CreatedAt: *f.now}); e != nil {
+		t.Fatal(e)
+	}
+	if e := f.svc.ManualResolve(ctx, id, "failed", "op-admin", "证据穷尽"); e != nil {
+		t.Fatal(e)
+	}
+	state, e := f.svc.HandleResult(ctx, id, &wire.ExecResult{Type: 506, ErrorCode: 0})
+	if e != nil || state != "failed" {
+		t.Fatalf("终态后结果帧须幂等不改判: state=%s err=%v", state, e)
+	}
+	rows, e := f.db.QueryDump(ctx, `SELECT detail FROM audit_log WHERE kind='manual_resolve_late_evidence' AND subject=?`, id)
+	if e != nil || len(rows) != 1 {
+		t.Fatalf("终态后到达的结果帧须留审计 manual_resolve_late_evidence: %v %v", rows, e)
+	}
+}
+
+// 普通终态的重复回执维持零副作用（audit 计数不变）——与 TestOrdinaryResultTypeBinding 口径一致。
+func TestOrdinaryTerminalReplayStaysAuditNeutral(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	id := "ordinary-terminal-replay"
+	if e := f.db.InsertCommand(ctx, nil, sqlite.Command{CommandID: id, Target: testTarget, CommandType: 506, Payload: `{}`, State: "running", CreatedAt: *f.now}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := f.svc.HandleResult(ctx, id, &wire.ExecResult{Type: 506, ErrorCode: 0}); e != nil {
+		t.Fatal(e)
+	}
+	before, _ := f.db.QueryDump(ctx, `SELECT COUNT(*) FROM audit_log`)
+	if _, e := f.svc.HandleResult(ctx, id, &wire.ExecResult{Type: 506, ErrorCode: 0}); e != nil {
+		t.Fatal(e)
+	}
+	after, _ := f.db.QueryDump(ctx, `SELECT COUNT(*) FROM audit_log`)
+	if len(before) == 1 && len(after) == 1 && before[0][0] != after[0][0] {
+		t.Fatalf("普通终态重复回执须审计零副作用: before=%s after=%s", before[0][0], after[0][0])
+	}
+}

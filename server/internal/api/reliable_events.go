@@ -241,7 +241,7 @@ func (s *Server) HandleEventFrameItemsTx(ctx context.Context, tx *sql.Tx, target
 			if ok {
 				enqueued++
 			}
-		case 503, 505, 506, 507, QueryPushMeeting, QueryPushGroupMembers, QueryPushDeviceResource, QueryPushGroupRemark:
+		case 503, 505, 506, 507, QueryPushMeeting, QueryPushGroupMembers, QueryPushShowGroupInfo, QueryPushDeviceResource, QueryPushGroupRemark:
 			ok, err := s.HandleQueryResultTx(ctx, tx, target, commandID, item)
 			if err != nil {
 				s.Log.Printf("api/events: 查询推送分发失败 target=%s command=%s: %v", target, commandID, err)
