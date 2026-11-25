@@ -111,7 +111,7 @@ class StopAndGoHomeExecutorTest {
         assertEquals("零界面动作", 0, driver.actionLog.size)
     }
 
-    // ---- 2026-11-25 审计补测:observeWindow 对守卫瞬态拒绝的有界重试 ----
+    // ---- 2026-11-25:observeWindow 仅对「暂无前台窗口」(NO_FOREGROUND_WINDOW)有界复测;其余拒绝立即 held ----
 
     private fun runnerWithFlakyGuard(driver: FakeUiDriver, gate: FakePauseGate, rejectFirst: Int): CommandRunner {
         var observations = 0
@@ -119,14 +119,14 @@ class StopAndGoHomeExecutorTest {
             object : UiDriver by driver, QueryWindowDriverFactory {
                 override fun openQueryWindowDriver(): QueryWindowGuard = QueryWindowGuard(driver, {
                     observations++
-                    if (observations <= rejectFirst) throw QueryWindowRejected(QueryWindowRejection.WINDOW_CONTEXT_CHANGED)
+                    if (observations <= rejectFirst) throw QueryWindowRejected(QueryWindowRejection.NO_FOREGROUND_WINDOW)
                     driver.currentRoot()?.let { QueryWindowObservation(it, 1) }
                 }, { error("read-only 201 guard") })
             }, gate)
     }
 
     @Test
-    fun `守卫瞬态拒绝-两次内重试后成功`() {
+    fun `暂无前台窗口-两次内复测后成功`() {
         val (driver, gate, _) = worldInChat()
         val report = runnerWithFlakyGuard(driver, gate, rejectFirst = 2).execute(CommandIntent.StopAndGoHome(reason = "cloud-201"), registry)
         assertEquals(ExecutionStatus.SUCCEEDED, report.status)
@@ -134,10 +134,25 @@ class StopAndGoHomeExecutorTest {
     }
 
     @Test
-    fun `守卫持续拒绝-超限按导航中断Paused零额外返回`() {
+    fun `持续无前台窗口-超限按导航中断Paused零额外返回`() {
         val (driver, gate, _) = worldInChat()
         val report = runnerWithFlakyGuard(driver, gate, rejectFirst = Int.MAX_VALUE).execute(CommandIntent.StopAndGoHome(reason = "cloud-201"), registry)
         assertEquals(ExecutionStatus.PAUSED, report.status)
         assertTrue("持续拒绝下不得盲目返回", driver.actionLog.none { it == "back" })
+    }
+
+    @Test
+    fun `外来应用在前台-立即held且不睡眠不多按返回`() {
+        val (driver, gate, _) = worldInChat()
+        var observations = 0
+        val runner = CommandRunner(object : UiDriver by driver, QueryWindowDriverFactory {
+            override fun openQueryWindowDriver(): QueryWindowGuard = QueryWindowGuard(driver, {
+                if (++observations > 1) throw QueryWindowRejected(QueryWindowRejection.ACTIVE_PACKAGE_MISMATCH)
+                driver.currentRoot()?.let { QueryWindowObservation(it, 1) }
+            }, { error("read-only 201 guard") })
+        }, gate)
+        val report = runner.execute(CommandIntent.StopAndGoHome(reason = "cloud-201"), registry)
+        assertEquals(ExecutionStatus.PAUSED, report.status)
+        assertTrue("外来窗口面前不得有任何睡眠(lost ownership is held, not retried)", driver.actionLog.none { it.startsWith("sleep") })
     }
 }
