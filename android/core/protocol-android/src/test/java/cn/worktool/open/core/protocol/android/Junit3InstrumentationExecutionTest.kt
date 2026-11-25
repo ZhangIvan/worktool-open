@@ -7,9 +7,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class Junit3InstrumentationExecutionTest {
+    // 以下四个是夹具（只经本类的自定义执行器驱动）。Gradle 的测试探测会把 TestCase 子类一律当成
+    // 真测试直接执行——Failing/Erroring 于是必然失败，使 `gradle test`（CI android.yml）在该模块恒红
+    // （2026-11-25 按 CI 口径实证）。@Ignore 让它们在直接探测下记为跳过；JUnit3 执行器不看注解，不受影响。
+    @org.junit.Ignore("fixture: executed only through Junit3InstrumentationExecutionTest's runner")
     class Passing : TestCase() { fun testPass() = Unit }
+    @org.junit.Ignore("fixture: executed only through Junit3InstrumentationExecutionTest's runner")
     class OtherPassing : TestCase() { fun testOtherPass() = Unit }
+    @org.junit.Ignore("fixture: executed only through Junit3InstrumentationExecutionTest's runner")
     class Failing : TestCase() { fun testFailure() { throw AssertionFailedError("synthetic failure") } }
+    @org.junit.Ignore("fixture: executed only through Junit3InstrumentationExecutionTest's runner")
     class Erroring : TestCase() { fun testError() { throw IllegalStateException("synthetic error") } }
 
     @Test fun passUsesStandardCaseSuccessAndNonzeroCount() {
