@@ -16,7 +16,18 @@ export default function Approvals() {
   const toast = useToast()
   const cat = useCatalog()
   const poll = usePolling(() => getApprovals({ status: 'pending' }), 6000)
-  const decided = usePolling(() => getApprovals({}), 20000)
+  // 「已决议」表的数据源(2026-11-26 无头浏览器 E2E 发现):服务端列表按单一 status 过滤,**不带参数时
+  // 默认返回待决列表**——此前这里用 getApprovals({}),导致已决议表永远只是在重复待决项,已批准/已驳回
+  // 的审批从不出现(界面上点「批准」后看似毫无变化)。已决议 = approved ∪ rejected ∪ consumed。
+  const decided = usePolling(async () => {
+    const [a, r, c] = await Promise.all([
+      getApprovals({ status: 'approved' }),
+      getApprovals({ status: 'rejected' }),
+      getApprovals({ status: 'consumed' }),
+    ])
+    const pick = (x: { rows?: unknown[]; approvals?: unknown[] } | null) => x?.rows ?? x?.approvals ?? []
+    return { rows: [...pick(a), ...pick(r), ...pick(c)] } as unknown as Awaited<ReturnType<typeof getApprovals>>
+  }, 20000)
   const [busy, setBusy] = useState(false)
 
   const rows = poll.data?.rows ?? poll.data?.approvals ?? []

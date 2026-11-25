@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react'
 import { getQueue, getQueueClears, queueClear, queuePriority, queueRemove } from '../api/endpoints'
 import type { QueueRow } from '../api/types'
 import { usePolling } from '../state/live'
+import { useTarget } from '../state/target'
 import { cmdName, stateText, useCatalog } from '../state/catalog'
 import { DataTable, Freshness, Glyph } from '../ui/kit'
 import type { Column } from '../ui/kit'
@@ -13,7 +14,9 @@ export default function Queue() {
   const toast = useToast()
   const cat = useCatalog()
   const poll = usePolling(() => getQueue(), 6000)
-  const clears = usePolling(getQueueClears, 30000)
+  const target = useTarget()
+  // 清队记录对账须带 target;作用域未知时不发请求(此前每次进页面都 400)
+  const clears = usePolling(() => (target ? getQueueClears(target) : Promise.resolve(null)), 30000)
   const [busy, setBusy] = useState(false)
   const rows = poll.data?.rows ?? []
 

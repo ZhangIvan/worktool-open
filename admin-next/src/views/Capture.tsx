@@ -2,14 +2,18 @@
 import { useState } from 'react'
 import { createCaptureGrant, getCaptureGrants, getObservations, revokeCaptureGrant } from '../api/endpoints'
 import { usePolling } from '../state/live'
+import { useTarget } from '../state/target'
+import { ApiError } from '../api/client'
 import { Freshness } from '../ui/kit'
 import { useToast } from '../ui/Toast'
 import { errMessage } from '../ui/util'
 
 export default function Capture() {
   const toast = useToast()
-  const grants = usePolling(getCaptureGrants, 15000)
-  const obs = usePolling(getObservations, 8000)
+  const target = useTarget()
+  // 授权面与观测读回均须带 target;作用域未知时不发请求
+  const grants = usePolling(() => (target ? getCaptureGrants(target) : Promise.resolve(null)), 15000)
+  const obs = usePolling(() => (target ? getObservations({ target }) : Promise.resolve(null)), 8000)
   const [grantBody, setGrantBody] = useState('{"scope":"...","ttlSeconds":600}')
   const [busy, setBusy] = useState(false)
 
@@ -31,10 +35,15 @@ export default function Capture() {
     <div>
       <div className="page-head">
         <h2>采集观测</h2>
-        <span className="page-sub">授权与读回均入审计</span>
+        <span className="page-sub">授权与读回均入审计 · 设备 {target ? <span className="mono">{target.slice(0, 12)}…</span> : '（读取中）'}</span>
         <span className="spacer" />
         <Freshness lastAt={obs.lastAt} onRefresh={obs.refresh} />
       </div>
+      {grants.error instanceof ApiError && grants.error.status === 503 && (
+        <div className="notice" role="status" style={{ marginTop: 12 }}>
+          服务端未启用采集观测（消息观察面）：需以 <span className="mono">-enable-message-capture</span> 与留存策略启动；本页只读。
+        </div>
+      )}
 
       <div className="notice is-warn">
         本面涉及消息内容读回:每次授权/撤销均入审计;授权有时效,不用即撤。
@@ -57,7 +66,7 @@ export default function Capture() {
             disabled={busy}
             onClick={() => {
               try {
-                op(() => createCaptureGrant(JSON.parse(grantBody)), '授权已创建')
+                op(() => createCaptureGrant({ target, ...JSON.parse(grantBody) }), '授权已创建')
               } catch {
                 toast.say('授权体不是合法 JSON', 'fault')
               }

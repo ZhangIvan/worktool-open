@@ -26,6 +26,8 @@ const B = '/api/v1/admin'
 
 // —— 概览与元数据 ——
 export const getOverview = () => api<Overview>(`${B}/overview`)
+/** 以指定令牌核验(登录门先核验后落盘;不读取也不改写已存令牌)。 */
+export const getOverviewWith = (token: string) => api<Overview>(`${B}/overview`, { bearer: token })
 export const getServerVersion = () => api<ServerVersion>(`${B}/server-version`)
 export const getCatalog = () => api<{ commands: CatalogEntry[]; statusLegend?: Record<string, string>; riskLegend?: Record<string, string> } & Loose>(`${B}/catalog`)
 
@@ -49,7 +51,23 @@ export type CommandQuery = {
 }
 export const getCommands = (q: CommandQuery = {}) =>
   api<{ commands: CommandItem[]; total?: number; count?: number } & Loose>(`${B}/commands`, { query: q })
-export const getCommandDetail = (commandId: string) => api<CommandDetail>(`${B}/commands/${commandId}`)
+// 服务端详情为嵌套形态 {akjkkvomand:{…}, events:[…], results:[…]}（同 GET /admin/akjkkvomands/{id}）。
+// 2026-11-26 无头浏览器 E2E 发现：此前把嵌套响应原样当成 CommandDetail 返回，详情抽屉读的
+// d.state / d.target / d.createdAtMs / d.type 全是 undefined → 字段一律显示「—」，且
+// `unknown = d.state === 'execution_unknown'` 恒假 → E15 人工裁决面板永不出现。
+// 这里拍平为抽屉使用的形态；对已是扁平的响应同样成立。
+export const getCommandDetail = async (commandId: string): Promise<CommandDetail> => {
+  const raw = await api<Loose>(`${B}/commands/${commandId}`)
+  const values = raw && typeof raw === 'object' && !Array.isArray(raw) ? Object.values(raw) : []
+  const inner = values.find(
+    (v): v is Record<string, unknown> =>
+      !!v && typeof v === 'object' && !Array.isArray(v) && ('state' in v || Object.keys(v).some((k) => /Id$/.test(k))),
+  )
+  if (!inner) return raw as unknown as CommandDetail
+  const idKey = Object.keys(inner).find((k) => /Id$/.test(k) && !/approval|idempotency|event|session|device/i.test(k))
+  const id = idKey ? (inner[idKey] as string | undefined) : undefined
+  return { ...inner, commandId: id ?? commandId, events: (raw.events as CommandDetail['events']) ?? inner.events, results: (raw.results as CommandDetail['results']) ?? inner.results } as unknown as CommandDetail
+}
 export const getCommandQueryResult = (commandId: string) =>
   api<Loose>(`${B}/commands/${commandId}/query-result`)
 export const getCommandQueryItems = (commandId: string, q: { limit?: number; offset?: number } = {}) =>
@@ -81,7 +99,8 @@ export const queuePriority = (commandId: string) =>
 export const queueRemove = (commandId: string) => api<Loose>(`${B}/queue/${commandId}`, { method: 'DELETE' })
 export const queueClear = (target?: string) =>
   api<Loose>(`${B}/queue`, { method: 'DELETE', query: target ? { target } : undefined })
-export const getQueueClears = () => api<Loose>(`${B}/queue/clears`)
+// 服务端必填 ?target=（deviceId 或 v1:robotId），缺省 400——见 state/target.tsx
+export const getQueueClears = (target: string) => api<Loose>(`${B}/queue/clears`, { query: { target } })
 
 // —— 审批面(approver 令牌决议,结构性消灭自批)——
 export const getApprovals = (q: { status?: string } = {}) =>
@@ -127,7 +146,7 @@ export const auditExportUrl = (format: 'jsonl' | 'csv') => `${B}/audit/export?fo
 // —— 采集观测(message-observations)——
 export const getObservations = (q: Loose = {}) => api<Loose>(`${B}/message-observations`, { query: q })
 export const getObservationBody = (eventId: string) => api<Loose>(`${B}/message-observations/${eventId}/body`)
-export const getCaptureGrants = () => api<Loose>(`${B}/message-observations/grants`)
+export const getCaptureGrants = (target: string) => api<Loose>(`${B}/message-observations/grants`, { query: { target } })
 export const createCaptureGrant = (body: Loose) =>
   api<Loose>(`${B}/message-observations/grants`, { method: 'POST', body })
 export const revokeCaptureGrant = (grantId: string) =>

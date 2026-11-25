@@ -92,7 +92,8 @@ export interface CatalogEntry {
   group?: string
   risk?: string
   required?: string[]
-  example?: Record<string, unknown>
+  /** 服务端目录以 JSON **文本**下发示例参数（53 条全部为字符串）；消费方须自行解析。 */
+  example?: Record<string, unknown> | string
   status?: string
   rawMsg?: string
   runtimeAvailable?: boolean

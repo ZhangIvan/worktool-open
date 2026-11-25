@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useAuth } from '../state/auth'
-import { getOverview } from '../api/endpoints'
+import { getOverviewWith } from '../api/endpoints'
 import { errMessage } from '../ui/util'
 
 // 登录:管理令牌必填,审批令牌可选(FR-53:决议面使用独立审批令牌)。
@@ -18,10 +18,14 @@ export default function LoginGate() {
     setBusy(true)
     setErr(null)
     try {
+      // 先核验、后落盘(2026-11-26 无头浏览器 E2E 发现):此前先 signIn 把令牌写进状态与 localStorage
+      // 再核验——错误令牌同样离开登录门、错误提示无处显示,且坏令牌被持久化(刷新后仍是「已登录」态)。
+      // 现以候选令牌直接请求核验,通过后才持久化;失败则留在登录门并清除 401 标记。
+      await getOverviewWith(admin.trim())
+      auth.clearUnauthorized()
       auth.signIn(admin.trim(), approver.trim() || undefined)
-      // 验证:令牌错误会在首个请求触发 401 → unauthorized
-      await getOverview()
     } catch (ex) {
+      auth.clearUnauthorized()
       setErr(errMessage(ex))
     } finally {
       setBusy(false)

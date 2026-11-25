@@ -40,16 +40,19 @@ function SubmitPanel({ onDone }: { onDone: () => void }) {
   const onPick = (t: number) => {
     setType(t)
     const e = (entries ?? []).find((c) => c.type === t)
-    if (e?.example && Object.keys(e.example).length > 0) setParamsText(JSON.stringify(e.example, null, 2))
-    else setParamsText('{}')
+    setParamsText(JSON.stringify(exampleObject(e?.example), null, 2))
   }
 
   const submit = async () => {
-    let params: Record<string, unknown>
+    let params: unknown
     try {
       params = JSON.parse(paramsText || '{}')
     } catch {
       toast.say('参数不是合法 JSON', 'fault')
+      return
+    }
+    if (!isParamsObject(params)) {
+      toast.say('参数必须是 JSON 对象(不能是字符串/数组/被二次编码的 JSON 文本)', 'fault')
       return
     }
     if (!target.trim()) {
@@ -405,4 +408,23 @@ export default function Commands() {
       {focus && <DetailDrawer commandId={focus} onClose={() => { setFocus(null); if (params.get('focus')) params.delete('focus'); setParams(params, { replace: true }) }} />}
     </div>
   )
+}
+
+// 目录示例参数的归一化：服务端以 JSON 文本下发（example 为字符串）。2026-11-26 无头浏览器 E2E 发现：
+// 此前直接 JSON.stringify(e.example) 把字符串又编码一层 → 参数框里是 ""{\"type\":513}""
+// → 提交体 params 成了字符串 → 服务端 400 INVALID_BODY（界面提交任何带示例的指令都失败）。
+export function exampleObject(example: unknown): Record<string, unknown> {
+  let v: unknown = example
+  for (let i = 0; i < 2 && typeof v === 'string'; i++) {
+    try {
+      v = JSON.parse(v)
+    } catch {
+      return {}
+    }
+  }
+  return isParamsObject(v) ? v : {}
+}
+
+function isParamsObject(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === 'object' && !Array.isArray(v)
 }
