@@ -282,8 +282,8 @@ func TestQueryResultDispatchPerType(t *testing.T) {
 		{
 			// 2026-11-25 审计补缺:214 展示群信息推送与 512 同形,此前在旁路被当「未消费载荷」丢弃。
 			name:    "214展示群信息（与512同形,memberList透传）",
-			item:    `{"type":214,"groupName":"G","groupRemark":"","groupOwner":"","groupAnnouncement":"","memberList":["甲","乙"],"memberCount":2}`,
-			wantSub: []string{`"type":214`, `"groupName":"G"`, `"memberList":["甲","乙"]`, `"memberCount":2`},
+			item:    `{"type":214,"groupName":"G","groupRemark":"","groupOwner":"","groupAnnouncement":"","memberList":["甲","乙"],"memberCount":2,"explicitName":false,"memberListPartial":true}`,
+			wantSub: []string{`"type":214`, `"groupName":"G"`, `"memberList":["甲","乙"]`, `"memberCount":2`, `"explicitName":false`, `"memberListPartial":true`},
 		},
 		{
 			name:    "513设备资源（data 透传）",
@@ -292,8 +292,8 @@ func TestQueryResultDispatchPerType(t *testing.T) {
 		},
 		{
 			name:    "515群名+备注（轻量 + messageId 增强）",
-			item:    `{"type":515,"messageId":"msg-7","groupName":"G5","groupRemark":"R5"}`,
-			wantSub: []string{`"type":515`, `"groupName":"G5"`, `"groupRemark":"R5"`, `"messageId":"msg-7"`},
+			item:    `{"type":515,"messageId":"msg-7","groupName":"G5","groupRemark":"R5","explicitName":true}`,
+			wantSub: []string{`"type":515`, `"groupName":"G5"`, `"groupRemark":"R5"`, `"messageId":"msg-7"`, `"explicitName":true`},
 		},
 	}
 	for _, tc := range cases {

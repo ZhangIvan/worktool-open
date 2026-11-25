@@ -328,6 +328,10 @@ func (s *Server) HandleQueryResult(ctx context.Context, target, commandID string
 			GroupAnnounce string   `json:"groupAnnouncement"`
 			MemberList    []string `json:"memberList"`
 			MemberCount   *int     `json:"memberCount"`
+			// 2026-11-25 端侧诚实标注（可选透传）：explicitName=false 表示群无显式群名（「未命名」
+			// 回推请求名）；memberListPartial=true 表示页眉网格只显示前若干成员、名单不完整。
+			ExplicitName      *bool `json:"explicitName"`
+			MemberListPartial *bool `json:"memberListPartial"`
 		}
 		if err := json.Unmarshal(item, &raw); err != nil {
 			return false, s.auditInvalidEvent(ctx, target, *probe.Type, "载荷解析失败")
@@ -346,6 +350,12 @@ func (s *Server) HandleQueryResult(ctx context.Context, target, commandID string
 		body = map[string]any{"type": *probe.Type, "groupName": raw.GroupName, "groupRemark": raw.GroupRemark,
 			"groupOwner": raw.GroupOwner, "groupAnnouncement": raw.GroupAnnounce,
 			"memberList": raw.MemberList, "memberCount": count}
+		if raw.ExplicitName != nil {
+			body["explicitName"] = *raw.ExplicitName
+		}
+		if raw.MemberListPartial != nil {
+			body["memberListPartial"] = *raw.MemberListPartial
+		}
 	case QueryPushDeviceResource: // {type, data:{14 字段}}（b3/513.md；data 对象透传）
 		var raw struct {
 			Data json.RawMessage `json:"data"`
@@ -358,8 +368,9 @@ func (s *Server) HandleQueryResult(ctx context.Context, target, commandID string
 		body = map[string]any{"type": *probe.Type, "data": raw.Data}
 	case QueryPushGroupRemark: // {type, groupName, groupRemark}（轻量）
 		var raw struct {
-			GroupName   string `json:"groupName"`
-			GroupRemark string `json:"groupRemark"`
+			GroupName    string `json:"groupName"`
+			GroupRemark  string `json:"groupRemark"`
+			ExplicitName *bool  `json:"explicitName"` // 可选诚实标注（见 512 分支注释）
 		}
 		if err := json.Unmarshal(item, &raw); err != nil {
 			return false, s.auditInvalidEvent(ctx, target, *probe.Type, "载荷解析失败")
@@ -369,6 +380,9 @@ func (s *Server) HandleQueryResult(ctx context.Context, target, commandID string
 		}
 		kind = "query_result"
 		body = map[string]any{"type": *probe.Type, "groupName": raw.GroupName, "groupRemark": raw.GroupRemark}
+		if raw.ExplicitName != nil {
+			body["explicitName"] = *raw.ExplicitName
+		}
 	case QueryPushGroupQRCode: // 504 通道：{groupName, qrcode}（S2 type=0 群二维码回调）
 		var raw struct {
 			GroupName string `json:"groupName"`

@@ -79,7 +79,7 @@ if [ -n "${EXTRA_ARGS:-}" ]; then
 fi
 ENVARGS=(); while IFS= read -r l; do [ -n "$l" ] && ENVARGS+=("$l"); done < "$ENV_FILE"
 say "pid=$PID cwd=$CWD"
-say "argv=${ARGV[*]}"
+say "argv=$(printf "%s " "${ARGV[@]}" | sed -E "s/(-admin-token|-approver-token|-callback-secret) [^ ]+/\1 ***/g")"
 
 # ---- helpers ----
 # setsid: the server must not stay attached to this script's session/process group
