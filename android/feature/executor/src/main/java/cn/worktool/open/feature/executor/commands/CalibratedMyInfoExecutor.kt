@@ -117,7 +117,7 @@ class CalibratedMyInfoExecutor(
                 // 统一为「消息」Tab + 「通讯录」Tab(与 201 一致)。②本步异常安全:已读字段在结果提交前
                 // 只存在于 pending(非 SUCCEEDED 即丢弃),守卫观测抛 QueryWindowRejected 若漏出本步会被
                 // runner 记 STEP_ERROR → 7 字段被丢、回执失败(真机 18:04:34 的 201099 同签名)。
-                PlanStep("profile-return-home", "Best-effort cleanup: bounded Backs to the calibrated home markers; never fails the command") { driver ->
+                PlanStep("profile-return-home", "Best-effort cleanup: bounded Backs to the calibrated home markers; never fails the command", bestEffort = true) { driver ->
                     try {
                         repeat(RETURN_HOME_MAX_BACKS) {
                             val root = safeRoot(driver) ?: return@PlanStep StepOutcome.Success

@@ -237,7 +237,7 @@ class QueryWindowGuardTest {
             override val commandType = type
             override fun riskLevel(intent: CommandIntent) = RiskLevel.L0
             override fun buildPlan(intent: CommandIntent) = ExecutionPlan(type, RiskLevel.L0, "", "",
-                listOf(PlanStep("synthetic-step", "synthetic", body)))
+                listOf(PlanStep("synthetic-step", "synthetic", action = body)))
         }
         val intent = CommandIntent.UnimplementedCall(type)
         return CommandRunner(driver, FakePauseGate()).execute(intent, ExecutorRegistry.of(executor))

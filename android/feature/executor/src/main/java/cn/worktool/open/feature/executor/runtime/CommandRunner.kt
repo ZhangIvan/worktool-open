@@ -240,7 +240,9 @@ class CommandRunner(
                     if (executionDriver is QueryWindowGuard) throw QueryWindowRejected(QueryWindowRejection.EXECUTION_INVALID)
                     error("Execution scope invalidated")
                 }
-                (executionDriver as? QueryWindowGuard)?.verifyWindow()
+                // 尽力而为步不做窗口守卫复核（见 PlanStep.bestEffort）：其动作（Back/点击）本就会
+                // 改变窗口，步后复核在切换动画期必抛，而命令结果并不依赖本步。
+                if (!step.bestEffort) (executionDriver as? QueryWindowGuard)?.verifyWindow()
                 (if (plan.batchCellCollector != null)
                     plan.batchCellCollector.inScope(cellLease) { step.action(executionDriver) }
                 else step.action(executionDriver)).also {
@@ -248,7 +250,7 @@ class CommandRunner(
                         if (executionDriver is QueryWindowGuard) throw QueryWindowRejected(QueryWindowRejection.EXECUTION_INVALID)
                         error("Execution scope invalidated")
                     }
-                    (executionDriver as? QueryWindowGuard)?.verifyWindow()
+                    if (!step.bestEffort) (executionDriver as? QueryWindowGuard)?.verifyWindow()
                 }
             } catch (t: Throwable) {
                 StepOutcome.Failure(

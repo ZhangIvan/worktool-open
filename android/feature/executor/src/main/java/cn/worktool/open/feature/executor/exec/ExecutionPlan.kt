@@ -18,6 +18,14 @@ class PlanStep(
     val id: String,
     /** 人类可读描述（干跑报告直接展示）。 */
     val description: String,
+    /**
+     * 尽力而为步（2026-11-25）：命令结果不依赖本步（如 503 读取后的归位清理）。[CommandRunner]
+     * 对其跳过步前/步后的窗口守卫复核——返回键之后窗口刚切换时复核会以 QueryWindowRejected
+     * 结束整发命令（真机 11-25 实证：503 已读 7 字段被丢、回执 201099）。本步自身的
+     * Failure/Paused 语义不变；执行作用域失效（executionValid）检查照常。
+     * 位置须在 [action] 之前：保持尾随 lambda 绑定到 action（186 处调用点零改动）。
+     */
+    val bestEffort: Boolean = false,
     /** 真实执行动作：在驱动上执行一步，返回成功或失败。 */
     val action: (UiDriver) -> StepOutcome,
 )

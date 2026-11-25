@@ -61,7 +61,7 @@ class GetFriendListExecutor(
                     if (backAccepted) waitBetweenActions(driver) else StepOutcome.Success
                 },
                 openContactsTab(),
-                PlanStep("pace-after-contacts-tab", "Wait at least 800 ms before list actions", ::waitBetweenActions),
+                PlanStep("pace-after-contacts-tab", "Wait at least 800 ms before list actions", action = ::waitBetweenActions),
             ) + reader.pageSteps(intent.maxPages, PAGE_STEP_PREFIX) + listOf(
                 emitResultStep(reader),
             ),
