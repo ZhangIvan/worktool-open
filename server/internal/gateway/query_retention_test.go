@@ -39,7 +39,7 @@ func TestQueryRetentionGatewayAdmissionValidation(t *testing.T) {
 		t.Fatal(e)
 	}
 	h := New(db, nil, nil, nil)
-	h.Now = func() time.Time { return now }
+	h.SetNow(func() time.Time { return now })
 	if e = h.EnableSyntheticReliableIngest(ctx, "synthetic", map[string]string{"device-9f2c7b41": "synthetic-incarnation"}, sqlite.DefaultReliableLimits(), func(context.Context, *sql.Tx, string, string, json.RawMessage) (int, error) { return 0, nil }); e != nil {
 		t.Fatal(e)
 	}

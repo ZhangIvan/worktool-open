@@ -47,7 +47,7 @@ func TestCaptureScopeEncryptedProductionGrantAndRevoke(t *testing.T) {
 		t.Fatal(e)
 	}
 	a.apiSrv.Now = func() time.Time { return now }
-	a.hub.Now = func() time.Time { return time.Now() }
+	a.hub.SetNow(func() time.Time { return time.Now() })
 	m := a.pairDevice(t)
 	bindPairingTestRobot(t, a, m.deviceID, "capture-robot")
 	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))

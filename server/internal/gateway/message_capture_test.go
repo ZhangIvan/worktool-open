@@ -164,7 +164,7 @@ func testCaptureActualAndroidProducerSignedWSAndHTTP(t *testing.T, bounded bool)
 	if reliableCount(t, a, `SELECT count(*) FROM outbox`) != "0" {
 		t.Fatal("private generic outbox")
 	}
-	w, e := api.NewOutboxWorker(a.db, api.OutboxConfig{CallbackSecret: "local-secret", Now: func() time.Time { return now }}, testLogger{t})
+	w, e := api.NewOutboxWorker(a.db, api.OutboxConfig{CallbackSecret: "local-secret", Now: func() time.Time { return now }}, newTestLogger(t))
 	if e != nil {
 		t.Fatal(e)
 	}

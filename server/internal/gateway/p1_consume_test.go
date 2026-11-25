@@ -124,8 +124,8 @@ func TestP1ConsumeKotlinReportReturnChain(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	machine := statemachine.Default()
 	pipeline := scheduler.New(db, machine)
-	hub := gateway.New(db, pipeline, machine, testLogger{t})
-	apiSrv := api.NewServer(db, hub, pipeline, machine, testLogger{t})
+	hub := gateway.New(db, pipeline, machine, newTestLogger(t))
+	apiSrv := api.NewServer(db, hub, pipeline, machine, newTestLogger(t))
 	q, err := db.OpenRuntimeQueryRetention(context.Background(), true, "", "")
 	if err != nil {
 		t.Fatal(err)

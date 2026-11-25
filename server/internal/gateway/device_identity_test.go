@@ -129,7 +129,7 @@ func TestAdminDeviceDelete(t *testing.T) {
 	_ = m
 
 	// admin 面独立装配（main 同型：New+Register 到同一 mux 之外的轻量 httptest）
-	adminSrv := admin.New(admin.Deps{DB: a.db, Pipeline: a.pipeline, Log: testLogger{t}})
+	adminSrv := admin.New(admin.Deps{DB: a.db, Pipeline: a.pipeline, Log: newTestLogger(t)})
 	admMux := http.NewServeMux()
 	adminSrv.Register(admMux)
 	admURL := httptest.NewServer(admMux).URL

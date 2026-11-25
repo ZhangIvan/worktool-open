@@ -113,7 +113,7 @@ func TestExtendedQueriesSignedSocketProducerConsumer(t *testing.T) {
 			if e != nil || cmd.State != "succeeded" {
 				t.Fatal("signed actual receipt", cmd.State, e)
 			}
-			w, e := api.NewOutboxWorker(a.db, api.OutboxConfig{CallbackSecret: "local-secret"}, testLogger{t})
+			w, e := api.NewOutboxWorker(a.db, api.OutboxConfig{CallbackSecret: "local-secret"}, newTestLogger(t))
 			if e != nil {
 				t.Fatal(e)
 			}

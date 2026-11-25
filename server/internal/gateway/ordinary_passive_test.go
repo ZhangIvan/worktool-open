@@ -49,7 +49,7 @@ func TestOrdinaryPassiveSignedLoopbackAtomicRoute(t *testing.T) {
 	if reliableCount(t, a, `SELECT COUNT(*) FROM outbox WHERE kind='event_callback'`) != "1" {
 		t.Fatal("duplicate callback")
 	}
-	worker, e := api.NewOutboxWorker(a.db, api.OutboxConfig{CallbackSecret: "local-secret"}, testLogger{t})
+	worker, e := api.NewOutboxWorker(a.db, api.OutboxConfig{CallbackSecret: "local-secret"}, newTestLogger(t))
 	if e != nil {
 		t.Fatal(e)
 	}

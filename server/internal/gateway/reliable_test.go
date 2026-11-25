@@ -159,7 +159,7 @@ func TestReliableEncryptedAdmissionRecovery(t *testing.T) {
 	c.conn.Close()
 	c, sid = openReliableSession(t, a, m, 2, 0, 0, 1)
 	sendReliable(t, c, sid, e, true)
-	a.hub.Now = func() time.Time { return time.Now().Add(3 * time.Second) }
+	a.hub.SetNow(func() time.Time { return time.Now().Add(3 * time.Second) })
 	if n, err := a.hub.ProcessReliableBatch(ctx, 4); n != 1 || err != nil {
 		t.Fatalf("recovery barrier n=%d err=%v", n, err)
 	}
@@ -199,7 +199,7 @@ func TestReliableAtomicReportBatchAndFairness(t *testing.T) {
 	if _, err := a.db.Exec(ctx, `DROP TRIGGER reliable_test_second`); err != nil {
 		t.Fatal(err)
 	}
-	a.hub.Now = func() time.Time { return time.Now().Add(3 * time.Second) }
+	a.hub.SetNow(func() time.Time { return time.Now().Add(3 * time.Second) })
 	if n, err := a.hub.ProcessReliableBatch(ctx, 4); n != 1 || err != nil {
 		t.Fatalf("n=%d err=%v", n, err)
 	}
@@ -290,7 +290,7 @@ func TestReliableActualEventCallbackAtomicity(t *testing.T) {
 	if _, err := a.db.Exec(ctx, `DROP TRIGGER synthetic_api_audit`); err != nil {
 		t.Fatal(err)
 	}
-	a.hub.Now = func() time.Time { return time.Now().Add(3 * time.Second) }
+	a.hub.SetNow(func() time.Time { return time.Now().Add(3 * time.Second) })
 	if n, err := a.hub.ProcessReliableBatch(ctx, 4); n != 1 || err != nil {
 		t.Fatal(n, err)
 	}

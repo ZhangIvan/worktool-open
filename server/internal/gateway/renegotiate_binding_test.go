@@ -130,7 +130,7 @@ func TestRenegotiateBindingSnapshot(t *testing.T) {
 			fired := false
 			winnerHash := ""
 			// The first Now call is after GetDevice and getCred, before the write.
-			h.Now = func() time.Time {
+			h.SetNow(func() time.Time {
 				if fired {
 					return now
 				}
@@ -175,7 +175,7 @@ func TestRenegotiateBindingSnapshot(t *testing.T) {
 					exec("CREATE TEMP TRIGGER reject_commit AFTER INSERT ON device_sessions BEGIN INSERT INTO synthetic_child VALUES(42); END")
 				case "competing_renew", "same_hub_renew":
 					other := New(db, nil, nil, log.New(io.Discard, "", 0))
-					other.Now = func() time.Time { return now }
+					other.SetNow(func() time.Time { return now })
 					if scenario == "same_hub_renew" {
 						other = h
 					}
@@ -188,7 +188,7 @@ func TestRenegotiateBindingSnapshot(t *testing.T) {
 					winnerHash = sha256Hex(other.getCred(d.DeviceID).TokenHex)
 				}
 				return now
-			}
+			})
 			w := httptest.NewRecorder()
 			h.HandleCreateSession(w, request("synthetic-outer"))
 			if w.Code != wantCode {

@@ -242,7 +242,18 @@ func TestRegistryProfileTamperFailClosed(t *testing.T) {
 		`DROP TRIGGER fence_registry_profile_update; UPDATE registry_profile SET profile='other'`,
 		`DROP TRIGGER fence_admission_insert; INSERT INTO registry_admission VALUES(1,1); CREATE TRIGGER fence_admission_insert BEFORE INSERT ON registry_admission WHEN (SELECT foreign_keys FROM pragma_foreign_keys) != 1 BEGIN SELECT RAISE(ABORT, 'registry admission requires foreign_keys'); END`,
 	} {
-		t.Run(q, func(t *testing.T) {
+		// 子测试名不得直接用 SQL 全文：t.TempDir() 以测试名作目录名，超过文件系统 255 字节
+		// 上限即 ENAMETOOLONG（Linux 含 CI ubuntu 必败；2026-11-25 按 CI 口径 `go test -race`
+		// 实证，此前被误记为「Linux 下不稳定」）。取首个分号前的语句前缀作名（≤64 字节）。
+		name := q
+		if len(name) > 64 {
+			if i := strings.IndexByte(name, ';'); i > 0 && i <= 64 {
+				name = name[:i]
+			} else {
+				name = name[:64]
+			}
+		}
+		t.Run(name, func(t *testing.T) {
 			_, p := profileNew(t)
 			raw := profileRaw(t, p)
 			profileExec(t, raw, q)

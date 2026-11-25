@@ -36,7 +36,7 @@ func TestStepReliableBatchRecordFailureIsNotFatal(t *testing.T) {
 	if got := reliableCount(t, a, `SELECT attempts||':'||state FROM reliable_inbox_v1 WHERE event_id=?`, e.LogicalEventID); got != "1:PENDING" {
 		t.Fatalf("退避态不符: %s", got)
 	}
-	a.hub.Now = func() time.Time { return time.Now().Add(3 * time.Second) }
+	a.hub.SetNow(func() time.Time { return time.Now().Add(3 * time.Second) })
 	if n, recordErrs, fatal := a.hub.StepReliableBatch(ctx, 1); n != 1 || recordErrs == nil || fatal != nil {
 		t.Fatalf("HELD 轮分类不符 n=%d recordErrs=%v fatal=%v", n, recordErrs, fatal)
 	}

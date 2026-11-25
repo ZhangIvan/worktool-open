@@ -37,7 +37,7 @@ func TestOrdinaryGatewayResultSourceNoSocket(t *testing.T) {
 			pipeline := scheduler.New(db, machine)
 			pipeline.Now = func() time.Time { return now }
 			h := New(db, pipeline, machine, log.New(io.Discard, "", 0))
-			h.Now = pipeline.Now
+			h.SetNow(pipeline.Now)
 			target := "synthetic-local"
 			if version == "v1" {
 				target = v1Target(target)

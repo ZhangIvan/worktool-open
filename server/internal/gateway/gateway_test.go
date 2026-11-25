@@ -48,8 +48,8 @@ func newTestApp(t *testing.T) *testApp {
 	}
 	machine := statemachine.Default()
 	pipeline := scheduler.New(db, machine)
-	hub := gateway.New(db, pipeline, machine, testLogger{t})
-	apiSrv := api.NewServer(db, hub, pipeline, machine, testLogger{t})
+	hub := gateway.New(db, pipeline, machine, newTestLogger(t))
+	apiSrv := api.NewServer(db, hub, pipeline, machine, newTestLogger(t))
 	// H-2（安全审计 TOP5）后 v1 兼容面默认不挂载——测试装配显式 opt-in
 	// （对齐生产 main.go 在 -enable-v1-compat 下的形态）。
 	mux := api.NewServeMux(api.Options{Server: apiSrv, EnableV1Compat: true})
@@ -58,10 +58,37 @@ func newTestApp(t *testing.T) *testApp {
 	return &testApp{t: t, db: db, pipeline: pipeline, hub: hub, apiSrv: apiSrv, httpSrv: httpSrv}
 }
 
-type testLogger struct{ t *testing.T }
+// testLogger 把服务端日志转发到 t.Logf。WebSocket 会话协程可能在测试收尾后仍在运行
+// （httptest.Server.Close 不等待被劫持的连接），测试结束后再调 t.Logf 会与 testing
+// 收尾读 done/parent 构成数据竞争（2026-11-25 按 CI 口径 `go test -race` 实证 7 例：
+// "This test has already finished"）。收尾后（最后一个 cleanup）一律丢弃，且置位与
+// Printf 互斥——此后对 t 零访问。
+type testLogger struct{ st *testLoggerState }
+
+type testLoggerState struct {
+	mu   sync.Mutex
+	t    testing.TB
+	done bool
+}
+
+func newTestLogger(t testing.TB) testLogger {
+	l := testLogger{st: &testLoggerState{t: t}}
+	// 最后登记的 cleanup 最先执行；这里登记得越早越晚执行 → 排在服务器/库关闭之后。
+	t.Cleanup(func() {
+		l.st.mu.Lock()
+		defer l.st.mu.Unlock()
+		l.st.done = true
+	})
+	return l
+}
 
 func (l testLogger) Printf(format string, args ...any) {
-	l.t.Logf("[srv] "+format, args...)
+	l.st.mu.Lock()
+	defer l.st.mu.Unlock()
+	if l.st.done {
+		return
+	}
+	l.st.t.Logf("[srv] "+format, args...)
 }
 
 // pairDevice 完成一次真实配对，返回设备侧材料。

@@ -27,7 +27,7 @@ func TestIndependentD2PreservesUnboundNonQueryDrain(t *testing.T) {
 		t.Fatal(e)
 	}
 	h := New(db, nil, nil, log.New(io.Discard, "", 0))
-	h.Now = func() time.Time { return now }
+	h.SetNow(func() time.Time { return now })
 	calls := 0
 	if e = h.EnableSyntheticReliableIngest(ctx, "synthetic-drain", map[string]string{device: "synthetic-incarnation"}, sqlite.DefaultReliableLimits(), func(context.Context, *sql.Tx, string, string, json.RawMessage) (int, error) { calls++; return 1, nil }); e != nil {
 		t.Fatal(e)

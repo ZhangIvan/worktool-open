@@ -220,7 +220,7 @@ func TestPairingOwnerEstablishedSessionSurvivesAuthenticatedRenewal(t *testing.T
 	}
 	// A restarted credential registry forces the real Ed25519 renewal handler.
 	// The established session remains on the original hub and its old token.
-	renewal := gateway.New(a.db, a.pipeline, nil, testLogger{t})
+	renewal := gateway.New(a.db, a.pipeline, nil, newTestLogger(t))
 	ts, nonce := time.Now().UnixMilli(), "synthetic-renew-owner"
 	signature := toHex(ed25519.Sign(m.edPriv, []byte(fmt.Sprintf("%s|%d|%s", m.deviceID, ts, nonce))))
 	body := testJSON(map[string]any{"deviceId": m.deviceID, "renegotiate": map[string]any{"ts": ts, "nonce": nonce, "signature": signature}})

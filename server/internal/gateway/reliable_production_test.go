@@ -645,7 +645,7 @@ func TestProductionReliableBackoffThenHeld(t *testing.T) {
 	if got := reliableCount(t, a, `SELECT attempts||':'||state FROM reliable_inbox_v1 WHERE event_id=?`, e.LogicalEventID); got != "1:PENDING" {
 		t.Fatalf("退避态不符: %s", got)
 	}
-	a.hub.Now = func() time.Time { return time.Now().Add(3 * time.Second) }
+	a.hub.SetNow(func() time.Time { return time.Now().Add(3 * time.Second) })
 	if n, err := a.hub.ProcessReliableBatch(ctx, 1); n != 1 || err == nil {
 		t.Fatalf("次失败应 HELD n=%d err=%v", n, err)
 	}
@@ -716,7 +716,7 @@ func TestProductionReliableRetainedIncarnationDriftHeld(t *testing.T) {
 	if n, err := a.hub.ProcessReliableBatch(ctx, 1); n != 1 || err == nil || !strings.Contains(err.Error(), "retained event scope is no longer configured") {
 		t.Fatalf("归属漂移应走既有拒绝路径 n=%d err=%v", n, err)
 	}
-	a.hub.Now = func() time.Time { return time.Now().Add(3 * time.Second) }
+	a.hub.SetNow(func() time.Time { return time.Now().Add(3 * time.Second) })
 	if n, err := a.hub.ProcessReliableBatch(ctx, 1); n != 1 || err == nil {
 		t.Fatalf("漂移复验二次失败应 HELD n=%d err=%v", n, err)
 	}

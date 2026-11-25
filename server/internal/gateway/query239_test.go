@@ -58,7 +58,7 @@ func TestQuery239SignedBodyWaitsForActualResultThenTypeZeroHTTP(t *testing.T) {
 		t.Fatal("misleading admission log", logs)
 	}
 
-	worker, e := api.NewOutboxWorker(a.db, api.OutboxConfig{CallbackSecret: "local-secret"}, testLogger{t})
+	worker, e := api.NewOutboxWorker(a.db, api.OutboxConfig{CallbackSecret: "local-secret"}, newTestLogger(t))
 	if e != nil {
 		t.Fatal(e)
 	}

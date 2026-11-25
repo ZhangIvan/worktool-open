@@ -48,7 +48,7 @@ func (c *captureCountingTransport) RoundTrip(r *http.Request) (*http.Response, e
 func TestCaptureTransportGateEncryptedCallbackAndOrdinary101(t *testing.T) {
 	env := newCaptureReceiptEnv(t)
 	counter := &captureCountingTransport{}
-	worker, err := api.NewOutboxWorker(env.a.db, api.OutboxConfig{CallbackSecret: "synthetic-callback-secret", Client: &http.Client{Transport: counter}}, testLogger{t})
+	worker, err := api.NewOutboxWorker(env.a.db, api.OutboxConfig{CallbackSecret: "synthetic-callback-secret", Client: &http.Client{Transport: counter}}, newTestLogger(t))
 	if err != nil {
 		t.Fatal(err)
 	}

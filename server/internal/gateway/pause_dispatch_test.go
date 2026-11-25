@@ -84,8 +84,8 @@ func TestV2FlushSkipsPausedDevice(t *testing.T) {
 	// 断言对齐文档化意图，不弱化（窗口翻新路径仍断言留痕）。
 	realNow := time.Now
 	fakeBase := time.Now().UTC()
-	a.hub.Now = func() time.Time { return fakeBase }
-	t.Cleanup(func() { a.hub.Now = realNow })
+	a.hub.SetNow(func() time.Time { return fakeBase })
+	t.Cleanup(func() { a.hub.SetNow(realNow) })
 	if n, err := a.hub.DispatchQueued(ctx, m.deviceID); err != nil || n != 0 {
 		t.Fatalf("paused 第二轮冲刷应零派发: n=%d err=%v", n, err)
 	}
@@ -103,7 +103,7 @@ func TestV2FlushSkipsPausedDevice(t *testing.T) {
 	for _, id := range ids {
 		assertNoE03(t, a, id)
 	}
-	a.hub.Now = realNow
+	a.hub.SetNow(realNow)
 
 	// resume → 恢复派发（2 条全部下发 + E03 留痕）
 	setDeviceStatus("active")

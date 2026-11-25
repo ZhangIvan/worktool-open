@@ -40,8 +40,10 @@ type Hub struct {
 	DB             *sqlite.DB
 	Pipeline       *scheduler.Service
 	Machine        *statemachine.Machine
-	Now            func() time.Time
-	Log            Logger
+	now            func() time.Time // 仅经 Now()/SetNow() 访问（nowMu 保护）
+	nowMu          sync.RWMutex     // 长生命周期并发对象上的可替换时钟：会话协程逐轮读 Now()，
+	// 替换方（测试注入假时钟）须走 SetNow——无同步赋值即数据竞争
+	Log Logger
 
 	mu             sync.Mutex
 	lifecycleLocks map[string]*sessionLifecycleLock
@@ -97,6 +99,22 @@ type Hub struct {
 	upgrader websocket.Upgrader
 }
 
+// Now 返回注入时钟的当前时间（读锁；会话/心跳/超时判定逐次调用）。
+func (h *Hub) Now() time.Time {
+	h.nowMu.RLock()
+	defer h.nowMu.RUnlock()
+	return h.now()
+}
+
+// SetNow 原子替换注入时钟。生产装配后从不调用；测试在会话协程运行中注入假时钟时必须
+// 经此入口（直接赋值字段与 serveV2 读循环构成数据竞争：2026-11-25 `go test -race`
+// 在 5 个 reliable 用例实证）。
+func (h *Hub) SetNow(fn func() time.Time) {
+	h.nowMu.Lock()
+	defer h.nowMu.Unlock()
+	h.now = fn
+}
+
 // LiveCred 为进程内活动凭据（原始 deviceToken 绝不落库，spec §5.1.3）。
 type LiveCred struct {
 	DeviceID     string
@@ -113,7 +131,7 @@ func New(db *sqlite.DB, pipeline *scheduler.Service, m *statemachine.Machine, lo
 		DB:         db,
 		Pipeline:   pipeline,
 		Machine:    m,
-		Now:        time.Now,
+		now:        time.Now,
 		Log:        logger,
 		creds:      map[string]*LiveCred{},
 		v2:         map[string]*v2Session{},

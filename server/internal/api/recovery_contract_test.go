@@ -34,7 +34,7 @@ func recoveryHTTPFixture(t *testing.T) (*Server, *sqlite.DB, ed25519.PrivateKey,
 	now := time.Unix(1700000000, 0)
 	machine := statemachine.Default()
 	hub := gateway.New(db, nil, machine, log.New(io.Discard, "", 0))
-	hub.Now = func() time.Time { return now }
+	hub.SetNow(func() time.Time { return now })
 	s := NewServer(db, hub, nil, machine, log.New(io.Discard, "", 0))
 	s.Now = func() time.Time { return now }
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{37}, ed25519.SeedSize))
@@ -105,7 +105,7 @@ func TestRecoveryHTTPPairNegotiationAndAuthenticatedRenewal(t *testing.T) {
 	// New Hub models restart with no active in-memory token. Signed renewal is
 	// the real existing authentication route, not a store-only shortcut.
 	hub := gateway.New(db, nil, statemachine.Default(), log.New(io.Discard, "", 0))
-	hub.Now = func() time.Time { return now }
+	hub.SetNow(func() time.Time { return now })
 	renew := recoveryRenewRequest(t, hub, key, now, true, true)
 	if renew.Code != http.StatusCreated {
 		t.Fatalf("renew status %d", renew.Code)
@@ -159,7 +159,7 @@ func TestRecoveryHTTPLegacyCompatibilityAndMissingProof(t *testing.T) {
 		t.Fatal("old client response shape changed")
 	}
 	hub := gateway.New(db, nil, statemachine.Default(), log.New(io.Discard, "", 0))
-	hub.Now = func() time.Time { return now }
+	hub.SetNow(func() time.Time { return now })
 	if w := recoveryRenewRequest(t, hub, key, now, true, false); w.Code != http.StatusUnauthorized {
 		t.Fatal("missing proof accepted")
 	}
