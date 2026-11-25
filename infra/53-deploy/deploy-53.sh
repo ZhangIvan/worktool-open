@@ -16,9 +16,15 @@
 #             7 backup failed | 8 sha mismatch | 9 rolled back | 10 rollback failed
 set -u
 MODE="${MODE:-restart}"; CHECKPOINT="${CHECKPOINT:-0}"; EXPECT_SHA="${EXPECT_SHA:-}"; FORCE="${FORCE:-0}"
+WAIT_SECS="${WAIT_SECS:-90}"   # health wait after start; slow recoveries (huge WAL) may need 300+
+case "$MODE" in restart|deploy) ;; *) echo "FATAL: MODE must be restart|deploy (got '$MODE')"; exit 2 ;; esac
 # (overrides below exist for sandbox dry-runs; production uses the defaults)
 SRV="${SRV:-/srv/worktool-open/server}"; BIN="${BIN:-worktool-open-server-linux-amd64}"; NEW="${NEW:-wtos-r15}"; PORT="${PORT:-8463}"; SCHEME="${SCHEME:-https}"
 cd "$SRV" || { echo "FATAL: $SRV not found"; exit 2; }
+# Captured argv/env hold the service environment (may include WT_* secrets): private temp files, removed on exit.
+umask 077
+ARGV_FILE=$(mktemp /tmp/wt-argv.XXXXXX); ENV_FILE=$(mktemp /tmp/wt-env.XXXXXX)
+trap 'rm -f "$ARGV_FILE" "$ENV_FILE"' EXIT
 say(){ echo "[$(date '+%H:%M:%S')] $*"; }
 
 say "== 0. mode=$MODE checkpoint=$CHECKPOINT force=$FORCE host=$(hostname)"
@@ -49,6 +55,7 @@ is_server(){
 }
 # SRV_PID=<pid> overrides auto-detection (wrapper-launched servers whose argv0/comm differ).
 PID="${SRV_PID:-}"
+if [ -n "$PID" ] && ! is_server "$PID"; then say "FATAL: SRV_PID=$PID is not the server process"; exit 4; fi
 if [ -z "$PID" ]; then
   for p in $(pgrep -f -- "$BIN -listen"); do
     if is_server "$p"; then PID=$p; break; fi
@@ -59,9 +66,9 @@ if grep -q 'system.slice' "/proc/$PID/cgroup" 2>/dev/null; then
   say "FATAL: process is systemd-managed ($(cat /proc/$PID/cgroup)); restart via systemctl instead."; exit 6
 fi
 CWD=$(readlink "/proc/$PID/cwd")
-tr '\0' '\n' < "/proc/$PID/cmdline" > /tmp/wt-argv.txt
-grep -zE '^(PATH|HOME|USER|LANG|LC_ALL|TZ|GOMAXPROCS|GOGC|WT_[A-Z_]*)=' "/proc/$PID/environ" | tr '\0' '\n' > /tmp/wt-env.txt
-mapfile -t ARGV < /tmp/wt-argv.txt
+tr '\0' '\n' < "/proc/$PID/cmdline" > "$ARGV_FILE"
+grep -zE '^(PATH|HOME|USER|LANG|LC_ALL|TZ|GOMAXPROCS|GOGC|WT_[A-Z_]*)=' "/proc/$PID/environ" | tr '\0' '\n' > "$ENV_FILE"
+mapfile -t ARGV < "$ARGV_FILE"
 # EXTRA_ARGS: extra launch flags appended to the captured argv (e.g. a new query flag).
 # Kept on the next restart because the relaunch argv is what gets captured then.
 ORIG_ARGV=("${ARGV[@]}")   # rollback target: the argv that was running before this deploy
@@ -70,7 +77,7 @@ if [ -n "${EXTRA_ARGS:-}" ]; then
   ARGV+=("${extra[@]}")
   say "argv(+EXTRA_ARGS): ${ARGV[*]}"
 fi
-ENVARGS=(); while IFS= read -r l; do [ -n "$l" ] && ENVARGS+=("$l"); done < /tmp/wt-env.txt
+ENVARGS=(); while IFS= read -r l; do [ -n "$l" ] && ENVARGS+=("$l"); done < "$ENV_FILE"
 say "pid=$PID cwd=$CWD"
 say "argv=${ARGV[*]}"
 
@@ -85,15 +92,20 @@ start(){ ( cd "$CWD" && exec env -i "${ENVARGS[@]}" setsid nohup "${ARGV[@]}" >>
 # server_healthy_now: independent re-check used before any rollback, so a probe
 # hiccup can never replace a healthy new binary with the old one.
 server_healthy_now(){
-  local found=""
+  # Independent re-check (not the same 3s/6s probes): longer timeouts, up to 3 tries 5s apart.
+  local found="" try
   for hp in $(pgrep -f -- "$BIN -listen"); do if is_server "$hp"; then found=$hp; break; fi; done
   [ -n "$found" ] || return 1
-  curl -sk --max-time 3 "$SCHEME://127.0.0.1:$PORT/healthz" | grep -q '"ok"' || return 1
-  curl -sk --max-time 6 "$SCHEME://127.0.0.1:$PORT/readyz" | grep -q '"readiness":"ready"' || return 1
-  return 0
+  for try in 1 2 3; do
+    if curl -sk --max-time 10 "$SCHEME://127.0.0.1:$PORT/healthz" | grep -q '"ok"' \
+       && curl -sk --max-time 15 "$SCHEME://127.0.0.1:$PORT/readyz" | grep -q '"readiness":"ready"'; then return 0; fi
+    [ "$try" -lt 3 ] && sleep 5
+  done
+  return 1
 }
 healthy(){
-  for _ in $(seq 1 45); do
+  local deadline=$((SECONDS + WAIT_SECS))
+  while [ $SECONDS -lt $deadline ]; do
     if curl -sk --max-time 3 "$SCHEME://127.0.0.1:$PORT/healthz" | grep -q '"ok"'; then
       if curl -sk --max-time 6 "$SCHEME://127.0.0.1:$PORT/readyz" | grep -q '"readiness":"ready"'; then return 0; fi
     fi
@@ -138,13 +150,19 @@ if [ "$CHECKPOINT" = 1 ]; then
 fi
 
 # ---- 6. swap + start + verify ----
-[ "$MODE" = deploy ] && mv -f "$NEW" "$BIN"
+if [ "$MODE" = deploy ]; then mv -f "$NEW" "$BIN" || { say "FATAL: could not move $NEW -> $BIN"; exit 5; }; fi
 say "starting with captured argv"
 start
 if healthy; then
   NP=""; for p in $(pgrep -f -- "$BIN -listen"); do if is_server "$p"; then NP=$p; break; fi; done
   NP="${NP:-$(pgrep -n -f -- "$BIN -listen")}"
-  say "OK: healthz ok + readyz ready; pid=$NP sha256=$(sha256sum "$BIN" | cut -c1-16) started=$(date -u +%FT%TZ)"
+  LIVE_SHA=$(sha256sum "$BIN" | cut -d' ' -f1)
+  if [ "$MODE" = deploy ] && [ -n "$EXPECT_SHA" ] && [ "$LIVE_SHA" != "$EXPECT_SHA" ]; then
+    say "FAIL: live binary sha256=$LIVE_SHA != EXPECT_SHA (post-start mismatch)"; rollback
+    if server_healthy_now; then say "ROLLED BACK: previous binary is serving again"; exit 9; fi
+    say "FATAL: rollback is unhealthy too -> manual intervention required"; exit 10
+  fi
+  say "OK: healthz ok + readyz ready; pid=$NP sha256=${LIVE_SHA:0:16} started=$(date -u +%FT%TZ)"
   say "next: from the admin side GET /api/v1/admin/server-version and confirm revision/buildTime, then run unblock-53.py"
   exit 0
 fi
@@ -152,7 +170,7 @@ if server_healthy_now; then
   say "OK(late): server is healthy on re-check (pid=$(pgrep -f -- "$BIN -listen" | head -1) sha256=$(sha256sum "$BIN" | cut -c1-16)); not rolling back"
   exit 0
 fi
-say "FAIL: not healthy within ~90s. Last server.log lines:"
+say "FAIL: not healthy within ${WAIT_SECS}s. Last server.log lines:"
 tail -n 15 "$CWD/server.log" 2>/dev/null | cut -c1-200
 say "readyz now: $(curl -sk --max-time 6 "$SCHEME://127.0.0.1:$PORT/readyz" | cut -c1-500)"
 rollback
