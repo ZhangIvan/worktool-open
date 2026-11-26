@@ -127,7 +127,7 @@ class RobotOpsExecutorsTest {
         )
 
         assertEquals(ExecutionStatus.SUCCEEDED, report.status)
-        assertEquals(RiskLevel.L0, report.riskLevel)
+        assertEquals(RiskLevel.L2, report.riskLevel)
         assertEquals("剩余 id-B", listOf("id-B"), queue.queue.toList())
         assertTrue(batch.batches.single().second.single().succeeded)
     }

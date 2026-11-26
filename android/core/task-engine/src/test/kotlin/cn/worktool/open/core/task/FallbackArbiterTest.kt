@@ -150,7 +150,9 @@ class DryRunRunnerTest {
         assertEquals(RiskLevel.L0, RiskLevels.of(MessageTypes.GET_GROUP_INFO))
         assertEquals(RiskLevel.L0, RiskLevels.of(MessageTypes.GET_FRIEND_INFO))
         assertEquals(RiskLevel.L0, RiskLevels.of(MessageTypes.GET_LOCAL_FILE))
-        assertEquals(RiskLevel.L2, RiskLevels.of(MessageTypes.GET_MY_INFO))
+        // 2026-11-26 对齐：503 自 R15 A 批起端侧已实现并真机达标，服务端 plannedActionNames
+        // 已登记 → L0（此前「未实现仍 L2」的断言已过时；全表见 RiskLevelsFixtureTest）。
+        assertEquals(RiskLevel.L0, RiskLevels.of(MessageTypes.GET_MY_INFO))
         // R15 A 批本地型（2026-11-23）：102/301/302/283/306 端侧执行器已实现且纯本地
         //（零企微 UI 副作用）→ 与服务端 plannedActionNames 名单登记同步为 L0
         //（此前未登记 → 端侧兜底 L2，致服务端按 L2 fail-closed 逐发审批并受 FR-53 冻结）。

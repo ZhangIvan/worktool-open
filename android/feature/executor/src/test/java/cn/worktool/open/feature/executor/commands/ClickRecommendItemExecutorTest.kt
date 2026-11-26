@@ -68,7 +68,7 @@ class ClickRecommendItemExecutorTest {
         )
 
         assertEquals(ExecutionStatus.SUCCEEDED, report.status)
-        assertEquals(RiskLevel.L1, report.riskLevel)
+        assertEquals(RiskLevel.L2, report.riskLevel)
         assertEquals("10.5", form.amountInput?.textValue)
         assertTrue(sink.batches.single().second.single().succeeded)
     }

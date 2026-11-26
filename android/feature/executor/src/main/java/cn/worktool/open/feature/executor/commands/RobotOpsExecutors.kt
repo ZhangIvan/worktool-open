@@ -158,7 +158,7 @@ class RobotQueueRemoveExecutor(
 
     override val commandType: Int get() = ExtendedCommandTypes.ROBOT_QUEUE_REMOVE
 
-    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L0
+    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L2
 
     override fun buildTypedPlan(intent: CommandIntent.RobotQueueRemove): ExecutionPlan =
         ExecutionPlan(

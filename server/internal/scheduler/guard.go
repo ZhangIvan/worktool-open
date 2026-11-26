@@ -33,6 +33,10 @@ import (
 // （android core:task-engine Intents.kt RiskLevels）**同指令同级**——
 // 载荷级动态分级以执行器侧为单一事实源（如 207 含拉人 L1 / 仅公告备注 L0），
 // 本表仅在执行器不可得时兜底，两表不得同指令不同级。
+// 2026-11-26 起三处（本表、端侧 RiskLevels、各执行器自报级别）共用同一份夹具
+// protocol/fixtures/risk-levels.json 做对照：TestRiskLevelsFixtureParity（本包）、
+// RiskLevelsFixtureTest（core:task-engine）、ExecutorRiskLevelFixtureTest（feature:executor）。
+// 改分级 = 先改本表 → 再改夹具；三处测试任一为红即未对齐。
 var riskClassByType = map[int]string{
 	// L1：批量发送/转发、建群、拉人（FR-53 L1 定义）
 	206: RiskL1, // INIT_GROUP 建群

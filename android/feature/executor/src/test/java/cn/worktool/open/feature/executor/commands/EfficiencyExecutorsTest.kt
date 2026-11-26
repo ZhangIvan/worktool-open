@@ -192,7 +192,7 @@ class EfficiencyExecutorsTest {
         val report = CommandRunner(driver, gate).execute(CommandIntent.SwitchCorp("B公司"), registry)
 
         assertEquals(ExecutionStatus.SUCCEEDED, report.status)
-        assertEquals(RiskLevel.L1, report.riskLevel)
+        assertEquals(RiskLevel.L0, report.riskLevel)
         assertEquals("B公司", drawer.homeCorpNode.textValue)
         assertTrue(report.executedSteps.map { it.id }.containsAll(listOf("open-drawer", "click-target-corp", "verify-switched")))
     }

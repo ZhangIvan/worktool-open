@@ -1,0 +1,6 @@
+{
+  "_comment": "FR-53 command risk classes - single source of truth shared by the server (scheduler/guard.go ClassifyRisk) and the Android client (core:task-engine RiskLevels.of + each executor's self-reported riskLevel). Server is authoritative: change the server table first, then update this fixture; both parity tests fail until they agree again. Types absent here are UNREGISTERED and must be L2 fail-closed on both sides.",
+  "L0": [102, 201, 202, 203, 204, 205, 208, 209, 210, 211, 212, 214, 218, 221, 222, 223, 224, 225, 226, 233, 283, 301, 302, 303, 306, 307, 501, 502, 503, 504, 505, 506, 507, 508, 509, 510, 511, 512, 513, 514, 515, 601],
+  "L1": [206, 207, 213, 220, 227, 228, 229, 230],
+  "L2": [219, 234, 236, 237, 238, 239, 240, 244, 304]
+}

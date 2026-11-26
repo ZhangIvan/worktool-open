@@ -30,7 +30,7 @@ class ClickRecommendItemExecutor(
 
     override val commandType: Int get() = ExtendedCommandTypes.CLICK_RECOMMEND_ITEM
 
-    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L1
+    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L2
 
     override fun buildTypedPlan(intent: CommandIntent.ClickRecommendItem): ExecutionPlan {
         val flow = TargetFlow(commandType, sink)

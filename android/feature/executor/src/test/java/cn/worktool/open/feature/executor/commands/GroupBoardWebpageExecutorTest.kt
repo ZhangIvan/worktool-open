@@ -75,7 +75,7 @@ class GroupBoardWebpageExecutorTest {
         val report = CommandRunner(driver, gate).execute(intent, registry)
 
         assertEquals(ExecutionStatus.SUCCEEDED, report.status)
-        assertEquals(RiskLevel.L1, report.riskLevel)
+        assertEquals(RiskLevel.L2, report.riskLevel)
         assertEquals("https://example.com/board", boardPage.urlInput.textValue)
     }
 

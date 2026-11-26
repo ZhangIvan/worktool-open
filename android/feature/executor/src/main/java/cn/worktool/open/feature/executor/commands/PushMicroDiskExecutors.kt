@@ -120,7 +120,7 @@ class PushMicroDiskImageExecutor(
     rules = rules,
     timeouts = timeouts,
 ) {
-    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L1
+    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L0
 
     override fun buildTypedPlan(intent: CommandIntent.PushMicroDiskImage): ExecutionPlan =
         buildPlan(intent, intent.targets, intent.objectName, intent.extraText, intent.targetDescription)
@@ -138,7 +138,7 @@ class PushMicroDiskFileExecutor(
     rules = rules,
     timeouts = timeouts,
 ) {
-    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L1
+    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L0
 
     override fun buildTypedPlan(intent: CommandIntent.PushMicroDiskFile): ExecutionPlan =
         buildPlan(intent, intent.targets, intent.objectName, intent.extraText, intent.targetDescription)

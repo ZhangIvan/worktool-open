@@ -189,7 +189,7 @@ class SwitchCorpExecutor(
 
     override val commandType: Int get() = MessageTypes.SWITCH_CORP
 
-    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L1
+    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L0
 
     override fun buildTypedPlan(intent: CommandIntent.SwitchCorp): ExecutionPlan =
         ExecutionPlan(

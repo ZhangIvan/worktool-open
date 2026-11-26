@@ -141,7 +141,7 @@ class GroupOpsExecutorsTest {
         val report = CommandRunner(driver, gate).execute(CommandIntent.ExitGroup("测试群01"), registry)
 
         assertEquals(ExecutionStatus.FAILED, report.status)
-        assertEquals(RiskLevel.L1, report.riskLevel)
+        assertEquals(RiskLevel.L2, report.riskLevel)
     }
 
     @Test
@@ -206,7 +206,7 @@ class GroupOpsExecutorsTest {
         val report = CommandRunner(driver, gate).execute(CommandIntent.ShowGroupInfo("技术交流群"), registry)
 
         assertEquals(ExecutionStatus.SUCCEEDED, report.status)
-        assertEquals(RiskLevel.L1, report.riskLevel)
+        assertEquals(RiskLevel.L0, report.riskLevel)
         val (_, payload) = structured.results.single()
         assertEquals("技术交流群", payload["groupName"]!!.toString().trim('"'))
         assertEquals("群主甲", payload["groupOwner"]!!.toString().trim('"'))

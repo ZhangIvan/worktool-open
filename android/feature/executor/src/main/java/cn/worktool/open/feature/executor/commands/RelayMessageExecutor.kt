@@ -34,7 +34,7 @@ class RelayMessageExecutor(
 
     override val commandType: Int get() = MessageTypes.RELAY_MESSAGE
 
-    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L1
+    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L0
 
     override fun buildTypedPlan(intent: CommandIntent.RelayMessage): ExecutionPlan {
         val flow = TargetFlow(commandType, sink)

@@ -30,7 +30,7 @@ class SendBatchTextExecutor(
 
     override val commandType: Int get() = ExtendedCommandTypes.SEND_BATCH_TEXT_MESSAGE
 
-    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L1
+    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L2
 
     override fun buildTypedPlan(intent: CommandIntent.SendBatchText): ExecutionPlan {
         val cells = cn.worktool.open.feature.executor.diagnostic.TerminalDetailsCandidate.plan(intent)

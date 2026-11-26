@@ -28,7 +28,7 @@ class AddGroupBoardWebpageExecutor(
 
     override val commandType: Int get() = ExtendedCommandTypes.ADD_GROUP_BOARD_WEBPAGE
 
-    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L1
+    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L2
 
     override fun buildTypedPlan(intent: CommandIntent.AddGroupBoardWebpage): ExecutionPlan =
         ExecutionPlan(

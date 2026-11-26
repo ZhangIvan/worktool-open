@@ -106,7 +106,7 @@ class ExitGroupExecutor(
 
     override val commandType: Int get() = ExtendedCommandTypes.EXIT_GROUP
 
-    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L1
+    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L2
 
     override fun buildTypedPlan(intent: CommandIntent.ExitGroup): ExecutionPlan =
         ExecutionPlan(
@@ -191,7 +191,7 @@ class ShowGroupInfoExecutor(
 
     override val commandType: Int get() = MessageTypes.SHOW_GROUP_INFO
 
-    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L1
+    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L0
 
     override fun buildTypedPlan(intent: CommandIntent.ShowGroupInfo): ExecutionPlan =
         ExecutionPlan(

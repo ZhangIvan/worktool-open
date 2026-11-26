@@ -48,55 +48,101 @@ enum class RiskLevel { L0, L1, L2 }
  * riskClassByType，两级命名统一 L0/L1/L2）保持一致，不得同指令不同级。
  */
 object RiskLevels {
+    // 扩展段常量定义在 feature:executor（本模块不可依赖）→ 按号登记；名称见各自行尾注。
+    private const val DELETE_SINGLE_DIRECTIONAL_CONTACT = 236
+    private const val CLEAN_CACHE = 237
+    private const val SEND_BATCH_TEXT_MESSAGE = 238
+    private const val CREATE_CUSTOMER_GROUP_LIVE_QRCODE = 239
+    private const val ADD_GROUP_BOARD_WEBPAGE = 240
+    private const val EXIT_GROUP = 244
+    private const val DO_RECEIVE_NEW_MESSAGE = 283
+    private const val ROBOT_QUEUE_GET = 306
+    private const val ROBOT_CONFIG_UPDATED = 307
+    private const val UPLOAD_LOG_FILE = 510
+    private const val GET_MEETING_INFO = 511
+    private const val GET_GROUP_MEMBER_INFO = 512
+    private const val GET_DEVICE_RESOURCE = 513
+    private const val GET_LOG_SNIPPET = 514
+    private const val GET_GROUP_NAME_INFO = 515
+
     fun of(commandType: Int): RiskLevel = when (commandType) {
-        // L1：批量发送/转发、建群、拉人（含加好友类与改群拉人 207）
+        // L1：建群/拉人/加好友、批量发送、批量转发（FR-53 裁决①）
         MessageTypes.INIT_GROUP,
         MessageTypes.UPDATE_GROUP,
         MessageTypes.ADD_FRIEND_BY_PHONE,
         MessageTypes.ADD_FRIEND_BY_GROUP,
-        MessageTypes.SEND_MULTI_MESSAGE,
-        MessageTypes.SEND_MERGE_MESSAGE,
         MessageTypes.RELAY_MULTI_MESSAGE,
         MessageTypes.RELAY_MERGE_MESSAGE,
+        MessageTypes.SEND_MULTI_MESSAGE,
+        MessageTypes.SEND_MERGE_MESSAGE,
         -> RiskLevel.L1
 
-        // L2：解散群、删联系人、清队列
+        // L2：解散群、删联系人/单向好友、清队列、危险清理、批量文本、客户群活码、
+        // 群公告网页、退群（FR-53 裁决②；236~244 为 REV-SRV-05 等显式裁决的 L2 门）
         MessageTypes.DISMISS_GROUP,
         MessageTypes.DELETE_CONTACT,
         MessageTypes.ROBOT_QUEUE_CLEAR,
+        DELETE_SINGLE_DIRECTIONAL_CONTACT,
+        CLEAN_CACHE,
+        SEND_BATCH_TEXT_MESSAGE,
+        CREATE_CUSTOMER_GROUP_LIVE_QRCODE,
+        ADD_GROUP_BOARD_WEBPAGE,
+        EXIT_GROUP,
         -> RiskLevel.L2
 
-        // L0：端侧已实现的普通指令（FR-53 裁决③「其余已实现指令=L0」）：
-        // defaultP0 非 L1/L2 项 203/212/225 + defaultFirstBatch 查询面 501/502/509。
-        // 501/502/509 在 server 侧已登记（dryrun.go plannedActionNames 名单内，
-        // guard.go ClassifyRisk 分级表外+已实现 → L0），端侧补齐后两表同指令同级；
-        // 503~508 端侧执行器未实现前仍落 else→L2 fail-closed（裁决②），实现后随
-        // 「新增执行器时须同步本名单」义务降级。
+        // L0：已实现且服务端已登记的普通指令（FR-53 裁决③「其余已实现指令=L0」）。
+        // 2026-11-26 对齐：此前本表只显式登记 11 型，其余 31 个已实现类型落 else→L2，
+        // 与服务端 guard.go ClassifyRisk「同指令不同级」（产品 App 目录的风险标签随之显示 L2）。
+        // 现按唯一事实源 protocol/fixtures/risk-levels.json 全量对齐（服务端权威）；
+        // 两端各有对照测试（scheduler TestRiskLevelsFixtureParity / task-engine RiskLevelsFixtureTest），
+        // 任一端单独改表即红。
+        MessageTypes.STOP_AND_GO_HOME,
+        MessageTypes.LOOP_RECEIVE_NEW_MESSAGE,
         MessageTypes.SEND_MESSAGE,
+        MessageTypes.REPLY_MESSAGE,
+        MessageTypes.RELAY_MESSAGE,
+        MessageTypes.PUSH_MICRO_DISK_IMAGE,
+        MessageTypes.PUSH_MICRO_DISK_FILE,
+        MessageTypes.PUSH_MICROPROGRAM,
+        MessageTypes.PUSH_OFFICE,
         MessageTypes.PASS_ALL_FRIEND_REQUEST,
+        MessageTypes.SHOW_GROUP_INFO,
+        MessageTypes.PUSH_FILE,
+        MessageTypes.ADD_NEED_DEAL,
+        MessageTypes.CLOCK_IN,
+        MessageTypes.SWITCH_CORP,
+        MessageTypes.PUSH_LINK,
         MessageTypes.MODIFY_GROUP_MEMBER_INFO,
-        MessageTypes.GET_GROUP_INFO,
-        MessageTypes.GET_FRIEND_INFO,
-        MessageTypes.GET_LOCAL_FILE,
-        // 601 设备运行时段配置下发（M3-4 试点，WAVE5-T2a）：设备本地配置写
-        // 零企微 UI 副作用——与服务端 plannedActionNames 名单内 L0 同级
-        //（两表同指令同级纪律；RuntimeWindowConfigExecutor.riskLevel 同 L0）。
-        MessageTypes.DEVICE_RUNTIME_WINDOW,
-        // R15 A 批本地型登记（2026-11-23，与服务端 dryrun.go plannedActionNames 名单同步，
-        // 两表同指令同级）：102 控制台提示 / 301 运行日志 / 302 错误日志（纯本地上报面，
-        // 零企微 UI 副作用）。283/306 的常量在 feature:executor ExtendedCommandTypes
-        //（本模块不可依赖）→ 按号登记：283 触发接收新消息（只读扫描上报）/
-        // 306 查询待执行队列（纯本地队列面）。执行器均已实现并自报 L0。
-        // 305 移除待执行指令刻意不登记：服务端 REV-SRV-05「305 同 304 L2 门」
-        //（队列操作须独立 approver），端侧兜底同 L2。
-        MessageTypes.TYPE_CONSOLE_TOAST,
+        MessageTypes.RECALL_MESSAGE,
+        MessageTypes.SCAN_QR_CODE,
+        DO_RECEIVE_NEW_MESSAGE,
         MessageTypes.ROBOT_LOG,
         MessageTypes.ROBOT_ERROR_LOG,
-        283, 306,
+        MessageTypes.ROBOT_CONTROLLER_TEST,
+        ROBOT_QUEUE_GET,
+        ROBOT_CONFIG_UPDATED,
+        MessageTypes.GET_GROUP_INFO,
+        MessageTypes.GET_FRIEND_INFO,
+        MessageTypes.GET_MY_INFO,
+        MessageTypes.GET_GROUP_QRCODE,
+        MessageTypes.GET_RECENT_LIST,
+        MessageTypes.GET_CORP_LIST,
+        MessageTypes.GET_ALL_FRIEND_INFO,
+        MessageTypes.GET_ALL_GROUP_INFO,
+        MessageTypes.GET_LOCAL_FILE,
+        UPLOAD_LOG_FILE,
+        GET_MEETING_INFO,
+        GET_GROUP_MEMBER_INFO,
+        GET_DEVICE_RESOURCE,
+        GET_LOG_SNIPPET,
+        GET_GROUP_NAME_INFO,
+        MessageTypes.DEVICE_RUNTIME_WINDOW,
+        MessageTypes.TYPE_CONSOLE_TOAST,
         -> RiskLevel.L0
 
         // 未登记类型 → L2 fail-closed（FR-53 裁决②；与服务端 riskUnregistered
-        // →RiskL2 一致，防新指令未分级裸奔）
+        // →RiskL2 一致，防新指令未分级裸奔。305 移除待执行指令刻意不登记：
+        // 服务端 REV-SRV-05「305 同 304 L2 门」，端侧兜底同 L2。）
         else -> RiskLevel.L2
     }
 }

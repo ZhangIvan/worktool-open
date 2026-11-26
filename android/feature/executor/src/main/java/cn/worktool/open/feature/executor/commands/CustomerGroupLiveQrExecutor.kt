@@ -33,7 +33,7 @@ class CreateCustomerGroupLiveQrCodeExecutor(
 
     override val commandType: Int get() = ExtendedCommandTypes.CREATE_CUSTOMER_GROUP_LIVE_QRCODE
 
-    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L1
+    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L2
 
     override fun buildTypedPlan(intent: CommandIntent.CreateCustomerGroupLiveQrCode): ExecutionPlan {
         val create = intent.groupMode != "select" && intent.selectList.isEmpty()

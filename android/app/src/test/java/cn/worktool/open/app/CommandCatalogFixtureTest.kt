@@ -120,10 +120,13 @@ class CommandCatalogFixtureTest {
             assertEquals("指令 $type 名称漂移", name, entry.name)
             assertTrue("指令 $type 示例载荷漂移", entry.example.contains(exampleContains))
         }
-        // 风险级锚点：P0 首批分级与类型级兜底表一致（未登记长尾如实 L2 fail-closed）
+        // 风险级锚点：P0 首批分级与类型级兜底表一致。201 自 R12 起端侧已实现（真机 5/5）且
+        // 服务端 plannedActionNames 已登记 → L0（2026-11-26 对齐前此锚点把 201 当「未登记长尾」
+        // 断言 L2，产品目录据此向用户显示了错误的 L2）。未登记长尾仍如实 L2，见 RiskLevelsFixtureTest。
         assertEquals(RiskLevel.L1, RiskLevels.of(206))
         assertEquals(RiskLevel.L0, RiskLevels.of(203))
-        assertEquals(RiskLevel.L2, RiskLevels.of(201))
+        assertEquals(RiskLevel.L0, RiskLevels.of(201))
+        assertEquals(RiskLevel.L2, RiskLevels.of(305))
     }
 
     @Test

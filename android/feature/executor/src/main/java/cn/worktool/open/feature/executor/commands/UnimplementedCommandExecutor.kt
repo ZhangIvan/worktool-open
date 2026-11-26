@@ -29,7 +29,7 @@ class UnimplementedCommandExecutor(
     override val commandType: Int,
 ) : TypedCommandExecutor<CommandIntent.UnimplementedCall>() {
 
-    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L1
+    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L2
 
     override fun buildTypedPlan(intent: CommandIntent.UnimplementedCall): ExecutionPlan =
         ExecutionPlan(

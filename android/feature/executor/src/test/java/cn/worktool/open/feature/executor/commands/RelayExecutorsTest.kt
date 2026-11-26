@@ -79,7 +79,7 @@ class RelayExecutorsTest {
         val report = CommandRunner(driver, gate).execute(relayIntent(), registry)
 
         assertEquals(ExecutionStatus.FAILED, report.status)
-        assertEquals(RiskLevel.L1, report.riskLevel)
+        assertEquals(RiskLevel.L0, report.riskLevel)
         val outcome = sink.batches.single().second.single()
         assertEquals("美团小程序转发群→仑哥", outcome.target)
         assertTrue(!outcome.succeeded)

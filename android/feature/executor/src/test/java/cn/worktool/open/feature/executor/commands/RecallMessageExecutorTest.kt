@@ -73,7 +73,7 @@ class RecallMessageExecutorTest {
         val report = CommandRunner(driver, gate).execute(intent(), registry)
 
         assertEquals(ExecutionStatus.SUCCEEDED, report.status)
-        assertEquals(RiskLevel.L1, report.riskLevel)
+        assertEquals(RiskLevel.L0, report.riskLevel)
         assertTrue("撤回提示上屏", holder.node.parent != null)
         assertTrue(sink.batches.single().second.single().succeeded)
     }

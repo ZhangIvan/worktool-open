@@ -182,7 +182,7 @@ class SendBatchExecutorsTest {
         )
 
         assertEquals(ExecutionStatus.SUCCEEDED, report.status)
-        assertEquals(RiskLevel.L1, report.riskLevel)
+        assertEquals(RiskLevel.L2, report.riskLevel)
         assertEquals(
             listOf("@张三 第一条", "@张三 第二条", "@张三 第三条"),
             chats.getValue("WT28号测试群").messageTexts(),

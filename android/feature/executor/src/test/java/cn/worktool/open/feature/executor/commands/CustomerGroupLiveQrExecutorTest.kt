@@ -96,7 +96,7 @@ class CustomerGroupLiveQrExecutorTest {
         )
 
         assertEquals(ExecutionStatus.SUCCEEDED, report.status)
-        assertEquals(RiskLevel.L1, report.riskLevel)
+        assertEquals(RiskLevel.L2, report.riskLevel)
         val (type, payload) = structured.results.single()
         assertEquals("经 504 通道推送", MessageTypes.GET_GROUP_QRCODE, type)
         assertEquals("239", payload["extraText"]!!.toString().trim('"'))

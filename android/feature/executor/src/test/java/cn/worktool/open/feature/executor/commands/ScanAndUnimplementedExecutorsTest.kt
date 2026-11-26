@@ -176,7 +176,7 @@ class ScanAndUnimplementedExecutorsTest {
         )
 
         assertEquals(ExecutionStatus.SUCCEEDED, report.status)
-        assertEquals(RiskLevel.L1, report.riskLevel)
+        assertEquals(RiskLevel.L2, report.riskLevel)
         assertEquals(listOf("https://example.com/group-qr.jpg"), qrJoin.savedUrls)
         assertEquals(1, qrJoin.joinAttempts)
     }
@@ -249,7 +249,7 @@ class ScanAndUnimplementedExecutorsTest {
             assertEquals("type=$type", ExecutorErrorCodes.COMMAND_NOT_IMPLEMENTED, report.errorCode)
             assertEquals("type=$type", "reply-not-implemented", report.errorStepId)
             assertEquals("type=$type 零界面动作", 0, driver.actionLog.size)
-            assertEquals(RiskLevel.L1, report.riskLevel)
+            assertEquals(RiskLevel.L2, report.riskLevel)
         }
     }
 
@@ -262,7 +262,7 @@ class ScanAndUnimplementedExecutorsTest {
                 .dryRun(CommandIntent.UnimplementedCall(type), registry)
 
             assertEquals("type=$type", type, dry.commandType)
-            assertEquals(RiskLevel.L1, dry.riskLevel)
+            assertEquals(RiskLevel.L2, dry.riskLevel)
             assertTrue("type=$type", dry.plannedSteps.single().contains("未实现"))
             assertEquals(0, driver.actionLog.size)
         }

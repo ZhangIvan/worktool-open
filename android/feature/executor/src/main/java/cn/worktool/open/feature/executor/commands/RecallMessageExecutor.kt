@@ -33,7 +33,7 @@ class RecallMessageExecutor(
 
     override val commandType: Int get() = MessageTypes.RECALL_MESSAGE
 
-    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L1
+    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L0
 
     override fun buildTypedPlan(intent: CommandIntent.RecallMessage): ExecutionPlan {
         val flow = TargetFlow(commandType, sink)

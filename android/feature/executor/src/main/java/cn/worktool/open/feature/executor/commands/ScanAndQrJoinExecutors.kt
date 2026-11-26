@@ -159,7 +159,7 @@ class QrCodeJoinGroupExecutor(
 
     override val commandType: Int get() = ExtendedCommandTypes.QR_CODE_JOIN_GROUP
 
-    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L1
+    override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L2
 
     override fun buildTypedPlan(intent: CommandIntent.QrCodeJoinGroup): ExecutionPlan =
         ExecutionPlan(

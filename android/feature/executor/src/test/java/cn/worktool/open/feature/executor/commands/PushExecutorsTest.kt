@@ -228,7 +228,7 @@ class PushExecutorsTest {
         )
 
         assertEquals(ExecutionStatus.FAILED, report.status)
-        assertEquals(RiskLevel.L1, report.riskLevel)
+        assertEquals(RiskLevel.L0, report.riskLevel)
         // 文件源=微盘已存（与 218 的 fileUrl 下载分流：本执行器无 RemoteFilePort 依赖，类型上零下载）
         assertTrue(!sink.batches.single().second.single().succeeded)
     }

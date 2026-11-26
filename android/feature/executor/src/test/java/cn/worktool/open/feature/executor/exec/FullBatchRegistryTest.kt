@@ -8,6 +8,10 @@ import cn.worktool.open.feature.executor.fake.testBindings
 import cn.worktool.open.feature.executor.intent.CommandIntent
 import cn.worktool.open.feature.executor.intent.ExtendedCommandTypes
 import cn.worktool.open.feature.executor.risk.RiskLevel
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -96,7 +100,7 @@ class FullBatchRegistryTest {
     }
 
     @Test
-    fun `风险级矩阵-L1清单（含防骚扰组与通话占位）`() {
+    fun `风险级矩阵-建群拉人批量类样本与夹具一致`() {
         val l1Samples: List<Pair<Int, CommandIntent>> = listOf(
             MessageTypes.INIT_GROUP to CommandIntent.InitGroup("新群"),
             MessageTypes.UPDATE_GROUP to CommandIntent.UpdateGroup("群", addMembers = listOf("张三")),
@@ -124,13 +128,13 @@ class FullBatchRegistryTest {
             ExtendedCommandTypes.CLICK_RECOMMEND_ITEM to CommandIntent.ClickRecommendItem(listOf("Dory"), "发起收款", amount = "10"),
             ExtendedCommandTypes.QR_CODE_JOIN_GROUP to CommandIntent.QrCodeJoinGroup("https://x/qr.jpg"),
         )
-        l1Samples.forEach { (type, intent) ->
-            assertEquals("type=$type 应为 L1", RiskLevel.L1, registry.executorFor(type)!!.riskLevel(intent))
-        }
+        // 2026-11-26：期望值取自唯一事实源 protocol/fixtures/risk-levels.json（服务端权威），
+        // 不再手抄——手抄清单曾与服务端不同级（205/208/209/214/223/226、238/239/240/243/244 等）。
+        assertFixtureLevels(l1Samples)
     }
 
     @Test
-    fun `风险级矩阵-其余已实现指令L0抽查`() {
+    fun `风险级矩阵-其余已实现样本与夹具一致`() {
         val l0Samples: List<Pair<Int, CommandIntent>> = listOf(
             MessageTypes.SEND_MESSAGE to CommandIntent.SendText("群", "hi"),
             MessageTypes.MODIFY_GROUP_MEMBER_INFO to CommandIntent.ModifyGroupMemberInfo("群", "成员", markName = "m"),
@@ -166,9 +170,7 @@ class FullBatchRegistryTest {
             MessageTypes.PUSH_MICROPROGRAM to CommandIntent.PushMicroprogram(listOf("A"), "标题", pageUrl = "https://x"),
             MessageTypes.PUSH_OFFICE to CommandIntent.PushOffice(listOf("A"), "标题", docUrl = "https://x"),
         )
-        l0Samples.forEach { (type, intent) ->
-            assertEquals("type=$type 应为 L0", RiskLevel.L0, registry.executorFor(type)!!.riskLevel(intent))
-        }
+        assertFixtureLevels(l0Samples)
     }
 
     @Test
@@ -178,5 +180,19 @@ class FullBatchRegistryTest {
             registry.executorFor(ExtendedCommandTypes.DELETE_SINGLE_DIRECTIONAL_CONTACT)!!
                 .riskLevel(CommandIntent.DeleteSingleDirectionalContact(listOf("a", "b"))),
         )
+    }
+
+    /** 逐样本断言执行器自报级别 == 夹具（夹具外类型一律 L2 fail-closed）。 */
+    private fun assertFixtureLevels(samples: List<Pair<Int, CommandIntent>>) {
+        val file = java.io.File("../../../protocol/fixtures/risk-levels.json")
+        val obj = Json.parseToJsonElement(file.readText()).jsonObject
+        val expected = HashMap<Int, String>()
+        for ((level, raw) in obj) {
+            if (level == "_comment") continue
+            (raw as JsonArray).forEach { expected[it.jsonPrimitive.content.toInt()] = level }
+        }
+        samples.forEach { (type, intent) ->
+            assertEquals("type=$type", expected[type] ?: "L2", registry.executorFor(type)!!.riskLevel(intent).name)
+        }
     }
 }
