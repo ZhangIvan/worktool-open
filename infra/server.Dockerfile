@@ -21,12 +21,15 @@ ENV GOPROXY=${GOPROXY}
 COPY server/go.mod server/go.sum ./
 RUN go mod download
 COPY server/ ./
-# Build 信息注入（W9 L1：修复 /server-version 恒 unknown 的升级核验断点——符号与
-# build-server.py -X 同源 serverversion.go:21-22；空值=如实 unknown 不伪造）
+## Build 信息注入（W9 L1：修复 /server-version 恒 unknown 的升级核验断点）。
+# 三个注入点与 serverversion.go 同源；空值=如实 unknown,不伪造。
+# WT_BUILD_VERSION 由发布装配在打标签后传入(如 v0.1.0)。2026-11-26 补:此前镜像没有
+# 版本号入口,即使打了标签 /server-version 也恒为 version=unknown。
+ARG WT_BUILD_VERSION=""
 ARG WT_BUILD_REVISION=""
 ARG WT_BUILD_TIME=""
 RUN CGO_ENABLED=0 go build -trimpath \
-    -ldflags="-s -w -X 'cn.worktool.open/server/internal/admin.BuildRevision=${WT_BUILD_REVISION}' -X 'cn.worktool.open/server/internal/admin.BuildTime=${WT_BUILD_TIME}'" \
+    -ldflags="-s -w -X 'cn.worktool.open/server/internal/admin.BuildVersion=${WT_BUILD_VERSION}' -X 'cn.worktool.open/server/internal/admin.BuildRevision=${WT_BUILD_REVISION}' -X 'cn.worktool.open/server/internal/admin.BuildTime=${WT_BUILD_TIME}'" \
     -o /out/worktool-open-server ./cmd/server
 
 FROM alpine:3.20

@@ -36,6 +36,8 @@ services:
         # W9 L1：Build 信息注入（/server-version 升级核验链）；正式部署传
         # WT_BUILD_REVISION=$(git rev-parse HEAD) WT_BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)。
         # 缺省空 = 二进制零值 → 端点如实 unknown（serverversion.go 口径），不伪造。
+        # 版本号(打标签后由发布装配传入,如 v0.1.0);缺省空 = 如实 unknown
+        WT_BUILD_VERSION: ${WT_BUILD_VERSION:-}
         WT_BUILD_REVISION: ${WT_BUILD_REVISION:-}
         WT_BUILD_TIME: ${WT_BUILD_TIME:-}
     image: worktool-open-server:latest

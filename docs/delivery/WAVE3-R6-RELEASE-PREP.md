@@ -106,7 +106,7 @@
 服务端（双平台，版本注入，命令=既有 build-server.py 口径）：
 ```
 cd server
-go build -trimpath -ldflags "-X cn.worktool.open/server/internal/admin.BuildRevision=<git-full> -X cn.worktool.open/server/internal/admin.BuildTime=<UTC-ISO>" -o worktool-server-<rev>-windows-amd64.exe ./cmd/server   # GOOS=windows GOARCH=amd64 CGO_ENABLED=0
+go build -trimpath -ldflags "-X cn.worktool.open/server/internal/admin.BuildVersion=<版本,打标签后注入,如 v0.1.0> -X cn.worktool.open/server/internal/admin.BuildRevision=<git-full> -X cn.worktool.open/server/internal/admin.BuildTime=<UTC-ISO>" -o worktool-server-<rev>-windows-amd64.exe ./cmd/server   # GOOS=windows GOARCH=amd64 CGO_ENABLED=0
 go build …（同上）-o worktool-server-<rev>-linux-amd64 ./cmd/server              # GOOS=linux  GOARCH=amd64 CGO_ENABLED=0
 ```
 既有 e1b98146 双产物（复用不重建）：windows `bfb678c3cba10c1d3cdc29b323408b7152402a87cfada75a8e6592109fc3eab6`（20,019,712 B）/ linux `96afcabd286ebb12a9b4e8c17a8a0f336444cea6acfbcaa5883f30fe995d6a37`（19,761,885 B），`deploy=NOT_RUN`。注意：本车道树 HEAD=d49b5bc 相对 e1b98146 仅 Android 资源改动，server 二进制零漂移 → e1b98146 产物哈希继续有效；G3.5 若在集成树重建则以新 commit 重出。
