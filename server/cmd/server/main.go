@@ -137,6 +137,10 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 
 	hub := gateway.New(db, pipeline, machine, logger)
 	srv := api.NewServer(db, hub, pipeline, machine, logger)
+	// 外网回调放行必须接到每一个做地址校验的面上。2026-11-26 修：此前只接给了投递器（部署级
+	// 全局回调），兼容面与管理台的「按机器人绑定回调」拿不到开关，生产上显式放行后绑外网
+	// 地址仍被 403 NOT_LOOPBACK 拒绝。回归测试见 TestRunWiresAllowNonLoopbackCallback。
+	srv.AllowNonLoopbackCallbacks = cfg.AllowNonLoopbackCallback
 
 	// 管理面（admin/README：装配处接线；UI 经 -admin-ui 指向仓库 admin/ 目录）。
 
@@ -144,8 +148,9 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 
 	adminSrv := admin.New(admin.Deps{
 		DB: db, Pipeline: pipeline, Log: logger, QueryRetention: queryRetention,
-		Online: hub.HasActiveSession, // 设备列表在线态（网关只读快照）
-		UIDir:  cfg.AdminUIDir,
+		Online:                    hub.HasActiveSession, // 设备列表在线态（网关只读快照）
+		UIDir:                     cfg.AdminUIDir,
+		AllowNonLoopbackCallbacks: cfg.AllowNonLoopbackCallback,
 	})
 	if cfg.IssueAdminToken {
 		raw, err := adminSrv.IssueAdminToken(ctx)
@@ -201,7 +206,7 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 		return err
 	}
 	if queryRetention != nil {
-		adminSrv = admin.New(admin.Deps{DB: db, Pipeline: pipeline, Log: logger, QueryRetention: queryRetention, Online: hub.HasActiveSession, UIDir: cfg.AdminUIDir})
+		adminSrv = admin.New(admin.Deps{DB: db, Pipeline: pipeline, Log: logger, QueryRetention: queryRetention, Online: hub.HasActiveSession, UIDir: cfg.AdminUIDir, AllowNonLoopbackCallbacks: cfg.AllowNonLoopbackCallback})
 	}
 
 	if err := adminSrv.ApplyPersistedSettings(ctx); err != nil {
