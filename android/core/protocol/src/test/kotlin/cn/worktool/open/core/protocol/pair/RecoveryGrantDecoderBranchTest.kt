@@ -96,6 +96,13 @@ class RecoveryGrantDecoderBranchTest {
         for (bad in listOf(binding(2, realm = "c".repeat(64)), binding(2, pair = "c".repeat(64)), binding(2, id = "other-device"), binding(2, prev = 5))) {
             rejected("binding=$bad") { RecoveryGrantDecoder.renew(origin, prev, response(2, identity = bad, renew = true)) }
         }
+        // 凭据版本必须恰为前序 +1——这条校验独立于断言连续性:响应不带绑定时只能靠它拦下跳号
+        //(变异抽查发现:此前只有带绑定的跳号用例,实际是被断言连续性拦下的,本校验一度无真实覆盖)
+        for (jump in listOf(3, 1, 0)) {
+            rejected("credentials tokenVersion=$jump") { RecoveryGrantDecoder.renew(origin, prev, response(jump, identity = null, renew = true)) }
+        }
+        // 恰为 +1 且不带绑定 → 凭据续期成立,但没有历史断言可继承
+        assertEquals(2, RecoveryGrantDecoder.renew(origin, prev, response(2, identity = null, renew = true)).credentials.tokenVersion)
         // 前序授权没有断言 → 新响应不得凭空获得历史资格
         val fresh = RecoveryGrantDecoder.pair(origin, device, response(identity = null))
         rejected { RecoveryGrantDecoder.renew(origin, fresh, response(2, renew = true)) }
