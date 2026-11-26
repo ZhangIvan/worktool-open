@@ -100,29 +100,55 @@ class MessageRoomReaderTest {
         )
     }
 
-    @Test fun outgoingRowsAreRejectedAsOwnDirection() {
-        rejected(page(rows = listOf(row(outgoing = true))), RoomReadRejection.OUTGOING_ROW)
-        // 同文本 received+outgoing 混排：行校验不做内容去重，外发行仍被逐行检查到。
-        rejected(page(rows = listOf(row("dup"), row("dup", outgoing = true))), RoomReadRejection.OUTGOING_ROW)
+    // 2026-11-27 语义：行级问题（出向/系统/媒体/加载中/占位正文）= 跳过该行；页级问题仍然整页拒绝。
+    @Test fun outgoingRowsAreSkippedAndOnlyIncomingRowsAreCaptured() {
+        rejected(page(rows = listOf(row(outgoing = true))), RoomReadRejection.NO_INCOMING_ROW)
+        // 同文本 received+outgoing 混排：外发行被跳过，入向行保留（不做内容去重）。
+        val mixed = MessageRoomReader.readRoom(page(rows = listOf(row("dup"), row("dup", outgoing = true))))
+        assertEquals(1, (mixed as RoomReadResult.Verified).rows.size)
+    }
+
+    @Test fun mixedRealisticPageKeepsOnlyIncomingPlainTextRows() {
+        // 真实群聊页的缩影：时间分隔 + 出向 + 入向纯文本 + 入向富内容 + 系统卡片 + 入向纯文本。
+        val result = MessageRoomReader.readRoom(page(rows = listOf(
+            node("android.widget.LinearLayout", Node("android.widget.TextView", "10:20")),
+            row(outgoing = true),
+            row("first-incoming"),
+            row("rich", media = true),
+            node("android.widget.LinearLayout", Node("android.widget.TextView", "synthetic-notice")),
+            row("second-incoming"),
+        ))) as RoomReadResult.Verified
+        assertEquals(VerifiedRoom("synthetic-room-title", RoomPageStructure.SYNTHETIC_UNCALIBRATED.roomType), result.room)
+        assertEquals(2, result.rows.size)
+        // 行顺序保持页面顺序；保留的是入向纯文本那两行（按正文文本识别）。
+        val texts = result.rows.map { r -> textOf(r) }
+        assertEquals(listOf("first-incoming", "second-incoming"), texts)
+    }
+
+    /** 合成行骨架：行 → [发送者结构] + 气泡外层 → [首子节点, 包着正文的 FrameLayout] → TextView。 */
+    private fun textOf(row: UiNode): String? {
+        val outer = row.childAt(row.childCount - 1)!!
+        val body = outer.childAt(outer.childCount - 1)!!.childAt(0)!!
+        return (0 until body.childCount).mapNotNull { body.childAt(it) }.first { it.className == "android.widget.TextView" }.text
     }
 
     @Test fun systemRowStructuresAreRejected() {
         // 无气泡外层（系统提示/时间分隔行结构）。
         rejected(page(rows = listOf(node("android.widget.LinearLayout", Node("android.widget.TextView", "synthetic-notice")))),
-            RoomReadRejection.SYSTEM_ROW)
+            RoomReadRejection.NO_INCOMING_ROW)
         // 有气泡但缺发送者结构。
-        rejected(page(rows = listOf(row(withSender = false))), RoomReadRejection.SYSTEM_ROW)
+        rejected(page(rows = listOf(row(withSender = false))), RoomReadRejection.NO_INCOMING_ROW)
     }
 
     @Test fun mediaRowsAreRejected() {
-        rejected(page(rows = listOf(row(media = true))), RoomReadRejection.MEDIA_ROW)
+        rejected(page(rows = listOf(row(media = true))), RoomReadRejection.NO_INCOMING_ROW)
     }
 
     @Test fun loadingPageAndPlaceholderTextsAreRejected() {
         rejected(page(loadingNode = true), RoomReadRejection.LOADING_TREE)
-        rejected(page(rows = listOf(row(loading = true))), RoomReadRejection.LOADING_TREE)
+        rejected(page(rows = listOf(row(loading = true))), RoomReadRejection.LOADING_TREE) // 加载指示出现在任何位置都先于逐行被拒
         rejected(page(title = "解析中"), RoomReadRejection.LOADING_TREE)
-        rejected(page(rows = listOf(row(content = "解析中"))), RoomReadRejection.LOADING_TREE)
+        rejected(page(rows = listOf(row(content = "解析中"))), RoomReadRejection.NO_INCOMING_ROW) // 行级：跳过
     }
 
     @Test fun windowSwitchIsRejected() {

@@ -175,12 +175,12 @@ class CaptureCalibrationRealTreeTest {
     }
 
     @Test
-    fun realOutgoingRowsAreOwnDirection() {
+    fun realOutgoingRowsAreSkipped() {
         val outgoing = realRows(outgoingFixture).filter { rid(it) == "cyi" && it.children.any { c -> rid(c) == "ixq" } }
         assertTrue("夹具应含多条出向行（带头与不带头两种），实际 ${outgoing.size}", outgoing.size >= 6)
         for (row in outgoing) {
             val result = MessageRoomReader.readRoom(realPage(robotFixture, listOf(row)), real_5_0_13)
-            assertEquals(RoomReadResult.Rejected(RoomReadRejection.OUTGOING_ROW, "行首非入站标记"), result)
+            assertEquals(RoomReadResult.Rejected(RoomReadRejection.NO_INCOMING_ROW, "页面上没有入向纯文本行（共 1 行，已逐行跳过）"), result)
         }
     }
 
@@ -188,8 +188,8 @@ class CaptureCalibrationRealTreeTest {
     fun realRobotReplyIsNotPlainText() {
         val robotRow = realRows(robotFixture).single { rid(it) == "cyi" && find(it, "j78") != null }
         val result = MessageRoomReader.readRoom(realPage(robotFixture, listOf(robotRow)), real_5_0_13)
-        // 机器人回复的正文含图片节点（多段富内容），不属于「纯文本入向」——如实拒绝为媒体行。
-        assertEquals(RoomReadResult.Rejected(RoomReadRejection.MEDIA_ROW, "正文含媒体节点"), result)
+        // 机器人回复的正文含图片节点（多段富内容），不属于「纯文本入向」——该行被跳过，页面无可采行。
+        assertEquals(RoomReadResult.Rejected(RoomReadRejection.NO_INCOMING_ROW, "页面上没有入向纯文本行（共 1 行，已逐行跳过）"), result)
     }
 
     @Test
@@ -200,13 +200,16 @@ class CaptureCalibrationRealTreeTest {
     }
 
     @Test
-    fun mixedRealPageIsRejectedByTheFirstViolatingRow() {
-        // 现行语义（MessageRoomReaderTest 已锁定）：页面上只要有一条非入向纯文本行，整页拒绝。
-        // 真实群聊页几乎总是混合的——这是采集要落地必须裁决的产品决定，这里只把事实钉住。
+    fun mixedRealPageWithNoIncomingPlainTextCapturesNothing() {
+        // 2026-11-27 语义：非入向纯文本行逐行跳过；这条真实页面（出向 + 系统卡片 + 机器人富内容）
+        // 没有可采行 → 不产出。等拿到真人纯文本入向样本后，本测试要补「混合页只采那一条」的正例。
         assertTrue("夹具应同时含出向行与机器人行", realRows(robotFixture).count { find(it, "j3b") != null } >= 3)
         val rows = realRows(robotFixture).filter { it.children.isNotEmpty() }
         val result = MessageRoomReader.readRoom(realPage(robotFixture, rows), real_5_0_13)
-        assertTrue("混合页必须整体被拒，实际 $result", result is RoomReadResult.Rejected)
+        assertEquals(RoomReadResult.Rejected(RoomReadRejection.NO_INCOMING_ROW, "页面上没有入向纯文本行（共 ${rows.size} 行，已逐行跳过）"), result)
+        // 同一页面的真实骨架 + 一条按真人纯文本建模的入向行：只采那一条，出向与系统卡片全部跳过。
+        val withIncoming = MessageRoomReader.readRoom(realPage(robotFixture, rows + plainIncomingRow()), real_5_0_13)
+        assertEquals(1, (withIncoming as RoomReadResult.Verified).rows.size)
     }
 
     @Test

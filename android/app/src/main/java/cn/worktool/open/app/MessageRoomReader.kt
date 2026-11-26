@@ -41,9 +41,15 @@ internal enum class RoomReadRejection {
 
     /** scope 不明：display_title_class 无法唯一确立（标题缺失/歧义/空白/超预算、列表缺失或歧义、遍历预算超出）。 */
     SCOPE_UNCLEAR,
+
+    /** 页面上没有可采的入向纯文本行（其余行都是出向/系统/媒体/仍在加载，已逐行跳过）——不产出。 */
+    NO_INCOMING_ROW,
 }
 
-/** readRoom 结果：Verified 携带 [VerifiedRoom]（仅显示标题类+roomType）；Rejected 携带六类原因与诊断细节。 */
+/**
+ * readRoom 结果：Verified 携带 [VerifiedRoom]（仅显示标题类+roomType）与**可采的入向纯文本行**
+ * （出向/系统/媒体/加载中的行已被逐行跳过，不在 rows 里）；Rejected 携带七类原因与诊断细节。
+ */
 internal sealed interface RoomReadResult {
     data class Verified(val room: VerifiedRoom, val rows: List<UiNode>) : RoomReadResult
     data class Rejected(val reason: RoomReadRejection, val detail: String = "") : RoomReadResult
@@ -135,9 +141,9 @@ internal object MessageRoomReader {
 
     /**
      * 读取会话显示标题。检查顺序固定以保证拒绝原因可复现：
-     * 窗口切换 → 加载（进度指示） → 标题 scope → 逐行（自己/系统/媒体/加载）。
+     * 窗口切换 → 加载（进度指示） → 标题 scope → 逐行筛选（自己/系统/媒体/加载中的行跳过）。
      * 先确认同意范围，再读取行内容。返回 [RoomReadResult.Verified] 仅当
-     * 全部结构常数匹配且标题唯一确立。
+     * 页级结构常数匹配、标题唯一确立、且至少有一行入向纯文本。
      *
      * @param expectedWindowId 注入期望窗口号（对应生产侧 event.windowId==root.windowId 检查；null=不检查）。
      */
@@ -199,8 +205,19 @@ internal object MessageRoomReader {
         val room = VerifiedRoom(title, spec.roomType)
         if (expectedRoom != null && room != expectedRoom)
             return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "当前会话不在同意范围")
-        for (row in rows) verifyRow(row, spec)?.let { return it }
-        return RoomReadResult.Verified(room, rows)
+        // 逐行处理（2026-11-27，产品所有者采纳的建议）：真实群聊页几乎总是混合的——出向消息、
+        // 时间分隔/系统卡片、富内容回复与入向纯文本并存。旧规则是「任一行不是入向纯文本就整页拒绝」，
+        // 真实页面上采集因此基本不会触发。现在：页面上只要存在入向纯文本行就采集，其余行跳过不采。
+        // 这在批准范围（「可见入向文本快照」）之内，只会少采、不会多采；页级检查（窗口/加载指示/
+        // 唯一列表/行数/标题）保持不变。一条可采行都没有 → NO_INCOMING_ROW，不产出。
+        val capturable = rows.filter { verifyRow(it, spec) == null }
+        if (capturable.isEmpty()) {
+            return RoomReadResult.Rejected(
+                RoomReadRejection.NO_INCOMING_ROW,
+                "页面上没有入向纯文本行（共 ${rows.size} 行，已逐行跳过）",
+            )
+        }
+        return RoomReadResult.Verified(room, capturable)
     }
 
     /**
@@ -226,7 +243,7 @@ internal object MessageRoomReader {
         return { root -> readRoom(root, spec, expectedRoom = expectedRoom) as? RoomReadResult.Verified }
     }
 
-    /** 行校验：返回 null=行合法；否则返回该行的拒绝（首违规行决定整页原因）。 */
+    /** 行校验：返回 null=该行是可采的入向纯文本行；否则返回该行被跳过的原因。 */
     private fun verifyRow(row: UiNode, spec: RoomPageStructure): RoomReadResult.Rejected? {
         val outers = children(row).filter { it.className == spec.bubbleContainerClass }
         if (outers.size != 1)
