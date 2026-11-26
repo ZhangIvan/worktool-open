@@ -15,13 +15,13 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 /**
- * FR-53 分级对照（2026-11-26）：唯一事实源 = protocol/fixtures/risk-levels.json（服务端
+ * FR-53 分级对照（2026-11-26）：唯一事实源 = protocol/risk-levels.json（服务端
  * scheduler ClassifyRisk 用同一夹具对照）。静态兜底表 RiskLevels.of 必须逐型一致；夹具外的类型
  * 一律 L2 fail-closed。任一端单独改表即红，直到夹具被有意更新（服务端先改）。
  */
 class RiskLevelsFixtureTest {
     private fun fixture(): Map<String, List<Int>> {
-        val file = File("../../../protocol/fixtures/risk-levels.json")
+        val file = File("../../../protocol/risk-levels.json")
         if (!file.isFile) fail("fixture missing: ${file.absolutePath}")
         val obj = Json.parseToJsonElement(file.readText()).jsonObject
         return obj.filterKeys { it != "_comment" }.mapValues { (_, v) -> (v as JsonArray).map { it.jsonPrimitive.content.toInt() } }

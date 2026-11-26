@@ -128,7 +128,7 @@ class FullBatchRegistryTest {
             ExtendedCommandTypes.CLICK_RECOMMEND_ITEM to CommandIntent.ClickRecommendItem(listOf("Dory"), "发起收款", amount = "10"),
             ExtendedCommandTypes.QR_CODE_JOIN_GROUP to CommandIntent.QrCodeJoinGroup("https://x/qr.jpg"),
         )
-        // 2026-11-26：期望值取自唯一事实源 protocol/fixtures/risk-levels.json（服务端权威），
+        // 2026-11-26：期望值取自唯一事实源 protocol/risk-levels.json（服务端权威），
         // 不再手抄——手抄清单曾与服务端不同级（205/208/209/214/223/226、238/239/240/243/244 等）。
         assertFixtureLevels(l1Samples)
     }
@@ -184,7 +184,7 @@ class FullBatchRegistryTest {
 
     /** 逐样本断言执行器自报级别 == 夹具（夹具外类型一律 L2 fail-closed）。 */
     private fun assertFixtureLevels(samples: List<Pair<Int, CommandIntent>>) {
-        val file = java.io.File("../../../protocol/fixtures/risk-levels.json")
+        val file = java.io.File("../../../protocol/risk-levels.json")
         val obj = Json.parseToJsonElement(file.readText()).jsonObject
         val expected = HashMap<Int, String>()
         for ((level, raw) in obj) {

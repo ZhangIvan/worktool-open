@@ -34,7 +34,7 @@ import (
 // 载荷级动态分级以执行器侧为单一事实源（如 207 含拉人 L1 / 仅公告备注 L0），
 // 本表仅在执行器不可得时兜底，两表不得同指令不同级。
 // 2026-11-26 起三处（本表、端侧 RiskLevels、各执行器自报级别）共用同一份夹具
-// protocol/fixtures/risk-levels.json 做对照：TestRiskLevelsFixtureParity（本包）、
+// protocol/risk-levels.json 做对照：TestRiskLevelsFixtureParity（本包）、
 // RiskLevelsFixtureTest（core:task-engine）、ExecutorRiskLevelFixtureTest（feature:executor）。
 // 改分级 = 先改本表 → 再改夹具；三处测试任一为红即未对齐。
 var riskClassByType = map[int]string{

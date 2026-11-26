@@ -19,7 +19,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 /**
- * 执行器自报风险级 vs 唯一事实源 protocol/fixtures/risk-levels.json（2026-11-26，FR-53 对齐）。
+ * 执行器自报风险级 vs 唯一事实源 protocol/risk-levels.json（2026-11-26，FR-53 对齐）。
  * 以服务端为准：执行器若与服务端类型级不同，产品 App 目录（RiskLevels.of）、干跑报告与
  * 服务端审批面就会各说各话。207 的载荷级动态分级以执行器为单一事实源（含拉人 L1 / 仅公告 L0），
  * 用含拉人样本断言 L1。夹具外类型（设备扩展/未实现）必须 L2 fail-closed。
@@ -92,7 +92,7 @@ class ExecutorRiskLevelFixtureTest {
     )
 
     private fun fixture(): Map<Int, String> {
-        val file = File("../../../protocol/fixtures/risk-levels.json")
+        val file = File("../../../protocol/risk-levels.json")
         if (!file.isFile) fail("fixture missing: ${file.absolutePath}")
         val obj = Json.parseToJsonElement(file.readText()).jsonObject
         val out = HashMap<Int, String>()

@@ -93,7 +93,7 @@ object RiskLevels {
         // L0：已实现且服务端已登记的普通指令（FR-53 裁决③「其余已实现指令=L0」）。
         // 2026-11-26 对齐：此前本表只显式登记 11 型，其余 31 个已实现类型落 else→L2，
         // 与服务端 guard.go ClassifyRisk「同指令不同级」（产品 App 目录的风险标签随之显示 L2）。
-        // 现按唯一事实源 protocol/fixtures/risk-levels.json 全量对齐（服务端权威）；
+        // 现按唯一事实源 protocol/risk-levels.json 全量对齐（服务端权威）；
         // 两端各有对照测试（scheduler TestRiskLevelsFixtureParity / task-engine RiskLevelsFixtureTest），
         // 任一端单独改表即红。
         MessageTypes.STOP_AND_GO_HOME,

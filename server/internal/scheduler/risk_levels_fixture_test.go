@@ -8,11 +8,11 @@ import (
 )
 
 // TestRiskLevelsFixtureParity（2026-11-26）：FR-53 分级的唯一事实源是
-// protocol/fixtures/risk-levels.json——服务端 ClassifyRisk 必须与之逐型一致；Android 端
+// protocol/risk-levels.json——服务端 ClassifyRisk 必须与之逐型一致；Android 端
 // （core:task-engine RiskLevels.of 与各执行器自报级别）用同一夹具各写一个对照测试。
 // 任一端单独改表都会让两端的测试同时变红，直到夹具被有意更新（服务端先改，夹具随后）。
 func TestRiskLevelsFixtureParity(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "protocol", "fixtures", "risk-levels.json"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "protocol", "risk-levels.json"))
 	if err != nil {
 		t.Fatalf("read fixture: %v", err)
 	}
