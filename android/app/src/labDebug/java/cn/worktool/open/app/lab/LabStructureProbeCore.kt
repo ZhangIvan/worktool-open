@@ -12,13 +12,17 @@ internal fun structureProbeDeadlineExpired(started:Long,now:Long)=now-started !i
 internal class StructureProbeRejected(val code:String, val inventory:cn.worktool.open.feature.executor.runtime.QueryWindowInventory? = null, val ownership:OwnershipReport? = null):RuntimeException(code)
 internal object LabStructureProbeCore {
     const val PACKAGE="com.tencent.wework"
+    const val MAX_DEPTH=32
+    const val MAX_NODES=1000
     fun snapshot(root:StructureProbeNode,window:Int,clock:()->Long,current:()->Boolean,started:Long=clock()):String {
         var count=0;var bytes=0
         val lines=StringBuilder()
         fun budget() { if(!current())throw StructureProbeRejected("SUPERSEDED")
             if(structureProbeDeadlineExpired(started,clock()))throw StructureProbeRejected("TIME_BUDGET") }
         fun visit(n:StructureProbeNode,depth:Int) {
-            budget();if(depth>20 || ++count>1000)throw StructureProbeRejected("TREE_BUDGET")
+            // 2026-11-26 真机实证：企微 5.0.13 群聊页最大深度 21（根=0），旧上限 20 一进会话页就 TREE_BUDGET。
+            // 上限与采集读取器的校准预算（RoomPageStructure.maxDepth=32）对齐；节点数上限不变。
+            budget();if(depth>MAX_DEPTH || ++count>MAX_NODES)throw StructureProbeRejected("TREE_BUDGET")
             if(n.packageName!=PACKAGE || n.windowId!=window)throw StructureProbeRejected("WINDOW_CHANGED")
             val cls=n.className ?: throw StructureProbeRejected("UNREADABLE_METADATA")
             val id=n.resourceId

@@ -39,7 +39,10 @@ class LabStructureProbeCoreTest {
         rejected("UNSAFE_METADATA"){snapshot(unsafe)};assertEquals(0,unsafe.textReads)
     }
     @Test fun depthCountBytesAndElapsedBudgetsRejectRatherThanTruncate() {
-        val deep=Node();var at=deep;repeat(21){val next=Node();at.children+=next;at=next}
+        // 真实群聊页深度 21（根=0）：必须能走完（2026-11-26 真机实证，旧上限 20 一进会话页就拒绝）
+        val real=Node();var realAt=real;repeat(21){val next=Node();realAt.children+=next;realAt=next}
+        org.junit.Assert.assertEquals(22,snapshot(real).lineSequence().count{it.isNotEmpty()})
+        val deep=Node();var at=deep;repeat(LabStructureProbeCore.MAX_DEPTH + 1){val next=Node();at.children+=next;at=next}
         rejected("TREE_BUDGET"){snapshot(deep)}
         val wide=Node(children=MutableList(6){Node(children=MutableList(200){Node()})})
         rejected("TREE_BUDGET"){snapshot(wide)}

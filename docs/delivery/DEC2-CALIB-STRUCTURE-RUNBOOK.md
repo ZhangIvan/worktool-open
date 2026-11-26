@@ -33,3 +33,36 @@
 ## 历史预案
 
 [`LabCalibStructureCaptureSkeleton`](../../android/app/src/labDebug/java/cn/worktool/open/app/lab/LabCalibStructureCaptureSkeleton.kt) 留在 Lab 源集，未注册入口。旧 WAVE4 预案曾列每屏 2 次、累计 6 次、失败重试和导出后删除。这些规则已废止于本轮执行范围，不能作为现有入口或操作依据。历史聊天页和消息主列表材料仅作版本差分参考。
+
+## 2026-11-26 真机实证：探针为何十次取证九次空手，以及修正
+
+用户当次授权范围：测试机 RIG78 + 专用测试群当前页，仅结构（无文本）。结果：`status: OK`，159 行结构
+（仅类名 / 资源 ID / 边界 / 子节点数 / 标记 / 文本长度），整棵树恰一个 `android.view.ViewGroup`。
+输出存档：`android/app/src/test/resources/capture/wecom-5_0_13-84802/group-chat-structure-probe.txt`。
+
+**11-16 那次 `APPLICATION_WINDOW_AMBIGUOUS` 的真因**（不是操作失误）：
+
+1. 企微 5.0.13 在屏幕右缘常驻一个**侧边栏折叠把手**——企微自己的、非激活非获焦的应用窗口
+   （110×259 @[970,445,1080,704]）。探针旧规则要求「恰好一个应用窗口」，于是在真机上恒判歧义。
+   已改为与生产采集同口径（`app/QueryWindowObservationSource.kt`）：只要求唯一「激活且获焦」的窗口是
+   企微的应用窗口、活动根与所选根都属企微；非获焦的其它应用窗口不参与取证。
+2. 过了窗口关之后紧接着 `TREE_BUDGET`：探针遍历深度上限 20，而真实群聊页最大深度 21（根=0）。
+   上限提到 32（与采集读取器的校准预算一致），节点数上限不变。
+
+**广播必须显式指定组件**，否则 Android 12 不投递（`Background execution not allowed`，root 发也一样）：
+
+```bash
+NONCE=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+adb shell am broadcast --receiver-foreground \
+  -n cn.worktool.open.lab/cn.worktool.open.app.lab.LabStructureSnapshotReceiver \
+  -a cn.worktool.open.app.lab.action.STRUCTURE_SNAPSHOT --es nonce $NONCE
+# 终态：data="OK:<nonce>"；结果文件用 root 读（run-as 读不到）：
+adb shell su -c 'cat /data/data/cn.worktool.open.lab/files/lab-structure-probe/result.json'
+```
+
+`am broadcast` 回显的 `result=0` 不代表失败（探针异步收尾）；以 `data="…"` 与结果文件的 `status` 为准；
+两次探针之间有 30 秒冷却。**收尾**：删除结果文件与 `shared_prefs/lab_structure_probe_cooldown.xml`。
+
+**另一条可用通路**（503 校准同款，本机并行验证过）：`uiautomator dump` 直接进 `test/calib_sanitize.py`
+净化后落盘（`--allow <不会出现的词> --marker-rid j62`，空白名单会被拒）。两份真机净化夹具已入库：
+`android/app/src/test/resources/capture/wecom-5_0_13-84802/`。原始转储只存在于取证当次的内存盘。

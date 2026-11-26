@@ -87,12 +87,37 @@ class LabStructureCaptureWindowTest {
         }
     }
 
-    @Test fun secondApplicationStillRefusesBeforeRootsOrTree() {
+    @Test fun secondUnfocusedApplicationWindowNoLongerBlocksTheProbe() {
+        // 2026-11-26 真机实证：企微 5.0.13 右缘常驻一个侧边栏折叠把手——企微自己的、非激活非获焦的
+        // 应用窗口（layer 1）。旧规则（恰好一个应用窗口）因此恒判 APPLICATION_WINDOW_AMBIGUOUS。
+        // 现与生产采集同口径：只要唯一激活且获焦的窗口是企微应用窗口、活动根属企微，就照常取证。
         val attempt = Attempt(TestWindowCaptureSource().apply {
             windowsNow = listOf(main, extra.copy(type = AccessibilityWindowInfo.TYPE_APPLICATION))
         })
+        assertEquals(2, attempt.capture().lineSequence().count { it.isNotEmpty() })
+        assertEquals(null, attempt.ambiguousCount)
+        assertEquals(1, attempt.captures)
+        assertEquals(1, attempt.children)
+        assertEquals(listOf(7, 7), attempt.source.selectedWindows)
+    }
+
+    @Test fun secondApplicationThatIsAlsoForegroundStillRefuses() {
+        // 两个应用窗口同时处于激活/获焦 → 无法确定取证对象，仍然拒绝（不动根、不动树）。
+        val attempt = Attempt(TestWindowCaptureSource().apply {
+            windowsNow = listOf(main, extra.copy(type = AccessibilityWindowInfo.TYPE_APPLICATION, active = true))
+        })
+        attempt.reject("FOREGROUND_AMBIGUOUS")
+        assertEquals(1, attempt.source.windowReads)
+        assertEquals(0, attempt.source.activeReads + attempt.source.selectedReads)
+        assertEquals(0, attempt.captures + attempt.children)
+    }
+
+    @Test fun noApplicationWindowStillRefusesBeforeRootsOrTree() {
+        val attempt = Attempt(TestWindowCaptureSource().apply {
+            windowsNow = listOf(extra) // 只剩一个系统窗口
+        })
         attempt.reject("APPLICATION_WINDOW_AMBIGUOUS")
-        assertEquals(2, attempt.ambiguousCount)
+        assertEquals(0, attempt.ambiguousCount)
         assertEquals(1, attempt.source.windowReads)
         assertEquals(0, attempt.source.activeReads + attempt.source.selectedReads)
         assertEquals(0, attempt.captures + attempt.children)

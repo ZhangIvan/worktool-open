@@ -41,7 +41,14 @@ private fun <W : Any, R : Any> labCaptureEndpoint(
     if (windows.size > CAPTURE_WINDOW_LIMIT) throw StructureProbeRejected("WINDOW_LIMIT")
     val types = windows.map(reads::type)
     val applicationCount = types.count { it == AccessibilityWindowInfo.TYPE_APPLICATION }
-    if (applicationCount != 1) throw ambiguous(windows, applicationCount, reads)
+    // 2026-11-26：不再要求「恰好一个应用窗口」。企微 5.0.13 右缘常驻一个侧边栏折叠把手——
+    // 企微自己的、非激活非获焦的小应用窗口（110×259 @[970,445]），旧规则在真机上恒判
+    // APPLICATION_WINDOW_AMBIGUOUS（11-16 与 11-26 两次实证，结构取证因此停滞十天）。
+    // 改为与生产采集同口径（app/QueryWindowObservationSource.kt queryWindowEndpoint）：
+    // 只要求唯一「激活且获焦」的窗口是企微的应用窗口、活动根与所选根都属企微——即下方
+    // 六道检查；非获焦的其它应用窗口不参与取证，也不会被遍历到（遍历从活动根开始，
+    // 且逐节点校验 windowId）。一个应用窗口都没有才立即判歧义。
+    if (applicationCount == 0) throw ambiguous(windows, applicationCount, reads)
 
     val flags = windows.map(reads::flags)
     val foreground = flags.indices.filter { flags[it].active || flags[it].focused }
