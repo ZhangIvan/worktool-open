@@ -1,0 +1,90 @@
+function renderApi() {
+  $("view").innerHTML = wsTabs("config", "int-api") +
+    pageHead({ eyebrow: "OPENAPI INTEGRATION", title: "OpenAPI 接入", sub: "安全连接你的 Android 设备与业务系统。外部系统经同一管线提交指令（幂等/风控/审批/白名单与 Admin 一致）· API 前缀 /api/v1 · 认证 Bearer Token",
+      actions: btnPrimary("tk-issue", "签发令牌", "plus") }) +
+    "<p class='note'>Token 仅是凭据，不会登记机器人或建立设备绑定。请先到 <a href='#/robots'>机器人登记与绑定</a> 明确登记稳定实体。</p>" +
+    "<div class='steps'>" +
+    "<span class='step active'><span class='n'>01</span><span class='t'>配置权限</span></span><span class='step-line'></span>" +
+    "<span class='step'><span class='n'>02</span><span class='t'>创建凭证</span></span><span class='step-line'></span>" +
+    "<span class='step'><span class='n'>03</span><span class='t'>验证请求</span></span></div>" +
+    "<div class='grid2'>" +
+    "<section class='card'><div class='sect'><div class='no'>" + ico("key", 20) + "</div><div class='bd'>" +
+    "<h3>凭证草稿 <span class='hint'>签发 robot 令牌（原始值一次显示）</span><span class='headlink pill unk' id='tk-state'>尚未创建访问凭证</span></h3>" +
+    "<div class='kvrow'><span class='k'>名称</span><span class='v'>robot 访问令牌（作用域随 robot）</span></div>" +
+    "<div class='kvrow'><span class='k'>权限草稿</span><span class='v'>scope robot:{robotId}（跨 robot 访问被拒绝）</span></div>" +
+    "<div class='kvrow'><span class='k'>访问范围 robotId</span><span class='v'><input id='tk-robot' size='14' placeholder='robotId'></span></div>" +
+    "<div class='kvrow'><span class='k'>tenant</span><span class='v'><input id='tk-tenant' placeholder='留空 = default' size='12'></span></div>" +
+    "<div class='kvrow'><span class='k'>token</span><span class='v dim' id='tk-state2'>未生成（签发后仅此一次显示）</span></div>" +
+    "<div id='tk-issued'></div>" +
+    "</div></div></section>" +
+    "<section class='card'><h3>请求示例 <span class='hint'>未执行 · 占位域名以实际部署为准</span><span class='headlink pill on'>GET</span></h3>" +
+    "<pre class='json'>curl 'https://api.example.invalid/v1/devices' \\\n  -H 'Authorization: Bearer &lt;YOUR_TOKEN&gt;'</pre>" +
+    "<h3 style='margin-top:10px'>响应预览</h3>" +
+    "<div class='bigempty' style='padding:22px 0;border:1px dashed var(--line);border-radius:11px'>" +
+    "<p class='dim'>" + ico("code", 22) + "</p><p class='dim'>尚未发送请求（生产 Try-it 默认关闭）</p></div>" +
+    "</div></div>" +
+    "<div class='prin'>" +
+    "<div class='pc'><div class='no'>01</div><div><b>最小权限</b><p>按需配置设备访问权限，仅授予业务必需的最小范围，降低安全风险。</p></div></div>" +
+    "<div class='pc'><div class='no'>02</div><div><b>凭证保管</b><p>妥善保管访问凭证，避免在代码、日志或公开渠道中泄露；原始值签发时一次显示。</p></div></div>" +
+    "<div class='pc'><div class='no'>03</div><div><b>环境隔离</b><p>robotId 为全局身份；tenant 字段不等于独立机器人命名空间。本页不承诺租户隔离。</p></div></div>" +
+    "</div>" +
+    "<section class='card' style='margin-top:16px'><h3>接入概览 <span class='hint'>能力目录与 Admin 同源（GET /api/v1/admin/catalog）</span></h3>" +
+    "<ul class='expl'>" +
+    "<li><b>API base</b>：本服务同源（示例占位 <span class='mono'>https://example.invalid</span>；以实际部署域名为准）。</li>" +
+    "<li><b>认证</b>：<span class='mono'>Authorization: Bearer &lt;robot token&gt;</span>；令牌仅存 SHA-256 hash，原始值签发时一次返回。</li>" +
+    "<li><b>作用域</b>：令牌按 robot 绑定（跨 robot 访问被拒绝）；管理面令牌（scope=admin）与审批决议令牌（scope=approver）经服务器启动参数 <span class='mono'>-issue-admin-token</span> / <span class='mono'>-issue-approver-token</span> 签发，不在本页管理——双向 scope 隔离（P0-3）：决议令牌不能提交指令（403 ADMIN_SCOPE_REQUIRED），管理令牌不能决议（403 APPROVER_SCOPE_REQUIRED）。</li>" +
+    "<li><b>能力边界（如实标注）</b>：细粒度 scope、令牌过期时间、单令牌吊销/轮换、调用诊断记录——服务端<b>未提供</b>，本页不虚构开关或字段。</li>" +
+    "<li><b>待定义、不可调用</b>：215–217 防骚扰规则（具体契约待确认）；231／232 语音／视频通话（方向与参数待确认）；241／242 业务未知。七项未实现，是否纳入首发待确认。</li>" +
+    "<li><b>文档</b>：协议契约与指令状态机见仓库 <span class='mono'>docs/</span>、<span class='mono'>protocol/</span>（本页不引外部资源）。</li>" +
+    "</ul></section>" +
+    "<section class='card'><h3>令牌凭据 <span class='hint'>列表仅显示 hash 前 8 位；原始值签发时一次显示，关闭后不可恢复</span></h3>" +
+    "<div class='row'><button id='tk-refresh' class='mini'>刷新列表</button></div>" +
+    "<table><thead><tr><th>hash 标识</th><th>scope</th><th>tenant</th><th>状态</th><th>签发时间</th><th>最近使用</th><th>操作</th></tr></thead>" +
+    "<tbody id='tk-body'><tr><td colspan='7' class='empty'>加载中…</td></tr></tbody></table>" +
+    "<p class='note'>吊销范围（如实）：当前后端仅支持按 robot <b>全量吊销</b>——按钮即「吊销该 robot 的全部有效令牌」，受影响集成需换用新令牌；不存在单令牌吊销。保留名 admin/approver 的 scope 令牌不适用兼容面吊销；过期时间服务端未提供（状态列无 expiry 语义）。</p></section>";
+  function tkLoad() {
+    setState($("tk-body"), "loading", 7);
+    api("GET", "/api/v1/admin/tokens").then(function (j) {
+      var rows = (j.tokens || []).map(function (t) {
+        var isScope = t.scope.indexOf("admin") === 0 || t.scope.indexOf("approver") === 0;
+        var revoke = isScope ? "<span class='dim'>scope 令牌（服务器签发，不在本页操作）</span>"
+          : "<button class='no mini' data-tkrev='" + esc(t.robotId) + "'>吊销该 robot 全部有效令牌</button>";
+        return "<tr><td class='mono'>" + esc(t.hashPrefix8) + "…</td><td>" + esc(t.scope) + "</td><td>" + esc(t.tenant) + "</td>" +
+          "<td><span class='pill st-" + esc(t.status) + "'>" + esc(t.status) + "</span></td>" +
+          "<td class='mono'>" + fmtMs(t.createdMs) + "</td><td class='mono'>" + fmtMs(t.lastUsedMs) + "</td><td>" + revoke + "</td></tr>";
+      });
+      $("tk-body").innerHTML = rows.join("") || "<tr><td colspan='7' class='empty'>暂无令牌</td></tr>";
+      forEach("[data-tkrev]", function (b) {
+        b.onclick = function () {
+          var rid = b.getAttribute("data-tkrev");
+          confirmBox("吊销该 robot 的全部有效令牌",
+            "<p>确认吊销 robot <span class='mono'>" + esc(rid) + "</span> 名下<b>全部 active</b> 令牌？</p>" +
+            "<p class='dim'>该 robot 的所有在用集成将立即 401，须换用新签发令牌；这是当前后端唯一的吊销粒度（无单令牌吊销）。操作落审计。</p>",
+            "确认吊销", function () {
+              api("DELETE", "/api/v1/admin/robots/" + encodeURIComponent(rid) + "/openapi-tokens")
+                .then(function (j2) { okmsg("已吊销 " + j2.revoked + " 枚"); tkLoad(); }).catch(function () {});
+            });
+        };
+      });
+    }).catch(function (e) {
+      setState($("tk-body"), (e && e.timeout) ? "timeout" : "error", 7, "", errName(e));
+    });
+  }
+  $("tk-refresh").onclick = tkLoad;
+  $("tk-issue").onclick = function () {
+    var robot = $("tk-robot").value.trim();
+    if (!robot) { banner("robotId 必填。"); return; }
+    // tenant 留空 = 默认租户 default——不发请求体（服务端亦对 {} 体回落 default）
+    var tenant = $("tk-tenant").value.trim();
+    var req = tenant
+      ? api("POST", "/api/v1/admin/robots/" + encodeURIComponent(robot) + "/openapi-tokens", { tenant: tenant })
+      : api("POST", "/api/v1/admin/robots/" + encodeURIComponent(robot) + "/openapi-tokens");
+    req.then(function (j) {
+      $("tk-state").className = "headlink pill on"; $("tk-state").textContent = "凭证已签发";
+      $("tk-state2").textContent = "已签发（原始值见下方，仅此一次）";
+      $("tk-issued").innerHTML = "<div class='warnbox'>robot " + esc(j.robotId) + " 令牌（<b>仅此一次显示，仅存 hash</b>；关闭后不可恢复，请立即保存到受控凭据库）：<div class='mono' style='word-break:break-all'>" + esc(j.token) + "</div></div>";
+      okmsg("令牌已签发（原始值仅此一次显示）"); tkLoad();
+    }).catch(function () {});
+  };
+  tkLoad();
+}

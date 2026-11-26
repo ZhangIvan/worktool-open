@@ -17,7 +17,14 @@ function harness(source,shared=storage(),legacy=false){
 }
 const reply={robotId:'synthetic-robot',token:'synthetic-secret'};
 // Historical real handler demonstrates bug, without network or real token.
-const baseline=execFileSync('git',['show','529d0aa:admin/index.html'],{encoding:'utf8'});
+// 历史真实处理器用于复现缺陷(不触网、不用真令牌)。该区段入库为夹具 test/fixtures/admin_token_issue_legacy_529d0aa.html:
+// CI 的 actions/checkout 默认浅克隆(fetch-depth=1)没有历史对象,直接 git show 会让本套件
+// (以及 admin-regressions job)在全新检出上必红。检出里若有该提交则顺带校验夹具与历史逐字节一致;
+// 浅克隆无从校验,以入库夹具为准。
+const baseline=fs.readFileSync(new URL('./fixtures/admin_token_issue_legacy_529d0aa.html',import.meta.url),'utf8');
+function legacyRegion(source){const a0=source.indexOf('function renderApi()');const a=source.indexOf('  $("tk-issue").onclick = function () {',a0);const b=source.indexOf('  tkLoad();\n}',a)+'  tkLoad();\n}'.length;assert.ok(a0>=0&&a>a0&&b>a);return source.slice(a0,b);}
+let hasHistory=true;try{execFileSync('git',['cat-file','-e','529d0aa^{commit}'],{stdio:'ignore'});}catch{hasHistory=false;}
+if(hasHistory)assert.equal(baseline,legacyRegion(execFileSync('git',['show','529d0aa:admin/index.html'],{encoding:'utf8'})));
 {const h=harness(baseline,storage(),true);h.nodes['tk-issue'].onclick();h.nodes['tk-issue'].onclick();assert.equal(h.requests.length,2);h.c.AUTH_REVISION++;h.nodes['tk-issued']={innerHTML:''};h.requests[0].resolve(reply);await tick();assert.match(h.nodes['tk-issued'].innerHTML,/synthetic-secret/);}
 assert.match(html,/installTokenIssueAction\(tkLoad\)/);
 {const h=harness(html);h.nodes['tk-issue'].onclick();h.nodes['tk-issue'].onclick();assert.equal(h.requests.length,1);h.requests[0].resolve(reply);await tick();assert.match(h.nodes['tk-issued'].innerHTML,/synthetic-secret/);assert.equal(h.reload(),1);h.nodes['tk-issue'].onclick();assert.equal(h.requests.length,1);}
