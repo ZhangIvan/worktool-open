@@ -94,7 +94,7 @@ rc=0; bash "$KIT/install.sh" check >"$WORK/4b.log" 2>&1 || rc=$?
 grep -q "错误令牌被拒" "$WORK/4b.log" && ok "错误令牌被拒" || bad "错误令牌未被拒"
 
 step "5. 数据库快照"
-bash "$KIT/backup.sh" >"$WORK/5.log" 2>&1; rc=$?
+rc=0; bash "$KIT/backup.sh" >"$WORK/5.log" 2>&1 || rc=$?
 [ $rc = 0 ] && ok "backup 退出 0" || bad "backup 退出 $rc: $(tail -4 "$WORK/5.log" | tr '\n' ' ')"
 [ "$(ls "$WT_BACKUP_DIR"/snap-*.db 2>/dev/null | wc -l)" = 1 ] && ok "生成 1 个快照" || bad "快照数量不对"
 
@@ -111,13 +111,33 @@ now_sha="$(sha256sum "$WT_PREFIX/usr/local/bin/worktool-open-server" | cut -d' '
 running && ok "服务仍在运行" || bad "回滚后服务未运行"
 bash "$KIT/install.sh" check >"$WORK/6b.log" 2>&1 && ok "回滚后验收通过" || bad "回滚后验收失败"
 
+step "6b. 新版本能起来、但验收不过：同样必须回滚（并把数据库还原到升级前）"
+# 用一个连不上的验收地址制造「验收失败」：新版本本身是健康的，只有验收不通过。
+SNAP_BEFORE="$(ls "$WT_PREFIX/var/lib/worktool-open/upgrade-backups"/pre-*.db 2>/dev/null | wc -l | tr -d ' ')"
+rc=0; bash "$KIT/install.sh" upgrade --bundle "$WORK/bundle" --check-url "https://127.0.0.1:1" >"$WORK/6b.log" 2>&1 || rc=$?
+if [ $rc = 0 ]; then bad "验收不过的升级竟然成功"; else ok "验收不过的升级以非零退出（$rc）"; fi
+grep -q "回滚到上一版" "$WORK/6b.log" && ok "报告已回滚" || bad "未见回滚报告: $(tail -4 "$WORK/6b.log" | tr '\n' ' ')"
+if running && bash "$KIT/install.sh" check >"$WORK/6b2.log" 2>&1; then ok "回滚后服务恢复并通过验收"; else bad "回滚后服务未恢复或验收失败"; fi
+SNAP_AFTER="$(ls "$WT_PREFIX/var/lib/worktool-open/upgrade-backups"/pre-*.db 2>/dev/null | wc -l | tr -d ' ')"
+if [ "$SNAP_AFTER" -gt "$SNAP_BEFORE" ] 2>/dev/null; then ok "升级前数据库快照已生成（$SNAP_AFTER 份）"; else bad "升级前没有生成数据库快照"; fi
+
+step "6c. 从「已安装的 kit 目录」运行、且发布包里没有 kit/：必须拒绝，且不清空 kit"
+# 危险情形：kit 只能取自「本脚本所在目录」= 已安装的 $OPT/kit；旧脚本会先 rm -rf 它再从空目录复制。
+rm -rf "$WORK/nokit" && cp -R "$WORK/bundle" "$WORK/nokit" && rm -rf "$WORK/nokit/kit"
+(cd "$WORK/nokit" && sha256sum worktool-open-server wt-backup >SHA256SUMS)
+rc=0; bash "$WT_PREFIX/opt/worktool-open/kit/install.sh" upgrade --bundle "$WORK/nokit" >"$WORK/6c.log" 2>&1 || rc=$?
+if [ $rc = 0 ]; then bad "发布包无 kit/ 时从已安装 kit 运行的升级竟然成功"; else ok "发布包无 kit/ 时从已安装 kit 运行的升级被拒绝（退出 $rc）"; fi
+grep -q "正在从已安装的 kit 目录运行" "$WORK/6c.log" && ok "拒绝原因明确（提示改用发布包里的 kit）" || bad "拒绝原因不对: $(tail -3 "$WORK/6c.log" | tr '\n' ' ')"
+if [ -f "$WT_PREFIX/opt/worktool-open/kit/check.sh" ] && [ -f "$WT_PREFIX/opt/worktool-open/kit/install.sh" ] && [ -f "$WT_PREFIX/opt/worktool-open/kit/backup.sh" ]; then ok "已安装的 kit 完整（未被清空）"; else bad "已安装的 kit 被清空"; fi
+if running; then ok "服务未受影响"; else bad "服务被误停"; fi
+
 step "7. 正常升级"
 rc=0; bash "$KIT/install.sh" upgrade --bundle "$WORK/bundle" >"$WORK/7.log" 2>&1 || rc=$?
 [ $rc = 0 ] && ok "upgrade 退出 0" || bad "upgrade 退出 $rc: $(tail -4 "$WORK/7.log" | tr '\n' ' ')"
 running && ok "服务运行中" || bad "升级后服务未运行"
 
 step "8. 停止、卸载"
-bash "$KIT/install.sh" stop; rc=$?
+rc=0; bash "$KIT/install.sh" stop >"$WORK/8-stop.log" 2>&1 || rc=$?
 if running; then bad "stop 后进程仍在"; else ok "stop 后进程已退出"; fi
 (ss -ltn 2>/dev/null | grep -q ":$PORT ") && bad "stop 后端口仍被占用" || ok "端口已释放"
 rc=0; bash "$KIT/install.sh" uninstall >"$WORK/8.log" 2>&1 || rc=$?

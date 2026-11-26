@@ -2,7 +2,7 @@
 # build-release.sh — 从当前检出组装服务端发布件，并在出包前跑一遍部署包自测。
 #
 # 产出（默认 local-private/build/release/）:
-#   worktool-open-server-<rev>-linux-amd64.tar.gz   Linux 部署包: worktool-open-server、wt-backup、admin-ui/、kit/、SHA256SUMS
+#   worktool-open-server-<rev>-linux-amd64.tar.gz   Linux 部署包: worktool-open-server、wt-backup、admin-ui/、kit/、REVISION、SHA256SUMS
 #   wtos-windows-amd64-<rev>.exe                    Windows 单文件
 #   SHA256SUMS                                      上面两件的校验和
 #
@@ -16,6 +16,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT"   # 之后的相对路径（Dockerfile 模板、git 状态）都以仓库根为准，从任何目录调用都可以
 VERSION=""
 OUT="$ROOT/local-private/build/release"
 SKIP_UI=0
@@ -79,6 +80,8 @@ echo "==> 服务端（windows/amd64）"
 
 cp -R "$ROOT/admin-next/dist" "$PKG/admin-ui"
 cp "$ROOT"/infra/prod/* "$PKG/kit/"
+# 已安装修订号：install.sh 把它传给 check.sh --expect-revision，验收时核对「跑的就是这个版本」。
+printf '%s\n' "$REV" >"$PKG/REVISION"
 (cd "$PKG" && sha256sum worktool-open-server wt-backup >SHA256SUMS)
 
 if [ "$SKIP_SELFTEST" != 1 ]; then

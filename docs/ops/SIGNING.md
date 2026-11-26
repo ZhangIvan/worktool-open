@@ -44,6 +44,9 @@
     `powershell -NoProfile -Command "[Convert]::ToBase64String([IO.File]::ReadAllBytes('secrets\worktool-open.jks')) | Set-Clipboard"`
   - **「缺失则跳过」是静默的**：secrets 没配时 job 照样显示成功，只是没有 release APK 产物。发布前确认
     `assembleRelease` 步骤确实执行了。
+  - 脚本若中途失败（例如网络原因），可能只有前几项被更新——直接重跑即可（`gh secret set` 是覆盖写，幂等）。
+  - 网页手工路径里 `Set-Clipboard` 会把 keystore 的 base64 留在剪贴板（以及开了历史功能的剪贴板历史里）：
+    粘贴完执行 `Set-Clipboard -Value ''` 清掉。
 - 验签：`apksigner verify --verbose --print-certs app-release.apk` 应显示 `Verifies`、`Verified using v2 scheme …: true`、
   `Verified using v3 scheme …: true`，`Signer #1 certificate SHA-256 digest` 与 `docs/ops/CERT-FINGERPRINT.txt` 一致
   （`keytool -printcert -jarfile app.apk` 只看 v1/JAR 签名，v1 已关闭，不要再用它判断）。

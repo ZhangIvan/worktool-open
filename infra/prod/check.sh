@@ -56,17 +56,27 @@ else
 	bad "管理台: HTTP $c，CSP=[$csp]"
 fi
 
-# 设备接入端点：带 WebSocket 升级头访问一个不存在的会话。握手头必须到达应用层——
-# 期望 101 或 4xx（会话不存在/未授权），出现 5xx 或超时说明 TLS、端口或路由有问题。
+# 设备接入端点：带 WebSocket 升级头访问一个不存在的会话。期望 101，或应用层返回的
+# 404 {"error":"SESSION_NOT_FOUND"}（会话不存在）。只看状态码不够——不存在的路由同样是 404，
+# 所以 4xx 时还必须看到应用自己的错误码，才能证明请求到达了设备会话处理器（2026-11-26 独立审计）。
 # shellcheck disable=SC2086
-ws=$(curl -sS $INSECURE -o /dev/null -D - -m 8 --http1.1 \
+ws_body="$(curl -sS $INSECURE -m 8 --http1.1 \
 	-H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
 	-H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
-	"$BASE/api/v2/device-sessions/00000000-0000-4000-8000-000000000000" 2>/dev/null |
-	tr -d '\r' | awk 'toupper($1) ~ /^HTTP\// { c = $2 } END { print c }' || true)
-case "${ws:-}" in
-101 | 4[0-9][0-9]) ok "设备接入端点可达（握手头到达应用层，HTTP $ws）" ;;
-*) bad "设备接入端点异常（HTTP ${ws:-无响应}）——检查 TLS 与监听端口" ;;
+	"$BASE/api/v2/device-sessions/00000000-0000-4000-8000-000000000000" 2>/dev/null || true)"
+ws_code="$(curl -sS $INSECURE -o /dev/null -m 8 --http1.1 \
+	-H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
+	-H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+	-w '%{http_code}' "$BASE/api/v2/device-sessions/00000000-0000-4000-8000-000000000000" 2>/dev/null || echo 000)"
+case "$ws_code" in
+101) ok "设备接入端点可达（握手头到达应用层，HTTP 101）" ;;
+404)
+	if [[ "$ws_body" == *'"error":"SESSION_NOT_FOUND"'* ]]; then
+		ok "设备接入端点可达（应用层返回 SESSION_NOT_FOUND）"
+	else
+		bad "设备接入端点返回 404 但不是应用层的 SESSION_NOT_FOUND：$(printf '%s' "$ws_body" | cut -c1-80)"
+	fi ;;
+*) bad "设备接入端点异常（HTTP ${ws_code:-无响应}）——检查 TLS 与监听端口" ;;
 esac
 
 if [ -n "$TOKEN_FILE" ]; then

@@ -40,7 +40,9 @@ tar xzf worktool-open-server-<rev>-linux-amd64.tar.gz && cd worktool-open-server
 
 # ② 安装：落二进制、管理台前端、systemd 单元，生成配置（随机回调密钥）。此时没有证书，不会启动。
 #    业务系统不在本机时加 --external-callbacks（服务端默认只允许本机回调）。
-sudo bash kit/install.sh install --port 443 --external-callbacks
+# 首次安装必须给 --domain（验收要按域名校验证书）。端口/域名/外网回调放行会记到
+# /etc/worktool-open/deploy.conf，之后的 upgrade / start / check 自动读回，不必重复传参。
+sudo bash kit/install.sh install --domain wt.example.com --port 443 --external-callbacks
 
 # ③ 签发证书（脚本会把带真实路径的命令打印出来）。standalone 模式只在签发时临时占用 80 端口。
 curl https://get.acme.sh | sh -s email=you@example.com
@@ -51,10 +53,11 @@ curl https://get.acme.sh | sh -s email=you@example.com
   --reloadcmd 'chgrp worktool-open /etc/worktool-open/tls/privkey.pem && chmod 640 /etc/worktool-open/tls/privkey.pem && systemctl restart worktool-open'
 
 # ④ 启动并验收（设了开机自启与每日备份）
-sudo bash kit/install.sh start --domain wt.example.com
+sudo bash kit/install.sh start   # 域名已在第 ② 步记下
 ```
 
-然后签发令牌（**只显示这一次**，立即存进密码管理器）：
+然后签发令牌（**只显示这一次**，立即存进密码管理器）。服务在线时执行也安全：签发进程不会触发崩溃恢复
+（2026-11-26 独立审计发现并修复——修前它会把在途指令迁成 `execution_unknown` 并冻结同风险级 L1/L2 新指令）：
 
 ```bash
 sudo bash kit/install.sh issue-tokens
@@ -71,6 +74,11 @@ sudo bash kit/install.sh issue-tokens
 - **保持关闭**：v1 兼容面、robot 注册表、组合 D2 注册表、查询保留、可靠面、514/508/239、消息采集。
   这些都没做过生产验收；robot 注册表还和管理台提交有组合冲突。需要时在管理台/后续版本里按能力逐个放开，
   不要在首次部署时一把全开。
+- **外网回调的两条已知限制**（2026-11-26 独立审计指出，属既有设计，改之前请知情）：
+  ① 开关只管**绑定时刻**的地址校验；投递时直接用库里存的地址——开过 `--external-callbacks` 再关掉，
+  已绑定的外网回调仍会继续投递，需在管理台逐个改回或删除。
+  ② 放行后服务端**不拦**内网/云元数据地址（如 169.254.169.254）；绑定要求目标以 200 + JSON 应答，
+  所以它还能被当成一个有限的探测预言机。生产上请用出站防火墙/安全组挡掉服务端到元数据地址与内网管理面的出站。
 - **外网回调**：服务端默认只允许回调到本机（默认拒绝姿态，防止被利用去访问内网/云元数据）。
   业务系统在别的机器上时必须显式放行：`--external-callbacks`，或把 `WT_ALLOW_NONLOOPBACK_CALLBACK` 改成 1
   后 `systemctl restart worktool-open`。回调地址一律用 https（服务端不强制，靠部署纪律）。
@@ -81,30 +89,45 @@ sudo bash kit/install.sh issue-tokens
 |------|------|
 | `/healthz`、`/readyz` 均 200 | 进程活着、数据库就绪 |
 | `/admin/` 200，CSP 含 `'self'`、无 `unsafe-eval`、无通配 | 管理台能加载且安全头正确 |
-| 设备接入端点带 WebSocket 升级头访问，返回 101 或 4xx | 握手能到达应用层（TLS、端口、路由都对） |
+| 设备接入端点带 WebSocket 升级头访问，返回 101，或 404 且响应体是应用层的 `SESSION_NOT_FOUND` | 握手能到达设备会话处理器（TLS、端口、路由都对）——只看 404 不够，不存在的路由也是 404 |
 | 带管理令牌的 `/server-version` 200，且修订号等于发布包 | 跑的确实是这个版本 |
 | 错误令牌返回 401/403 | 鉴权生效 |
 
 ## 6. 日常
 
 ```bash
-sudo bash kit/install.sh upgrade --bundle /path/to/new-release   # 健康检查不过自动回滚
+sudo bash kit/install.sh upgrade --bundle /path/to/new-release   # 启动或验收不过自动回滚
 sudo bash kit/install.sh rollback
 sudo bash kit/install.sh status | restart | check
 journalctl -u worktool-open -n 100 -f                             # 日志（stdout 进 journald）
 ```
 
+- **升级前自动做数据库快照**（`wt-backup`，落在 `/var/lib/worktool-open/upgrade-backups/`，保留最近 5 份）。
+  新版本一旦跑了数据库迁移，旧二进制会拒绝启动——所以回滚**同时还原数据库**：升级后的库被挪成
+  `worktool.failed-<时间>.db` 留作排查，服务回到升级前的二进制 + 升级前的库。
+- 升级用 `--expect-revision` 核对 `/server-version` 上报的修订号等于发布包的 `REVISION`。
+- 请**从发布包目录里的 `kit/install.sh`** 运行安装/升级。已安装的 `/opt/worktool-open/kit/install.sh`
+  只在 `--bundle` 指向的发布包里也带 `kit/` 时才能用于升级；否则它会拒绝（防止把自身清空）。
+
 - **备份**：`worktool-open-backup.timer` 每天 03:30（随机延迟 ≤30 分钟）用 `wt-backup` 在线快照并校验，
   保留 14 天，落在 `/var/lib/worktool-open/backups/`。恢复见 `docs/ops/BACKUP-RESTORE.md`。
   **快照默认和数据在同一块盘上**——请另外把 `backups/` 同步到别处（对象存储/rsync），这一步没有自动化。
 - **证书续期**：acme.sh 自动续期，续期后由 `--reloadcmd` 重启服务端（重启约 1~2 秒，设备会自动重连）。
+- **令牌文件**：`issue-tokens` 除了在终端显示，还会把两枚令牌以 0600 权限写到 `/root/worktool-open-tokens.txt`。
+  存进密码管理器后请删掉它；`uninstall --yes` 会一并删除。
 - **卸载**：`sudo bash kit/install.sh uninstall`（默认保留配置与数据；`--yes` 才删除）。
 
 ## 7. 自测覆盖了什么、没覆盖什么
 
-`kit/selftest.sh --bundle <发布包目录>` 在一个演练前缀里把整条链真跑一遍，**33 项全部通过**（2026-11-26）：
-无证书只装文件不启动 → 校验和不符的包被拒 → 公网监听 + TLS 启动 → 验收 → 签发令牌（文件 600）并用令牌验收 →
-数据库快照与校验 → **用一个起不来的版本升级：失败、自动回滚、服务恢复、验收通过** → 正常升级 → 停止、卸载。
+`kit/selftest.sh --bundle <发布包目录>` 在一个演练前缀里把整条链真跑一遍，**38 项全部通过**（2026-11-26；
+在 tmpfs 上跑——FUSE 挂载盘不保留权限位，令牌文件权限那项会被标成「未校验」）：
+无证书只装文件不启动 → 校验和不符的包被拒 → 公网监听 + TLS 启动 → 验收（设备端点要看到应用层的
+`SESSION_NOT_FOUND`）→ 签发令牌（文件 600）并用令牌验收 → 数据库快照与校验 →
+**用一个起不来的版本升级：失败、自动回滚、服务恢复、验收通过** → **新版本能起来但验收不过：同样回滚，
+并核对升级前快照确实生成** → **发布包无 kit/ 时从已安装 kit 运行升级被拒绝且 kit 完整** → 正常升级 → 停止、卸载。
+
+自测本身也修过两处（都是它跑出来才暴露的）：备份步骤在 `set -e` 下失败会直接中止而不是记 FAIL；
+升级前快照文件名只到秒，同一秒内第二次升级会撞名。
 
 **没有在沙箱里验证、需要真实主机才能确认的**（首次部署时请盯一下）：
 
