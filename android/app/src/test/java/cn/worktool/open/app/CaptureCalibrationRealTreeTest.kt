@@ -30,7 +30,7 @@ class CaptureCalibrationRealTreeTest {
     private class Node(
         override val className: String,
         override val viewIdResourceName: String?,
-        override val text: String?,
+        override var text: String?,
         bounds: List<Int>,
         val children: MutableList<Node> = mutableListOf(),
     ) : UiNode {
@@ -138,11 +138,18 @@ class CaptureCalibrationRealTreeTest {
 
     @Test
     fun calibratedTitleIsLocatedOnTheRealPageSkeleton() {
-        val result = MessageRoomReader.readRoom(realPage(robotFixture, listOf(plainIncomingRow())), real_5_0_13)
+        val root = realPage(robotFixture, listOf(plainIncomingRow()))
+        val result = MessageRoomReader.readRoom(root, real_5_0_13)
         assertTrue("$result", result is RoomReadResult.Verified)
         val verified = result as RoomReadResult.Verified
-        // 标题只读显示文本；夹具里是占位符。
-        assertEquals(VerifiedRoom("Synthetic text", 3), verified.room)
+        // 净化后所有文本都是同一个占位符，单看标题文本证明不了选中的是标题节点：
+        // 给标题节点与同深度的另一个 TextView 各植入一个不同的哨兵，再断言读到的是标题那个。
+        val title = find(root, "o6j") ?: error("fixture has no title node o6j")
+        val sibling = find(root, "o62") ?: error("fixture has no sibling o62")
+        title.text = "TITLE-SENTINEL"
+        sibling.text = "SIBLING-SENTINEL"
+        val planted = MessageRoomReader.readRoom(root, real_5_0_13)
+        assertEquals(VerifiedRoom("TITLE-SENTINEL", 3), (planted as RoomReadResult.Verified).room)
         assertEquals(1, verified.rows.size)
     }
 
@@ -245,6 +252,13 @@ class CaptureCalibrationRealTreeTest {
 
     @Test
     fun fixturesStaySanitized() {
+        // 结构探针输出：除注释行外只能是 ASCII（深度|类名|资源ID|边界|…|文本长度），注释里不得出现群名（成员昵称）
+        val probe = File("src/test/resources/capture/wecom-5_0_13-84802/group-chat-structure-probe.txt").readLines()
+        assertTrue(probe.size > 100)
+        for (line in probe) {
+            if (line.startsWith("#")) assertEquals("探针注释不得带群名: ${line.take(30)}", false, line.contains('、'))
+            else assertTrue("探针数据行只能是 ASCII: ${line.take(40)}", line.all { it.code < 128 })
+        }
         for (fixture in listOf(outgoingFixture, robotFixture)) {
             val text = File("src/test/resources/$fixture").readText()
             val texts = Regex("\\btext=\"([^\"]*)\"").findAll(text).map { it.groupValues[1] }.filter { it.isNotEmpty() }.toSet()

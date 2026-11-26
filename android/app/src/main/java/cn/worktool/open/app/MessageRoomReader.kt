@@ -14,8 +14,10 @@ import cn.worktool.open.core.accessibility.tree.UiNode
  * 真实脱敏树到达后仅替换 [RoomPageStructure] 中的结构常数，同一测试骨架复用。
  *
  * 范围纪律：输出只能是 display_title_class（显示标题类，按类包含当前与未来同名房间，
- * 见 MessageCaptureApproval 注释），绝不读取 viewIdResourceName/contentDescription 等
- * 唯一身份字段——不伪造唯一身份。
+ * 见 MessageCaptureApproval 注释），绝不把 viewIdResourceName/contentDescription 等
+ * 唯一身份字段**当作身份**——不伪造唯一身份。校准描述给出 displayTitleId 时，资源 ID 只用于
+ * **定位**标题节点（2026-11-26：真实页面里标题的父节点是通用容器类，按类名选不出），会话身份仍只取
+ * 该节点的显示文本。
  *
  * TODO(CALIBRATION-C)：本文件全部结构常数为合成草稿（SYNTHETIC_UNCALIBRATED），
  * 待 CALIBRATION-C 步骤 C 的真实脱敏树替换；assets/message-text-original-profile.json

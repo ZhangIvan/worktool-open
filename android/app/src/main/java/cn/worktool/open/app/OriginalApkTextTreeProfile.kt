@@ -21,7 +21,7 @@ internal object OriginalApkTextTreeProfile {
 
     /** Source-subset test entry. Runtime consumes the rows chosen by MessageRoomReader. */
     fun parse(root: UiNode, spec: RoomPageStructure = RoomPageStructure.SYNTHETIC_UNCALIBRATED): List<SubMessageBean> {
-        val nodes=descendants(root)
+        val nodes=descendants(root,spec)
         check(nodes.none { it.className == spec.loadingClass }) { "Loading tree" }
         val lists=nodes.filter { supportsList(it.className) }
         val list=lists.singleOrNull() ?: error("Ambiguous message list")
@@ -47,27 +47,27 @@ internal object OriginalApkTextTreeProfile {
         val outer=children.filter { it.className==spec.bubbleContainerClass }.singleOrNull() ?: error("Unsupported message direction")
         check(outer.childCount>=2 && outer.childAt(0)?.className==spec.inboundMarkerClass) { "Only received rows supported" }
         val body=atDepth(outer,spec.bodyDepth).filter { it.className==spec.bodyContainerClass }.singleOrNull() ?: error("Ambiguous text body")
-        val contents=descendants(body)
+        val contents=descendants(body,spec)
         check(contents.none { it.className==spec.loadingClass || it.className==spec.mediaClass }) { "Loading or nontext body" }
         val text=contents.filter { it.className==spec.displayTitleClass }.singleOrNull()?.text ?: error("Nontext body")
         check(text.isNotBlank() && text !in spec.placeholderTexts && text.length<=8192) { "Empty/loading/oversized text" }
-        val senderGroup=descendants(row).firstOrNull { it.className==spec.senderStructureClass } ?: error("Missing sender structure")
-        val names=descendants(senderGroup).filter { it.className==spec.displayTitleClass }.mapNotNull { it.text?.takeIf(String::isNotBlank) }
+        val senderGroup=descendants(row,spec).firstOrNull { it.className==spec.senderStructureClass } ?: error("Missing sender structure")
+        val names=descendants(senderGroup,spec).filter { it.className==spec.displayTitleClass }.mapNotNull { it.text?.takeIf(String::isNotBlank) }
         check(names.isNotEmpty() && names.size<=16) { "Missing sender text" }
         val headers=children.filter { it.className=="android.widget.LinearLayout" }
         check(headers.size<=1) { "Ambiguous row header" }
         val items=mutableListOf<ItemMessageBean>()
-        headers.singleOrNull()?.let { head -> descendants(head).filter { it.className=="android.widget.TextView" }
+        headers.singleOrNull()?.let { head -> descendants(head,spec).filter { it.className==spec.displayTitleClass }
             .mapNotNull { it.text?.takeIf(String::isNotBlank) }.forEach { items += ItemMessageBean(feature=0,text=it) } }
         items += ItemMessageBean(feature=2,text=text)
         return SubMessageBean(sender=0,textType=1,itemMessageList=items,nameList=names)
     }
     private fun children(node:UiNode)= (0 until node.childCount).map { node.childAt(it) ?: error("Unreadable node") }
     private fun atDepth(node:UiNode,depth:Int):List<UiNode> = if(depth==0)listOf(node) else children(node).flatMap { atDepth(it,depth-1) }
-    private fun descendants(root:UiNode):List<UiNode> {
+    private fun descendants(root:UiNode,spec: RoomPageStructure = RoomPageStructure.SYNTHETIC_UNCALIBRATED):List<UiNode> {
         val result=mutableListOf<UiNode>()
         fun walk(node:UiNode,depth:Int) {
-            check(depth<=20 && result.size<4096 && node.childCount<=200) { "Tree budget exceeded" }
+            check(depth<=spec.maxDepth && result.size<spec.maxNodes && node.childCount<=spec.maxChildren) { "Tree budget exceeded" }
             result+=node;children(node).forEach { walk(it,depth+1) }
         }
         walk(root,0);return result
