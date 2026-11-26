@@ -252,7 +252,7 @@ BRANCH 2620 / 3193 = **82.1%**（原 2350 / 3193）。`core:protocol` 用例 351
 
 **已落地**
 
-- 用这把密钥签出候选包 `app-release-signed-e6c9ac1.apk`（sha256 `2644f578…`）：`apksigner verify` = Verifies，
+- 用这把密钥签出候选包 `app-release-signed-e59667d.apk`（sha256 `2644f578…`，见 §8.5）：`apksigner verify` = Verifies，
   v2 + v3，证书指纹一致，零 lab 内容。口令只从文件读入环境，未回显、未进构建日志；密钥没有离开 `secrets/`。
 - 签名方案改为显式 v2 + v3（AGP 默认只出 v2；文档原写「v2/v3 默认启用」不实）。v3 保留日后「密钥轮换、
   老用户免重装」的通道，首次发布前开启零成本。
@@ -325,3 +325,18 @@ BRANCH 2620 / 3193 = **82.1%**（原 2350 / 3193）。`core:protocol` 用例 351
 - **管理台只发 admin-next**（依据 11-20 裁决：管理端推翻重做、新功能只进 admin-next）；旧版单文件留在仓库作对照。
 - **514 / 510 不纳入 v0.1.0**（依赖的注册表开关与管理台提交有组合冲突，产品层未解耦）。
 - **v0.1.0 不带 283**（§8.3）。
+
+### 8.5 候选发布件（构建自最终 HEAD `e59667d`，其后只有文档提交）
+
+| 件（`local-private/build/`） | sha256 | 说明 |
+|------------------------------|--------|------|
+| `release/worktool-open-server-e59667d-linux-amd64.tar.gz` | `4f49707a…2aa91` | Linux 部署包：服务端 + `wt-backup` + 管理台前端 + 部署脚本。由 `scripts/release/build-release.sh` 在**干净检出**上产出，出包前自动跑部署包自测（通过） |
+| `release/wtos-windows-amd64-e59667d.exe` | `cda90fc8…2dac16` | Windows 单文件（同配方） |
+| `app-release-signed-e59667d.apk` | `2644f578…c6716c` | 正式密钥签名，v2 + v3，证书指纹 `8d3aab9f…13ab`。同样的 Android 输入两次构建哈希相同（可复现） |
+
+三件都**没有注入版本号**（尚未打标签，`/server-version` 如实上报 `unknown`）。打 `v0.1.0` 标签时用
+`scripts/release/build-release.sh --version v0.1.0` 重新出服务端包；APK 的版本号是 `versionName 0.1.0`，已在这份包里。
+
+本轮最终复核（浅克隆 `17fdcb0`，其后一提交只动了 `.gitignore` 与一个构建缓存文件的跟踪状态）：
+`ci.yml` 三个 job 原样执行全过；`go vet ./...` 通过；`cmd/server` `-race` 通过。Android 侧本轮只改了
+release 签名配置（`assembleDebug test` 不经过它），签名路径以正式密钥实跑验证；其余 Android 测试结果沿用 §7.3。
