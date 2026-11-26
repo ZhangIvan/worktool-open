@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 )
@@ -103,9 +104,9 @@ func TestReadyzLoopLiveness(t *testing.T) {
 	f.api.Outbox = worker
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go func() { _ = f.api.Hub.RunDispatchPump(ctx, 20*time.Millisecond) }()
-	go func() { _ = worker.Run(ctx) }()
-	go func() { _ = f.api.Pipeline.RunCronScheduler(ctx, 20*time.Millisecond) }()
+	// 循环必须在本测试返回前真正退出（见 startProbedLoops），否则 t.TempDir 清理会与仍在写
+	// SQLite 的循环竞争。
+	defer startProbedLoops(f, worker, ctx, cancel)()
 
 	st, body = waitReadyz(t, f, http.StatusOK)
 	if st != http.StatusOK {
@@ -142,5 +143,21 @@ func TestReadyzLoopLiveness(t *testing.T) {
 	}
 	if stalled != 3 {
 		t.Fatalf("三个循环探针均应 stalled，实际 %d：%v", stalled, checks)
+	}
+}
+
+// startProbedLoops 启动 readyz 所观测的三个循环，返回「取消并等到全部退出」的函数；
+// 调用方应当 defer 它。循环未退出就让测试返回，会使 t.TempDir 的清理与仍在写 SQLite 的
+// 循环竞争——宿主 CPU 争抢时可复现
+// "TempDir RemoveAll cleanup: ... directory not empty"（测试体其实已经通过）。
+func startProbedLoops(f *openapiFixture, worker *OutboxWorker, ctx context.Context, cancel context.CancelFunc) func() {
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() { defer wg.Done(); _ = f.api.Hub.RunDispatchPump(ctx, 20*time.Millisecond) }()
+	go func() { defer wg.Done(); _ = worker.Run(ctx) }()
+	go func() { defer wg.Done(); _ = f.api.Pipeline.RunCronScheduler(ctx, 20*time.Millisecond) }()
+	return func() {
+		cancel()
+		wg.Wait()
 	}
 }

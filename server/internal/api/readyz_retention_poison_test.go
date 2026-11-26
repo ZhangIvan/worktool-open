@@ -29,9 +29,9 @@ func TestReadyzExposesPoisonedRetentionOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.api.Outbox = worker
-	go func() { _ = f.api.Hub.RunDispatchPump(ctx, 20*time.Millisecond) }()
-	go func() { _ = worker.Run(ctx) }()
-	go func() { _ = f.api.Pipeline.RunCronScheduler(ctx, 20*time.Millisecond) }()
+	// 循环必须在本测试返回前真正退出（见 startProbedLoops），否则 t.TempDir 清理会与仍在写
+	// SQLite 的循环竞争。
+	defer startProbedLoops(f, worker, ctx, cancel)()
 
 	// 未毒化：ready，query_retention 探针 ok。
 	st, body := waitReadyz(t, f, http.StatusOK)
