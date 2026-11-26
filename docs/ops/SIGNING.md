@@ -36,6 +36,14 @@
   并以绝对路径写入 `WORKTOOL_STORE_FILE`（GITHUB_ENV）；文件只存在于当轮 runner
   临时目录，不入库、不回显日志、不上传 artifact，job 结束随 runner 销毁。
   四项任一缺失则自动跳过 `assembleRelease`（debug 签名先行）。
+  - **配置这四项（2026-11-26）**：`powershell -ExecutionPolicy Bypass -File scripts\release\set-signing-secrets.ps1`
+    （需 GitHub CLI 已 `gh auth login`；值只经管道传给 `gh`——不上命令行、不落临时文件、不打印）。
+    没有 gh 时在仓库 Settings → Secrets and variables → Actions 手工添加：`WORKTOOL_STORE_PASSWORD` 与
+    `WORKTOOL_KEY_PASSWORD` 都是口令文件的内容，`WORKTOOL_KEY_ALIAS` 是 `worktool-open`，
+    `WORKTOOL_KEYSTORE_B64` 用下面这条复制到剪贴板后粘贴：
+    `powershell -NoProfile -Command "[Convert]::ToBase64String([IO.File]::ReadAllBytes('secrets\worktool-open.jks')) | Set-Clipboard"`
+  - **「缺失则跳过」是静默的**：secrets 没配时 job 照样显示成功，只是没有 release APK 产物。发布前确认
+    `assembleRelease` 步骤确实执行了。
 - 验签：`apksigner verify --verbose --print-certs app-release.apk` 应显示 `Verifies`、`Verified using v2 scheme …: true`、
   `Verified using v3 scheme …: true`，`Signer #1 certificate SHA-256 digest` 与 `docs/ops/CERT-FINGERPRINT.txt` 一致
   （`keytool -printcert -jarfile app.apk` 只看 v1/JAR 签名，v1 已关闭，不要再用它判断）。
