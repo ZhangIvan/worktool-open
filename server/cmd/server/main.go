@@ -105,6 +105,11 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 		logger.Printf("boot: 已清零 %d 条历史 closed 会话残留私钥（M-4）", n)
 	}
 
+	// 签发令牌是一次性的管理动作，可能在服务在线时执行（infra/prod/install.sh issue-tokens）：
+	// 不得触发崩溃恢复——否则在途指令会被当成「服务端重启遗留」迁入 execution_unknown，
+	// 并令同风险级 L1/L2 新指令被 FR-53 冻结。恢复留给下一次正常启动。
+	//（2026-11-26 独立审计发现；回归测试 TestRunIssueTokensDoesNotRunCrashRecovery。）
+	issuingTokens := cfg.IssueAdminToken || cfg.IssueApproverToken
 	runtimeRetention, err := db.OpenRuntimeQueryRetention(ctx, cfg.EnableQueryRetention, cfg.Query503GlobalDevice, cfg.CallbackURL, cfg.EnableQuery239, cfg.EnableQuery514, cfg.EnableQuery508)
 	if err != nil {
 		return fmt.Errorf("boot: D2 runtime unavailable: %w", err)
@@ -113,8 +118,10 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 		if err := runtimeRetention.ConfigureCapture(ctx, cfg.EnableMessageCapture, cfg.MessageCapturePolicy); err != nil {
 			logger.Fatalf("message observation assembly failed: %v", err)
 		}
-		if err := runtimeRetention.RecoverInflight(ctx, time.Now().UTC()); err != nil {
-			return fmt.Errorf("boot: D2 recovery: %w", err)
+		if !issuingTokens {
+			if err := runtimeRetention.RecoverInflight(ctx, time.Now().UTC()); err != nil {
+				return fmt.Errorf("boot: D2 recovery: %w", err)
+			}
 		}
 	}
 	// X11（组合模式启动审计；2026-11-13 W6 复核通过转正）：D2 runtime 与 ImmutableRobotOwnership
@@ -127,12 +134,14 @@ func run(ctx context.Context, argv []string, environ []string, stdout, stderr io
 	machine := statemachine.Default()
 	pipeline := scheduler.New(db, machine)
 	pipeline.QueryRetention = runtimeRetention
-	unknowns, err := pipeline.RecoverInflight(ctx)
-	if err != nil {
-		return fmt.Errorf("recover inflight: %w", err)
-	}
-	if len(unknowns) > 0 {
-		logger.Printf("boot: 崩溃恢复登记 %d 条 execution_unknown 对账任务（E06/E07/E08）", len(unknowns))
+	if !issuingTokens {
+		unknowns, err := pipeline.RecoverInflight(ctx)
+		if err != nil {
+			return fmt.Errorf("recover inflight: %w", err)
+		}
+		if len(unknowns) > 0 {
+			logger.Printf("boot: 崩溃恢复登记 %d 条 execution_unknown 对账任务（E06/E07/E08）", len(unknowns))
+		}
 	}
 
 	hub := gateway.New(db, pipeline, machine, logger)

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -161,5 +162,70 @@ func TestRunWiresAllowNonLoopbackCallback(t *testing.T) {
 		t.Logf("应答探测在本环境未通过（代理配置已被进程缓存），已验证越过外网判定：400 PROBE_FAILED")
 	default:
 		t.Fatalf("带 -allow-nonloopback-callback 时绑定应 200（或探测不可达时的 400），实际 %d %s", code, body)
+	}
+}
+
+// TestRunWiresAllowNonLoopbackCallbackWithQueryRetention：查询保留开启时管理面会被**重新装配一次**
+// （admin.New 的第二处调用）。2026-11-26 独立审计用变异证明：只删那一处的接线，上面的测试照样绿。
+// 这里用同一套流程把第二条装配路径也锁住。
+func TestRunWiresAllowNonLoopbackCallbackWithQueryRetention(t *testing.T) {
+	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"} {
+		t.Setenv(k, "")
+	}
+	callbackURL := nonLoopbackCallbackURL(t)
+	dbPath := filepath.Join(t.TempDir(), "wt.db")
+
+	stdout := &strings.Builder{}
+	if err := run(context.Background(), []string{"-issue-admin-token", "-db", dbPath}, nil, stdout, io.Discard, nil); err != nil {
+		t.Fatalf("签发管理令牌失败: %v", err)
+	}
+	token := ""
+	for _, line := range strings.Split(stdout.String(), "\n") {
+		if v, ok := strings.CutPrefix(line, "ADMIN_TOKEN="); ok {
+			token = strings.TrimSpace(v)
+			break
+		}
+	}
+	if token == "" {
+		t.Fatalf("签发输出应含 ADMIN_TOKEN= 行，实际: %q", stdout.String())
+	}
+
+	base, stop := bootServer(t, dbPath, "-allow-nonloopback-callback", "-enable-query-retention")
+	code, body := bindCallback(t, base, token, callbackURL)
+	stop()
+	if code == http.StatusForbidden && strings.Contains(body, "NOT_LOOPBACK") {
+		t.Fatalf("查询保留开启时外网回调放行也必须生效（管理面被二次装配时丢了开关），实际 403 %s", body)
+	}
+	switch code {
+	case http.StatusOK, http.StatusBadRequest:
+		if code == http.StatusBadRequest && !strings.Contains(body, "PROBE_FAILED") {
+			t.Fatalf("出现意外的 400（非应答探测失败）: %s", body)
+		}
+	default:
+		t.Fatalf("带开关时绑定应 200（或探测不可达时的 400），实际 %d %s", code, body)
+	}
+}
+
+// TestRunCallbackWiringStatementsPresent：三处接线语句逐一锁定（源码级，precedent:
+// TestControlledLifecycleEntryOrderStatic）。兼容面在生产装配里目前没有签发令牌的入口，黑盒测不到，
+// 用源码断言保证那一行不会被顺手删掉。
+func TestRunCallbackWiringStatementsPresent(t *testing.T) {
+	raw, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, needle := range []string{
+		"srv.AllowNonLoopbackCallbacks = cfg.AllowNonLoopback",
+		"AllowNonLoopbackCallbacks: cfg.AllowNonLoopback",
+	} {
+		if strings.Count(text, needle) < 1 {
+			t.Fatalf("main.go 缺少接线语句: %s", needle)
+		}
+	}
+	adminNews := strings.Count(text, "admin.New(admin.Deps{")
+	wired := strings.Count(text, "AllowNonLoopbackCallbacks: cfg.AllowNonLoopback")
+	if adminNews != wired || adminNews < 2 {
+		t.Fatalf("admin.New 装配 %d 处，带外网回调开关的 %d 处，应一一对应且不少于 2", adminNews, wired)
 	}
 }
