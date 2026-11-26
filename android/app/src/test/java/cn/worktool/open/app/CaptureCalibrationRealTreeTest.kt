@@ -1,0 +1,255 @@
+/*
+ * Copyright 2026 WorkTool-Open 贡献者（Apache-2.0，见仓库根 LICENSE）。
+ */
+package cn.worktool.open.app
+
+import cn.worktool.open.core.accessibility.tree.NodeRect
+import cn.worktool.open.core.accessibility.tree.UiNode
+import cn.worktool.open.core.protocol.SubMessageBean
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.w3c.dom.Element
+import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
+
+/**
+ * capture-v1 采集读取器 / 行解析器 × **企微 5.0.13（84802）真实页面结构**（2026-11-26）。
+ *
+ * 夹具是 `app/src/test/resources/capture/wecom-5_0_13-84802/` 下的真机净化夹具：类名、资源 ID、层级、
+ * 边界都是真的，文本一律是占位符（见该目录 README）。本测试证明的是「结构对得上」，不是「校准已签署」——
+ * [RoomPageStructure] 的校准值在这里是测试常量，**尚未进入生产**（`BundledCaptureProfiles.reviewed` 仍为 null）。
+ *
+ * 已知缺口：测试群里没有真人发送的纯文本入向行。真人入向行的骨架按机器人行（发送者头部在前）建模，
+ * 拿到真人样本后须复核这里的常数。
+ */
+class CaptureCalibrationRealTreeTest {
+
+    /** 净化夹具节点：只承载类名 / 资源 ID / 文本（占位）/ 边界 / 子节点。 */
+    private class Node(
+        override val className: String,
+        override val viewIdResourceName: String?,
+        override val text: String?,
+        bounds: List<Int>,
+        val children: MutableList<Node> = mutableListOf(),
+    ) : UiNode {
+        override val packageName = "com.tencent.wework"
+        override val windowId: Int = 7
+        override val contentDescription: String? = null
+        override val isClickable = false
+        override val isScrollable = false
+        override val isEditable = false
+        override val childCount get() = children.size
+        override val bounds = NodeRect(bounds[0], bounds[1], bounds[2], bounds[3])
+        override val parent: UiNode? = null
+        override fun childAt(index: Int): UiNode? = children.getOrNull(index)
+        override fun performAction(action: Int, textArgument: String?): Boolean =
+            error("Capture reader must never act on the tree")
+    }
+
+    private fun rid(n: UiNode) = n.viewIdResourceName?.substringAfterLast('/')
+
+    private fun load(resource: String): Node {
+        val stream = javaClass.classLoader!!.getResourceAsStream(resource)
+            ?: error("fixture missing: $resource")
+        val doc = stream.use { DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(it) }
+        fun convert(e: Element): Node {
+            val b = Regex("""-?\d+""").findAll(e.getAttribute("bounds")).map { it.value.toInt() }.toList()
+            val text = e.getAttribute("text").takeIf { it.isNotEmpty() }
+            val node = Node(e.getAttribute("class"), e.getAttribute("resource-id").takeIf { it.isNotEmpty() }, text, b)
+            val kids = e.childNodes
+            for (i in 0 until kids.length) {
+                val child = kids.item(i) as? Element ?: continue
+                node.children += convert(child)
+            }
+            return node
+        }
+        return convert(doc.documentElement.getElementsByTagName("node").item(0) as Element)
+    }
+
+    private fun find(n: Node, id: String): Node? {
+        if (rid(n) == id) return n
+        return n.children.firstNotNullOfOrNull { find(it, id) }
+    }
+
+    private val outgoingFixture = "capture/wecom-5_0_13-84802/group-chat-outgoing-rows-sanitized.xml"
+    private val robotFixture = "capture/wecom-5_0_13-84802/group-chat-incoming-robot-reply-sanitized.xml"
+
+    /** 真实页面的非列表骨架（标题栏、内容区、列表容器）+ 指定的列表行。 */
+    private fun realPage(fixture: String, rows: List<Node>): Node {
+        val root = load(fixture)
+        val list = find(root, "j62") ?: error("fixture has no message list j62")
+        list.children.clear()
+        list.children += rows
+        return root
+    }
+
+    private fun realRows(fixture: String): List<Node> = (find(load(fixture), "j62") ?: error("no list")).children
+
+    /**
+     * 校准自真机净化夹具的读取结构（数值出处见各注释）。**仅测试**：生产档案尚未签署。
+     */
+    private val real_5_0_13 = RoomPageStructure(
+        expectedPackageName = "com.tencent.wework",
+        listClass = "android.widget.ListView",                 // j62 ListView，整页唯一
+        bubbleContainerClass = "android.widget.RelativeLayout", // ixq
+        inboundMarkerClass = "android.view.ViewGroup",          // j78 发送者头部 = 气泡外层首子节点（入向行没有头像 ImageView）
+        bodyContainerClass = "android.widget.RelativeLayout",   // ixa
+        bodyDepth = 1,                                           // 正文容器是气泡外层的直接子节点
+        mediaClass = "android.widget.ImageView",
+        loadingClass = "android.widget.ProgressBar",
+        senderStructureClass = "android.view.ViewGroup",         // j78
+        titleBarContainerClass = "android.widget.LinearLayout",  // 仅无 displayTitleId 的草稿规则会用到
+        displayTitleClass = "android.widget.TextView",
+        titleDepth = 11,                                         // TextView(o6j) 距窗口根深度 11
+        roomType = 3,                                            // 内部群
+        titleUtf8Budget = 1024,
+        placeholderTexts = setOf("解析中"),
+        maxRows = 100,
+        maxDepth = 32,                                           // 真实树最大深度 21，草稿值 20 会「遍历预算超出」
+        maxNodes = 4096,
+        maxChildren = 200,
+        displayTitleId = "o6j",                                  // 同深度同类父节点有 3 个，只能按 ID 定位标题节点
+    )
+
+    /** 按真实入向骨架建模的「纯文本入向行」：发送者头部在前，正文容器为气泡外层直接子节点。 */
+    private fun plainIncomingRow(
+        sender: String = "synthetic-sender",
+        text: String = "synthetic plain text",
+        withTimeHeader: Boolean = false,
+    ): Node {
+        val header = Node("android.view.ViewGroup", "com.tencent.wework:id/j78", null, listOf(44, 1101, 268, 1146))
+        header.children += Node("android.widget.TextView", null, sender, listOf(44, 1101, 176, 1146))
+        header.children += Node("android.widget.TextView", null, null, listOf(182, 1101, 268, 1146)) // 真实行里是空的
+        val textNode = Node("android.widget.TextView", "com.tencent.wework:id/ith", text, listOf(88, 1200, 900, 1260))
+        val frame = Node("android.widget.FrameLayout", null, null, listOf(88, 1200, 900, 1260), mutableListOf(textNode))
+        val bubble = Node("android.widget.LinearLayout", "com.tencent.wework:id/ibi", null, listOf(88, 1200, 900, 1260), mutableListOf(frame))
+        val body = Node("android.widget.RelativeLayout", "com.tencent.wework:id/ixa", null, listOf(44, 1163, 1036, 1300), mutableListOf(bubble))
+        val outer = Node("android.widget.RelativeLayout", "com.tencent.wework:id/ixq", null, listOf(44, 1095, 1036, 1300), mutableListOf(header, body))
+        val row = Node("android.widget.RelativeLayout", "com.tencent.wework:id/cyi", null, listOf(0, 1067, 1080, 1300))
+        if (withTimeHeader) {
+            val timeText = Node("android.widget.TextView", "com.tencent.wework:id/iuc", "synthetic-time", listOf(392, 509, 688, 558))
+            row.children += Node("android.widget.LinearLayout", "com.tencent.wework:id/izi", null, listOf(0, 487, 1080, 608), mutableListOf(timeText))
+        }
+        row.children += outer
+        return row
+    }
+
+    @Test
+    fun calibratedTitleIsLocatedOnTheRealPageSkeleton() {
+        val result = MessageRoomReader.readRoom(realPage(robotFixture, listOf(plainIncomingRow())), real_5_0_13)
+        assertTrue("$result", result is RoomReadResult.Verified)
+        val verified = result as RoomReadResult.Verified
+        // 标题只读显示文本；夹具里是占位符。
+        assertEquals(VerifiedRoom("Synthetic text", 3), verified.room)
+        assertEquals(1, verified.rows.size)
+    }
+
+    @Test
+    fun plainIncomingRowOnRealSkeletonParsesWithTheCalibratedSpec() {
+        val rows = (MessageRoomReader.readRoom(realPage(robotFixture, listOf(plainIncomingRow())), real_5_0_13) as RoomReadResult.Verified).rows
+        val message: SubMessageBean = OriginalApkTextTreeProfile.parseVerifiedRows(rows, real_5_0_13).single()
+        assertEquals(0, message.sender)
+        assertEquals(1, message.textType)
+        assertEquals(listOf("synthetic-sender"), message.nameList)
+        assertEquals(1, message.itemMessageList?.size)
+        assertEquals(2, message.itemMessageList!!.single().feature)
+        assertEquals("synthetic plain text", message.itemMessageList!!.single().text)
+    }
+
+    @Test
+    fun timeHeaderOnRealSkeletonBecomesAFeatureZeroItem() {
+        val rows = (MessageRoomReader.readRoom(realPage(robotFixture, listOf(plainIncomingRow(withTimeHeader = true))), real_5_0_13) as RoomReadResult.Verified).rows
+        val items = OriginalApkTextTreeProfile.parseVerifiedRows(rows, real_5_0_13).single().itemMessageList!!
+        assertEquals(listOf(0, 2), items.map { it.feature })
+        assertEquals("synthetic-time", items[0].text)
+        assertEquals("synthetic plain text", items[1].text)
+    }
+
+    @Test
+    fun realOutgoingRowsAreOwnDirection() {
+        val outgoing = realRows(outgoingFixture).filter { rid(it) == "cyi" && it.children.any { c -> rid(c) == "ixq" } }
+        assertTrue("夹具应含多条出向行（带头与不带头两种），实际 ${outgoing.size}", outgoing.size >= 6)
+        for (row in outgoing) {
+            val result = MessageRoomReader.readRoom(realPage(robotFixture, listOf(row)), real_5_0_13)
+            assertEquals(RoomReadResult.Rejected(RoomReadRejection.OUTGOING_ROW, "行首非入站标记"), result)
+        }
+    }
+
+    @Test
+    fun realRobotReplyIsNotPlainText() {
+        val robotRow = realRows(robotFixture).single { rid(it) == "cyi" && find(it, "j78") != null }
+        val result = MessageRoomReader.readRoom(realPage(robotFixture, listOf(robotRow)), real_5_0_13)
+        // 机器人回复的正文含图片节点（多段富内容），不属于「纯文本入向」——如实拒绝为媒体行。
+        assertEquals(RoomReadResult.Rejected(RoomReadRejection.MEDIA_ROW, "正文含媒体节点"), result)
+    }
+
+    @Test
+    fun realSystemCardIsNotACapturableRow() {
+        val card = realRows(robotFixture).first { rid(it).isNullOrEmpty() && it.children.isNotEmpty() }
+        val result = MessageRoomReader.readRoom(realPage(robotFixture, listOf(card)), real_5_0_13)
+        assertTrue("$result", result is RoomReadResult.Rejected)
+    }
+
+    @Test
+    fun mixedRealPageIsRejectedByTheFirstViolatingRow() {
+        // 现行语义（MessageRoomReaderTest 已锁定）：页面上只要有一条非入向纯文本行，整页拒绝。
+        // 真实群聊页几乎总是混合的——这是采集要落地必须裁决的产品决定，这里只把事实钉住。
+        assertTrue("夹具应同时含出向行与机器人行", realRows(robotFixture).count { find(it, "j3b") != null } >= 3)
+        val rows = realRows(robotFixture).filter { it.children.isNotEmpty() }
+        val result = MessageRoomReader.readRoom(realPage(robotFixture, rows), real_5_0_13)
+        assertTrue("混合页必须整体被拒，实际 $result", result is RoomReadResult.Rejected)
+    }
+
+    @Test
+    fun draftLiteralSpecCannotReadTheRealIncomingShape() {
+        // 这就是「尚未校准」的实际含义：旧字面量把首子节点当头像，真实入向行解析不了。
+        val row = plainIncomingRow()
+        val error = assertThrows(IllegalStateException::class.java) {
+            OriginalApkTextTreeProfile.parseVerifiedRows(listOf(row), RoomPageStructure.SYNTHETIC_UNCALIBRATED)
+        }
+        assertEquals("Only received rows supported", error.message)
+    }
+
+    @Test
+    fun draftTraversalBudgetCannotWalkTheRealPage() {
+        // 未改动的真实夹具（含机器人行的多段富内容正文）：最大深度 21（根=0），草稿预算 20 走不完。
+        val root = load(robotFixture)
+        // 与读取器同口径：窗口根的深度为 0。
+        fun depth(n: UiNode): Int = if (n.childCount == 0) 0 else 1 + (0 until n.childCount).maxOf { depth(n.childAt(it)!!) }
+        assertEquals("真实群聊页的最大深度（根=0）", 21, depth(root))
+        assertEquals(
+            RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "遍历预算超出"),
+            MessageRoomReader.readRoom(root, real_5_0_13.copy(maxDepth = RoomPageStructure.SYNTHETIC_UNCALIBRATED.maxDepth)),
+        )
+        val full = MessageRoomReader.readRoom(root, real_5_0_13)
+        assertTrue("校准预算下不再是遍历预算问题: $full",
+            full !is RoomReadResult.Rejected || full.detail != "遍历预算超出")
+    }
+
+    @Test
+    fun calibratedIdMustMatchExactlyOneTitleNode() {
+        val root = realPage(robotFixture, listOf(plainIncomingRow()))
+        val missing = real_5_0_13.copy(displayTitleId = "no-such-id")
+        assertEquals(
+            RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "标题候选=0（按校准 ID 定位）"),
+            MessageRoomReader.readRoom(root, missing),
+        )
+        // 关闭 ID 定位退回草稿规则：同深度同类父节点有 3 个 → 选不出唯一标题栏容器
+        assertEquals(
+            RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "标题结构缺失（容器=3 候选=2）"),
+            MessageRoomReader.readRoom(root, real_5_0_13.copy(displayTitleId = null)),
+        )
+    }
+
+    @Test
+    fun fixturesStaySanitized() {
+        for (fixture in listOf(outgoingFixture, robotFixture)) {
+            val text = File("src/test/resources/$fixture").readText()
+            val texts = Regex("\\btext=\"([^\"]*)\"").findAll(text).map { it.groupValues[1] }.filter { it.isNotEmpty() }.toSet()
+            assertEquals("$fixture 只能含占位符文本", setOf("Synthetic text"), texts)
+            assertEquals("$fixture 不得含 content-desc", 0, Regex("content-desc=\"[^\"]+\"").findAll(text).count())
+        }
+    }
+}

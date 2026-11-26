@@ -272,6 +272,7 @@ internal class CaptureProfileRegistry(private val clock: () -> Long = System::cu
             readRoom = MessageRoomReader.asApprovedReadRoom(
                 entry.roomReaderSpec, VerifiedRoom(entry.approval.title, entry.approval.roomType),
             ),
+            roomReaderSpec = entry.roomReaderSpec.snapshot(),
         )
         return ActiveCaptureProfile(profile, entry.reviewRecordBytes.copyOf(), entry.signOff) {
             isCurrent(entry, activation)

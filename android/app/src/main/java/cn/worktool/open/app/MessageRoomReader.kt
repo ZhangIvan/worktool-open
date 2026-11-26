@@ -90,6 +90,13 @@ internal data class RoomPageStructure(
     val maxNodes: Int,
     /** 单节点子节点数预算。 */
     val maxChildren: Int,
+    /**
+     * 标题节点的资源 ID 后缀（校准自真实页面；null = 沿用「容器类 + 深度」的合成草稿规则）。
+     * 2026-11-26 真机净化夹具（企微 5.0.13 群聊页）：标题 TextView(o6j) 在深度 11，其直接父节点是
+     * LinearLayout——但同一深度同类有 3 个，「类名 + 深度」选不出它。ID **只用来定位节点**，
+     * 会话身份仍然只取该节点的显示文本（display_title_class），不读任何身份字段。
+     */
+    val displayTitleId: String? = null,
 ) {
     companion object {
         /**
@@ -155,22 +162,31 @@ internal object MessageRoomReader {
         val rows = children(list)
         if (rows.size != rowCount)
             return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "消息行无法完整读取")
-        val containers = nodes.filter {
-            it.second == spec.titleDepth - 1 && it.first.className == spec.titleBarContainerClass
-        }
         // 重复行保留：候选按节点逐个收集，绝不做文本去重（去重会把“重复同名候选”伪装成唯一）。
         val candidates = nodes.filter {
             it.second == spec.titleDepth && it.first.className == spec.displayTitleClass
         }
-        if (containers.size != 1 || candidates.isEmpty())
-            return RoomReadResult.Rejected(
-                RoomReadRejection.SCOPE_UNCLEAR,
-                "标题结构缺失（容器=${containers.size} 候选=${candidates.size}）",
-            )
-        if (candidates.size > 1)
-            return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "标题候选=${candidates.size}（保留重复，不去重）")
-        val titleNode = children(containers.single().first).filter { it.className == spec.displayTitleClass }.singleOrNull()
-            ?: return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "标题节点不属于校准标题栏")
+        val titleNode: UiNode = if (spec.displayTitleId != null) {
+            // 校准自真实页面：按（深度、类、资源 ID 后缀）定位，必须恰一个；ID 只用于定位，不读作身份。
+            val idSuffix = "/${spec.displayTitleId}"
+            val byId = candidates.filter { it.first.viewIdResourceName?.endsWith(idSuffix) == true }
+            if (byId.size != 1)
+                return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "标题候选=${byId.size}（按校准 ID 定位）")
+            byId.single().first
+        } else {
+            val containers = nodes.filter {
+                it.second == spec.titleDepth - 1 && it.first.className == spec.titleBarContainerClass
+            }
+            if (containers.size != 1 || candidates.isEmpty())
+                return RoomReadResult.Rejected(
+                    RoomReadRejection.SCOPE_UNCLEAR,
+                    "标题结构缺失（容器=${containers.size} 候选=${candidates.size}）",
+                )
+            if (candidates.size > 1)
+                return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "标题候选=${candidates.size}（保留重复，不去重）")
+            children(containers.single().first).filter { it.className == spec.displayTitleClass }.singleOrNull()
+                ?: return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "标题节点不属于校准标题栏")
+        }
         val title = titleNode.text
         if (title.isNullOrBlank())
             return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "标题空白")

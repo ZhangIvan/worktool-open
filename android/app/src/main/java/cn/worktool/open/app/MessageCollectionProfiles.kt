@@ -19,6 +19,9 @@ internal data class MessageCaptureApproval(
 internal data class ApprovedMessageTextProfile(
     val identity:MessageCalibrationIdentity, val approval:MessageCaptureApproval,
     val authorizationCurrent:()->Boolean = { false },
+    /** 该档案的校准读取结构：行解析的结构常数取自这里（缺省=合成草稿，仅测试）。
+     *  放在 readRoom 之前，保持 `ApprovedMessageTextProfile(identity, approval) { … }` 的尾随 lambda 写法不变。 */
+    val roomReaderSpec: RoomPageStructure = RoomPageStructure.SYNTHETIC_UNCALIBRATED,
     val readRoom:(UiNode)->RoomReadResult.Verified?,
 )
 
@@ -68,7 +71,7 @@ internal class MessageCollectionProfiles(private val approved:List<ApprovedMessa
                 val room=observed.room
                 if(room.title!=a.title || room.roomType!=a.roomType || !admitted())
                     return@VerifiedMessageExtractor null // scope BEFORE any message body traversal
-                val messages=OriginalApkTextTreeProfile.parseVerifiedRows(observed.rows)
+                val messages=OriginalApkTextTreeProfile.parseVerifiedRows(observed.rows,profile.roomReaderSpec)
                 if(messages.isEmpty()) return@VerifiedMessageExtractor null
                 check(messages.size in 1..100)
                 var contentBytes=0
