@@ -36,7 +36,12 @@
   并以绝对路径写入 `WORKTOOL_STORE_FILE`（GITHUB_ENV）；文件只存在于当轮 runner
   临时目录，不入库、不回显日志、不上传 artifact，job 结束随 runner 销毁。
   四项任一缺失则自动跳过 `assembleRelease`（debug 签名先行）。
-- 验签：`keytool -printcert -jarfile app.apk` 应与 `docs/ops/CERT-FINGERPRINT.txt` 一致；v2/v3 签名方案由 AGP 默认启用。
+- 验签：`apksigner verify --verbose --print-certs app-release.apk` 应显示 `Verifies`、`Verified using v2 scheme …: true`、
+  `Verified using v3 scheme …: true`，`Signer #1 certificate SHA-256 digest` 与 `docs/ops/CERT-FINGERPRINT.txt` 一致
+  （`keytool -printcert -jarfile app.apk` 只看 v1/JAR 签名，v1 已关闭，不要再用它判断）。
+- 签名方案在 `android/app/build.gradle.kts` 的 `signingConfigs.release` 里**显式声明**：v2 + v3 开、v1 关
+  （minSdk 26 已不需要 v1）。2026-11-26 更正：本文此前写「v2/v3 由 AGP 默认启用」，实测 AGP 默认只出 v2；
+  v3 保留日后「密钥轮换、老用户免重装」的通道（proof-of-rotation），首次发布前开启零成本。
 
 ## 3. 备份与保管
 
@@ -57,3 +62,4 @@
 | 日期 | 事件 | 登记人 |
 |------|------|--------|
 | 2026-11-02 | 首次生成（RSA2048/30y）；离线备份：待登记（B-1 位置） | zcode |
+| 2026-11-26 | 核对密钥证书指纹与指纹文件一致；用本密钥签出首个候选包 `app-release-signed-e6c9ac1.apk`（v2+v3，sha256 `2644f578…`，未对外发布）；GitHub Actions Secrets 四项：待登记；离线备份：仍待登记 | 维护组（Claude 会话） |

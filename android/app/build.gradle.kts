@@ -70,6 +70,13 @@ android {
                 storePassword = wtStorePassword
                 keyAlias = wtKeyAlias
                 keyPassword = wtKeyPassword
+                // 签名方案显式声明（2026-11-26）：minSdk 26 ≥ 24，v1（JAR 签名）已无用故关闭；
+                // v2 为 7.0+ 的校验主体；v3 开启以保留日后「密钥轮换、老用户免重装」的通道
+                // （proof-of-rotation）——首次发布前开启零成本，发布后再补就得走轮换流程。
+                // 此前 SIGNING.md 写「v2/v3 由 AGP 默认启用」，实测 AGP 默认只出 v2（apksigner 可证）。
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
