@@ -17,6 +17,8 @@ local.properties
 
 # Node / 管理端
 node_modules/
+# TypeScript 增量构建缓存(tsc -b 写出):曾被误入库,CI 的 typecheck 一跑就把工作树弄脏
+admin-next/tsconfig.tsbuildinfo
 
 # 涉密与本地私有资料（永不上传，CI G13 拦截）
 local-private/
