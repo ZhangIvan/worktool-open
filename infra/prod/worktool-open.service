@@ -1,0 +1,61 @@
+# WorkTool-Open 服务端 —— 生产部署单元（由 infra/prod/install.sh 安装到 /etc/systemd/system/）。
+#
+# 形态：服务端自己终结 TLS、直接监听公网端口，前面不挂反向代理。
+# 原因：按 IP 的限流与配对防爆破以直连对端地址计数，服务端明确不信任转发头；
+#       挂了反代，所有设备都会被算成同一个 IP（127.0.0.1）。
+#
+# 路径约定（与 install.sh / README 一致）：
+#   /usr/local/bin/worktool-open-server   服务端二进制
+#   /opt/worktool-open/admin-ui/          管理台前端（admin-next 的生产构建）
+#   /etc/worktool-open/server.env         配置（root:worktool-open 0640）
+#   /etc/worktool-open/tls/               证书与私钥（由 ACME 客户端续期）
+#   /var/lib/worktool-open/               数据库、上传文件、备份（服务用户可写）
+[Unit]
+Description=WorkTool-Open server
+Documentation=file:/opt/worktool-open/kit/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=worktool-open
+Group=worktool-open
+EnvironmentFile=/etc/worktool-open/server.env
+# 上传文件默认写到进程工作目录下的 wt-files（没有对应旗标），所以工作目录放在状态目录里。
+WorkingDirectory=/var/lib/worktool-open
+ExecStart=/usr/local/bin/worktool-open-server -admin-ui /opt/worktool-open/admin-ui
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=20s
+
+# ---- 加固 ----
+# 只声明「效果确定」的项。MemoryDenyWriteExecute 对本二进制理论上可行，但交付前无法在
+# systemd 下实测，出了问题只会得到一条晦涩的启动失败，故不开；日后在生产机上验证过再开。
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# 绑定 443 这类特权端口只需要这一项能力。
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+# ---- 资源 ----
+LimitNOFILE=65535
+
+# ---- 状态目录（systemd 创建并授权给服务用户；配置目录不在这里声明，保持 root 所有）----
+StateDirectory=worktool-open
+StateDirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target

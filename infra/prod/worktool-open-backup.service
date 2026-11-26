@@ -1,0 +1,26 @@
+# WorkTool-Open 每日数据库快照（由 worktool-open-backup.timer 触发；脚本见同目录 backup.sh）。
+# 快照用服务端自带的 wt-backup 在线生成（源库可保持运行），生成后立即校验；保留 14 天。
+[Unit]
+Description=WorkTool-Open daily database snapshot
+Documentation=file:/opt/worktool-open/kit/README.md
+RequiresMountsFor=/var/lib/worktool-open
+
+[Service]
+Type=oneshot
+User=worktool-open
+Group=worktool-open
+WorkingDirectory=/var/lib/worktool-open
+ExecStart=/opt/worktool-open/kit/backup.sh
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+StateDirectory=worktool-open
+StateDirectoryMode=0750

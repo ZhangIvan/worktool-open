@@ -6,6 +6,12 @@
 - `compose.yaml` + `server.Dockerfile`（W-M4 / G-5）：server 一键部署（TLS 卷 + healthcheck + 可选 PG profile）
 - 服务器：`friend@192.0.2.10`（Ubuntu，Docker 29.6.2 / Compose v5.3.1，目录 `/srv/worktool-open/`）
 
+## 生产部署（裸金属 / 云主机，推荐）
+
+`infra/prod/`：服务端自己终结 TLS、直接监听公网端口，由 systemd 托管；安装 / 升级（失败自动回滚）/
+令牌 / 备份 / 部署后验收一套脚本。**前面不要挂反向代理**（按 IP 限流以直连对端计数，不信任转发头）。
+步骤与理由见 [prod/README.md](prod/README.md)；出包用 `scripts/release/build-release.sh`（出包前自动跑部署包自测）。
+
 ## compose 部署（server）
 
 用法见 `compose.yaml` 文件头（三步：证书 → `docker compose -f infra/compose.yaml up -d --build` → `/healthz` 探活）。

@@ -1,0 +1,11 @@
+# 每天凌晨跑一次数据库快照（随机延迟最多 30 分钟，错开整点；错过的（如关机）开机后补跑）。
+[Unit]
+Description=Run WorkTool-Open database snapshot daily
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
