@@ -150,6 +150,9 @@ class SessionRuntime(
     /** 会话是否在跑（主界面状态卡 not_started 判定）。 */
     private var messageCollection: MessageCollectionSubscription? = null
     @Volatile private var captureConsent: RuntimeCaptureConsent? = null
+    private val captureDenialLock = Any()
+    private var lastCaptureDenial: String? = null
+    private var lastCaptureDenialAt = 0L
     private fun currentCaptureConsent() = captureConsent
     internal fun captureRows()=currentCaptureConsent()?.rows().orEmpty()
     internal fun captureStatus()=currentCaptureConsent()?.diagnostic() ?: "尚无运行会话；采集关闭"
@@ -607,7 +610,19 @@ class SessionRuntime(
                         profile = captureProfile,
                         clock = clock,
                         installedVersion = { installedTargetAppVersion(appContext) },
-                        authorized = controller::allowed,
+                        authorized = { a, i ->
+                            val ok = controller.allowed(a, i)
+                            if (!ok) {
+                                val why = "采集授权拒绝：${controller.denial()}"
+                                val nowMs = clock()
+                                synchronized (captureDenialLock) {
+                                    if (why != lastCaptureDenial || nowMs - lastCaptureDenialAt > 30000) {
+                                        lastCaptureDenial = why; lastCaptureDenialAt = nowMs; appendEvent(why)
+                                    }
+                                }
+                            }
+                            ok
+                        },
                         openAttempt = { generation, approval, identity ->
                             if (!activeBinding()) null else controller.openAttempt(generation, approval, identity) {
                                 serviceCurrent() && currentCaptureConsent() === controller

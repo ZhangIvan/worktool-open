@@ -24,13 +24,15 @@ internal fun <W : Any, R : Any> createRuntimeCaptureConsumer(
     execute: (() -> Unit) -> Unit,
     monotonicClock: () -> Long = System::nanoTime,
 ): ContinuousMessageCollection {
-    val extractor = profile?.extractor(clock, installedVersion, authorized, openAttempt) { eventWindowId ->
+    val skip = CaptureSkipReason()
+    val extractor = profile?.extractor(clock, installedVersion, authorized, openAttempt, capture = { eventWindowId ->
         openMessageCaptureWindow(windowSource, asNode, bindingCurrent, eventWindowId, monotonicClock)
-    }
+    }, reject = { reason -> skip.last = reason })
     return ContinuousMessageCollection(
         extractor = extractor,
         generation = { if (bindingCurrent()) generation() else null },
         execute = execute,
+        skipReason = skip,
     )
 }
 

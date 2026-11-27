@@ -305,6 +305,46 @@ class CaptureCalibrationRealTreeTest {
             assertTrue("真人行含发送者头部 j77", block.any { it.contains("|android.view.ViewGroup|com.tencent.wework:id/j77|") })
             assertTrue("正文容器 ixa 距气泡外层深度 3", block.any { it.substringBefore('|').toInt() == depth + 3 && it.contains("|android.widget.RelativeLayout|com.tencent.wework:id/ixa|") })
         }
+        // 2026-11-27 晚真机实证：未命名群进入会话后，页面标题节点显示的是「群聊(N)」(长度 5)，
+        // 而会话列表里的成员名标题有 15 个字。display_title_class 绑定的是**页面显示的标题**；
+        // 授权/复核记录若写成成员名标题，提取器会在「scope BEFORE any message body traversal」处拒绝。
+        val title = lines.single { it.contains("|com.tencent.wework:id/o6j|") }
+        assertEquals("chat page title node text length", 5, title.split('|').last().toInt())
+    }
+
+    /**
+     * 把真人页面探针输出（深度|类名|资源ID|边界|子节点数|…|文本长度）还原成节点树；文本按长度合成（探针不含文本）。
+     * 这是设备端无障碍服务的真实取树结果，等于让读取器在真机页面上跑一遍。
+     */
+    private fun probeTree(resource: String): Node {
+        val lines = File("src/test/resources/$resource").readLines().filter { it.contains('|') }
+        var root: Node? = null
+        val stack = ArrayList<Node>()
+        for (line in lines) {
+            val f = line.split('|')
+            val depth = f[0].toInt()
+            val b = Regex("""-?\d+""").findAll(f[3]).map { it.value.toInt() }.toList()
+            val textLen = f.last().toInt()
+            val text = if (textLen > 0) "x".repeat(textLen) else null
+            val node = Node(f[1], f[2].takeIf { it != "-" }, text, b)
+            while (stack.size > depth) stack.removeAt(stack.size - 1)
+            if (depth == 0) root = node else stack[depth - 1].children += node
+            stack += node
+        }
+        return root ?: error("empty probe")
+    }
+
+    @Test
+    fun humanProbePageIsVerifiedByTheCalibratedReader() {
+        // 2026-11-27 晚真机：授权 + 同意都走通后，采集器报「已校准提取器拒绝当前事件」。用同一页的真实探针回放。
+        val page = probeTree("capture/wecom-5_0_13-84802/group-chat-incoming-human-structure-probe.txt")
+        val result = MessageRoomReader.readRoom(page, real_5_0_13)
+        assertTrue("real human page must be verified: $result", result is RoomReadResult.Verified)
+        val rows = (result as RoomReadResult.Verified).rows
+        assertEquals("exactly the two human incoming rows", 2, rows.size)
+        val messages = OriginalApkTextTreeProfile.parseVerifiedRows(rows, real_5_0_13)
+        assertEquals(2, messages.size)
+        assertEquals(0, messages[0].sender)
     }
 
     @Test

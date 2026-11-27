@@ -314,6 +314,7 @@ internal class CaptureProfileRegistry(private val clock: () -> Long = System::cu
             authorization: (MessageCaptureApproval, MessageCalibrationIdentity) -> Boolean,
             openAttempt: (Long, MessageCaptureApproval, MessageCalibrationIdentity) -> CaptureObservationAttempt?,
             capture: (Int) -> MessageCaptureWindowLease?,
+            reject: (String) -> Unit = {},
         ): VerifiedMessageExtractor? {
             val (identity, approval) = profile
             val expectedVersion = TargetAppVersion(identity.versionName, identity.versionCode)
@@ -321,6 +322,7 @@ internal class CaptureProfileRegistry(private val clock: () -> Long = System::cu
             return MessageCollectionProfiles(listOf(scoped), clock).create(
                 identity, reviewRecordBytes, versionCurrent = { installedVersion() == expectedVersion },
                 openAttempt = { generation -> openAttempt(generation, approval, identity) }, capture = capture,
+                reject = reject,
             )
         }
     }

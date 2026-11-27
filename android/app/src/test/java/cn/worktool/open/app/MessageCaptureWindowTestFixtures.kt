@@ -44,11 +44,11 @@ internal fun MessageCollectionProfiles.createWithTestRoots(
     identity: MessageCalibrationIdentity,
     reviewRecord: ByteArray? = null,
     roots: () -> UiNode?,
-): VerifiedMessageExtractor? = create(identity, reviewRecord, versionCurrent = { true }, openAttempt = { CaptureObservationAttempt({ true }, { true }) }) { rootLease(roots) }
+): VerifiedMessageExtractor? = create(identity, reviewRecord, versionCurrent = { true }, openAttempt = { CaptureObservationAttempt({ true }, { true }) }, capture = { rootLease(roots) })
 
 internal fun CaptureProfileRegistry.ActiveCaptureProfile.extractorWithTestRoots(
     clock: () -> Long,
     installedVersion: () -> TargetAppVersion?,
     authorization: (MessageCaptureApproval, MessageCalibrationIdentity) -> Boolean,
     roots: () -> UiNode?,
-): VerifiedMessageExtractor? = extractor(clock, installedVersion, authorization, openAttempt = { _, _, _ -> CaptureObservationAttempt({ true }, { true }) }) { rootLease(roots) }
+): VerifiedMessageExtractor? = extractor(clock, installedVersion, authorization, openAttempt = { _, _, _ -> CaptureObservationAttempt({ true }, { true }) }, capture = { rootLease(roots) })

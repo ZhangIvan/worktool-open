@@ -13,7 +13,15 @@ internal class ContinuousMessageCollection(
     private val extractor: VerifiedMessageExtractor?,
     private val generation: () -> Long?,
     private val execute: (() -> Unit) -> Unit = { it() },
+    /** 提取器最近一次「跳过」的原因（由提取器在每个空返回前写入）；null = 尚无跳过。只含固定原因码，不含任何内容。 */
+    private val skipReason: CaptureSkipReason? = null,
 ) : AccessibilityEventSink {
+    @Volatile private var lastSkip: String? = null
+    @Volatile private var lastReject: String? = null
+    private fun renderNoOutput() {
+        diagnostic = listOfNotNull(lastSkip?.let { "跳过（$it）" }, lastReject?.let { "异常（$it）" })
+            .joinToString("；", prefix = "未产出：").ifEmpty { diagnostic }
+    }
     @Volatile private var closed = false
     @Volatile var diagnostic: String = "未就绪：消息事件与页面提取规则尚未校准"
         private set
@@ -29,10 +37,19 @@ internal class ContinuousMessageCollection(
     }
     private fun consume(profile:VerifiedMessageExtractor,event:AccessibilityEventSnapshot,observed:Long) {
         if(closed || generation()!=observed)return
-        val observation = try { profile.extract(event, observed) } catch (_: Exception) {
-            diagnostic = "未就绪：已校准提取器拒绝当前事件"
+        // 2026-11-27 真机端到端：旧文案把「抛异常」和「正常跳过」混为一谈且不指明原因，现场无法诊断。
+        // 现在异常带类型与检查点说明，跳过带提取器给出的原因码；都不包含任何消息内容。
+        val observation = try { profile.extract(event, observed) } catch (e: Exception) {
+            lastReject = "${e.javaClass.simpleName}: ${e.message}" + (e as? cn.worktool.open.feature.executor.runtime.QueryWindowRejected)
+                ?.let { " [query_window_v1:${it.reason.name}]" + (it.inventory?.let { inv -> " [${inv.diagnostic()}]" } ?: "") }.orEmpty()
+            renderNoOutput()
             return
-        } ?: return
+        } ?: run {
+            // 非会话窗口事件的跳过是高频噪声（内容变化事件携带控件类名），不得覆盖有意义的原因。
+            skipReason?.last?.let { if (!it.startsWith("event-shape")) lastSkip = it }
+            renderNoOutput()
+            return
+        }
         if (closed || generation() != observed) return
         if (observation.bean.type != 101 || !observation.attempt.submit(observation.bean)) {
             diagnostic = "未接纳：会话已变化或本地发送通道拒绝；不缓存、不补投"
@@ -42,3 +59,6 @@ internal class ContinuousMessageCollection(
     }
     fun close() { closed=true; diagnostic="已停止：消息事件订阅已撤销" }
 }
+
+/** 提取器与事件消费者之间传递「跳过原因」的只写读位（单线程消费；volatile 仅为可见性）。 */
+internal class CaptureSkipReason { @Volatile var last: String? = null }

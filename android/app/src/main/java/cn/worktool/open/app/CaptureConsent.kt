@@ -182,19 +182,27 @@ internal class CaptureConsent(
     private fun approved(scope: CaptureScope, review: String): Boolean =
         approvals[scope.id] == Approval(scope.fingerprint(identity, review), scope.expiresAt)
 
+    @Volatile private var lastDenial: String? = null
+    /** 最近一次 allowed/approvedScope 为假的原因码（固定字符串，不含内容）；诊断用。 */
+    fun denial(): String? = lastDenial
+
     @Synchronized fun allowed(current: Long?, a: MessageCaptureApproval, i: MessageCalibrationIdentity): Boolean =
         approvedScope(current, a, i) != null
 
     @Synchronized fun approvedScope(
         current: Long?, a: MessageCaptureApproval, i: MessageCalibrationIdentity,
     ): CaptureScope? {
-        if (!live(current)) return null
-        return scopes.singleOrNull {
+        if (!live(current)) { lastDenial = "lease-or-generation (active=$active leaseLeft=${if (leaseEnd == 0L) "none" else (leaseEnd - monotonic()).coerceAtLeast(0)}ms genMatch=${current == generation} currentNull=${current == null})"; return null }
+        val scope = scopes.singleOrNull {
             it.string("profileId") == a.profileId && it.string("profileHash") == i.assetSha256 &&
                 it.string("appVersion") == "${i.versionName}(${i.versionCode})" && it.title == a.title && it.roomType == a.roomType
-        }?.takeIf { scope ->
-            !scope.serverSpent && reviewFor(scope)?.let { it == a.reviewRecordSha256 && approved(scope, it) } == true
-        }
+        } ?: run { lastDenial = "scope-match (scopes=${scopes.size})"; return null }
+        if (scope.serverSpent) { lastDenial = "server-spent"; return null }
+        val review = reviewFor(scope) ?: run { lastDenial = "review-mismatch"; return null }
+        if (review != a.reviewRecordSha256) { lastDenial = "review-hash-mismatch"; return null }
+        if (!approved(scope, review)) { lastDenial = "not-approved (fingerprint/expiry differ from the local decision)"; return null }
+        lastDenial = null
+        return scope
     }
 
     fun subjectDigest(scope: CaptureScope, approval: MessageCaptureApproval): String =

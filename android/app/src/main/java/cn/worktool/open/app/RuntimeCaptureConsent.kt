@@ -171,9 +171,14 @@ internal class RuntimeCaptureConsent(
         val old=loop.withCaptureBoundary { epoch++;decisionEpoch++;taskGeneration++;consent.revokeAll();task.getAndSet(null) }
         old?.cancel()
     }
+    @Volatile private var lastDenial: String? = null
+    /** 最近一次 allowed() 为假的原因（controller-stopped 或 CaptureConsent.denial）；诊断用。 */
+    fun denial(): String? = lastDenial
     fun allowed(a:MessageCaptureApproval,i:MessageCalibrationIdentity):Boolean {
         val generation=loop.captureScopeGeneration()
-        return loop.withCaptureBoundary { !stopped && consent.allowed(generation,a,i) }
+        val ok = loop.withCaptureBoundary { !stopped && consent.allowed(generation,a,i) }
+        if (!ok) lastDenial = if (loop.withCaptureBoundary { stopped }) "controller-stopped" else "consent: ${consent.denial()}"
+        return ok
     }
     fun openAttempt(
         generation: Long,
