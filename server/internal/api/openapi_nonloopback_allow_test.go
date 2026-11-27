@@ -46,7 +46,7 @@ func nonLoopbackJSONServer(t *testing.T) string {
 
 // TestRobotInfoUpdateNonLoopbackCallbackGate（2026-11-26 独立审计补测）：
 // 兼容面 `/robot/robotInfo/update` 绑定回调地址时的 SR-09 闸门——Server.AllowNonLoopbackCallbacks
-// 为 false 时非 loopback 地址 403；为 true 时越过外网判定（应答探测可达即落库，不可达时只能是探测失败）。
+// 为 false 时非 loopback 地址 403；为 true 时放行并落库（该接口不做应答探测）。
 // 修 9c29bcf 之前，全仓库只有「默认拒绝」一侧的用例，开关打开后的行为没有任何测试。
 func TestRobotInfoUpdateNonLoopbackCallbackGate(t *testing.T) {
 	for _, tc := range []struct {
@@ -93,13 +93,10 @@ func TestRobotInfoUpdateNonLoopbackCallbackGate(t *testing.T) {
 				if err != nil || len(rows) != 1 || rows[0][0] != callbackURL {
 					t.Fatalf("放行后外网回调地址应落库: rows=%v err=%v", rows, err)
 				}
-			case http.StatusBadRequest:
-				if codeOf(t, env) != openapiUpstreamIllegalOp {
-					t.Fatalf("放行后若探测不可达只能是 400/%d（应答探测失败），实际 %d %v", openapiUpstreamIllegalOp, resp.StatusCode, env)
-				}
-				t.Logf("应答探测在本环境未通过（代理配置已被进程缓存），已验证越过外网判定")
 			default:
-				t.Fatalf("放行后不应再出现 %d: %v", resp.StatusCode, env)
+				// /robot/robotInfo/update 不做应答探测：放行后只能是 200 + code 0（2026-11-27 独立审计：
+				// 此前照搬绑定面测试写的「400 探测失败」分支是死分支，注释也有误导）。
+				t.Fatalf("放行后应 200/code 0，实际 %d %v", resp.StatusCode, env)
 			}
 		})
 	}

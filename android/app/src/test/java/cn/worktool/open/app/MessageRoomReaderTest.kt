@@ -182,6 +182,32 @@ class MessageRoomReaderTest {
         rejected(page(duplicateTitle = true), RoomReadRejection.SCOPE_UNCLEAR)
     }
 
+    // 审计补测（2026-11-27）：读取器结构检查能过、解析器却会拒绝的行必须被跳过，不能让整页丢失。
+    @Test fun rowsTheParserWouldRejectAreSkippedNotFatal() {
+        fun bodyOf(r: Node): Node = r.children.last().children[1].children[0]
+        val cases = listOf(
+            "blank" to row(content = ""),                                                  // 正文空白
+            "noText" to row().also { bodyOf(it).children[0] = Node("android.widget.TextView", null) },   // 正文节点无文本
+            "noName" to node("android.widget.FrameLayout").also { r ->                       // 发送者结构里没有文本
+                r.children += node("android.view.ViewGroup")
+                r.children += row().children.last()
+            },
+            "nestedList" to row().also { bodyOf(it).children += Node("androidx.recyclerview.widget.RecyclerView") },
+            "twoBodies" to row().also { r -> r.children.last().children[1].children += node("android.widget.RelativeLayout", Node("android.widget.TextView", "x")) },
+            "twoTexts" to row().also { bodyOf(it).children += Node("android.widget.TextView", "second") },
+            "manyNames" to row().also { r -> repeat(17) { r.children[0].children += Node("android.widget.TextView", "n") } },
+        )
+        for ((name, bad) in cases) {
+            val alone = MessageRoomReader.readRoom(page(rows = listOf(bad)))
+            assertTrue("$name 单独一页应无可采行: $alone",
+                alone is RoomReadResult.Rejected && alone.reason == RoomReadRejection.NO_INCOMING_ROW)
+            val mixed = MessageRoomReader.readRoom(page(rows = listOf(row("ok"), bad)))
+            assertTrue("$name 与正常行混排应只采正常行: $mixed", mixed is RoomReadResult.Verified && mixed.rows.size == 1)
+            // 被保留的行必须真的能被解析（过滤与解析同一判定）。
+            assertEquals(1, OriginalApkTextTreeProfile.parseVerifiedRows((mixed as RoomReadResult.Verified).rows).size)
+        }
+    }
+
     @Test fun utf8BudgetBoundariesForDisplayTitle() {
         assertTrue(MessageRoomReader.readRoom(page(title = "a".repeat(1024))) is RoomReadResult.Verified) // 1024 字符/字节边界通过
         assertTrue(MessageRoomReader.readRoom(page(title = "中".repeat(341) + "a")) is RoomReadResult.Verified) // 1024 UTF-8 字节边界通过

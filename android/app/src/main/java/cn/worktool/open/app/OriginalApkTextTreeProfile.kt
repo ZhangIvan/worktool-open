@@ -42,6 +42,14 @@ internal object OriginalApkTextTreeProfile {
         check(rows.size in 1..100) { "Unsupported row count" }
         return rows.asReversed().map { parseRow(it, spec) }
     }
+    /**
+     * 单行解析探针：与 [parseRow] 完全同一套规则，任何不满足都返回 null（不抛）。
+     * [cn.worktool.open.app.MessageRoomReader.readRoom] 用它决定哪些行可采——过滤与解析必须是同一判定，
+     * 否则「读取器认为可采、解析器却抛异常」的行会让整页在异常路径上丢失（2026-11-27 独立审计发现）。
+     */
+    fun tryParseRow(row: UiNode, spec: RoomPageStructure = RoomPageStructure.SYNTHETIC_UNCALIBRATED): SubMessageBean? =
+        runCatching { parseRow(row, spec) }.getOrNull()
+
     private fun parseRow(row:UiNode,spec: RoomPageStructure):SubMessageBean {
         val children=children(row)
         val outer=children.filter { it.className==spec.bubbleContainerClass }.singleOrNull() ?: error("Unsupported message direction")

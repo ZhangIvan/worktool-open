@@ -5,12 +5,12 @@ import cn.worktool.open.core.accessibility.tree.UiNode
 /**
  * D-prep（CALIBRATION-READINESS 路径 D 离线先行骨架，SYSTEM-ACCEPTANCE-PLAN P1）：
  * readRoom 纯函数组件——输入脱敏结构描述（[RoomPageStructure]），输出会话显示标题
- * + 六类拒绝原因（[RoomReadRejection]）。
+ * + 七类拒绝原因（[RoomReadRejection]）。
  *
  * 消费方式对齐 [MessageCollectionProfiles]：生产侧 `ApprovedMessageTextProfile.readRoom`
  * 形状为 `(UiNode)->RoomReadResult.Verified?`（null=Unverified conversation），且在消息正文遍历前
  * 被调用两次（事件窗校验后一次、发布前窗口/房间稳定性复查一次）。本骨架把 null 细化为
- * 六类拒绝（计划 D：自己/系统/媒体/加载/窗口切换/scope 不明），CALIBRATION-C 步骤 C 的
+ * 七类拒绝（计划 D：自己/系统/媒体/加载/窗口切换/scope 不明/无可采行），CALIBRATION-C 步骤 C 的
  * 真实脱敏树到达后仅替换 [RoomPageStructure] 中的结构常数，同一测试骨架复用。
  *
  * 范围纪律：输出只能是 display_title_class（显示标题类，按类包含当前与未来同名房间，
@@ -24,16 +24,16 @@ import cn.worktool.open.core.accessibility.tree.UiNode
  * 现状 status=uncalibrated-production-disabled，仅含源方法哈希，不含结构常数。
  */
 internal enum class RoomReadRejection {
-    /** 自己：行首非入站标记类（外发方向行，仅收件方向在校准范围内）。 */
+    /** 自己：行首非入站标记类（外发方向行，仅收件方向在校准范围内）——该行跳过。 */
     OUTGOING_ROW,
 
-    /** 系统：行结构非会话气泡行（无唯一气泡外层/缺发送者结构，如系统提示、时间分隔行）。 */
+    /** 系统：行结构非会话气泡行（无唯一气泡外层/缺发送者结构，如系统提示、时间分隔行）——该行跳过。 */
     SYSTEM_ROW,
 
-    /** 媒体：正文区内出现媒体类节点（非纯文本正文）。 */
+    /** 媒体：正文区内出现媒体类节点（非纯文本正文）——该行跳过。 */
     MEDIA_ROW,
 
-    /** 加载：页面含进度指示，或标题/正文为占位文本（如“解析中”）。 */
+    /** 加载：页面含进度指示或标题为占位文本 → 整页拒绝；正文为占位文本 → 该行跳过。 */
     LOADING_TREE,
 
     /** 窗口切换：根包名/窗口号缺失或与校准常量/注入期望不符（非消息页窗口）。 */
@@ -72,7 +72,7 @@ internal data class RoomPageStructure(
     val bodyContainerClass: String,
     /** 正文容器相对气泡外层的深度。 */
     val bodyDepth: Int,
-    /** 正文区媒体类节点（出现即“媒体”拒绝）。 */
+    /** 正文区媒体类节点（出现即该行跳过）。 */
     val mediaClass: String,
     /** 加载指示类（任意位置出现即“加载”拒绝）。 */
     val loadingClass: String,
@@ -88,7 +88,7 @@ internal data class RoomPageStructure(
     val roomType: Int,
     /** 显示标题 UTF-8 预算（与 MessageCollectionProfiles 的 title 1024 预算对齐）。 */
     val titleUtf8Budget: Int,
-    /** 占位标题/正文文本集合（出现归“加载”拒绝）。 */
+    /** 占位标题/正文文本集合（标题为占位 → 整页拒绝；正文为占位 → 该行跳过）。 */
     val placeholderTexts: Set<String>,
     /** 行数预算上限。 */
     val maxRows: Int,
@@ -210,7 +210,12 @@ internal object MessageRoomReader {
         // 真实页面上采集因此基本不会触发。现在：页面上只要存在入向纯文本行就采集，其余行跳过不采。
         // 这在批准范围（「可见入向文本快照」）之内，只会少采、不会多采；页级检查（窗口/加载指示/
         // 唯一列表/行数/标题）保持不变。一条可采行都没有 → NO_INCOMING_ROW，不产出。
-        val capturable = rows.filter { verifyRow(it, spec) == null }
+        // 两个判定缺一不可：verifyRow 做读取器自己的结构检查（含行内嵌套列表）；tryParseRow 保证解析器
+        // 一定能解析该行（正文非空且有文本、发送者有名字、行头唯一、子节点可读）。只用其中一个，
+        // 就会出现「读取器放行、解析器抛异常」的行，异常在上层被吞 → 整页不产出（2026-11-27 独立审计发现）。
+        val capturable = rows.filter {
+            verifyRow(it, spec) == null && OriginalApkTextTreeProfile.tryParseRow(it, spec) != null
+        }
         if (capturable.isEmpty()) {
             return RoomReadResult.Rejected(
                 RoomReadRejection.NO_INCOMING_ROW,
@@ -261,6 +266,7 @@ internal object MessageRoomReader {
         val bodyNodes = descendants(body)
         if (bodyNodes.any { it.className == spec.mediaClass })
             return RoomReadResult.Rejected(RoomReadRejection.MEDIA_ROW, "正文含媒体节点")
+        // 不可达分支（防御）：页级检查已保证整棵树没有加载指示类节点，先于逐行。
         if (bodyNodes.any { it.className == spec.loadingClass })
             return RoomReadResult.Rejected(RoomReadRejection.LOADING_TREE, "正文含加载指示")
         val textNodes = bodyNodes.filter { it.className == spec.displayTitleClass }
