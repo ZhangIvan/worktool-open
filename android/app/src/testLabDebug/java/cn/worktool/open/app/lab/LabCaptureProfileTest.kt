@@ -11,6 +11,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -82,6 +83,20 @@ class LabCaptureProfileTest {
         assertEquals(1, spec.bodyDepth)
         assertEquals("android.widget.ImageView", spec.inboundAvatarClass)
         assertEquals(3, spec.bodyDepthWithAvatar)
+    }
+
+    @Test
+    fun acceptanceModeFollowsTheInstalledMaterialSource() {
+        // 只有装入了材料来源（带采集标题的构建）才走产品配对路径；未带属性的 lab 构建保持原回路。
+        val before = BundledCaptureProfiles.materialSource
+        try {
+            BundledCaptureProfiles.materialSource = null
+            assertFalse(LabCaptureProfile.acceptanceMode())
+            BundledCaptureProfiles.materialSource = LabCaptureProfile.overrideFor("合成验收群")
+            assertTrue(LabCaptureProfile.acceptanceMode())
+        } finally {
+            BundledCaptureProfiles.materialSource = before
+        }
     }
 
     @Test

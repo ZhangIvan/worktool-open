@@ -77,6 +77,9 @@ internal object LabCaptureProfile {
     fun overrideFor(title: String): BundledCaptureProfiles.CaptureMaterialSource? =
         title.trim().takeIf { it.isNotEmpty() }?.let { BundledCaptureProfiles.CaptureMaterialSource(bundle(it), loader(it)) }
 
+    /** 验收模式 = 本进程已装入采集材料来源（只有带采集标题属性的构建才会非空）。 */
+    fun acceptanceMode(): Boolean = BundledCaptureProfiles.materialSource != null
+
     fun install(context: Context) {
         val title = runCatching { context.getString(R.string.wt_lab_capture_title) }.getOrDefault("")
         BundledCaptureProfiles.materialSource = overrideFor(title)

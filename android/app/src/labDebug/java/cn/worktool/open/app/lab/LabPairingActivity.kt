@@ -172,6 +172,23 @@ class LabPairingActivity : Activity() {
             wsPath = response.wsPath,
             pairedSigningPublicKeyHex = signingKey.publicHex,
         )
+        if (LabCaptureProfile.acceptanceMode()) {
+            // 采集验收模式（2026-11-27，仅带采集档案的验收构建）：改走**产品配对路径**。
+            // SessionRuntime.start(…, pairedCrypto=…) 建立的是「带会话密钥、归运行时所有」的会话——
+            // 采集控制器与采集订阅由运行时装配。配对页自建的 lab 回路两者都没有：真机实证主界面报
+            // 「尚无运行会话」；而运行时冷恢复的会话没有密钥（设计如此），报「不可同步：需要已确认的加密会话」。
+            // 产品版 PairingActivity 就是这条路径；此处只多了一步回写主界面读取的服务器地址。
+            val pairedCrypto = cn.worktool.open.app.PairedSessionCrypto.derive(credentials, host, ephemeralPair.private)
+            cn.worktool.open.app.persistPairedCredentials(AndroidKeystoreCredentialStore(this), credentials) {
+                AppSettings(this).serverAddress = host
+                check(AppSettings(this).serverAddress == host) { "Paired endpoint commit unconfirmed" }
+            }
+            val started = cn.worktool.open.app.SessionRuntimeHolder.get(applicationContext)
+                .start(credentials, host, replacePendingAfterPairing = true, pairedCrypto = pairedCrypto)
+            check(started) { "runtime refused the paired session start" }
+            log("采集验收模式：加密会话已交运行时启动（含采集控制器）；本页不再自建回路")
+            return
+        }
         cn.worktool.open.app.persistPairedCredentials(AndroidKeystoreCredentialStore(this), credentials)
         log("凭据已加密落盘（AndroidKeystore，SR-05/G5）")
 
