@@ -114,7 +114,7 @@ func TestV2OutOfRangeTypeResultIsConsumed(t *testing.T) {
 	if _, err := a.hub.DispatchQueued(context.Background(), m.deviceID); err != nil {
 		t.Fatalf("dispatch: %v", err)
 	}
-	frame := c.readFrame() // akjkkvomand frame
+	frame := c.readFrame() // command frame
 	if meta, _ := frame.V2Meta(); meta.CommandID != res.CommandID {
 		t.Fatalf("指令帧 commandId = %s, want %s", meta.CommandID, res.CommandID)
 	}

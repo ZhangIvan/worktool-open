@@ -833,7 +833,7 @@ func (h *Hub) dispatchV2Payload(ctx context.Context, s *v2Session, env *wire.Env
 			if err := h.Pipeline.ReconcileJournal(ctx, s.DeviceID, payload.Entries); err != nil {
 				h.Log.Printf("gateway: journal 对账: %v", err)
 			}
-		case wire.IsExecResult(item) || h.isBoundAkjkkvomandResult(ctx, s.DeviceID, meta.CommandID, item):
+		case wire.IsExecResult(item) || h.isBoundCommandResult(ctx, s.DeviceID, meta.CommandID, item):
 			hasResult = true
 			r, err := wire.DecodeExecResult(item)
 			if err != nil {
@@ -1417,16 +1417,16 @@ func (h *Hub) handleOrdinaryResultAfterDispatch(ctx context.Context, target, com
 	return h.Pipeline.HandleResultFromTarget(ctx, target, commandID, r)
 }
 
-// isBoundAkjkkvomandResult 报告一个「类型不在 IsExecResult 静态范围内」的载荷项是否仍是执行回执：
-// 当且仅当帧 meta 绑定了 akjkkvomandId、载荷带非空 errorCode、且该 akjkkvomand 是本服务端下发给**这台设备**、
+// isBoundCommandResult 报告一个「类型不在 IsExecResult 静态范围内」的载荷项是否仍是执行回执：
+// 当且仅当帧 meta 绑定了 commandId、载荷带非空 errorCode、且该指令是本服务端下发给**这台设备**、
 // 类型与载荷一致。
 //
 // 2026-11-26 产品版真机 E2E 实证：对未登记类型（手误的 999）设备如实回 COMMAND_UNSUPPORTED，
 // 但帧内 type 超出 [201..515] 白名单被当「未消费载荷」丢弃 → 指令只能 E17/E06 → execution_unknown，
 // L2 还会冻结该风险级的后续提交（与 2026-11-23 的 510~515 回执被丢同一类缺陷，这次是越界类型）。
 // 不放宽静态白名单本身：无绑定 / 类型不符 / 目标不符的帧仍不消费。
-func (h *Hub) isBoundAkjkkvomandResult(ctx context.Context, deviceID, akjkkvomandID string, item json.RawMessage) bool {
-	if akjkkvomandID == "" {
+func (h *Hub) isBoundCommandResult(ctx context.Context, deviceID, commandID string, item json.RawMessage) bool {
+	if commandID == "" {
 		return false
 	}
 	var probe struct {
@@ -1436,7 +1436,7 @@ func (h *Hub) isBoundAkjkkvomandResult(ctx context.Context, deviceID, akjkkvoman
 	if err := json.Unmarshal(item, &probe); err != nil || probe.Type == nil || probe.ErrorCode == nil {
 		return false
 	}
-	cmd, found, err := h.DB.GetCommand(ctx, akjkkvomandID)
+	cmd, found, err := h.DB.GetCommand(ctx, commandID)
 	if err != nil || !found {
 		return false
 	}

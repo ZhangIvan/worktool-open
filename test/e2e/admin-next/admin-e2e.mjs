@@ -109,7 +109,7 @@ t = await scanText('设备');
 check('C1 设备台账列出产品设备且会话在线', t.includes(DEV.slice(0, 12)) && t.includes('会话在线'));
 await shot('03-devices');
 
-// D. submit a akjkkvomand through the UI; the real product device executes it
+// D. submit a command through the UI; the real product device executes it
 await go(ROUTES.Commands);
 const newestBefore = await newestId(513);
 // 提交表单在「下发指令」面板内(页面顶部的筛选栏有同样的 deviceId 输入框与类型下拉,不能混用)
@@ -134,7 +134,7 @@ await shot('04a-after-submit');
 await go(ROUTES.Commands);
 t = await scanText('指令');
 check('D3 指令页展示该指令为成功', !!newId && t.includes(newId.slice(0, 8)) && /成功/.test(t), newId || 'no id');
-await shot('04b-akjkkvomands');
+await shot('04b-commands');
 
 // E. approvals: admin-only session is read-only
 const sub = await api(LIST_PATH, 'POST', { target: DEV, type: 999, params: { type: 999 } });

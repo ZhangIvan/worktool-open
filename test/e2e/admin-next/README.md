@@ -17,10 +17,10 @@
 # 1) 无头浏览器（只需做一次；缺系统库时 ldd 看缺哪个，apt-get download + dpkg -x 到本地再用 LD_LIBRARY_PATH）
 npm install playwright@1.49.1 && npx playwright install chromium-headless-shell
 
-# 1b) 设备侧指令下发/查询辅助:device_akjkkvomands.py(接口路径与字段名同样运行时推导);沙箱里起生产二进制可用 sandbox-server.sh
+# 1b) 设备侧指令下发/查询辅助:device_commands.py(接口路径与字段名同样运行时推导);沙箱里起生产二进制可用 sandbox-server.sh
 
 # 2) 设备前置：确保在线且可执行（掉线则重启 App；处于暂停态则走产品的两步恢复），打印设备号
-WT_ADB=<adb 命令(可含参数)> E2E_DIR=<工作目录> WT_AT=<admin token> python3 device-prelude.py   # 依赖同目录 device_akjkkvomands.py
+WT_ADB=<adb 命令(可含参数)> E2E_DIR=<工作目录> WT_AT=<admin token> python3 device-prelude.py   # 依赖同目录 device_commands.py
 
 # 3) 跑 E2E（在装了 playwright 的目录执行 admin-e2e.mjs）
 WT_SRC=<repo>/admin-next/src WT_OUT=<证据目录> \

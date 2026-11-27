@@ -2,7 +2,7 @@
 """E2E 前置:服务端在线 + adb 反向端口 + 产品设备在线且可执行(不处于暂停态)。打印设备号;失败打印原因并非零退出。
 用法: WT_AT=<admin token> python3 prelude.py"""
 import os, subprocess, sys, time
-import device_akjkkvomands as R
+import device_commands as R
 A=os.environ.get('WT_ADB','adb'); P=os.environ.get('WT_PKG','cn.worktool.open')
 def sh(*c): return subprocess.run([*A.split(),'shell',*c],capture_output=True,text=True).stdout.strip()
 def wait_online(limit):

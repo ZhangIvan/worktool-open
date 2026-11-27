@@ -17,7 +17,7 @@ if [ -z "${WT_BIN:-}" ]; then
   WT_BIN="$(ls -t "$REPO"/local-private/build/wtos-linux-amd64-* 2>/dev/null | grep -v '\.sha256$' | head -n 1 || true)"
 fi
 [ -n "${WT_BIN:-}" ] && [ -x "$WT_BIN" ] || { echo "FATAL: server binary not found (set WT_BIN)"; exit 2; }
-NAME="${WT_BIN##*/}"; COMM="${NAME:0:15}" # process akjkkvamm names are truncated to 15 characters
+NAME="${WT_BIN##*/}"; COMM="${NAME:0:15}" # process names (comm) are truncated to 15 characters
 # shellcheck disable=SC2206
 ARGS=(-listen "127.0.0.1:$PORT" -tls-cert "$E2E_DIR/tls/e2e.crt" -tls-key "$E2E_DIR/tls/e2e.key"
       -db "$E2E_DIR/e2e.db" -admin-ui "$UI" -callback-url "http://127.0.0.1:8464/cb"

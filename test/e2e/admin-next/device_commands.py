@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""run_akjkkvomands.py -- submit akjkkvomands to the product device through the production server; one line per result.
-usage: WT_AT=<admin token> WT_APT=<approver token> python3 run_akjkkvomands.py '<json plan>'   plan item: [type, params, approve?]
+"""run_commands.py -- submit commands to the product device through the production server; one line per result.
+usage: WT_AT=<admin token> WT_APT=<approver token> python3 run_commands.py '<json plan>'   plan item: [type, params, approve?]
 """
 import json, os, ssl, sys, time, urllib.request, urllib.error
 CTX=ssl.create_default_context(); CTX.check_hostname=False; CTX.verify_mode=ssl.CERT_NONE
@@ -58,4 +58,4 @@ if __name__=='__main__':
         key=[e for e in edges if e in ('E02','E04','E05','E09','E10','E11','E15','E17')]
         print('%-4s %s %-19s ec=%-7s edges=%s %s' % (typ, str(rec[CID])[:8], st, ec, ','.join(key), reason), flush=True)
         out.append(rec)
-    json.dump(out, open(os.path.join(os.environ.get('E2E_DIR', '.'), 'e2e-akjkkvomands.json'), 'w'), ensure_ascii=False, indent=1)
+    json.dump(out, open(os.path.join(os.environ.get('E2E_DIR', '.'), 'e2e-commands.json'), 'w'), ensure_ascii=False, indent=1)
