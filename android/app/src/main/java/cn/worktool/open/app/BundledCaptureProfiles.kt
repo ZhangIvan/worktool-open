@@ -30,11 +30,17 @@ internal data class CaptureProfileLoad(
 internal object BundledCaptureProfiles {
     // No approved capture calibration has been supplied. Server grants cannot fill this slot.
     private val reviewed: BundledCaptureProfile? = null
+    /**
+     * 运行时覆盖位（2026-11-27）：**只有 lab 源集的采集验收装配会设置**（见 labDebug 的 LabCaptureProfile）。
+     * 生产装配从不设置 → 恒为 null → 走 [reviewed]（当前为 null，采集关闭）。
+     * 它不是生产启用开关：正式启用必须走 reviewed-device-calibration 材料入包 + 评审。
+     */
+    @Volatile internal var reviewedOverride: BundledCaptureProfile? = null
     private const val descriptor = "message-text-original-profile.json"
     private const val maxAssetBytes = 64 * 1024
 
     fun load(context: Context, clock: () -> Long): CaptureProfileLoad =
-        load(reviewed, { installedTargetAppVersion(context) }, { name ->
+        load(reviewedOverride ?: reviewed, { installedTargetAppVersion(context) }, { name ->
             context.assets.open(name).use { it.readBounded() }
         }, clock)
 

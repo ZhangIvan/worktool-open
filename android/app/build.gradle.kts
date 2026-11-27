@@ -273,6 +273,41 @@ val wtGenerateLabReliablePlaneRes = tasks.register<GenerateLabReliablePlaneRes>(
     outputDirectory.set(layout.buildDirectory.dir("generated/labReliablePlaneRes"))
 }
 
+// 采集验收装配位（2026-11-27）：-PworktoolLabCaptureTitle=<会话显示标题>（或环境变量
+// WORKTOOL_LAB_CAPTURE_TITLE）→ labDebug 变体生成 wt_lab_capture_title；未带属性或其他变体为空串
+// = lab 的 LabCaptureProfile.install 不装载任何采集档案。产品变体永远读不到非空值，
+// BundledCaptureProfiles 的生产默认（reviewed=null → 采集关闭）逐字不变。
+// 用途：真机采集验收——在拿到真人入向样本后复核校准常数并跑端到端；不是生产启用开关。
+abstract class GenerateLabCaptureTitleRes : DefaultTask() {
+    @get:Input
+    abstract val captureTitle: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val dir = outputDirectory.dir("values").get().asFile
+        dir.mkdirs()
+        val title = captureTitle.get().replace("&", "&amp;").replace("<", "&lt;").replace("'", "\\'")
+        File(dir, "wt_lab_capture_title.xml").writeText(
+            """
+            |<?xml version="1.0" encoding="utf-8"?>
+            |<resources>
+            |    <string name="wt_lab_capture_title" translatable="false">$title</string>
+            |</resources>
+            """.trimMargin(),
+        )
+    }
+}
+
+val wtGenerateLabCaptureTitleRes = tasks.register<GenerateLabCaptureTitleRes>("wtGenerateLabCaptureTitleRes") {
+    captureTitle.set(providers.gradleProperty("worktoolLabCaptureTitle")
+        .orElse(providers.environmentVariable("WORKTOOL_LAB_CAPTURE_TITLE"))
+        .orElse(""))
+    outputDirectory.set(layout.buildDirectory.dir("generated/labCaptureTitleRes"))
+}
+
 androidComponents {
     onVariants(selector().withBuildType("labDebug")) { variant ->
         variant.sources.res?.addGeneratedSourceDirectory(
@@ -286,6 +321,10 @@ androidComponents {
         variant.sources.res?.addGeneratedSourceDirectory(
             wtGenerateLabReliablePlaneRes,
             GenerateLabReliablePlaneRes::outputDirectory,
+        )
+        variant.sources.res?.addGeneratedSourceDirectory(
+            wtGenerateLabCaptureTitleRes,
+            GenerateLabCaptureTitleRes::outputDirectory,
         )
     }
 }

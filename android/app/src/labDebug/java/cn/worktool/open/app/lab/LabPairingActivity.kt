@@ -78,6 +78,8 @@ class LabPairingActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_lab_pairing)
+        // 采集验收装配位（仅 labDebug）：-PworktoolLabCaptureTitle 非空时装载一次性验收档案；默认空=不装。
+        LabCaptureProfile.install(applicationContext)
         findViewById<Button>(R.id.lab_recovery).setOnClickListener {
             startActivity(android.content.Intent(this, LabRecoveryHistoryActivity::class.java))
         }
