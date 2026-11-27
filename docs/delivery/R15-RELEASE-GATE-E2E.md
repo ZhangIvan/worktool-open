@@ -369,9 +369,18 @@ BRANCH 2620 / 3193 = **82.1%**（原 2350 / 3193）。`core:protocol` 用例 351
 3. 产品版装机（临时 CA 法）配对 → 服务端 grant → 设备本机同意 → 真机采集落到服务端 → 管理台观察页可见。
 4. 283 再建在这条通道上（仅未读会话补拉）。
 
-端到端机件已核对存在：服务端 `capture_scope_v1` 控制帧（`internal/gateway/capture_scope.go`，要求非可靠面的
-加密 v2 会话）、管理台 `POST /api/v1/admin/message-observations/grants`（字段须与设备档案一致）、设备端
-主界面「采集同意」对话框（`MainActivity.showCaptureConsent`）。
+端到端机件（11-27 逐一核对，含沙箱实测）：
+
+| 环节 | 状态 | 依据 |
+|------|------|------|
+| 服务端带采集旗标启动 | 沙箱实测通过 | `-enable-query-retention -enable-message-observations -message-observation-policy incoming-text-snapshot-24h-v1`：令牌签发、`/readyz` 200 |
+| 服务端授权范围 | 接口在；**有一条此前没登记的部署前提** | `capture_scope_v1` 控制帧（非可靠面的加密 v2 会话）；建授权要求「设备已配对（可信所有者）**且该机器人已登记 type-11（消息）回调接收器**」——沙箱实测：未配对设备查上下文 → 409 `CAPTURE_APPROVAL_UNAVAILABLE`；观察页显示 `approval_required`、0 条。请求体字段很严（所有者三元组、回调绑定 id/版本、审批引用、范围、有效期、captureMode） |
+| 设备端校准档案激活 | **此前不可能**（写死 null）→ 已补 lab 装配位 | `-PworktoolLabCaptureTitle=<会话标题>` → lab 变体装载一次性验收档案，走生产同一条装配路径；产品默认不变。测试 5 例通过 |
+| 设备端同意 | 接口在 | 主界面「采集同意」对话框（`MainActivity.showCaptureConsent`） |
+| **正向的采集产出** | **未验证** | 没有真人入向纯文本样本；端到端正向一步仍无法跑 |
+
+所以「授权 → 同意 → 采集落库」的完整链路现在**只差样本**：拿到后，lab 装配位 + 沙箱服务端（采集旗标 +
+type-11 回调）+ 配对 + 授权 + 同意，即可一次跑通。
 
 ### 9.4 设备侧说明
 
