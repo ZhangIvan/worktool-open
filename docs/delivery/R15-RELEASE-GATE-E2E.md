@@ -474,6 +474,12 @@ ViewGroup（例如时间头容器），发送者结构会取错——这正是�
 `server.revision` 记录了它）；证据 `local-private/evidence/2026-11-27/admin-actions/`（结果 JSON、14 张截图、导出
 样本、`run.log`、服务端日志）。`typecheck` 与生产构建通过。
 
+**独立复跑**（2026-11-27 12:32，主会话；不沿用分身留下的任何产物）：在 `b47c21e` 上重新 `npm run build` 出 `dist`、
+重新 `go build` 出服务端二进制（结果 JSON 的 `server.version=e2e-rerun`、`revision=b47c21e`），再跑同一脚本：
+**60/60**，0 页面异常、0 脚本错误、2 个预期内的失败请求（采集未启用的 503 与刻意制造的回调探测 400）。证据
+`local-private/evidence/2026-11-27/admin-actions-rerun/`。这是两次独立运行，但跑的是同一份脚本——脚本本身的盲区
+（见下面「未覆盖」）两次都一样。
+
 **变异验证**（证明这组断言真的会红）：①把队列改回读 `rows`——收紧后的类型让它直接成为**编译错误**；用类型断言
 绕过后 E2E 在 Q1 / Q1b 红并中止；②把审批列改回读不到类型——A1 红（58/59）。证据在
 `…/admin-actions-mutation/`、`…/admin-actions-mutation-approvals/`（这两次变异跑在加入 R0 之前的脚本版本上）。
