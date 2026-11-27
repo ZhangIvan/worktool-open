@@ -326,13 +326,13 @@ BRANCH 2620 / 3193 = **82.1%**（原 2350 / 3193）。`core:protocol` 用例 351
 - **514 / 510 不纳入 v0.1.0**（依赖的注册表开关与管理台提交有组合冲突，产品层未解耦）。
 - **v0.1.0 不带 283**（§8.3）。
 
-### 8.5 候选发布件（构建自最终 HEAD `3236f1d`，其后只有文档提交）
+### 8.5 候选发布件（构建自最终 HEAD `d7e6667`，其后只有文档提交）
 
 | 件（`local-private/build/`） | sha256 | 说明 |
 |------------------------------|--------|------|
-| `release/worktool-open-server-3236f1d-linux-amd64.tar.gz` | `03abf701…13ef3a` | Linux 部署包：服务端 + `wt-backup` + 管理台前端 + 部署脚本 + `REVISION`。由 `scripts/release/build-release.sh` 在**干净检出**上产出，出包前自动跑部署包自测（38 项通过） |
-| `release/wtos-windows-amd64-3236f1d.exe` | `94e7bfe5…de3d826` | Windows 单文件（同配方） |
-| `app-release-signed-3236f1d.apk` | `7f8fa3cc…a9bcf` | 正式密钥签名，v2 + v3，证书指纹 `8d3aab9f…13ab`，零 lab 内容 |
+| `release/worktool-open-server-d7e6667-linux-amd64.tar.gz` | `01f20dcb…0f8bb5` | Linux 部署包：服务端 + `wt-backup` + 管理台前端 + 部署脚本 + `REVISION`。由 `scripts/release/build-release.sh` 在**干净检出**上产出，出包前自动跑部署包自测（38 项通过） |
+| `release/wtos-windows-amd64-d7e6667.exe` | `efdaaa8a…3d98b4` | Windows 单文件（同配方） |
+| `app-release-signed-d7e6667.apk` | `9288954a…c099c9` | 正式密钥签名，v2 + v3，证书指纹 `8d3aab9f…13ab`，零 lab 内容 |
 
 三件都**没有注入版本号**（尚未打标签，`/server-version` 如实上报 `unknown`）。打 `v0.1.0` 标签时用
 `scripts/release/build-release.sh --version v0.1.0` 重新出服务端包；APK 的 `versionName` 是 0.1.0，已在这份包里。
