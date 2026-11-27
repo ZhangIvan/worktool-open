@@ -31,8 +31,8 @@ import kotlinx.serialization.json.put
  * 这**不是生产启用开关**：档案的身份是 `lab-acceptance`，材料在运行时生成而非入包评审；
  * 正式启用必须走 reviewed-device-calibration 材料入包 + 所有者评审。
  *
- * 已知缺口：读取结构的入向骨架按**机器人回复行**建模（发送者头部在前、无头像）。拿到真人发送的
- * 纯文本入向样本后须复核 [spec] 的常数——若真人行首子节点是头像，`inboundMarkerClass` 要改。
+ * 入向骨架已按真人样本校准（2026-11-27）：真人行首子节点是头像（`inboundAvatarClass`），正文深度 3；
+ * 机器人行仍是「发送者头部在前、正文深度 1」。两种都认。
  */
 internal object LabCaptureProfile {
     const val PROFILE_ID = "lab-acceptance-wecom-5_0_13-84802"
@@ -55,6 +55,8 @@ internal object LabCaptureProfile {
         inboundMarkerClass = "android.view.ViewGroup",
         bodyContainerClass = "android.widget.RelativeLayout",
         bodyDepth = 1,
+        inboundAvatarClass = "android.widget.ImageView", // 真人行：头像在气泡外层首子节点（2026-11-27 真机探针）
+        bodyDepthWithAvatar = 3,                          // 真人行正文在 内容列 > 包装 > 正文 之下
         mediaClass = "android.widget.ImageView",
         loadingClass = "android.widget.ProgressBar",
         senderStructureClass = "android.view.ViewGroup",

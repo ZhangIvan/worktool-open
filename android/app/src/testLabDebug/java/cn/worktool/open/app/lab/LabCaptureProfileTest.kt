@@ -63,6 +63,16 @@ class LabCaptureProfileTest {
     }
 
     @Test
+    fun specRecognisesBothIncomingSkeletons() {
+        // 2026-11-27 真人样本：只认机器人行骨架会把真人消息当出向行跳过。验收档案必须同时校准两种骨架。
+        val spec = LabCaptureProfile.spec()
+        assertEquals("android.view.ViewGroup", spec.inboundMarkerClass)
+        assertEquals(1, spec.bodyDepth)
+        assertEquals("android.widget.ImageView", spec.inboundAvatarClass)
+        assertEquals(3, spec.bodyDepthWithAvatar)
+    }
+
+    @Test
     fun descriptorClaimsReviewedAndBindsTheOriginalSourceSubset() {
         val descriptor = Json.parseToJsonElement(LabCaptureProfile.descriptorBytes().toString(Charsets.UTF_8)).jsonObject
         assertEquals("reviewed-device-calibration", descriptor["status"]!!.jsonPrimitive.content)

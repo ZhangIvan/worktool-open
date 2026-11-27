@@ -40,7 +40,9 @@ internal object OriginalApkTextTreeProfile {
         spec: RoomPageStructure = RoomPageStructure.SYNTHETIC_UNCALIBRATED,
     ): List<SubMessageBean> {
         check(rows.size in 1..100) { "Unsupported row count" }
-        return rows.asReversed().map { parseRow(it, spec) }
+        // 行序约定（2026-11-27 真人样本校准）：按页面呈现顺序报告，即时间顺序（旧在上、新在下）。
+        // 此前的 asReversed() 没有任何测试或文档依据（209cb45 引入），对真实页面会把快照变成「最新在前」。
+        return rows.map { parseRow(it, spec) }
     }
     /**
      * 单行解析探针：与 [parseRow] 完全同一套规则，任何不满足都返回 null（不抛）。
@@ -50,11 +52,57 @@ internal object OriginalApkTextTreeProfile {
     fun tryParseRow(row: UiNode, spec: RoomPageStructure = RoomPageStructure.SYNTHETIC_UNCALIBRATED): SubMessageBean? =
         runCatching { parseRow(row, spec) }.getOrNull()
 
+    /**
+     * 行内唯一的气泡外层（[RoomPageStructure.bubbleContainerClass]）；读取器的行过滤与解析共用。
+     * 任一子节点读不到 → null（不下结论）。
+     */
+    internal fun bubbleOuter(row: UiNode, spec: RoomPageStructure): UiNode? =
+        readableKids(row)?.filter { it.className == spec.bubbleContainerClass }?.singleOrNull()
+
+    /**
+     * 入向判定（2026-11-27 真人样本校准，证据见测试资源 group-chat-incoming-human-structure-probe.txt）。
+     * 企微 5.0.13 的入向行有两种骨架，都以「气泡外层的第一个子节点」区分方向：
+     * - 真人行：首子节点是**头像**（[RoomPageStructure.inboundAvatarClass]），其后是内容列
+     *   （发送者头部 + 正文）。校准为 null 时不认这种骨架。
+     * - AI/机器人行：首子节点是**发送者头部**（[RoomPageStructure.inboundMarkerClass]），没有头像。
+     * 出向行的头像恒在行末、首子节点是内容容器，两种都不满足。
+     * 返回 true=带头像的入向行，false=带头部的入向行，null=不是入向行（含子节点读不到）。
+     * 方向只决定「要不要继续看这一行」；能否采仍由发送者结构、正文唯一、无媒体等后续检查决定。
+     */
+    internal fun inboundKind(outer: UiNode, spec: RoomPageStructure): Boolean? {
+        if (outer.childCount < 2) return null
+        val kids = readableKids(outer) ?: return null
+        val first = kids.firstOrNull() ?: return null
+        if (first.className == spec.inboundMarkerClass) return false
+        val avatar = spec.inboundAvatarClass ?: return null
+        if (first.className != avatar || kids.count { it.className == avatar } != 1) return null
+        return true
+    }
+
+    /**
+     * 正文容器：在校准深度上唯一的 [RoomPageStructure.bodyContainerClass] 节点。
+     * 带头像的入向行用 [RoomPageStructure.bodyDepthWithAvatar]（真人为 3：头像在外层首子节点，
+     * 正文在「内容列 > 包装 > 正文」之下）；带头部的行用 [RoomPageStructure.bodyDepth]。
+     */
+    internal fun bodyContainer(outer: UiNode, spec: RoomPageStructure, avatarInbound: Boolean): UiNode? {
+        val depth = if (avatarInbound) (spec.bodyDepthWithAvatar ?: return null) else spec.bodyDepth
+        var level = listOf(outer)
+        repeat(depth) { level = level.flatMap { readableKids(it) ?: return null } }
+        return level.filter { it.className == spec.bodyContainerClass }.singleOrNull()
+    }
+
+    /** 子节点；任一读不到 → null（与解析器原来的「Unreadable node」同一含义，只是不抛）。 */
+    private fun readableKids(node: UiNode): List<UiNode>? {
+        val out = ArrayList<UiNode>(node.childCount)
+        for (i in 0 until node.childCount) out += node.childAt(i) ?: return null
+        return out
+    }
+
     private fun parseRow(row:UiNode,spec: RoomPageStructure):SubMessageBean {
         val children=children(row)
         val outer=children.filter { it.className==spec.bubbleContainerClass }.singleOrNull() ?: error("Unsupported message direction")
-        check(outer.childCount>=2 && outer.childAt(0)?.className==spec.inboundMarkerClass) { "Only received rows supported" }
-        val body=atDepth(outer,spec.bodyDepth).filter { it.className==spec.bodyContainerClass }.singleOrNull() ?: error("Ambiguous text body")
+        val avatarInbound=inboundKind(outer,spec) ?: error("Only received rows supported")
+        val body=bodyContainer(outer,spec,avatarInbound) ?: error("Ambiguous text body")
         val contents=descendants(body,spec)
         check(contents.none { it.className==spec.loadingClass || it.className==spec.mediaClass }) { "Loading or nontext body" }
         val text=contents.filter { it.className==spec.displayTitleClass }.singleOrNull()?.text ?: error("Nontext body")

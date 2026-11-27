@@ -66,7 +66,7 @@ internal data class RoomPageStructure(
     val listClass: String,
     /** 行气泡外层容器类（每行必须恰一个）。 */
     val bubbleContainerClass: String,
-    /** 入站方向标记：气泡外层首子节点类（收件行头像位）。 */
+    /** 入站方向标记：气泡外层首子节点类（AI/机器人行 = 发送者头部；真人行见 [inboundAvatarClass]）。 */
     val inboundMarkerClass: String,
     /** 正文容器类。 */
     val bodyContainerClass: String,
@@ -105,6 +105,18 @@ internal data class RoomPageStructure(
      * 会话身份仍然只取该节点的显示文本（display_title_class），不读任何身份字段。
      */
     val displayTitleId: String? = null,
+    /**
+     * 带头像的入向行（真人消息）：气泡外层首子节点是该类（头像 ImageView）时也判入向。
+     * 2026-11-27 真机样本实证：企微 5.0.13 的真人行 = [头像, 内容列(发送者头部, 正文), 空尾]，
+     * 与机器人行（[发送者头部, 正文]，无头像）不同；只认 [inboundMarkerClass] 会把真人行当成出向行跳过。
+     * null = 不认这种骨架（合成/旧校准的默认，行为不变）。出向行的头像恒在行末，且没有发送者结构，不会被放进来。
+     */
+    val inboundAvatarClass: String? = null,
+    /**
+     * 带头像入向行的正文容器相对气泡外层的深度（真人行为 3）。[inboundAvatarClass] 非空时必须一并校准，
+     * 否则这类行按「正文容器≠1」跳过。
+     */
+    val bodyDepthWithAvatar: Int? = null,
 ) {
     companion object {
         /**
@@ -254,14 +266,15 @@ internal object MessageRoomReader {
         if (outers.size != 1)
             return RoomReadResult.Rejected(RoomReadRejection.SYSTEM_ROW, "行气泡外层数=${outers.size}")
         val outer = outers.first()
-        if (outer.childCount < 2 || outer.childAt(0)?.className != spec.inboundMarkerClass)
-            return RoomReadResult.Rejected(RoomReadRejection.OUTGOING_ROW, "行首非入站标记")
+        // 方向与正文定位走解析器的同一组函数（2026-11-27 第二轮审计的教训：两处各写一份必然漂移）。
+        val avatarInbound = OriginalApkTextTreeProfile.inboundKind(outer, spec)
+            ?: return RoomReadResult.Rejected(RoomReadRejection.OUTGOING_ROW, "行首非入站标记")
         val rowNodes = descendants(row)
         if (rowNodes.any { OriginalApkTextTreeProfile.supportsList(it.className) })
             return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "获准行内存在嵌套列表")
         if (rowNodes.none { it.className == spec.senderStructureClass })
             return RoomReadResult.Rejected(RoomReadRejection.SYSTEM_ROW, "缺发送者结构")
-        val body = atDepth(outer, spec.bodyDepth).filter { it.className == spec.bodyContainerClass }.singleOrNull()
+        val body = OriginalApkTextTreeProfile.bodyContainer(outer, spec, avatarInbound)
             ?: return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "正文容器≠1")
         val bodyNodes = descendants(body)
         if (bodyNodes.any { it.className == spec.mediaClass })
@@ -298,9 +311,6 @@ internal object MessageRoomReader {
         fun visit(node: UiNode) { out += node; children(node).forEach { visit(it) } }
         visit(root); return out
     }
-
-    private fun atDepth(node: UiNode, depth: Int): List<UiNode> =
-        if (depth == 0) listOf(node) else children(node).flatMap { atDepth(it, depth - 1) }
 
     /** 与 MessageCollectionProfiles.withinUtf8 同语义：字符数与 UTF-8 字节数都不得超预算。 */
     private fun withinUtf8(value: String, max: Int) =
