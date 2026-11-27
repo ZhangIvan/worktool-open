@@ -31,18 +31,41 @@ internal object BundledCaptureProfiles {
     // No approved capture calibration has been supplied. Server grants cannot fill this slot.
     private val reviewed: BundledCaptureProfile? = null
     /**
-     * 运行时覆盖位（2026-11-27）：**只有 lab 源集的采集验收装配会设置**（见 labDebug 的 LabCaptureProfile）。
-     * 生产装配从不设置 → 恒为 null → 走 [reviewed]（当前为 null，采集关闭）。
-     * 它不是生产启用开关：正式启用必须走 reviewed-device-calibration 材料入包 + 评审。
+     * 一份完整的采集材料来源：档案包（校准结构 + 签署）**连同**描述档/复核记录的字节来源。
+     * 二者必须成对——2026-11-27 真机端到端抓到：只换档案包、字节仍从 APK 资产读时，读到的是入包的
+     * 「未校准」描述档，设备报「采集描述档尚未完成实机校准」，而单测因为走的是带自定义加载器的
+     * 内部重载而全绿。
      */
-    @Volatile internal var reviewedOverride: BundledCaptureProfile? = null
+    internal data class CaptureMaterialSource(
+        val bundle: BundledCaptureProfile,
+        val loadAsset: (String) -> ByteArray,
+    )
     private const val descriptor = "message-text-original-profile.json"
     private const val maxAssetBytes = 64 * 1024
 
+    /**
+     * 运行时材料来源（2026-11-27）：**只有 lab 源集的采集验收装配会设置**（见 labDebug 的 LabCaptureProfile）。
+     * 生产装配从不设置 → 恒为 null → 走 [reviewed] + APK 资产（当前都为空/未校准，采集关闭）。
+     * 它不是生产启用开关：正式启用必须走 reviewed-device-calibration 材料入包 + 评审。
+     */
+    @Volatile internal var materialSource: CaptureMaterialSource? = null
+
     fun load(context: Context, clock: () -> Long): CaptureProfileLoad =
-        load(reviewedOverride ?: reviewed, { installedTargetAppVersion(context) }, { name ->
+        loadWith(materialSource, { installedTargetAppVersion(context) }, { name ->
             context.assets.open(name).use { it.readBounded() }
         }, clock)
+
+    /** 设备入口的唯一实现：材料来源与档案包成对使用；来源为空时走生产默认（APK 资产）。 */
+    internal fun loadWith(
+        source: CaptureMaterialSource?,
+        installed: () -> TargetAppVersion?,
+        defaultLoadAsset: (String) -> ByteArray,
+        clock: () -> Long,
+    ): CaptureProfileLoad {
+        val bundle = source?.bundle ?: reviewed
+        val loadAsset = source?.loadAsset ?: defaultLoadAsset
+        return load(bundle, installed, loadAsset, clock)
+    }
 
     internal fun load(
         bundle: BundledCaptureProfile?,

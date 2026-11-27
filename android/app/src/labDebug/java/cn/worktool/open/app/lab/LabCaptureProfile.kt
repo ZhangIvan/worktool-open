@@ -73,12 +73,13 @@ internal object LabCaptureProfile {
         displayTitleId = "o6j",
     )
 
-    /** 标题为空白 → 不装任何档案（lab 构建未带属性时的默认行为）。 */
-    fun overrideFor(title: String): BundledCaptureProfile? = title.trim().takeIf { it.isNotEmpty() }?.let { bundle(it) }
+    /** 标题为空白 → 不装任何材料（lab 构建未带属性时的默认行为）。非空 → 档案包 + 运行时材料来源成对提供。 */
+    fun overrideFor(title: String): BundledCaptureProfiles.CaptureMaterialSource? =
+        title.trim().takeIf { it.isNotEmpty() }?.let { BundledCaptureProfiles.CaptureMaterialSource(bundle(it), loader(it)) }
 
     fun install(context: Context) {
         val title = runCatching { context.getString(R.string.wt_lab_capture_title) }.getOrDefault("")
-        BundledCaptureProfiles.reviewedOverride = overrideFor(title)
+        BundledCaptureProfiles.materialSource = overrideFor(title)
     }
 
     fun bundle(title: String, roomType: Int = 3): BundledCaptureProfile {
@@ -91,11 +92,16 @@ internal object LabCaptureProfile {
         return BundledCaptureProfile(TARGET, CaptureInstallOrigin.DeviceCalibrated(spec, signOff))
     }
 
-    /** 与生产同一条装配路径（[BundledCaptureProfiles.load] 的内部重载），只换材料来源。 */
+    /**
+     * 与设备入口同一条路径（[BundledCaptureProfiles.loadWith]）：材料来源走 lab 的运行时字节；
+     * 默认加载器传入「读 APK 资产」——来源若没有把加载器一并带上，就会落到入包的未校准描述档。
+     */
     fun load(title: String, installed: TargetAppVersion?, clock: () -> Long): CaptureProfileLoad =
-        BundledCaptureProfiles.load(bundle(title), { installed }, loader(title), clock)
+        BundledCaptureProfiles.loadWith(overrideFor(title), { installed }, { name ->
+            java.io.File("src/main/assets/$name").readBytes()   // 测试里模拟 APK 资产（入包的未校准描述档）
+        }, clock)
 
-    private fun loader(title: String): (String) -> ByteArray = { name ->
+    fun loader(title: String): (String) -> ByteArray = { name ->
         when (name) {
             DESCRIPTOR_ASSET -> descriptorBytes()
             MessageCaptureReviewValidator.expectedFileName(PROFILE_ID) -> reviewBytes(title, 3)

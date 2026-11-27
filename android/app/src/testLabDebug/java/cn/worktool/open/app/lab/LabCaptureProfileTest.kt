@@ -3,6 +3,7 @@
  */
 package cn.worktool.open.app.lab
 
+import cn.worktool.open.app.BundledCaptureProfiles
 import cn.worktool.open.app.CaptureInstallOrigin
 import cn.worktool.open.app.CaptureProfileAvailability
 import cn.worktool.open.app.TargetAppVersion
@@ -57,9 +58,20 @@ class LabCaptureProfileTest {
     @Test
     fun blankTitleInstallsNothing() {
         assertNull(LabCaptureProfile.overrideFor("   "))
-        val installed = LabCaptureProfile.overrideFor(" 合成验收群 ")!!
-        assertEquals(LabCaptureProfile.PROFILE_ID, (installed.origin as CaptureInstallOrigin.DeviceCalibrated).signOff.profileId)
-        assertEquals(target, installed.version)
+        val bundle = LabCaptureProfile.overrideFor(" 合成验收群 ")!!.bundle
+        assertEquals(LabCaptureProfile.PROFILE_ID, (bundle.origin as CaptureInstallOrigin.DeviceCalibrated).signOff.profileId)
+        assertEquals(target, bundle.version)
+    }
+
+    @Test
+    fun bundleWithoutItsOwnBytesFallsBackToTheUncalibratedAsset() {
+        // 2026-11-27 真机端到端抓到的缺口：装配位只换档案包、字节仍从 APK 资产读 → 读到入包的未校准描述档，
+        // 设备报「采集描述档尚未完成实机校准」。此前的单测走带自定义加载器的内部重载，所以全绿。
+        val orphan = BundledCaptureProfiles.CaptureMaterialSource(LabCaptureProfile.overrideFor("合成验收群")!!.bundle) { name ->
+            java.io.File("src/main/assets/$name").readBytes()
+        }
+        val load = BundledCaptureProfiles.loadWith(orphan, { target }, { _: String -> error("unused") }, now)
+        assertEquals(CaptureProfileAvailability.UNREVIEWED_DESCRIPTOR, load.availability)
     }
 
     @Test
