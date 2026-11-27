@@ -1,22 +1,31 @@
-// 66 条管理路由的端点函数(R8-C2 契约层)。
-// 分组注释与 server/internal/admin/admin.go Register() 一一对应;字段以 types.ts 为准。
-import { api } from './client'
+// 管理路由的端点函数(R8-C2 契约层)。
+// 分组注释与 server/internal/admin/admin.go Register() 一一对应。
+// 2026-11-27 契约对齐:此前次要面靠「双键兜底 + 宽松类型」承接,列表键与写入体字段
+// 读错时界面只是静默显示空表/「—」或必然 400。现按各 handler 的解码结构与 writeJSON
+// 形状逐面收紧:列表键 queue / jobs / batches / callbacks / logs / events / entries /
+// tokens / approvals;写入体字段名与必填项见各函数注释(出处=handler 源码)。
+import { api, apiText } from './client'
 import type {
   ApprovalRow,
   AuditLogRow,
   BatchRow,
-  CallbackConfig,
+  CallbackBinding,
   CallbackLogRow,
+  CallbackProbe,
+  CaptureGrantContext,
   CatalogEntry,
   CommandDetail,
   CommandItem,
+  CommandResultRow,
   CronJob,
   Device,
   ExecutionLogRow,
+  GuardSettingsBody,
   Loose,
   Overview,
   PairingCodeIssued,
   QueueRow,
+  RotatedToken,
   ServerVersion,
   SettingsSnapshot,
   TokenRow,
@@ -35,8 +44,8 @@ export const getCatalog = () => api<{ commands: CatalogEntry[]; statusLegend?: R
 export const getDevices = () => api<{ devices: Device[]; count: number }>(`${B}/devices`)
 export const deviceAction = (deviceId: string, action: 'pause' | 'resume' | 'unbind') =>
   api<Loose>(`${B}/devices/${deviceId}/${action}`, { method: 'POST' })
-export const issuePairingCode = (body?: Loose) =>
-  api<PairingCodeIssued>(`${B}/pairing-codes`, { method: 'POST', body: body ?? {} })
+/** POST /pairing-codes:请求体无参数(空体或无字段对象);响应 {pairingCode, expiresAt, ttlSeconds}。 */
+export const issuePairingCode = () => api<PairingCodeIssued>(`${B}/pairing-codes`, { method: 'POST' })
 export const putDeviceRuntimeWindow = (deviceId: string, body: Loose) =>
   api<Loose>(`${B}/settings/device/${deviceId}/runtime-window`, { method: 'PUT', body })
 
@@ -47,26 +56,46 @@ export type CommandQuery = {
   target?: string
   limit?: number
   offset?: number
-  dryRun?: string
 }
 export const getCommands = (q: CommandQuery = {}) =>
   api<{ commands: CommandItem[]; total?: number; count?: number } & Loose>(`${B}/commands`, { query: q })
-// 服务端详情为嵌套形态 {akjkkvomand:{…}, events:[…], results:[…]}（同 GET /admin/akjkkvomands/{id}）。
-// 2026-11-26 无头浏览器 E2E 发现：此前把嵌套响应原样当成 CommandDetail 返回，详情抽屉读的
-// d.state / d.target / d.createdAtMs / d.type 全是 undefined → 字段一律显示「—」，且
+// 服务端详情为嵌套形态 {command:{…}, events:[…], results:[…]}(console.go handleCommandDetail)。
+// 2026-11-26 无头浏览器 E2E 发现:此前把嵌套响应原样当成 CommandDetail 返回,详情抽屉读的
+// d.state / d.target / d.createdAtMs / d.type 全是 undefined → 字段一律显示「—」,且
 // `unknown = d.state === 'execution_unknown'` 恒假 → E15 人工裁决面板永不出现。
-// 这里拍平为抽屉使用的形态；对已是扁平的响应同样成立。
+// 这里拍平为抽屉使用的形态;对已是扁平的响应同样成立。
+// 2026-11-27:不再靠「值里哪个像指令」的启发式挑内层对象,直接取 `command` 键;
+// 设备执行码由 results 中最近一条 exec_result 的 payload.errorCode 推导(详情接口不直接下发)。
 export const getCommandDetail = async (commandId: string): Promise<CommandDetail> => {
   const raw = await api<Loose>(`${B}/commands/${commandId}`)
-  const values = raw && typeof raw === 'object' && !Array.isArray(raw) ? Object.values(raw) : []
-  const inner = values.find(
-    (v): v is Record<string, unknown> =>
-      !!v && typeof v === 'object' && !Array.isArray(v) && ('state' in v || Object.keys(v).some((k) => /Id$/.test(k))),
-  )
-  if (!inner) return raw as unknown as CommandDetail
-  const idKey = Object.keys(inner).find((k) => /Id$/.test(k) && !/approval|idempotency|event|session|device/i.test(k))
-  const id = idKey ? (inner[idKey] as string | undefined) : undefined
-  return { ...inner, commandId: id ?? commandId, events: (raw.events as CommandDetail['events']) ?? inner.events, results: (raw.results as CommandDetail['results']) ?? inner.results } as unknown as CommandDetail
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw as unknown as CommandDetail
+  const nested = raw.command
+  const inner = (
+    nested && typeof nested === 'object' && !Array.isArray(nested) ? nested : raw
+  ) as Record<string, unknown>
+  const events = (Array.isArray(raw.events) ? raw.events : inner.events) as CommandDetail['events'] | undefined
+  const results = (Array.isArray(raw.results) ? raw.results : inner.results) as CommandResultRow[] | undefined
+  let errorCode: number | null | undefined
+  let lastError: string | undefined
+  for (const r of results ?? []) {
+    const p = r?.payload
+    // 与列表 handleCommands 的口径同源:携带数字码的行参与「最新」竞争,0 显式表示成功 → null,
+    // 不携带码的行不改变已得值。
+    if (r?.kind === 'exec_result' && p && typeof p === 'object' && 'errorCode' in p) {
+      const code = Number(p.errorCode)
+      errorCode = Number.isFinite(code) && code !== 0 ? code : null
+    }
+    if (typeof r?.lastError === 'string' && r.lastError !== '') lastError = r.lastError
+  }
+  const own = inner.commandId
+  return {
+    ...inner,
+    commandId: typeof own === 'string' && own !== '' ? own : commandId,
+    events,
+    results,
+    errorCode,
+    lastError,
+  } as CommandDetail
 }
 export const getCommandQueryResult = (commandId: string) =>
   api<Loose>(`${B}/commands/${commandId}/query-result`)
@@ -93,18 +122,22 @@ export const resolveCommand = (commandId: string, basis: string, approverToken?:
   })
 
 // —— 队列面 ——
-export const getQueue = (q: { target?: string } = {}) => api<{ rows?: QueueRow[] } & Loose>(`${B}/queue`, { query: q })
+/** GET /queue:列表键是 `queue`(console.go handleQueueList),返回全部目标的排队指令。 */
+export const getQueue = () => api<{ queue?: QueueRow[]; count?: number } & Loose>(`${B}/queue`)
 export const queuePriority = (commandId: string) =>
   api<Loose>(`${B}/queue/${commandId}/priority`, { method: 'POST' })
-export const queueRemove = (commandId: string) => api<Loose>(`${B}/queue/${commandId}`, { method: 'DELETE' })
-export const queueClear = (target?: string) =>
-  api<Loose>(`${B}/queue`, { method: 'DELETE', query: target ? { target } : undefined })
-// 服务端必填 ?target=（deviceId 或 v1:robotId），缺省 400——见 state/target.tsx
+export const queueRemove = (commandId: string) =>
+  api<Loose>(`${B}/queue/${commandId}`, { method: 'DELETE' })
+/** DELETE /queue 是**按目标**清空:?target= 必填,缺省 400 INVALID_TARGET(console.go handleQueueClear)。 */
+export const queueClear = (target: string) =>
+  api<Loose>(`${B}/queue`, { method: 'DELETE', query: { target } })
+/** 清队记录对账同样必填 ?target=;空记录 = 没有服务端清队证据。 */
 export const getQueueClears = (target: string) => api<Loose>(`${B}/queue/clears`, { query: { target } })
 
 // —— 审批面(approver 令牌决议,结构性消灭自批)——
+/** GET /approvals?status=:列表键是 `approvals`;项是**扁平**的 type/target(admin.go approvalItem)。 */
 export const getApprovals = (q: { status?: string } = {}) =>
-  api<{ rows?: ApprovalRow[]; approvals?: ApprovalRow[] } & Loose>(`${B}/approvals`, { query: q })
+  api<{ approvals?: ApprovalRow[]; status?: string; count?: number } & Loose>(`${B}/approvals`, { query: q })
 export const decideApproval = (approvalId: string, decision: 'approve' | 'reject', reason?: string, approverToken?: string) =>
   api<Loose>(`${B}/approvals/${approvalId}/decision`, {
     method: 'POST',
@@ -113,40 +146,80 @@ export const decideApproval = (approvalId: string, decision: 'approve' | 'reject
   })
 
 // —— 定时任务 ——
-export const getCronJobs = () => api<{ jobs?: CronJob[]; rows?: CronJob[] } & Loose>(`${B}/cron-jobs`)
-export const createCronJob = (body: Loose) => api<Loose>(`${B}/cron-jobs`, { method: 'POST', body })
-export const previewCronJob = (q: { cronExpr?: string; timezone?: string }) =>
+export const getCronJobs = () => api<{ jobs?: CronJob[]; count?: number } & Loose>(`${B}/cron-jobs`)
+/**
+ * 创建(cron_admin.go handleCronJobCreate):{name, target, type, params|payload, cronExpr,
+ * timezone?, approvalId?, actor?, idempotencyKey?};无 riskClass(恒按类型分级)。
+ * 载荷合成与单发指令同式:{type:N, ...params}。
+ */
+export const createCronJob = (body: {
+  name: string
+  target: string
+  type: number
+  params?: Record<string, unknown>
+  cronExpr: string
+  timezone?: string
+  approvalId?: string
+}) => api<Loose>(`${B}/cron-jobs`, { method: 'POST', body })
+/** 预览只收 ?expr=&limit=(服务端不认 cronExpr/timezone 参数)。 */
+export const previewCronJob = (q: { expr: string; limit?: number }) =>
   api<Loose>(`${B}/cron-jobs/preview`, { query: q })
-export const updateCronJob = (jobId: string, body: Loose) => api<Loose>(`${B}/cron-jobs/${jobId}`, { method: 'PUT', body })
+export const updateCronJob = (jobId: string, body: Loose) =>
+  api<Loose>(`${B}/cron-jobs/${jobId}`, { method: 'PUT', body })
 export const setCronJobEnabled = (jobId: string, enabled: boolean) =>
   api<Loose>(`${B}/cron-jobs/${jobId}/enabled`, { method: 'POST', body: { enabled } })
-export const deleteCronJob = (jobId: string) => api<Loose>(`${B}/cron-jobs/${jobId}`, { method: 'DELETE' })
+export const deleteCronJob = (jobId: string) =>
+  api<Loose>(`${B}/cron-jobs/${jobId}`, { method: 'DELETE' })
 
 // —— 批次 ——
-export const getBatches = () => api<{ rows?: BatchRow[]; batches?: BatchRow[] } & Loose>(`${B}/batches`)
-export const getBatch = (batchId: string) => api<BatchRow>(`${B}/batches/${batchId}`)
-export const submitBatch = (batchId: string) => api<Loose>(`${B}/batches/${batchId}/submit`, { method: 'POST' })
-export const cancelBatch = (batchId: string) => api<Loose>(`${B}/batches/${batchId}/cancel`, { method: 'POST' })
+export const getBatches = () => api<{ batches?: BatchRow[]; count?: number; total?: number } & Loose>(`${B}/batches`)
+export const getBatch = (batchId: string) => api<Loose>(`${B}/batches/${batchId}`)
+export const submitBatch = (batchId: string) =>
+  api<Loose>(`${B}/batches/${batchId}/submit`, { method: 'POST' })
+export const cancelBatch = (batchId: string) =>
+  api<Loose>(`${B}/batches/${batchId}/cancel`, { method: 'POST' })
 
-// —— 回调 ——
-export const getCallbacks = () => api<CallbackConfig | { rows?: CallbackConfig[] } & Loose>(`${B}/callbacks`)
-export const saveCallbacks = (body: Loose, method: 'POST' | 'PUT' = 'PUT') =>
+// —— 回调(按机器人绑定;console.go handleCallbacks*)——
+/** GET /callbacks:列表键是 `callbacks`,每行 {robotId, target, type, typeName, callbackUrl, enabled}。 */
+export const getCallbacks = () => api<{ callbacks?: CallbackBinding[]; count?: number } & Loose>(`${B}/callbacks`)
+/**
+ * POST = 新增/覆盖同 (robotId, type);PUT = 仅更新已存在。
+ * 请求体恰为 {robotId, type, callBackUrl}(DisallowUnknownFields;没有密钥字段——
+ * 签名密钥是服务端启动参数 -callback-secret)。目标须以 200 + application/json 应答探测;
+ * 默认仅 loopback,外网须服务端 -allow-nonloopback-callback 放行。
+ */
+export const bindCallback = (body: { robotId: string; type: number; callBackUrl: string }, method: 'POST' | 'PUT') =>
   api<Loose>(`${B}/callbacks`, { method, body })
-export const testCallback = () => api<Loose>(`${B}/callbacks/test`, { method: 'POST' })
+/** DELETE /callbacks?robotId=&type= */
+export const deleteCallback = (robotId: string, type: number) =>
+  api<Loose>(`${B}/callbacks`, { method: 'DELETE', query: { robotId, type } })
+/** 探测不落库;请求体 {callBackUrl}(与绑定同口径:200 + application/json,3s 超时)。 */
+export const testCallback = (callBackUrl: string) =>
+  api<CallbackProbe>(`${B}/callbacks/test`, { method: 'POST', body: { callBackUrl } })
 export const getCallbackLogs = (q: { status?: string } = {}) =>
-  api<{ rows?: CallbackLogRow[]; logs?: CallbackLogRow[] } & Loose>(`${B}/callbacks/logs`, { query: q })
+  api<{ logs?: CallbackLogRow[]; count?: number } & Loose>(`${B}/callbacks/logs`, { query: q })
 
 // —— 日志 / 审计 ——
+/** 执行轨迹:列表键是 `events`;行里是 edge/fromState/toState/event,没有 state。 */
 export const getExecutionLogs = (q: { commandId?: string; target?: string; limit?: number; offset?: number } = {}) =>
-  api<{ rows?: ExecutionLogRow[]; events?: ExecutionLogRow[] } & Loose>(`${B}/logs/executions`, { query: q })
+  api<{ events?: ExecutionLogRow[]; count?: number } & Loose>(`${B}/logs/executions`, { query: q })
+/** 审计台账:列表键是 `entries`;操作者键是 `subject`。 */
 export const getAuditLogs = (q: { kind?: string; limit?: number; offset?: number } = {}) =>
-  api<{ rows?: AuditLogRow[]; entries?: AuditLogRow[] } & Loose>(`${B}/logs/audit`, { query: q })
-export const auditExportUrl = (format: 'jsonl' | 'csv') => `${B}/audit/export?format=${format}`
+  api<{ entries?: AuditLogRow[]; count?: number } & Loose>(`${B}/logs/audit`, { query: q })
+/**
+ * 审计导出(jsonl/csv):服务端只认 Authorization 头(admin.go authenticateBearer),
+ * 浏览器原生 <a href> 带不上令牌(此前恒 401)→ 经 fetch 取正文,界面侧再落成下载。
+ */
+export const auditExport = (format: 'jsonl' | 'csv') => apiText(`${B}/audit/export?format=${format}`, { timeoutMs: 60000 })
 
-// —— 采集观测(message-observations)——
+// —— 采集观测(message-observations;均须 ?target=,未启用时 503)——
 export const getObservations = (q: Loose = {}) => api<Loose>(`${B}/message-observations`, { query: q })
 export const getObservationBody = (eventId: string) => api<Loose>(`${B}/message-observations/${eventId}/body`)
 export const getCaptureGrants = (target: string) => api<Loose>(`${B}/message-observations/grants`, { query: { target } })
+/** 授权上下文:当前可信归属 + 已登记的 type11 接收器 + validUntil 上限(建授权的模板来源)。 */
+export const getCaptureGrantContext = (target: string) =>
+  api<CaptureGrantContext>(`${B}/message-observations/grants/context`, { query: { target } })
+/** 建授权:字段集由 sqlite.CaptureGrantRequest 严格约束(拒未知字段),模板见 Capture.tsx。 */
 export const createCaptureGrant = (body: Loose) =>
   api<Loose>(`${B}/message-observations/grants`, { method: 'POST', body })
 export const revokeCaptureGrant = (grantId: string) =>
@@ -154,21 +227,31 @@ export const revokeCaptureGrant = (grantId: string) =>
 
 // —— 设置 / 治理 ——
 export const getSettings = () => api<SettingsSnapshot>(`${B}/settings`)
-export const putGuardSettings = (body: Loose) => api<Loose>(`${B}/settings/guard`, { method: 'PUT', body })
-export const putEncryptionSettings = (body: Loose) =>
+/** PUT /settings/guard 只收 {l1WindowSeconds, l1MaxPerTx, whitelistDefaultDeny}(拒未知字段:
+ *  GET 快照里的 source / configState 是服务端维护的投影,不得回传)。 */
+export const putGuardSettings = (body: GuardSettingsBody) =>
+  api<Loose>(`${B}/settings/guard`, { method: 'PUT', body })
+export const putEncryptionSettings = (body: { enabled: boolean }) =>
   api<Loose>(`${B}/settings/encryption`, { method: 'PUT', body })
 export const putEventCallbackSettings = (body: Loose) =>
   api<Loose>(`${B}/settings/event-callbacks`, { method: 'PUT', body })
 export const resetBreaker = () => api<Loose>(`${B}/breaker/reset`, { method: 'POST' })
-export const putBreakerSettings = (body: Loose) => api<Loose>(`${B}/settings/breaker`, { method: 'PUT', body })
+export const putBreakerSettings = (body: Loose) =>
+  api<Loose>(`${B}/settings/breaker`, { method: 'PUT', body })
 export const getRisk = (type: string) => api<Loose>(`${B}/risk/${type}`)
 export const getWhitelist = () => api<Loose>(`${B}/whitelist`)
 export const whitelistOp = (method: 'POST' | 'DELETE', body?: Loose) =>
   api<Loose>(`${B}/whitelist`, { method, body })
-export const getTokens = () => api<{ rows?: TokenRow[]; tokens?: TokenRow[] } & Loose>(`${B}/tokens`)
-export const rotateToken = (prefix: string) => api<Loose>(`${B}/tokens/${prefix}/rotate`, { method: 'POST' })
+export const getTokens = () => api<{ tokens?: TokenRow[]; count?: number } & Loose>(`${B}/tokens`)
+/**
+ * POST /tokens/{tokenHashPrefix}/rotate:前缀须为 8..64 位小写 hex(与列表的 hashPrefix8 同口径);
+ * 新令牌原文**仅此一次**在响应的 token 字段返回——调用方必须当场展示给操作者。
+ * admin/approver 令牌不得经此轮换(403 SCOPE_FORBIDDEN)。
+ */
+export const rotateToken = (tokenHashPrefix: string) =>
+  api<RotatedToken>(`${B}/tokens/${tokenHashPrefix}/rotate`, { method: 'POST' })
 
-// —— 机器人注册表 ——
+// —— 机器人注册表(契约层已备,界面未做)——
 export const getRobots = () => api<Loose>(`${B}/robots`)
 export const putRobotBinding = (robotId: string, body: Loose) =>
   api<Loose>(`${B}/robots/${robotId}/binding`, { method: 'POST', body })

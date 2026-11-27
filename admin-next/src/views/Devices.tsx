@@ -1,4 +1,6 @@
 // 设备台账:列表 + 暂停/恢复/解绑 + 配对码签发 + 详情抽屉。
+// 2026-11-27 契约对齐(admin.go pairingCodeResponse):配对码响应是 {pairingCode, expiresAt, ttlSeconds},
+// 没有 expiresInMs(此前有效期后缀永不显示)。
 import { useMemo, useState } from 'react'
 import { deviceAction, getDevices, issuePairingCode } from '../api/endpoints'
 import type { Device, PairingCodeIssued } from '../api/types'
@@ -110,7 +112,11 @@ export default function Devices() {
       {pairing && (
         <div className="notice">
           新配对码:<b className="paircode">{pairing.pairingCode}</b>
-          {pairing.expiresInMs ? <span className="muted">(有效期 {Math.round(pairing.expiresInMs / 1000)}s)</span> : null}
+          {pairing.ttlSeconds ? (
+            <span className="muted" data-testid="pairing-ttl">
+              (有效期 {pairing.ttlSeconds}s{pairing.expiresAt ? `,至 ${fmtMs(pairing.expiresAt)}` : ''})
+            </span>
+          ) : null}
           <div className="field-hint">App 配对面填:服务器地址 + 此码;单次有效,泄露即作废。</div>
           <button className="btn btn-sm btn-ghost" style={{ marginTop: 6 }} onClick={() => setPairing(null)}>收起</button>
         </div>

@@ -13,7 +13,7 @@
 | 端 | 现在能不能发 | 还差什么 |
 |----|--------------|----------|
 | 服务端 | **可以发**：代码 + 部署包都已就绪并自测（候选件见 §7.3、§8.2） | 上线只差资源：**一台云主机 + 一个域名**。拿到后我来部署并做真机验收（§8.2） |
-| 管理台 admin-next | **代码可以**（浏览器 E2E 37/37）；但**此前在生产上是打不开的**（见 §3.2） | 随服务端部署包一起发布（管理台前端在包里）。按 11-20 的裁决（管理端推翻重做、新功能只进 admin-next），**部署包只带 admin-next**；旧版单文件留在仓库作对照，不再随包分发 |
+| 管理台 admin-next | **主链路代码可以**（浏览器 E2E 37/37）。**11-27 更正**：二级页面的操作按钮此前从未被点过，静态对照 + 真点击 E2E 发现 15 处界面与接口不符，已修并补 60 例 E2E（见 §11）；主链路 37 例需择机重跑。此前在生产上是打不开的（见 §3.2） | 随服务端部署包一起发布（管理台前端在包里）。按 11-20 的裁决（管理端推翻重做、新功能只进 admin-next），**部署包只带 admin-next**；旧版单文件留在仓库作对照，不再随包分发 |
 | 客户端 App（产品版） | **候选包已用正式密钥签出**（v2+v3，证书指纹与入库指纹一致，§8.1） | 发布前只剩两件只有你能做的事：①把密钥**离线备份并登记**（丢了，已装用户就无法升级安装）；②把四个签名 secret 填进 GitHub Actions（一条命令，§8.1）。版本域：发布说明声明「企微 5.0.13（84802）实测」；503 的页面导航对未校准版本直接不出结果，更高版本 App 会标红提示（是提示，不是拦截） |
 
 修CI 之前 HEAD 上有 **5 处确定性失败**（都不是偶发），本次全部修复并验证：服务端 2 处、Android 2 处、仓库级
@@ -30,7 +30,7 @@ gateway 983 + 584 例；store/sqlite 531 例。gateway 连跑 3 次 0 失败。
 修复前（HEAD b5a6765）的确定性失败：
 - `internal/gateway` 7 例 `race detected`——栈帧全在测试夹具：`testLogger` 在测试收尾后仍转发服务端日志到
   `t.Logf`；测试直接给 `hub.Now` 赋值，与读循环竞争。修：日志器收尾后丢弃且互斥；Hub 时钟改 `Now()/SetNow()`
-  （生产装配后从不替换，行为等价）。akjkkvomit 5462836。
+  （生产装配后从不替换，行为等价）。提交 5462836。
 - `internal/store/sqlite` 一子用例必败：子测试名直接用整条 SQL，`t.TempDir()` 以测试名作目录名超过文件系统
   255 字节上限。此前被记为「Linux 下不稳定」，实为确定性缺陷。同上提交。
 
@@ -50,8 +50,8 @@ gateway 983 + 584 例；store/sqlite 531 例。gateway 连跑 3 次 0 失败。
 修复前的确定性失败：
 - `:app` 产品变体 `StopHomeActiveWindowTest` / `StopHomeSharedPauseTest` 9 例回归（11-25 改 201 引入，当时只跑了
   lab 变体与 feature 模块）。修：到家证据按是否有 5.0.13 校准 ID 分两级；守卫复测只容忍「暂无前台窗口」，
-  外来应用在前台立即停（保留既有契约「lost ownership is held, not retried」）。akjkkvomit f667cc9。
-- `core:protocol-android`：JUnit3 夹具类被 Gradle 当成真测试执行，必然失败。加 `@Ignore`。akjkkvomit e3a91e3。
+  外来应用在前台立即停（保留既有契约「lost ownership is held, not retried」）。提交 f667cc9。
+- `core:protocol-android`：JUnit3 夹具类被 Gradle 当成真测试执行，必然失败。加 `@Ignore`。提交 e3a91e3。
 
 ### 2.3 仓库级门禁（`.github/workflows/ci.yml`）与旧版管理台
 
@@ -61,7 +61,7 @@ gateway 983 + 584 例；store/sqlite 531 例。gateway 连跑 3 次 0 失败。
   CI 检出里不存在；已随下一条加入 `.gitignore`，防止 `git add -A` 带进公开仓。
 - **G2 已知硬编码密钥门禁：修复前在 HEAD 上恒红**——命中的 8 个入库文件全是测试向量与金标准夹具里的假哈希。
   改为只扫随产物发布的源码；按 CI 的递归语义在入库文件上模拟，538 个非测试源码文件 0 命中，人为植入一处
-  命中门禁仍触发。akjkkvomit 4174b8a。`.zcode/`、`.mimosa/` 加入 `.gitignore`（本地草稿含工具厂商名与
+  命中门禁仍触发。提交 4174b8a。`.zcode/`、`.mimosa/` 加入 `.gitignore`（本地草稿含工具厂商名与
   hook 字样，此前未被忽略）。
 - 旧版管理台 `admin/index.html` 回归：25 个套件全部通过。
 - **admin-next 此前没有任何 CI**：已补 `npm ci` + `typecheck` + 生产构建。
@@ -72,12 +72,12 @@ gateway 983 + 584 例；store/sqlite 531 例。gateway 连跑 3 次 0 失败。
 
 | 缺陷 | 现象 | 证据 | 修复 |
 |------|------|------|------|
-| 越界类型的执行回执被丢弃 | 未登记类型（手误的 999）经两阶段审批下发后，设备如实回 `COMMAND_UNSUPPORTED`，但帧内 `type=999` 不在 `wire.IsExecResult` 范围内，被当「未消费载荷」丢弃 → 指令 `execution_unknown`，L2 还会冻结该风险级的后续提交 | 产品版真机 + 生产二进制；`TestV2OutOfRangeTypeResultIsConsumed`（含「类型不符不得消费」反例） | akjkkvomits bfc5b57；修后同一 999 在真机上走完 提交→待审批→管理令牌被拒(403)→审批令牌通过→设备 `failed ec=101002`，五条边齐全 |
-| **管理台 CSP 拒绝加载 admin-next** | CSP `script-src 'unsafe-inline'` 没有 `'self'`，浏览器拒绝加载 admin-next 的外链 JS/CSS → **用服务端伺服 admin-next 时页面整体空白**（构建、类型检查都是绿的；旧版单文件是内联的所以从未暴露） | 无头浏览器控制台 `Refused to load the script … violates CSP`；`TestAdminUIBundleIsLoadableUnderCSP`、`TestAdminNextDistReferencesOnlySameOrigin` | akjkkvomit f7de4ed：`'unsafe-inline' 'self'`，外联仍全禁 |
+| 越界类型的执行回执被丢弃 | 未登记类型（手误的 999）经两阶段审批下发后，设备如实回 `COMMAND_UNSUPPORTED`，但帧内 `type=999` 不在 `wire.IsExecResult` 范围内，被当「未消费载荷」丢弃 → 指令 `execution_unknown`，L2 还会冻结该风险级的后续提交 | 产品版真机 + 生产二进制；`TestV2OutOfRangeTypeResultIsConsumed`（含「类型不符不得消费」反例） | 提交s bfc5b57；修后同一 999 在真机上走完 提交→待审批→管理令牌被拒(403)→审批令牌通过→设备 `failed ec=101002`，五条边齐全 |
+| **管理台 CSP 拒绝加载 admin-next** | CSP `script-src 'unsafe-inline'` 没有 `'self'`，浏览器拒绝加载 admin-next 的外链 JS/CSS → **用服务端伺服 admin-next 时页面整体空白**（构建、类型检查都是绿的；旧版单文件是内联的所以从未暴露） | 无头浏览器控制台 `Refused to load the script … violates CSP`；`TestAdminUIBundleIsLoadableUnderCSP`、`TestAdminNextDistReferencesOnlySameOrigin` | 提交 f7de4ed：`'unsafe-inline' 'self'`，外联仍全禁 |
 
 ### 3.2 管理台 admin-next（发布级 3 个）
 
-| 缺陷 | 严重度 | 修复（akjkkvomit aa2cc04） |
+| 缺陷 | 严重度 | 修复（提交 aa2cc04） |
 |------|--------|------|
 | **提交任何带示例的指令必 400**：服务端目录的 `example` 是 JSON 文本，界面又 `JSON.stringify` 一层，提交体 `params` 成了字符串 | 发布级 | 归一化示例 + 提交前必须是 JSON 对象。修后界面提交 513 → 真机执行 → 成功 → 台账显示 |
 | **详情抽屉目标/创建/终态/类型全显示「—」，E15 人工裁决面板永不出现**：`getCommandDetail` 把嵌套响应当扁平对象返回 | 发布级（11-24 提交的 E15 界面实际不可用） | 请求层拍平。修后面板出现、字段真实、界面裁决落 failed |
@@ -443,3 +443,49 @@ type-11 回调）+ 配对 + 授权 + 同意，即可一次跑通。
 疑点（未改，记录）：5.0.13 的入向标记类是泛型 `android.view.ViewGroup`，若真人入向行里先出现一个无文本的
 ViewGroup（例如时间头容器），发送者结构会取错——这正是需要真人样本复核的原因；带引用/链接/@ 的出向形态没有真机证据。
 
+## 11. 管理台二级页面：契约缺口、修复与真点击 E2E（2026-11-27）
+
+**起因**：回答「三端各实现了什么」做代码级复核时，把 `admin-next/src/api/endpoints.ts` 的全部端点与
+`server/internal/admin` 各 handler 的解码结构、`writeJSON` 形状逐条对照。结论：§4 的 37 例 E2E 只点过主链路
+（登录门、总览、设备列表、提交、详情抽屉 E15、审批**批准**）；其余页面的操作按钮**从未被点过**——页面能渲染、
+没有失败请求，但动作本身是坏的。**§1 表里「管理台代码可以发」说过头了，已更正。**
+
+| # | 页面 / 动作 | 界面此前 | 服务端契约（出处） | 修法 | E2E |
+|---|------------|----------|--------------------|------|------|
+| 1 | 队列列表 | 读 `rows` → 表格恒空、清空按钮恒禁用、插队/移除永不渲染 | 列表键 `queue`（`console.go` handleQueueList） | 读 `queue`，按设备作用域过滤 | Q1 |
+| 2 | 清空队列 | 不带 `?target=` → 400 | `target` 必填（handleQueueClear） | 带作用域；无作用域时禁用并说明 | Q4 |
+| 3 | 回调绑定 | 发 `{callBackUrl, callbackUrl, secret}`、无 robotId → 400 | `{robotId, type, callBackUrl}`，拒未知字段，**没有密钥字段**（签名密钥是启动参数 `-callback-secret`）；POST 新增/覆盖、PUT 仅更新 | 重做：绑定表单（robotId / 类型下拉 / URL）+ 绑定表 + 载入修改 + 删除 | C1 C3 C5 |
+| 4 | 回调探测 | 无请求体 → 400 | 须带 `{callBackUrl}` | 带体并展示服务端判定 | C2 C4 |
+| 5 | 日志·执行轨迹 | 「状态」列读 `state` → 恒「—」 | 行是 `edge / fromState / toState / event` | 改为「边沿」「状态迁移」两列 | L1 L2 |
+| 6 | 日志·审计 | 「操作者」读 `actor` → 恒「—」 | 键是 `subject` | 改读 | L3 |
+| 7 | 审计导出 | `<a href>` 带不上令牌 → 401 | 只认 `Authorization` 头（`admin.go` authenticateBearer） | 带鉴权 fetch → Blob 下载 | L4 L5 |
+| 8 | 治理设置·guard | 把含 `source / configState` 的整对象回传 → 400 | 只收 `{l1WindowSeconds, l1MaxPerTx, whitelistDefaultDeny}` | 只编辑三字段 | S1 S2 |
+| 9 | 治理设置·令牌轮换 | 丢弃响应 → **轮换成功却拿不到新令牌**；前缀 ≥4 位即可点 | 前缀 8..64 位小写 hex；新令牌仅响应这一次返回（`token_rotate.go`） | 当场显示新令牌；前缀校验 | S3 S5 |
+| 10 | 审批闸 | 「指令」列读 `r.command` → **审批人看不到在批什么** | 审批项是扁平的 `type / target / actor`（`admin.go` approvalItem） | 读扁平字段，加申请人与决议人 | A1 A2 |
+| 11 | 详情抽屉·事件轨迹 | 标签取 `code ?? state` → 显示成序号 | 行是 `edge / fromState / toState` | 用边沿名 + 迁移；执行码由 `results` 里的 exec_result 推导 | D1 |
+| 12 | 定时任务 | 预览传 `cronExpr`（服务端读 `expr`）→ 400；创建缺 `target` 且带未定义字段 `command` → 400 | `cron_admin.go` handleCronJobPreview / Create | 改参数；创建补目标 / 指令 / 参数字段。**E2E 又抓到我自己的一个错**：默认指令初值取 102，而管理台目录里根本没有 102——下拉显示首项 201「停止任务回首页」、提交的却是 102；现取目录内的无害查询（513 → 306 → 505）并随目录就绪收敛 | R0–R5 |
+| 13 | 批次 | 名称读 `name`（实为 `note`）→ 恒「—」；按钮按 `draft` 渲染（状态是 `open / submitted / closed`）→ **按钮永不出现** | `batches_admin.go` 列表与提交 / 取消 | 改读；`open` 可提交 / 取消，`submitted` 可取消 | B1–B3 |
+| 14 | 采集授权 | 模板 `{"scope","ttlSeconds"}` 与严格字段集不符 → 400；提示里的旗标名写错 | `sqlite.CaptureGrantRequest`；旗标是 `-enable-message-observations` | 模板由 `GET /grants/context` 的授权上下文生成；旗标名改正 | 仅未启用路径 X1（**启用态未实测**） |
+| 15 | 设备·配对码 | 有效期读 `expiresInMs`（服务端是 `expiresAt / ttlSeconds`）→ 不显示 | `admin.go` pairingCodeResponse | 改读 | P2 |
+
+**验收**：新增 `test/e2e/admin-next/admin-actions-e2e.mjs` 与 `run-admin-actions-e2e.sh`（说明见同目录 README）。
+不依赖真机：经公开配对接口建立一台永不上线的设备以取得设备作用域，前置数据经接口造，动作在界面真点，结果经接口
+读回。**60/60 通过**——在本节对应的管理台提交并入后的 HEAD 上复跑；服务端二进制由同一 HEAD 构建（结果 JSON 的
+`server.revision` 记录了它）；证据 `local-private/evidence/2026-11-27/admin-actions/`（结果 JSON、14 张截图、导出
+样本、`run.log`、服务端日志）。`typecheck` 与生产构建通过。
+
+**变异验证**（证明这组断言真的会红）：①把队列改回读 `rows`——收紧后的类型让它直接成为**编译错误**；用类型断言
+绕过后 E2E 在 Q1 / Q1b 红并中止；②把审批列改回读不到类型——A1 红（58/59）。证据在
+`…/admin-actions-mutation/`、`…/admin-actions-mutation-approvals/`（这两次变异跑在加入 R0 之前的脚本版本上）。
+
+**未覆盖（如实）**：采集授权启用态（服务端默认不启用，沙箱未开旗标）；通讯加密开启 / 关闭按钮（没点，它改的是
+全局会话策略）；**`admin-e2e.mjs` 的 37 例本次没有重跑**——它依赖真机，真机正被采集验收占用。其基线是 `571dd74`，
+之后 admin-next 的全部改动就是本节这一批，**主链路需要择机重跑**后才能说「管理台整体已被实测」。
+
+**契约层有、界面仍没有**（登记，未做）：设备运行时段下发（`PUT /settings/device/{id}/runtime-window`）、机器人登记与
+绑定（`/robots*`）、白名单（`/whitelist`）、事件回调开关（`/settings/event-callbacks`）、熔断调参
+（`/settings/breaker`）、查询留存读回、批次建批与行编辑、cron 任务编辑、风险查询、采集观测正文。也就是说，
+生产默认形态下「按机器人绑定回调」现在能在管理台做了，但**白名单与设备配置下发仍只能走接口**。
+
+**服务端侧顺带看到、未改的事实**：目录的 `status` 字段里 `verified` 只登记了 5 型（501 / 502 / 513 等），与 docs/05
+的 17 型达标不一致，212 / 219 等仍标 `implemented`；`cancelled` 不在状态图例里（执行轨迹的迁移列显示原词）。

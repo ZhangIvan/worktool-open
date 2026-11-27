@@ -1,5 +1,8 @@
 // fetch 封装:Bearer 鉴权、超时、结构化错误、401 回调。
 // 全部同源相对路径,无外部请求。
+// 2026-11-27:请求与错误处理收敛到 sendText(返回响应正文文本),api() 在其上解 JSON,
+// apiText() 原样返回文本——审计导出等非 JSON 响应必须经它取(鉴权只认 Authorization 头,
+// 浏览器原生 <a href> 下载带不上令牌,此前恒 401)。
 
 export class ApiError extends Error {
   constructor(
@@ -42,7 +45,7 @@ function buildUrl(path: string, query?: RequestOptions['query']): string {
   return s ? `${path}?${s}` : path
 }
 
-export async function api<T = unknown>(path: string, opts: RequestOptions = {}): Promise<T> {
+async function sendText(path: string, opts: RequestOptions = {}): Promise<string> {
   const token = opts.bearer ?? tokenSource()
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (token) headers['Authorization'] = `Bearer ${token}`
@@ -73,16 +76,16 @@ export async function api<T = unknown>(path: string, opts: RequestOptions = {}):
   }
 
   const text = await res.text()
-  let parsed: unknown = undefined
-  if (text) {
-    try {
-      parsed = JSON.parse(text)
-    } catch {
-      parsed = text
-    }
-  }
 
   if (!res.ok) {
+    let parsed: unknown = undefined
+    if (text) {
+      try {
+        parsed = JSON.parse(text)
+      } catch {
+        parsed = text
+      }
+    }
     const obj = (parsed ?? {}) as Record<string, unknown>
     const code = typeof obj.error === 'string' ? obj.error : `HTTP_${res.status}`
     const msg =
@@ -95,5 +98,20 @@ export async function api<T = unknown>(path: string, opts: RequestOptions = {}):
             : `HTTP ${res.status}`
     throw new ApiError(res.status, code, msg, parsed)
   }
-  return parsed as T
+  return text
+}
+
+export async function api<T = unknown>(path: string, opts: RequestOptions = {}): Promise<T> {
+  const text = await sendText(path, opts)
+  if (!text) return undefined as T
+  try {
+    return JSON.parse(text) as T
+  } catch {
+    return text as unknown as T
+  }
+}
+
+/** 同鉴权、同错误口径,返回原始正文(非 JSON 响应:审计导出 jsonl/csv)。 */
+export async function apiText(path: string, opts: RequestOptions = {}): Promise<string> {
+  return sendText(path, opts)
 }

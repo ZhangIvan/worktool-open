@@ -1,0 +1,381 @@
+// admin-actions E2E — the secondary pages of admin-next, clicked for real. No device needed.
+//
+// What it covers (everything here was only *rendered* by admin-e2e.mjs before 2026-11-27; the actions were never
+// clicked, which is how a queue table that read a non-existent key and a callback form that could only 400 survived):
+//   devices (pairing code TTL / pause / resume / unbind) · queue (rows / priority / remove / clear / clears record)
+//   callbacks (bind / probe / update / delete / probe-failure path) · cron (preview / create / disable / enable / delete)
+//   batches (submit / cancel) · logs (edge column / audit subject / authenticated export jsonl + csv)
+//   settings (guard round trip / token rotation shows the new token / breaker reset) · approvals (command column, reject)
+//   detail drawer (real edge names) · capture (disabled ⇒ read-only notice)
+//
+// Preconditions are created through the public API, not through the UI under test: a never-connecting device is paired
+// through POST /api/v2/pair (so the device ledger has a row and the pages get a target scope), queued commands are
+// submitted for that offline device, a batch is created, a robot token is issued. Every UI action is then proven by
+// reading the server back through the API.
+//
+// Run it with run-admin-actions-e2e.sh (starts the production server binary with production-default flags and
+// -admin-ui pointing at a fresh admin-next/dist). Route paths and API paths are read from the admin-next source.
+import { chromium } from 'playwright';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+
+const BASE = process.env.WT_BASE || 'http://127.0.0.1:8471';
+const AT = process.env.WT_AT, APT = process.env.WT_APT, CB_PORT = Number(process.env.WT_CB_PORT || 18464);
+const SRC = process.env.WT_SRC || path.resolve('../../../admin-next/src');
+const OUT = process.env.WT_OUT || path.resolve('../../../local-private/evidence/2026-11-27/admin-actions');
+const CB = `http://127.0.0.1:${CB_PORT}`;
+const log = (...a) => console.log(...a);
+if (!AT || !APT) { log('FATAL: 需要 WT_AT / WT_APT'); process.exit(2); }
+
+// ---- routes / API paths from source -------------------------------------------------------------
+const APP = fs.readFileSync(path.join(SRC, 'App.tsx'), 'utf8');
+const ROUTES = Object.fromEntries([...APP.matchAll(/<Route path="([^"]+)" element={<(\w+)/g)].map((m) => [m[2], m[1]]));
+const EP = fs.readFileSync(path.join(SRC, 'api/endpoints.ts'), 'utf8');
+const B = /const B = '([^']+)'/.exec(EP)[1];
+const pathOf = (name) => { const m = new RegExp("`\\$\\{B\\}/(" + name + ")[`?]").exec(EP); if (!m) throw new Error('endpoints.ts has no path for ' + name); return B + '/' + m[1]; };
+const P = {
+  overview: B + '/overview', devices: pathOf('devices'), pairingCodes: pathOf('pairing-codes'), commands: pathOf('commands'),
+  queue: pathOf('queue'), queueClears: pathOf('queue/clears'), approvals: pathOf('approvals'), cronJobs: pathOf('cron-jobs'),
+  batches: pathOf('batches'), callbacks: pathOf('callbacks'), execLogs: pathOf('logs/executions'), auditLogs: pathOf('logs/audit'),
+  tokens: pathOf('tokens'), settings: pathOf('settings'), observations: pathOf('message-observations'),
+};
+log('routes: ' + Object.entries(ROUTES).map(([k, v]) => k + '=' + v).join(' '));
+log('api base: ' + B);
+
+// ---- API helpers ----------------------------------------------------------------------------------
+const api = async (p, method = 'GET', body = null, token = AT) => {
+  const r = await fetch(BASE + p, { method, headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: body === null ? undefined : JSON.stringify(body) });
+  const text = await r.text(); let json = null; try { json = JSON.parse(text); } catch {}
+  return { status: r.status, json, text };
+};
+const pair = async (body) => {
+  const r = await fetch(BASE + '/api/v2/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const text = await r.text(); let json = null; try { json = JSON.parse(text); } catch {}
+  return { status: r.status, json, text };
+};
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const waitUntil = async (fn, timeoutMs, intervalMs = 400) => { const t0 = Date.now(); let v; while (Date.now() - t0 < timeoutMs) { v = await fn(); if (v) return v; await wait(intervalMs); } return await fn(); };
+
+// ---- loopback callback receiver (the server probes GET and expects 200 + application/json) --------
+const cbHits = [];
+const receiver = http.createServer((req, res) => {
+  let data = ''; req.on('data', (c) => (data += c)); req.on('end', () => { cbHits.push({ method: req.method, url: req.url, body: data.slice(0, 200) }); res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{"ok":true}'); });
+});
+await new Promise((res, rej) => { receiver.once('error', rej); receiver.listen(CB_PORT, '127.0.0.1', res); });
+
+// ---- results / browser ----------------------------------------------------------------------------
+const results = [];
+const check = (name, ok, detail = '') => { results.push({ name, ok, detail: String(detail).slice(0, 600) }); log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + String(detail).slice(0, 300) : ''}`); if (!ok) process.exitCode = 1; };
+const browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
+const ctx = await browser.newContext({ viewport: { width: 1400, height: 950 }, acceptDownloads: true });
+const page = await ctx.newPage();
+const pageErrors = []; const consoleErrors = []; const badResponses = [];
+page.on('pageerror', (e) => pageErrors.push(String(e.message || e).slice(0, 200)));
+page.on('console', (m) => { if (m.type() === 'error' && !/^Failed to load resource:/.test(m.text())) consoleErrors.push(m.text().slice(0, 200)); });
+page.on('response', (r) => { if (r.url().includes(B + '/') && r.status() >= 400) badResponses.push(`${r.status()} ${r.request().method()} ${r.url().replace(BASE, '')}`); });
+// confirm() 一律接受;prompt() 只在「驳回理由」出现,给固定理由(断言它进了审计)。
+page.on('dialog', (d) => { if (d.type() === 'prompt') void d.accept('E2E 驳回:离线设备上的 L2 演练'); else void d.accept(); });
+const shot = (n) => page.screenshot({ path: path.join(OUT, `actions-${n}.png`), fullPage: false });
+const UI = BASE + '/admin/';
+const go = async (route) => { await page.goto(UI + '#' + route, { waitUntil: 'networkidle' }); await wait(700); };
+const text = () => page.evaluate(() => document.body.innerText);
+// toast 会停留 4.2 s:动作前给已有 toast 打标,之后只认**新出现**且匹配的那一条(首轮曾把上一个动作的提示当成本次结果)。
+const markToasts = () => page.evaluate(() => { document.querySelectorAll('.toast').forEach((e) => e.setAttribute('data-e2e-seen', '1')); });
+const lastToast = async (re, ms = 12000) => waitUntil(async () => { const ts = await page.locator('.toast:not([data-e2e-seen])').allInnerTexts(); return ts.find((t) => re.test(t)) || ''; }, ms, 250);
+const clickAwait = async (loc, re, ms = 12000) => { await markToasts(); await loc.click(); return lastToast(re, ms); };
+const rowFor = (needle) => page.locator('tbody tr', { hasText: needle }).first();
+const DEV_PREFIX = 'e2e-offline-';
+
+try {
+  // ---- login (admin + approver) -------------------------------------------------------------------
+  await page.goto(UI, { waitUntil: 'networkidle' });
+  await page.waitForSelector('#tk-admin', { timeout: 15000 });
+  await page.fill('#tk-admin', AT); await page.fill('#tk-approver', APT);
+  await page.click('button.btn-primary');
+  await page.waitForSelector('h2:has-text("调度总览")', { timeout: 15000 });
+  check('Z0 管理令牌 + 审批令牌登录进入调度总览', true);
+
+  // ==================================================================================================
+  // P. devices: pairing code TTL, then pause / resume / unbind on a device paired through the public API
+  // ==================================================================================================
+  await go(ROUTES.Devices);
+  await page.locator('button', { hasText: '签发配对码' }).click();
+  await page.waitForSelector('.paircode', { timeout: 10000 });
+  const pairingText = await page.locator('.notice', { has: page.locator('.paircode') }).innerText();
+  const code = (await page.locator('.paircode').innerText()).trim();
+  check('P1 签发配对码:界面显示 6 位配对码', /^\d{6}$/.test(code), code);
+  check('P2 配对码有效期来自服务端 ttlSeconds(此前读不存在的 expiresInMs,后缀永不显示)', /有效期 600s/.test(pairingText), pairingText.replace(/\n/g, ' | ').slice(0, 160));
+  const settingsProbe = await api(P.settings);
+  check('P2b 服务端设置快照可读(guard 三字段默认值在)', settingsProbe.status === 200 && Number.isInteger(settingsProbe.json?.guard?.l1MaxPerTx), `status=${settingsProbe.status} guard=${JSON.stringify(settingsProbe.json?.guard ?? {})}`);
+  const hex = (n) => randomBytes(n).toString('hex');
+  const DEV = DEV_PREFIX + Date.now().toString(36);
+  const pr = await pair({ pairingCode: code, deviceId: DEV, deviceName: 'E2E 离线设备', ed25519PublicKey: hex(32), x25519EphemeralPublicKey: hex(32) });
+  check('P3 用界面签发的配对码经公开配对接口建立设备行(201;该设备永不上线)', pr.status === 201 && pr.json?.deviceId === DEV, `status=${pr.status} ${pr.text.slice(0, 120)}`);
+  const devRow = async () => (await api(P.devices)).json?.devices?.find((d) => d.deviceId === DEV);
+  check('P3b 服务端设备台账含该设备且状态 active', (await devRow())?.status === 'active');
+  await waitUntil(async () => (await rowFor(DEV.slice(0, 14)).count()) > 0, 20000);
+  await waitUntil(async () => (await text()).includes(DEV.slice(0, 14)), 20000);
+  check('P3c 设备台账页面列出该设备(离线)', (await rowFor(DEV.slice(0, 14)).count()) > 0);
+  await shot('01-devices');
+  await clickAwait(rowFor(DEV.slice(0, 14)).locator('button', { hasText: '暂停' }), /已暂停/);
+  await waitUntil(async () => (await devRow())?.status === 'paused', 8000);
+  check('P4 界面「暂停」→ 服务端设备状态 paused', (await devRow())?.status === 'paused');
+  await waitUntil(async () => (await rowFor(DEV.slice(0, 14)).locator('button', { hasText: '恢复' }).count()) > 0, 10000);
+  await clickAwait(rowFor(DEV.slice(0, 14)).locator('button', { hasText: '恢复' }), /已恢复/);
+  await waitUntil(async () => (await devRow())?.status === 'active', 8000);
+  check('P5 界面「恢复」→ 服务端设备状态 active', (await devRow())?.status === 'active');
+  await waitUntil(async () => (await rowFor(DEV.slice(0, 14)).locator('button', { hasText: '解绑' }).count()) > 0, 10000);
+  const unbound = await clickAwait(rowFor(DEV.slice(0, 14)).locator('button', { hasText: '解绑' }), /已解绑/);
+  check('P6 界面「解绑」(确认弹窗)→ 服务端返回成功', /已解绑/.test(unbound), unbound);
+
+  // ==================================================================================================
+  // Q. queue: three queued commands for the offline device → rows / priority / remove / clear / clears record
+  // ==================================================================================================
+  const submit = async (type, params) => { const r = await api(P.commands, 'POST', { target: DEV, type, params }); return r; };
+  const qids = [];
+  for (let i = 0; i < 3; i++) { const r = await submit(102, { type: 102 }); if (r.status === 201 && r.json?.commandId) qids.push(r.json.commandId); }
+  const queueState = async () => (await api(P.queue)).json?.queue?.filter((x) => x.target === DEV).map((x) => x.commandId) ?? [];
+  check('Q0 经接口向离线设备提交 3 条指令,均入队', qids.length === 3 && (await queueState()).length === 3, `ids=${qids.map((x) => x.slice(0, 8)).join(',')} queue=${(await queueState()).length}`);
+  await go(ROUTES.Queue);
+  await waitUntil(async () => (await page.locator('tbody tr').count()) === 3, 15000);
+  let qt = await text();
+  check('Q1 队列页列出这 3 条排队指令(列表键 queue;此前读 rows → 表格恒空)', qids.every((id) => qt.includes(id.slice(0, 10))) && (await page.locator('tbody tr').count()) === 3, `rows=${await page.locator('tbody tr').count()}`);
+  check('Q1b 页头显示设备作用域,清空按钮可用', new RegExp(DEV.slice(0, 12)).test(qt) && (await page.locator('button', { hasText: '清空队列' }).isEnabled()));
+  await shot('02-queue');
+  const third = qids[2];
+  await clickAwait(rowFor(third.slice(0, 10)).locator('button', { hasText: '插队' }), /已请求插队/);
+  const afterPriority = await waitUntil(async () => { const q = (await api(P.queue)).json?.queue?.filter((x) => x.target === DEV) ?? []; return q[0]?.commandId === third ? q : ''; }, 8000);
+  check('Q2 界面「插队」→ 服务端该指令排到队首(position=1)', !!afterPriority && afterPriority[0].position === 1, JSON.stringify((afterPriority || []).map((x) => [x.commandId.slice(0, 8), x.position])));
+  await waitUntil(async () => (await page.locator('tbody tr').first().innerText()).includes(third.slice(0, 10)), 15000);
+  check('Q2b 队列表格随之重排(该行到首行)', (await page.locator('tbody tr').first().innerText()).includes(third.slice(0, 10)));
+  await clickAwait(rowFor(third.slice(0, 10)).locator('button', { hasText: '移除' }), /已移除/);
+  await waitUntil(async () => !(await queueState()).includes(third), 8000);
+  check('Q3 界面「移除」→ 服务端队列不再含该指令', !(await queueState()).includes(third) && (await api(P.commands + '/' + third)).json?.command?.state !== 'queued', `state=${(await api(P.commands + '/' + third)).json?.command?.state}`);
+  await waitUntil(async () => (await page.locator('tbody tr').count()) === 2, 15000);
+  const cleared = await clickAwait(page.locator('button', { hasText: '清空队列' }), /已清空/);
+  await waitUntil(async () => (await queueState()).length === 0, 8000);
+  check('Q4 界面「清空队列」(带作用域 target,确认弹窗)→ 服务端该目标队列清空', (await queueState()).length === 0, cleared);
+  const statesAfterClear = await Promise.all(qids.slice(0, 2).map(async (id) => (await api(P.commands + '/' + id)).json?.command?.state));
+  check('Q4b 被清空的指令在服务端离开 queued 态(逐条原子取消)', statesAfterClear.every((s) => s && s !== 'queued'), JSON.stringify(statesAfterClear));
+  await waitUntil(async () => /无排队指令/.test(await text()), 15000);
+  const clears = (await api(P.queueClears + '?target=' + DEV)).json;
+  check('Q5 清队记录可按 target 读回:clearedCount=2', (clears?.count ?? 0) >= 1 && clears.clears.some((c) => c.clearedCount === 2), JSON.stringify(clears).slice(0, 200));
+  await waitUntil(async () => /clearedCount/.test(await text()), 15000);
+  check('Q5b 队列页的清队记录面板显示该记录', /clearedCount/.test(await text()));
+  await shot('03-queue-cleared');
+
+  // ==================================================================================================
+  // C. callbacks: bind / probe / update / delete against the in-process loopback receiver
+  // ==================================================================================================
+  await go(ROUTES.Callbacks);
+  const form = page.locator('.panel', { has: page.locator('.panel-title', { hasText: '投递目标绑定' }) });
+  const robot = 'e2e-robot';
+  await form.locator('input[placeholder="robotId"]').fill(robot);
+  await form.locator('input[placeholder^="http://127.0.0.1:9000"]').fill(CB + '/cb');
+  const cbList = async () => (await api(P.callbacks)).json?.callbacks ?? [];
+  const boundToast = await clickAwait(form.locator('button', { hasText: '新增绑定' }), /回调绑定已新增|回调绑定已更新/);
+  await waitUntil(async () => (await cbList()).some((b) => b.robotId === robot && b.callbackUrl === CB + '/cb'), 8000);
+  check('C1 界面「新增绑定」{robotId,type,callBackUrl} → 服务端回调绑定落库(此前请求体不符必 400)', /已新增/.test(boundToast) && (await cbList()).some((b) => b.robotId === robot && b.type === 1 && b.callbackUrl === CB + '/cb'), boundToast + ' || ' + JSON.stringify(await cbList()).slice(0, 200));
+  check('C1b 服务端在绑定前探测了目标(GET,接收器收到)', cbHits.some((h) => h.method === 'GET' && h.url === '/cb'), JSON.stringify(cbHits).slice(0, 120));
+  await waitUntil(async () => (await rowFor(robot).count()) > 0, 10000);
+  check('C1c 已绑定表格列出该绑定', (await rowFor(robot).count()) > 0);
+  const probeToast = await clickAwait(form.locator('button', { hasText: '发探测' }), /探测通过|探测未通过|探测失败/);
+  await waitUntil(async () => /"reachable":\s*true/.test(await text()), 8000);
+  check('C2 界面「发探测」(带 {callBackUrl})→ 服务端判定目标可绑定(此前无请求体必 400)', /探测通过/.test(probeToast) && /"reachable":\s*true/.test(await text()), probeToast);
+  await rowFor(robot).locator('button', { hasText: '载入修改' }).click();
+  await form.locator('input[placeholder^="http://127.0.0.1:9000"]').fill(CB + '/cb2');
+  const updToast = await clickAwait(form.locator('button', { hasText: '更新绑定' }), /回调绑定已更新|回调绑定已新增/);
+  await waitUntil(async () => (await cbList()).some((b) => b.robotId === robot && b.callbackUrl === CB + '/cb2'), 8000);
+  check('C3 界面「更新绑定」(PUT,仅更新已存在)→ 服务端 URL 改为 /cb2', /已更新/.test(updToast) && (await cbList()).some((b) => b.robotId === robot && b.callbackUrl === CB + '/cb2'), updToast + ' || ' + JSON.stringify((await cbList()).filter((b) => b.robotId === robot)).slice(0, 160));
+  // negative path: a dead port must be refused by the server probe, and the page must show the server's reason
+  await form.locator('input[placeholder^="http://127.0.0.1:9000"]').fill('http://127.0.0.1:1/dead');
+  const negToast = await clickAwait(form.locator('button', { hasText: '更新绑定' }), /探测|未通过|400|PROBE/);
+  check('C4 探测不过的地址被服务端拒绝(PROBE_FAILED),界面显示原因且不改库', /PROBE_FAILED|探测|未通过/.test(negToast) && (await cbList()).some((b) => b.robotId === robot && b.callbackUrl === CB + '/cb2'), negToast);
+  await shot('04-callbacks');
+  await clickAwait(rowFor(robot).locator('button', { hasText: '删除' }), /已删除/);
+  check('C5 界面「删除」(?robotId=&type=)→ 服务端绑定消失', !(await cbList()).some((b) => b.robotId === robot), JSON.stringify(await cbList()).slice(0, 120));
+
+  // ==================================================================================================
+  // R. cron: preview (expr) / create (target + type) / disable / enable / delete
+  // ==================================================================================================
+  await go(ROUTES.Cron);
+  const wb = page.locator('.panel', { has: page.locator('.panel-title', { hasText: '表达式工作台' }) });
+  // Fresh document load (hash navigation keeps the module cache alive). The default must be an entry of the server
+  // catalog and the same one every time: it used to be 102, which the admin catalog does not even list, so the dropdown
+  // showed its first entry (201 停止任务回首页) while the form would have submitted 102.
+  const catTypes = new Set(((await api(B + '/catalog')).json?.commands ?? []).map((c) => c.type));
+  await page.goto('about:blank');
+  await go(ROUTES.Cron);
+  const freshType = Number(await wb.locator('select').inputValue());
+  check('R0 整页首次加载时工作台默认指令在服务端目录内且固定(513 查询设备资源;下拉显示即提交值)', catTypes.has(freshType) && freshType === 513, 'select=' + freshType + ' inCatalog=' + catTypes.has(freshType));
+  await wb.locator('input').nth(2).fill(DEV);
+  await wb.locator('button', { hasText: '预览触发' }).click();
+  await waitUntil(async () => /"cronExpr":\s*"0 9 \* \* 1-5"/.test(await text()), 10000);
+  const previewBlock = await wb.locator('pre.codeblock').innerText();
+  check('R1 界面「预览触发」(?expr=)→ 服务端返回 5 次触发时刻(此前传 cronExpr 必 400)', /"count":\s*5/.test(previewBlock) && (previewBlock.match(/"previewUtc"/) || []).length === 1, previewBlock.replace(/\n/g, ' ').slice(0, 160));
+  const jobsBefore = ((await api(P.cronJobs)).json?.jobs ?? []).length;
+  const createToast = await clickAwait(wb.locator('button', { hasText: '创建任务' }), /已创建/);
+  const job = await waitUntil(async () => ((await api(P.cronJobs)).json?.jobs ?? []).find((j) => j.target === DEV), 8000);
+  const pickedType = Number(await wb.locator('select').inputValue());
+  check('R2 界面「创建任务」(name/target/type/params/cronExpr/timezone)→ 服务端建立任务(此前缺 target 且带未定义字段必 400)', !!job && job.type === pickedType && /已创建/.test(createToast) && ((await api(P.cronJobs)).json?.jobs?.length ?? 0) === jobsBefore + 1, createToast + ' || ' + JSON.stringify(job || {}).slice(0, 200));
+  await waitUntil(async () => (await rowFor(job.name).count()) > 0, 12000);
+  check('R2b 任务表格列出该任务(名称/表达式/目标)', (await rowFor(job.name).innerText()).includes('0 9 * * 1-5'));
+  await shot('05-cron');
+  await clickAwait(rowFor(job.name).locator('button', { hasText: '停用' }), /已停用/);
+  await waitUntil(async () => ((await api(P.cronJobs)).json?.jobs?.find((j) => j.jobId === job.jobId)?.enabled) === false, 8000);
+  check('R3 界面「停用」→ 服务端任务 enabled=false', ((await api(P.cronJobs)).json?.jobs?.find((j) => j.jobId === job.jobId)?.enabled) === false);
+  await waitUntil(async () => (await rowFor(job.name).locator('button', { hasText: '启用' }).count()) > 0, 12000);
+  await clickAwait(rowFor(job.name).locator('button', { hasText: '启用' }), /已启用/);
+  await waitUntil(async () => ((await api(P.cronJobs)).json?.jobs?.find((j) => j.jobId === job.jobId)?.enabled) === true, 8000);
+  check('R4 界面「启用」→ 服务端任务 enabled=true', ((await api(P.cronJobs)).json?.jobs?.find((j) => j.jobId === job.jobId)?.enabled) === true);
+  await clickAwait(rowFor(job.name).locator('button', { hasText: '删除' }), /已删除/);
+  const gone = await api(P.cronJobs + '/' + job.jobId, 'DELETE');
+  check('R5 界面「删除」→ 服务端任务不存在(再删返回 404)', gone.status === 404, `status=${gone.status}`);
+  await waitUntil(async () => (await rowFor(job.name).count()) === 0, 12000);
+
+  // ==================================================================================================
+  // B. batches: created through the API, submitted and cancelled in the UI
+  // ==================================================================================================
+  const batchRes = await api(P.batches, 'POST', { note: 'E2E 离线批次', rows: [{ childKey: 'r1', target: DEV, type: 102, params: { type: 102 } }] });
+  const batchId = batchRes.json?.batchId;
+  check('B0 经接口建一个 1 行批次(open)', (batchRes.status === 201 || batchRes.status === 200) && !!batchId, `status=${batchRes.status} ${batchRes.text.slice(0, 120)}`);
+  await go(ROUTES.Batches);
+  await waitUntil(async () => (await rowFor(batchId).count()) > 0, 12000);
+  const brow = await rowFor(batchId).innerText();
+  check('B1 批次表格显示名称(note)、状态(open=待提交)、行数与操作按钮(此前按钮按 draft 渲染永不出现)', /E2E 离线批次/.test(brow) && /待提交/.test(brow) && (await rowFor(batchId).locator('button', { hasText: '提交' }).count()) === 1, brow.replace(/\n/g, ' | ').slice(0, 160));
+  await shot('06-batches-open');
+  await clickAwait(rowFor(batchId).locator('button', { hasText: '提交' }), /已提交/);
+  const batchAfterSubmit = await waitUntil(async () => { const l = ((await api(P.batches)).json?.batches ?? []).find((b) => b.batchId === batchId); return l?.status === 'submitted' ? l : ''; }, 8000);
+  const rowCmd = (await api(P.batches + '/' + batchId)).json?.rows?.[0];
+  check('B2 界面「提交」→ 服务端批次转 submitted,行指令入队', !!batchAfterSubmit && rowCmd?.commandId && (await api(P.commands + '/' + rowCmd.commandId)).json?.command?.state === 'queued', JSON.stringify(batchAfterSubmit || {}) + ' row=' + JSON.stringify(rowCmd || {}).slice(0, 120));
+  await waitUntil(async () => /已提交/.test(await rowFor(batchId).innerText()) && (await rowFor(batchId).locator('button', { hasText: '提交' }).count()) === 0, 12000);
+  check('B2b 批次表格显示「已提交」且不再提供提交按钮', /已提交/.test(await rowFor(batchId).innerText()));
+  await clickAwait(rowFor(batchId).locator('button', { hasText: '取消' }), /已取消/);
+  const rowAfterCancel = await waitUntil(async () => { const c = (await api(P.commands + '/' + rowCmd.commandId)).json?.command?.state; return c && c !== 'queued' ? c : ''; }, 8000);
+  check('B3 界面「取消」(submitted 态仍可取消)→ 排队中的行指令被取消', !!rowAfterCancel, 'state=' + rowAfterCancel);
+  await shot('07-batches-submitted');
+
+  // ==================================================================================================
+  // L. logs: edge / transition columns, audit subject column, authenticated export
+  // ==================================================================================================
+  await go(ROUTES.Logs);
+  await waitUntil(async () => (await page.locator('tbody tr').count()) > 0, 15000);
+  const edgeCells = await page.locator('tbody tr td:nth-child(5)').allInnerTexts();
+  const moveCells = await page.locator('tbody tr td:nth-child(6)').allInnerTexts();
+  check('L1 执行轨迹「边沿」列显示真实边沿名(E01…;此前显示「—」)', edgeCells.length > 0 && edgeCells.filter((c) => /^E\d+/.test(c.trim())).length >= Math.min(3, edgeCells.length), JSON.stringify(edgeCells.slice(0, 5)));
+  check('L2 「状态迁移」列显示 from → to(两段都非空)', moveCells.filter((c) => /.+→.+/.test(c) && !/—\s*→|→\s*—/.test(c)).length >= Math.min(3, moveCells.length), JSON.stringify(moveCells.slice(0, 5)));
+  await shot('08-logs-exec');
+  await page.locator('button', { hasText: '系统审计台账' }).click();
+  await waitUntil(async () => (await page.locator('tbody tr').count()) > 0, 15000);
+  const subjCells = await page.locator('tbody tr td:nth-child(3)').allInnerTexts();
+  check('L3 审计「操作者 / 对象」列显示 subject(此前读 actor 恒「—」)', subjCells.filter((c) => c.trim() && c.trim() !== '—').length >= Math.min(3, subjCells.length), JSON.stringify(subjCells.slice(0, 6)));
+  const dlP = page.waitForEvent('download', { timeout: 15000 });
+  await page.locator('button', { hasText: '导出 jsonl' }).click();
+  const dl = await dlP;
+  const jsonl = fs.readFileSync(await dl.path(), 'utf8');
+  const firstLine = JSON.parse(jsonl.split('\n')[0]);
+  check('L4 界面「导出 jsonl」下载成功且带鉴权(此前 <a href> 无令牌恒 401):首行含 id/kind/subject/detail/atMs', jsonl.length > 20 && ['id', 'kind', 'subject', 'detail', 'atMs'].every((k) => k in firstLine), `suggested=${dl.suggestedFilename()} bytes=${jsonl.length} lines=${jsonl.split('\n').filter(Boolean).length}`);
+  fs.writeFileSync(path.join(OUT, 'audit-export.jsonl'), jsonl);
+  const dlP2 = page.waitForEvent('download', { timeout: 15000 });
+  await page.locator('button', { hasText: '导出 csv' }).click();
+  const dl2 = await dlP2;
+  const csv = fs.readFileSync(await dl2.path(), 'utf8');
+  check('L5 界面「导出 csv」下载成功:表头 id,kind,subject,detail,atMs 且至少一行数据', csv.startsWith('id,kind,subject,detail,atMs\n') && csv.split('\n').filter(Boolean).length >= 2, csv.slice(0, 120).replace(/\n/g, ' ⏎ '));
+  fs.writeFileSync(path.join(OUT, 'audit-export.csv'), csv);
+  await shot('09-logs-audit');
+
+  // ==================================================================================================
+  // S. settings: guard round trip (three fields only), token rotation shows the new token, breaker reset
+  // ==================================================================================================
+  await go(ROUTES.Settings);
+  const guardPanel = page.locator('.panel', { has: page.locator('.panel-title', { hasText: 'guard 限流策略' }) });
+  await waitUntil(async () => /l1MaxPerTx/.test(await guardPanel.locator('textarea').inputValue()), 12000);
+  const draft0 = JSON.parse(await guardPanel.locator('textarea').inputValue());
+  const orig = await api(P.settings);
+  const origGuard = orig.json?.guard ?? {};
+  check('S1 guard 编辑框只含可编辑三字段(不含服务端维护的 source/configState;此前整对象回传必 400)', JSON.stringify(Object.keys(draft0).sort()) === JSON.stringify(['l1MaxPerTx', 'l1WindowSeconds', 'whitelistDefaultDeny']) && draft0.l1MaxPerTx === origGuard.l1MaxPerTx, JSON.stringify(draft0) + ' server=' + JSON.stringify(origGuard));
+  const next = origGuard.l1MaxPerTx === 11 ? 12 : 11;
+  await guardPanel.locator('textarea').fill(JSON.stringify({ ...draft0, l1MaxPerTx: next }, null, 2));
+  const gToast = await clickAwait(guardPanel.locator('button', { hasText: '保存 guard' }), /guard 策略已更新|必|400/);
+  await waitUntil(async () => (await api(P.settings)).json?.guard?.l1MaxPerTx === next, 8000);
+  const guardAfter = (await api(P.settings)).json?.guard ?? {};
+  check('S2 界面「保存 guard」→ 服务端 l1MaxPerTx 生效且来源为 persisted', /已更新/.test(gToast) && guardAfter.l1MaxPerTx === next && guardAfter.source === 'persisted', gToast + ' || ' + JSON.stringify(guardAfter));
+  await waitUntil(async () => JSON.parse(await guardPanel.locator('textarea').inputValue()).l1MaxPerTx === next, 12000);
+  await guardPanel.locator('textarea').fill(JSON.stringify({ l1WindowSeconds: guardAfter.l1WindowSeconds, l1MaxPerTx: origGuard.l1MaxPerTx, whitelistDefaultDeny: guardAfter.whitelistDefaultDeny }, null, 2));
+  await clickAwait(guardPanel.locator('button', { hasText: '保存 guard' }), /guard 策略已更新/);
+  await waitUntil(async () => (await api(P.settings)).json?.guard?.l1MaxPerTx === origGuard.l1MaxPerTx, 8000);
+  check('S2b 恢复原值(不把测试值留在库里)', (await api(P.settings)).json?.guard?.l1MaxPerTx === origGuard.l1MaxPerTx);
+  const tokPanel = page.locator('.panel', { has: page.locator('.panel-title', { hasText: 'API 令牌' }) });
+  await tokPanel.locator('input.fb-input').fill('abc123');
+  check('S3 令牌轮换:不足 8 位 hex 的前缀不可点(服务端要求 8..64 位)', await tokPanel.locator('button', { hasText: '轮换' }).isDisabled());
+  const issued = await api(B + '/robots/' + robot + '/openapi-tokens', 'POST', {});
+  check('S4 经接口签发一枚 robot 令牌(供轮换;admin/approver 令牌不得经此轮换)', issued.status === 200 || issued.status === 201, `status=${issued.status}`);
+  const tokRow = await waitUntil(async () => ((await api(P.tokens)).json?.tokens ?? []).find((t) => t.robotId === robot && t.status === 'active'), 8000);
+  await tokPanel.locator('input.fb-input').fill(tokRow.hashPrefix8);
+  await tokPanel.locator('button', { hasText: '轮换' }).click();
+  await page.waitForSelector('[data-testid="rotated-token"]', { timeout: 12000 });
+  const shown = (await page.locator('[data-testid="rotated-token"]').innerText()).trim();
+  const afterRot = (await api(P.tokens)).json?.tokens ?? [];
+  check('S5 界面轮换后当场显示新令牌原文(仅此一次;此前响应被丢弃 → 新令牌丢失),旧前缀不再有效', /^[0-9a-f]{64}$/.test(shown) && afterRot.some((t) => t.rotatedFrom === tokRow.hashPrefix8 && t.status === 'active') && !afterRot.some((t) => t.hashPrefix8 === tokRow.hashPrefix8 && t.valid === true), `shown=${shown.slice(0, 8)}… rows=${JSON.stringify(afterRot.filter((t) => t.robotId === robot).map((t) => [t.hashPrefix8, t.status, t.valid, t.rotatedFrom]))}`);
+  await shot('10-settings-rotated');
+  const br = await clickAwait(page.locator('.panel', { has: page.locator('.panel-title', { hasText: '熔断器' }) }).locator('button', { hasText: '人工复位' }), /熔断已人工复位/);
+  check('S6 界面「人工复位」熔断器 → 服务端确认', /熔断已人工复位/.test(br), br);
+
+  // ==================================================================================================
+  // A. approvals: the approver must see which command is being approved; reject path through the UI
+  // ==================================================================================================
+  const l2 = await api(P.commands, 'POST', { target: DEV, type: 219, params: { type: 219, groupName: 'e2e-演练群' } });
+  const aid = l2.json?.approvalId;
+  check('A0 经接口提交一条 L2(解散群,离线设备)→ 202 待审批', l2.status === 202 && !!aid, `status=${l2.status} ${l2.text.slice(0, 120)}`);
+  await go(ROUTES.Approvals);
+  await rowFor(aid.slice(0, 10)).waitFor({ timeout: 15000 });
+  const arow = await rowFor(aid.slice(0, 10)).innerText();
+  check('A1 待决表显示在批的指令(类型名 + 编号 + 目标;此前读不存在的 command 对象恒「—」)', /解散群/.test(arow) && /219/.test(arow) && new RegExp(DEV.slice(0, 10)).test(arow), arow.replace(/\n/g, ' | ').slice(0, 200));
+  await shot('11-approvals-pending');
+  await clickAwait(rowFor(aid.slice(0, 10)).locator('button', { hasText: '驳回' }), /已驳回/);
+  const rejected = ((await api(P.approvals + '?status=rejected')).json?.approvals ?? []).find((a) => a.approvalId === aid);
+  check('A2 界面「驳回」(理由经 prompt 填写)→ 服务端审批为 rejected 且理由入档', rejected?.status === 'rejected' && /E2E 驳回/.test(rejected?.reason ?? ''), JSON.stringify(rejected || {}).slice(0, 200));
+  await waitUntil(async () => { const tables = page.locator('table'); const n = await tables.count(); return n > 1 && (await tables.last().locator('tr', { hasText: aid.slice(0, 10) }).count()) > 0 && (await tables.first().locator('tr', { hasText: aid.slice(0, 10) }).count()) === 0; }, 30000);
+  check('A2b 该审批离开待决表并进入「决议历史」(显示指令与驳回)', /解散群/.test(await page.locator('table').last().locator('tr', { hasText: aid.slice(0, 10) }).innerText()));
+  await shot('12-approvals-rejected');
+
+  // ==================================================================================================
+  // D. detail drawer: real edge names in the trail
+  // ==================================================================================================
+  const withEvents = await waitUntil(async () => { for (const id of qids) { const d = (await api(P.commands + '/' + id)).json; if ((d?.events ?? []).length >= 2) return id; } return ''; }, 8000);
+  await go(ROUTES.Commands + '?focus=' + withEvents);
+  await page.waitForSelector('ul.trail li', { timeout: 15000 });
+  const edges = await page.locator('ul.trail li').evaluateAll((els) => els.map((e) => e.getAttribute('data-edge') + ' :: ' + e.innerText.replace(/\n/g, ' ')));
+  check('D1 详情抽屉事件轨迹显示真实边沿名与状态迁移(此前标签是序号 E1、E2…)', edges.length >= 2 && edges.every((e) => /^E\d+ ::/.test(e)) && edges.some((e) => /→/.test(e)), JSON.stringify(edges).slice(0, 300));
+  await shot('13-detail-trail');
+
+  // ==================================================================================================
+  // X. capture: disabled by default ⇒ read-only notice with the correct flag name, create disabled
+  // ==================================================================================================
+  await go(ROUTES.Capture);
+  await waitUntil(async () => /未启用采集观测/.test(await text()), 20000);
+  const xt = await text();
+  check('X1 采集页(服务端未启用):明确说明只读,旗标名与服务端一致(此前写成 -enable-message-capture)', /-enable-message-observations/.test(xt) && (await page.locator('[data-testid="capture-create"]').isDisabled()), (xt.match(/未启用[^\n]*/g) || []).join(' / ').slice(0, 200));
+  await shot('14-capture-disabled');
+
+  // ---- hygiene -------------------------------------------------------------------------------------
+  check('Z1 全程无未捕获页面异常(pageerror)', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
+  check('Z2 控制台无脚本错误(资源加载失败除外)', consoleErrors.length === 0, consoleErrors.slice(0, 3).join(' | '));
+  const intended = (x) =>
+    /^503 GET \/api\/v1\/admin\/message-observations/.test(x) || // capture disabled (X1 asserts the page explains it)
+    /^400 (POST|PUT) \/api\/v1\/admin\/callbacks$/.test(x); // C4 negative path: dead callback URL refused by the server probe
+  const unexpected = badResponses.filter((x) => !intended(x));
+  check('Z3 全程无非预期的失败接口请求(仅采集未启用的 503 与刻意制造的回调探测失败 400)', unexpected.length === 0, unexpected.slice(0, 6).join(' | '));
+} catch (e) {
+  check('FATAL 脚本中途异常', false, String(e && e.stack ? e.stack : e).slice(0, 600));
+  try { await shot('99-fatal'); } catch {}
+} finally {
+  fs.mkdirSync(OUT, { recursive: true });
+  const pass = results.filter((r) => r.ok).length;
+  fs.writeFileSync(path.join(OUT, 'e2e-admin-actions.json'), JSON.stringify({ base: BASE, at: new Date().toISOString(), pass, total: results.length, results, pageErrors, consoleErrors, badResponses, cbHits: cbHits.length, server: (await api(B + '/server-version')).json }, null, 1));
+  log(`\n${pass}/${results.length} passed → ${path.join(OUT, 'e2e-admin-actions.json')}`);
+  await browser.close();
+  receiver.close();
+}

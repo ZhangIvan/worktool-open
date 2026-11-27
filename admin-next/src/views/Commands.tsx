@@ -1,4 +1,6 @@
 // 指令台账:过滤 + 分页 + 详情抽屉(E01→E18 轨迹)+ 下发面板(目录驱动参数表单)。
+// 2026-11-27 契约对齐:事件轨迹的标签用服务端的边沿名 edge(此前读 code/state → 显示成序号);
+// 设备执行码由 results 里的 exec_result 推导(见 endpoints.getCommandDetail)。
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { getCatalog, getCommandDetail, getCommands, resolveCommand, submitCommand } from '../api/endpoints'
@@ -213,6 +215,12 @@ function DetailDrawer({ commandId, onClose }: { commandId: string; onClose: () =
             <dd>{String(d.target ?? '—')}</dd>
             <dt>创建</dt>
             <dd>{fmtMs(d.createdAtMs)}</dd>
+            <dt>下发</dt>
+            <dd>{d.dispatchedAtMs ? fmtMs(d.dispatchedAtMs) : '—(未下发)'}</dd>
+            <dt>纪元 / 序号</dt>
+            <dd className="mono">
+              {String(d.epoch ?? '—')} / {String(d.seq ?? '—')}
+            </dd>
             <dt>终态</dt>
             <dd>{fmtMs(d.terminalAtMs)} {stateText(cat, d.terminalState)}</dd>
             {d.errorCode !== undefined && d.errorCode !== null && (
@@ -234,15 +242,19 @@ function DetailDrawer({ commandId, onClose }: { commandId: string; onClose: () =
           ) : (
             <ul className="trail">
               {events.map((ev, i) => {
-                const code = String(ev.code ?? ev.state ?? `E${i + 1}`)
+                // 服务端事件行是 {edge, fromState, toState, event, detail, atMs}(console.go handleCommandDetail);
+                // 此前读 code/state → 标签退化成序号 E1、E2…,迁移与失败态都看不出来。
+                const code = String(ev.edge ?? ev.event ?? `E${i + 1}`)
                 const at = typeof ev.atMs === 'number' ? fmtMs(ev.atMs) : ''
-                const fault = /fail|reject|error|dead|timeout/i.test(code)
+                const move = ev.fromState || ev.toState ? `${stateText(cat, ev.fromState)} → ${stateText(cat, ev.toState)}` : ''
+                const fault = /fail|reject|error|dead|timeout/i.test(`${code} ${ev.event ?? ''} ${ev.toState ?? ''}`)
                 return (
-                  <li key={i} className={fault ? 'fault' : ''}>
+                  <li key={i} className={fault ? 'fault' : ''} data-edge={code}>
                     <span className="t">{at}</span>
                     <span className="node" aria-hidden />
                     <span className="what">
                       <b className="mono">{code}</b>
+                      {move ? <span className="sub">{move}</span> : null}
                       {ev.detail ? <span className="sub">{String(ev.detail)}</span> : null}
                     </span>
                   </li>
