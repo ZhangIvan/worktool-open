@@ -509,7 +509,9 @@ func (s *Server) handleCommandSubmit(w http.ResponseWriter, r *http.Request) {
 	payload := ""
 	if len(req.Payload) > 0 {
 		var probe map[string]json.RawMessage
-		if err := json.Unmarshal(req.Payload, &probe); err != nil {
+		if err := json.Unmarshal(req.Payload, &probe); err != nil || probe == nil {
+			// 字面量 null 能被 Unmarshal 成功解码成 nil map，随后对 nil map 赋值会 panic（连接被框架兜住、
+			// 管理台拿到连接中断而非错误 JSON）。2026-11-28 全量复核时发现。
 			(&adminError{http.StatusBadRequest, "INVALID_PAYLOAD", "payload 须为 JSON 对象"}).write(w)
 			return
 		}
