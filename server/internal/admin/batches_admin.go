@@ -897,7 +897,9 @@ func (s *Server) handleBatchSubmit(w http.ResponseWriter, r *http.Request) {
 func batchRowPayload(row *batchRowDraft) (string, error) {
 	if len(row.Payload) > 0 {
 		var probe map[string]json.RawMessage
-		if err := json.Unmarshal(row.Payload, &probe); err != nil {
+		// 字面量 null 能被成功解码成 nil map，随后对 nil map 赋值会 panic（与 console.go 单发提交同款，
+		// 2026-11-28 独立审计发现批次路径漏修）。
+		if err := json.Unmarshal(row.Payload, &probe); err != nil || probe == nil {
 			return "", fmt.Errorf("payload 须为 JSON 对象: %w", err)
 		}
 		if _, hasType := probe["type"]; !hasType {
