@@ -174,7 +174,11 @@ const approvalSettled = (prefix) => {
 await waitUntil(() => page.evaluate(approvalSettled, aid.slice(0, 8)), 25000);
 t = await scanText('审批-决议后');
 const decidedRows = (await page.locator('table').last().locator('tr').allInnerTexts()).filter((x) => x.includes(aid.slice(0, 8)));
-const stillPending = (await page.locator('table').first().locator('tr', { hasText: aid.slice(0, 8) }).count()) > 0;
+// 待决清空后那一块变成空状态框(不再是 <table>),页面上只剩已决议表——不能把「第一个 table」当待决表
+// (2026-11-28 真机复跑:新服务端只有这一条审批,批准后正好触发)。待决表 = 除最后一个(已决议)表之外的任何表。
+const tableCount = await page.locator('table').count();
+let stillPending = false;
+for (let ti = 0; ti < tableCount - 1; ti++) stillPending ||= (await page.locator('table').nth(ti).locator('tr', { hasText: aid.slice(0, 8) }).count()) > 0;
 check('F2 界面点「批准」后该审批离开待决表并进入已决议表(通过)', !stillPending && decidedRows.length > 0 && /approved|通过/.test(decidedRows[0]), JSON.stringify(decidedRows).slice(0, 160) + ' || stillPending=' + stillPending + ' || sub=' + JSON.stringify(await page.locator('.page-sub').allInnerTexts()));
 await shot('06-approvals-decided');
 
@@ -222,10 +226,10 @@ check('I1 全程无未捕获页面异常(pageerror)', pageErrors.length === 0, p
 const isTestIntended = (x) =>
   /^401 GET \/api\/v1\/admin\/overview$/.test(x) || // A2 错误令牌探针
   /^202 POST \/api\/v1\/admin\/commands$/.test(x) || // E1 未登记类型被审批闸拦下
-  (captureDisabledExplained && /^503 GET \/api\/v1\/admin\/message-observations(\/grants)?\?target=/.test(x)); // 采集面未启用且页面已明确说明
+  (captureDisabledExplained && /^503 GET \/api\/v1\/admin\/message-observations(\/grants(\/context)?)?\?target=/.test(x)); // 采集面未启用且页面已明确说明(含 grants/context)
 const unexpectedBad = badResponses.filter((x) => !isTestIntended(x));
 check('I2 全程无非预期的失败接口请求(4xx/5xx)', unexpectedBad.length === 0, unexpectedBad.slice(0, 6).join(' | '));
-const realConsoleErrors = consoleErrors.filter((e) => !/^Failed to load resource: the server responded with a status of (401|202)\b/.test(e));
+const realConsoleErrors = consoleErrors.filter((e) => !/^Failed to load resource: the server responded with a status of (401|202)\b/.test(e) && !(captureDisabledExplained && /status of 503/.test(e))); // 采集面未启用时采集接口 503 已由页面说明
 check('I2b 控制台无非资源加载类的 error(脚本异常等)', realConsoleErrors.length === 0, realConsoleErrors.slice(0, 3).join(' | ') + ' || last responses: ' + JSON.stringify(allResp.slice(-8)));
 check('I2c 管理接口之外无失败的 fetch/xhr(健康探针等)', otherBad.length === 0, otherBad.slice(0, 6).join(' | '));
 check('I3 各页可见文案无占位符样式(TODO/占位/placeholder/mock…)', placeholderHits.size === 0, [...placeholderHits].slice(0, 5).join(' | '));

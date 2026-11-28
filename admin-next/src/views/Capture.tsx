@@ -210,7 +210,7 @@ export default function Capture() {
           />
           <div className="field-hint">
             模板由服务端授权上下文生成:expectedOwner / expectedCallback / policy / validUntil 上限来自服务端,不可手填;
-            尖括号占位串(approvalRef、profileId、profileHash、appVersion、title)与 roomType 须按设备采集档案逐项替换;
+            尖括号字段(approvalRef、profileId、profileHash、appVersion、title)与 roomType 是待替换的模板值,须按设备采集档案逐项替换;
             captureMode={SINGLE_SNAPSHOT} 为单次快照额度(服务端 supportedCaptureModes 列出),删掉该字段即持续采集。
           </div>
         </div>
