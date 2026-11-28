@@ -557,3 +557,42 @@ ViewGroup（例如时间头容器），发送者结构会取错——这正是�
 
 **服务端侧顺带看到、未改的事实**：目录的 `status` 字段里 `verified` 只登记了 5 型（501 / 502 / 513 等），与 docs/05
 的 17 型达标不一致，212 / 219 等仍标 `implemented`；`cancelled` 不在状态图例里（执行轨迹的迁移列显示原词）。
+
+## 12. 管理台直提型 102/301/302/305/306/307：目录补缺与真点击 E2E（2026-11-28）
+
+**问题**：这 6 型设备端执行器已实装、服务端 `ClassifyRisk` 已定级、`handleCommandSubmit` 也放行（admin-actions E2E 的
+Q0 段此前就经接口提交 102 入队），但 `adminCommandCatalog` 没有登记——管理台「下发指令」下拉开不出来（admin-e2e 曾实测
+Cron 工作台默认值 102 在目录里不存在：下拉显示 201、实际提交 102，当时改的是默认值而不是目录）。**根因只缺在目录一层。**
+
+**分级口径**（以 `protocol/risk-levels.json` 为准，两端同级）：102/301/302/306/307 = L0（已在 `plannedActionNames`）；
+305 **刻意不登记** → 未登记 fail-closed L2（REV-SRV-05「305 同 304 L2 门」，端侧 `RobotQueueRemoveExecutor` 自报 L2）。
+本批不碰分级表、夹具与 REST 注册表（排除集 `TestOpenAPIRegistryExclusionSetLocked` 维持）。
+
+**参数字段逐型对照执行器读取路径**（`feature/executor` IntentNormalizer）：102 `errorCode`(int)/`errorReason`(string) 均可选；
+301/302 `log` 可选（缺省=尾部快照；示例取空参数形态，与真机取证 `{}` 一致）；305 `originalContent` 必填（messageId=服务端
+commandId，逗号分隔；`messageIds` 为端侧兼容别名，提交面要求 canonical）；306 `showMessageHistory` 为**字符串** `"true"`
+（布尔被 `extraString` 忽略）；307 载荷忽略。真机口径见 R15-MATRIX：102/306/301/302 达标各 5 发、307 仅配置链 S6、305 无回执。
+
+**改动**：`server/internal/admin/catalog.go`（+6 条、`consoleOnlyCatalogTypes` 集合、301/302/306 rawMsg 注记）；
+`console.go handleCommandSubmit`（仅对直提型补 compat 必填表 fail-fast；REST 面内类型行为不变）；
+`api/compat/prevalidate.go`（+305 行）；既有 4 处「53 条」锁改为「注册表 53 + 直提型 N」，夹具同步锁改为显式例外集
+（夹具保持 53、直提型出现在夹具即红）。前端 admin-next **零改动**（下拉与预填完全由目录驱动）。
+
+**验收**：
+- Go：新增 `catalog_console_only_test.go`（条目契约/夹具分级/`handleCommandSubmit` 全流程：5 个 L0 型 201 queued 且详情与
+  台账读回一致；305 → 202 + 审批行〔type=305、L2、reason 标「未登记」〕、不产生指令、approver 决议后携 approvalId → 201 queued；
+  非法载荷 400/409）。`go test ./...` 全绿（admin 155 例、api 207 例等，分三批跑）；admin Node 回归 25/25。
+- admin-next：`tsc -b --noEmit` 0 错；`vite build` 57 模块。
+- 真点击 E2E（`admin-actions-e2e.mjs` 新增 K 段 16 例）：**76/76**，0 页面异常、0 脚本错误、3 个预期内失败请求
+  （采集 503、回调探测 400、305 缺字段 400）。服务端二进制与 `dist` 均由本批工作树构建。证据在沙箱 outputs
+  `e2e-c6/evidence2/`（结果 JSON、18 张截图、服务端日志）。
+- **变异验证**：①用 `git stash` 回退 catalog.go+console.go 到原状（53 条、无 fail-fast）重建二进制——K0 红（len=53、
+  6 型全无）、K2 红（53 options）、K3 真选中 102 时 `selectOption` 超时 FATAL（= 用户遇到的「下拉开不出」），FATAL 之前
+  的 55 个基线断言全过（共执行 59 例：56 过，K0 / K2 / FATAL 3 红）；②Go 侧把 306 示例改成布尔 →
+  `TestCatalogConsoleOnlyEntries` 红；把 305 Required 改 nil → 该测试与
+  `TestCatalogExamplesPassPrevalidate` 同时红。两次均已按 md5 核对恢复。
+
+**未覆盖 / 如实登记**：(a) 6 型 example 不在冻结夹具，Kotlin `CatalogExampleContractTest` 不覆盖（改为 Go 侧对照读取字段机检）；
+(b) App 端「全量目录」镜像仍 53 条，与服务端目录相差这 6 型；(c) 306 队列快照数据本体经结构化上行后服务端是否受理
+未验证（gateway reliable 校验表未见 306），本批只证明指令可下发与回执状态；(d) `admin-e2e.mjs`（需真机）本批未重跑；
+(e) 目录 `status` 仍按既有口径为 implemented，未按 docs/05 达标翻 verified（与 201/503/509 等既有达标型一致）。

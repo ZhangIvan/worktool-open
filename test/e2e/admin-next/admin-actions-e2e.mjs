@@ -6,6 +6,8 @@
 //   callbacks (bind / probe / update / delete / probe-failure path) · cron (preview / create / disable / enable / delete)
 //   batches (submit / cancel) · logs (edge column / audit subject / authenticated export jsonl + csv)
 //   settings (guard round trip / token rotation shows the new token / breaker reset) · approvals (command column, reject)
+//   console-direct catalog types 102/301/302/305/306/307 (pick in the send panel, type params, click submit, read the server back;
+//   305 is L2 → pending approval, rejected in the UI; 305 without originalContent is refused at submit)
 //   detail drawer (real edge names) · capture (disabled ⇒ read-only notice)
 //
 // Preconditions are created through the public API, not through the UI under test: a never-connecting device is paired
@@ -57,6 +59,9 @@ const pair = async (body) => {
 };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const waitUntil = async (fn, timeoutMs, intervalMs = 400) => { const t0 = Date.now(); let v; while (Date.now() - t0 < timeoutMs) { v = await fn(); if (v) return v; await wait(intervalMs); } return await fn(); };
+// Canonical JSON (keys sorted recursively): the server marshals {type, ...params} as a Go map (sorted keys), the page typed the JSON
+// in another order — key order is not part of the payload contract, so compare canonical forms, not raw strings.
+const canon = (v) => JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x)) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x);
 
 // ---- loopback callback receiver (the server probes GET and expects 200 + application/json) --------
 const cbHits = [];
@@ -342,6 +347,93 @@ try {
   await shot('12-approvals-rejected');
 
   // ==================================================================================================
+  // K. console-direct catalog types 102/301/302/305/306/307 (2026-11-28): they were executable on the device and accepted by the
+  //    server, but the admin catalog did not list them, so the send panel could not even pick them. For each type: pick it in the
+  //    dropdown (a real <select> change pre-fills the catalog example), type the params, uncheck dry-run, click 提交, then read the
+  //    server back. L0 types must land as queued commands of the right type with the typed payload; 305 (deliberately unregistered →
+  //    L2 fail-closed) must land as a pending approval with NO command, and is rejected in the UI (L2 is never approved here).
+  //    Negative path: 305 without originalContent is refused by the server at submit time (fail-fast added with the catalog entries).
+  // ==================================================================================================
+  const cat6 = [102, 301, 302, 305, 306, 307];
+  const catalog6 = (await api(B + '/catalog')).json?.commands ?? [];
+  const entry6 = (t) => catalog6.find((c) => c.type === t);
+  check('K0 服务端目录含 6 个管理台直提型且分级=risk-levels.json 口径(102/301/302/306/307=L0,305=L2;此前仅 53 条发不出去)',
+    cat6.every((t) => entry6(t)) && [102, 301, 302, 306, 307].every((t) => entry6(t)?.risk === 'L0') && entry6(305)?.risk === 'L2' && catalog6.length === 59,
+    'len=' + catalog6.length + ' ' + cat6.map((t) => t + ':' + (entry6(t)?.risk ?? '—')).join(' '));
+  const submitPanel = () => page.locator('.panel', { has: page.locator('.panel-title', { hasText: '下发指令' }) });
+  const openSendPanel = async () => {
+    await go(ROUTES.Commands);
+    await waitUntil(async () => /服务端目录 \d+ 条/.test(await submitPanel().innerText()), 15000);
+    await submitPanel().locator('input[placeholder="deviceId"]').fill(DEV);
+    const dryBox = submitPanel().locator('input[type=checkbox]');
+    if (await dryBox.isChecked()) await dryBox.uncheck(); // real click: the default is dry-run=true
+    return !(await dryBox.isChecked());
+  };
+  check('K1 下发面板:取消 dry-run 勾选(真点)后为未勾选', await openSendPanel());
+  const typeSelect = submitPanel().locator('select');
+  const optionValues = await typeSelect.locator('option').evaluateAll((os) => os.map((o) => o.value));
+  check('K2 下拉含 6 型(目录驱动;此前目录无此 6 型 → 下拉开不出)', cat6.every((t) => optionValues.includes(String(t))), optionValues.length + ' options');
+  // Pick each type: the real <select> change must pre-fill the catalog example (what a user sees before editing).
+  const prefills = {};
+  for (const t of cat6) {
+    await typeSelect.selectOption(String(t));
+    prefills[t] = await submitPanel().locator('textarea').inputValue();
+  }
+  check('K3 真选中各型 → 参数框预填=目录 example(6 型逐条解析相等)', cat6.every((t) => { try { return JSON.stringify(JSON.parse(prefills[t])) === JSON.stringify(JSON.parse(entry6(t).example)); } catch { return false; } }),
+    cat6.map((t) => t + '=' + prefills[t].replace(/\s+/g, '')).join(' '));
+  await shot('12c-send-panel-305-prefill');
+  const typed = { 102: { type: 102, errorCode: 1001, errorReason: 'E2E 控制台提示' }, 301: { type: 301 }, 302: { type: 302 }, 306: { type: 306, showMessageHistory: 'true' }, 307: { type: 307 } };
+  const created = {};
+  for (const t of [102, 301, 302, 306, 307]) {
+    await typeSelect.selectOption(String(t));
+    await submitPanel().locator('textarea').fill(JSON.stringify(typed[t], null, 2));
+    const toast = await clickAwait(submitPanel().locator('button.btn-primary', { hasText: /^提交$/ }), /已提交/);
+    let block = null; try { block = JSON.parse(await submitPanel().locator('pre.codeblock').innerText()); } catch {}
+    const id = block?.commandId;
+    const d = (await api(P.commands + '/' + id)).json?.command ?? {};
+    let payloadOk = false; try { const pl = JSON.parse(d.payload); payloadOk = canon(pl) === canon(typed[t]); } catch {}
+    created[t] = id;
+    check(`K4 真选中 ${t} → 填参 → 真点提交 → 界面显示 queued → 服务端读回 type=${t}/state=queued/riskClass=L0/dryRun=false/载荷逐键一致`,
+      /已提交/.test(toast) && block?.state === 'queued' && d.type === t && d.state === 'queued' && d.riskClass === 'L0' && d.dryRun === false && payloadOk,
+      `id=${String(id).slice(0, 8)} toast=${toast} state=${d.state} risk=${d.riskClass} payload=${String(d.payload).slice(0, 90)}`);
+  }
+  const listByType = async (t) => (await api(P.commands + '?type=' + t + '&target=' + DEV + '&limit=50')).json?.commands ?? [];
+  const ledgerOk = (await Promise.all([102, 301, 302, 306, 307].map(async (t) => (await listByType(t)).some((c) => c.commandId === created[t] && c.type === t && c.state === 'queued')))).every(Boolean);
+  check('K4b 台账 ?type= 过滤逐型读回刚提交的指令(发送页 onDone 刷新的就是这条列表)', ledgerOk);
+  await waitUntil(async () => (await rowFor(created[102].slice(0, 10)).count()) > 0, 15000);
+  check('K4c 指令台账用目录中文名渲染 102 行(此前目录外类型显示「未知指令」)', (await rowFor(created[102].slice(0, 10)).innerText()).includes('控制台提示'), (await rowFor(created[102].slice(0, 10)).innerText()).replace(/\n/g, ' | ').slice(0, 160));
+  await shot('12d-ledger-console-types');
+  // 305: L2 → 202 awaiting_approval, pending approval row (type 305 / L2 / reason mentions 未登记), no command created.
+  await typeSelect.selectOption('305');
+  await submitPanel().locator('textarea').fill(JSON.stringify({ type: 305, originalContent: created[306] }, null, 2));
+  const pendingBefore = ((await api(P.approvals + '?status=pending')).json?.approvals ?? []).length;
+  const toast305 = await clickAwait(submitPanel().locator('button.btn-primary', { hasText: /^提交$/ }), /已提交/);
+  let block305 = null; try { block305 = JSON.parse(await submitPanel().locator('pre.codeblock').innerText()); } catch {}
+  const aid305 = block305?.approvalId;
+  const row305 = ((await api(P.approvals + '?status=pending')).json?.approvals ?? []).find((a) => a.approvalId === aid305);
+  const cmds305 = (await api(P.commands + '?type=305&limit=50')).json ?? {};
+  check('K5 真选中 305 → 填 originalContent → 真点提交 → 服务端 202 awaiting_approval(审批行 type=305/risk=L2/reason 标「未登记」)且不产生指令',
+    /已提交/.test(toast305) && block305?.state === 'awaiting_approval' && row305?.type === 305 && row305?.riskClass === 'L2' && row305?.status === 'pending' && /未登记/.test(row305?.reason ?? '') && (cmds305.total ?? 0) === 0,
+    `state=${block305?.state} aid=${String(aid305).slice(0, 8)} row=${JSON.stringify(row305 ?? {}).slice(0, 160)} total=${cmds305.total}`);
+  // Negative: a 305 without originalContent is refused at submit time; the page shows the server's reason; no approval is created.
+  await submitPanel().locator('textarea').fill(JSON.stringify({ type: 305 }, null, 2));
+  const neg305Toast = await clickAwait(submitPanel().locator('button.btn-primary', { hasText: /^提交$/ }), /必填校验失败|INVALID_PAYLOAD|originalContent/);
+  const pendingAfterNeg = ((await api(P.approvals + '?status=pending')).json?.approvals ?? []).length;
+  check('K6 界面提交 305 缺 originalContent → 服务端 400 INVALID_PAYLOAD,界面显示原因;服务端无新增审批行', /originalContent/.test(neg305Toast) && pendingAfterNeg === pendingBefore + 1, neg305Toast + ' pending=' + pendingBefore + '→' + pendingAfterNeg);
+  await shot('12e-send-panel-305-rejected');
+  // The approvals page lists the pending 305 with its catalog name; reject it in the UI (L2 is never approved in this E2E).
+  await go(ROUTES.Approvals);
+  await rowFor(aid305.slice(0, 10)).waitFor({ timeout: 15000 });
+  const arow305 = await rowFor(aid305.slice(0, 10)).innerText();
+  check('K7 审批页待决表列出该 305(目录名「移除待执行指令」+ 编号 + 目标)', /移除待执行指令/.test(arow305) && /305/.test(arow305) && new RegExp(DEV.slice(0, 10)).test(arow305), arow305.replace(/\n/g, ' | ').slice(0, 200));
+  await shot('12f-approvals-305-pending');
+  await clickAwait(rowFor(aid305.slice(0, 10)).locator('button', { hasText: '驳回' }), /已驳回/);
+  const rej305 = ((await api(P.approvals + '?status=rejected')).json?.approvals ?? []).find((a) => a.approvalId === aid305);
+  check('K8 界面「驳回」305(L2 只驳回) → 服务端 rejected 且理由入档', rej305?.status === 'rejected' && /E2E 驳回/.test(rej305?.reason ?? ''), JSON.stringify(rej305 ?? {}).slice(0, 160));
+  await waitUntil(async () => { const tables = page.locator('table'); const n = await tables.count(); return n > 1 && (await tables.last().locator('tr', { hasText: aid305.slice(0, 10) }).count()) > 0 && (await tables.first().locator('tr', { hasText: aid305.slice(0, 10) }).count()) === 0; }, 30000);
+  check('K8b 该 305 离开待决表并进入「决议历史」', /移除待执行指令/.test(await page.locator('table').last().locator('tr', { hasText: aid305.slice(0, 10) }).innerText()));
+
+  // ==================================================================================================
   // D. detail drawer: real edge names in the trail
   // ==================================================================================================
   const withEvents = await waitUntil(async () => { for (const id of qids) { const d = (await api(P.commands + '/' + id)).json; if ((d?.events ?? []).length >= 2) return id; } return ''; }, 8000);
@@ -365,7 +457,8 @@ try {
   check('Z2 控制台无脚本错误(资源加载失败除外)', consoleErrors.length === 0, consoleErrors.slice(0, 3).join(' | '));
   const intended = (x) =>
     /^503 GET \/api\/v1\/admin\/message-observations/.test(x) || // capture disabled (X1 asserts the page explains it)
-    /^400 (POST|PUT) \/api\/v1\/admin\/callbacks$/.test(x); // C4 negative path: dead callback URL refused by the server probe
+    /^400 (POST|PUT) \/api\/v1\/admin\/callbacks$/.test(x) || // C4 negative path: dead callback URL refused by the server probe
+    /^400 POST \/api\/v1\/admin\/commands$/.test(x); // K6 negative path: 305 without originalContent refused at submit time
   const unexpected = badResponses.filter((x) => !intended(x));
   check('Z3 全程无非预期的失败接口请求(仅采集未启用的 503 与刻意制造的回调探测失败 400)', unexpected.length === 0, unexpected.slice(0, 6).join(' | '));
 } catch (e) {
