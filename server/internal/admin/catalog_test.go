@@ -39,17 +39,26 @@ func TestAdminCommandCatalogData(t *testing.T) {
 			}
 		}
 	}
-	if len(adminCommandCatalog) != 53 {
-		t.Fatalf("目录应与 openapi 注册表同面 53 条（52 冻结基线+601 追加），实际 %d", len(adminCommandCatalog))
+	if len(adminCommandCatalog) != 53+len(consoleOnlyCatalogTypes) {
+		t.Fatalf("目录应为 openapi 注册表 53 条（52 冻结基线+601 追加）+ 管理台直提型 %d 条，实际 %d", len(consoleOnlyCatalogTypes), len(adminCommandCatalog))
 	}
 }
 
-// TestCatalogExamplesFixtureInSync（2026-11-05 契约冻结车道）：目录 53 条 example（52 冻结基线+601 M3-4 追加）
-// 与跨语言交换夹具 protocol/fixtures/admin-command-examples.json 逐字节一致。
+// TestCatalogExamplesFixtureInSync（2026-11-05 契约冻结车道）：目录中**注册表 53 条**
+// example（52 冻结基线+601 M3-4 追加）与跨语言交换夹具 protocol/fixtures/
+// admin-command-examples.json 逐字节一致。
 // 夹具是 Kotlin 侧 CatalogExampleContractTest（每条 example 经端侧执行器载荷解析
 // 路径 IntentNormalizer 断言可消费）的唯一数据源——本测试锁「catalog 即夹具」，
 // 防两端各改一份后目录示例再次漂移出端侧可消费面。type 集合相等 + example 字节
 // 级相等 + name 一致（夹具仅承载展示名，防目录改名未同步）。
+//
+// 2026-11-28 起显式例外：管理台直提型（consoleOnlyCatalogTypes，102/301/302/305/306/
+// 307）**不入冻结夹具**（protocol/fixtures 冻结目录不动；端侧 App 目录镜像三份字节锁
+// 亦不动）——断言面改为「夹具 = 目录 − 直提型集合」：夹具条数恰为 53、夹具 ⊆ 目录且
+// 逐字节一致、目录去掉直提型后 ⊆ 夹具；直提型出现在夹具即红（防有人绕过冻结目录把
+// 6 型塞进 Kotlin 消费面）。直提型 example 的端侧可消费性改由
+// TestCatalogConsoleOnlyEntries 对照 IntentNormalizer 读取字段机检
+// （catalog_console_only_test.go）。
 func TestCatalogExamplesFixtureInSync(t *testing.T) {
 	raw, err := os.ReadFile("../../../protocol/fixtures/admin-command-examples.json")
 	if err != nil {
@@ -65,8 +74,8 @@ func TestCatalogExamplesFixtureInSync(t *testing.T) {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatalf("夹具非法 JSON: %v", err)
 	}
-	if len(fixture.Commands) != len(adminCommandCatalog) {
-		t.Fatalf("夹具条数 %d ≠ 目录 %d", len(fixture.Commands), len(adminCommandCatalog))
+	if len(fixture.Commands) != len(adminCommandCatalog)-len(consoleOnlyCatalogTypes) {
+		t.Fatalf("夹具条数 %d ≠ 目录 %d − 直提型 %d（冻结夹具应恰为注册表 53 条）", len(fixture.Commands), len(adminCommandCatalog), len(consoleOnlyCatalogTypes))
 	}
 	byType := map[int]adminCommandEntry{}
 	for _, c := range adminCommandCatalog {
@@ -74,6 +83,9 @@ func TestCatalogExamplesFixtureInSync(t *testing.T) {
 	}
 	seen := map[int]bool{}
 	for _, fc := range fixture.Commands {
+		if consoleOnlyCatalogTypes[fc.Type] {
+			t.Fatalf("夹具 type=%d 为管理台直提型，不得入冻结夹具（Kotlin 消费面与 App 镜像维持 53 条）", fc.Type)
+		}
 		c, ok := byType[fc.Type]
 		if !ok {
 			t.Fatalf("夹具 type=%d 不在目录", fc.Type)
@@ -90,6 +102,9 @@ func TestCatalogExamplesFixtureInSync(t *testing.T) {
 		}
 	}
 	for _, c := range adminCommandCatalog {
+		if consoleOnlyCatalogTypes[c.Type] {
+			continue
+		}
 		if !seen[c.Type] {
 			t.Fatalf("目录 type=%d 未入夹具（Kotlin 侧消费断言缺该条）", c.Type)
 		}

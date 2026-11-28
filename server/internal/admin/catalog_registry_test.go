@@ -20,29 +20,45 @@ import (
 //   4. status 履历标记与 rawMsg 语义注记口径锁定；
 //   5. ?withSchema=1 能力矩阵每个 required 路径均有类型且与 example 形态一致。
 
-// TestCatalogRegistrySetMatchesOpenAPI 锁「53 条 catalog 与 openapi_registry 编号
-// 集合一致」。api 侧不导出枚举面，集合相等由三段式证明：|catalog|=53 且无重复 +
-// catalog ⊆ registry（OpenAPIIntent 逐条非空）+ |registry|=53（api 包
-// openapi_rest_test.go 锁定）⟹ registry ⊆ catalog。
+// TestCatalogRegistrySetMatchesOpenAPI 锁「catalog 编号集合 = openapi_registry 53 条
+// ∪ 管理台直提型（consoleOnlyCatalogTypes，REST 面刻意不收）」。api 侧不导出枚举面，
+// 集合相等由三段式证明：|catalog| = 53 + |consoleOnly| 且无重复 + 非 consoleOnly
+// 条目 OpenAPIIntent 逐条非空（catalog ⊆ registry ∪ consoleOnly）+ |registry| = 53
+// （api 包 openapi_rest_test.go 锁定）⟹ registry ⊆ catalog；再反向锁 consoleOnly
+// 集合每条 OpenAPIIntent 为空（REST 排除集不被悄悄放开——305 等「登记即拆门」的
+// L2 门依赖此面）且集合与目录实际差集一致（多登/漏登均红）。
 func TestCatalogRegistrySetMatchesOpenAPI(t *testing.T) {
 	seen := map[int]bool{}
+	outside := map[int]bool{}
 	for _, c := range adminCommandCatalog {
 		if seen[c.Type] {
 			t.Fatalf("type=%d 重复", c.Type)
 		}
 		seen[c.Type] = true
+		if consoleOnlyCatalogTypes[c.Type] {
+			if api.OpenAPIIntent(c.Type) != "" {
+				t.Fatalf("type=%d（%s）登记为管理台直提型却出现在 openapi 注册表——REST 提交面须维持不收（排除集REV-SRV-03/05）", c.Type, c.Name)
+			}
+			outside[c.Type] = true
+			continue
+		}
 		if api.OpenAPIIntent(c.Type) == "" {
-			t.Fatalf("type=%d（%s）不在 openapi 注册表——目录与注册表面漂移", c.Type, c.Name)
+			t.Fatalf("type=%d（%s）不在 openapi 注册表也不在 consoleOnlyCatalogTypes——目录与注册表面漂移", c.Type, c.Name)
 		}
 	}
-	if len(adminCommandCatalog) != 53 {
-		t.Fatalf("目录应与 openapi 注册表同面 53 条（52 条冻结基线+601 M3-4 追加；api 侧 53 条由 api 包测试锁定），实际 %d", len(adminCommandCatalog))
+	if len(adminCommandCatalog) != 53+len(consoleOnlyCatalogTypes) {
+		t.Fatalf("目录应为 openapi 注册表 53 条 + 管理台直提型 %d 条 = %d，实际 %d", len(consoleOnlyCatalogTypes), 53+len(consoleOnlyCatalogTypes), len(adminCommandCatalog))
+	}
+	for typ := range consoleOnlyCatalogTypes {
+		if !outside[typ] {
+			t.Fatalf("consoleOnlyCatalogTypes 含目录外类型 %d（集合须与目录差集一致）", typ)
+		}
 	}
 }
 
 // prevalidateCoveredTypes 为 compat/prevalidate.go requiredFields 现覆盖的提交
 // 类型（来源：internal/api/compat/prevalidate.go 必填表；扩表时同步本集）。
-var prevalidateCoveredTypes = map[int]bool{203: true, 206: true, 213: true, 220: true, 226: true, 234: true}
+var prevalidateCoveredTypes = map[int]bool{203: true, 206: true, 213: true, 220: true, 226: true, 234: true, 305: true}
 
 // rawAtPath 取 example JSON 的点号路径原始值（路径缺失 ok=false）。
 func rawAtPath(ex map[string]json.RawMessage, path string) (json.RawMessage, bool) {
@@ -211,12 +227,14 @@ func TestCatalogStatusLifecycle(t *testing.T) {
 
 // TestCatalogRawMsgAnnotations：rawMsg 注记按结果数据通道三分（通道归属 =
 // feature:executor ExecutorRegistry 出口绑定：querySink={501,502,509}、
-// structured={503~508,511~515}，其余=指令原文回查），且 buildCommandCatalog
+// structured={503~508,511~515}，其余=指令原文回查；管理台直提型 301/302 走
+// MessageReportSink 上报帧、306 走 StructuredResultSink），且 buildCommandCatalog
 // 每条目输出 status/rawMsg 与目录一致。
 func TestCatalogRawMsgAnnotations(t *testing.T) {
 	querySink := map[int]bool{501: true, 502: true, 509: true}
 	structured := map[int]bool{503: true, 504: true, 505: true, 506: true, 507: true, 508: true,
 		511: true, 512: true, 513: true, 514: true, 515: true}
+	deviceReport := map[int]bool{301: true, 302: true}
 	for _, c := range adminCommandCatalog {
 		want := rawMsgNotePayloadEcho
 		switch {
@@ -226,6 +244,10 @@ func TestCatalogRawMsgAnnotations(t *testing.T) {
 			want = rawMsgNoteQueryData
 		case structured[c.Type]:
 			want = rawMsgNoteStructured
+		case deviceReport[c.Type]:
+			want = rawMsgNoteDeviceReport
+		case c.Type == 306:
+			want = rawMsgNoteQueueSnapshot
 		}
 		if got := rawMsgNote(c.Type); got != want {
 			t.Fatalf("type=%d rawMsg 注记口径错：got %q want %q", c.Type, got, want)
@@ -288,8 +310,8 @@ func TestCatalogHandlerWithSchemaMatrix(t *testing.T) {
 	assertCommands := func(t *testing.T, out map[string]any, wantSchema bool) {
 		t.Helper()
 		cmds, ok := out["commands"].([]any)
-		if !ok || len(cmds) != 53 {
-			t.Fatalf("catalog commands 应为 53 条，got %T len=%v", out["commands"], len(cmds))
+		if !ok || len(cmds) != len(adminCommandCatalog) {
+			t.Fatalf("catalog commands 应为 %d 条（注册表 53 + 管理台直提型 %d），got %T len=%v", len(adminCommandCatalog), len(consoleOnlyCatalogTypes), out["commands"], len(cmds))
 		}
 		for _, raw := range cmds {
 			item, _ := raw.(map[string]any)

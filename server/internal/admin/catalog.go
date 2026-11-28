@@ -9,7 +9,9 @@ import (
 )
 
 // adminCommandCatalog 为管理台指令目录常量（2026-11-04 所有者反馈②③）。
-// 编号面=openapi 注册表（53 条，openapi_registry.go——两处同步维护；52 条基线 + 601 M3-4 设备域试点纯追加）；中文名与
+// 编号面=openapi 注册表（53 条，openapi_registry.go——两处同步维护；52 条基线 + 601 M3-4 设备域试点纯追加）
+// ∪ 管理台直提型 6 条（102/301/302/305/306/307，2026-11-28；REST 兼容面刻意不收，见下
+// 「管理台直提型」节与 consoleOnlyCatalogTypes）= 59 条；中文名与
 // scheduler/dryrun.go plannedActionNames 同源；风险级取 ClassifyRisk 口径
 // （L1={206,207,213,220,227,228,229,230}、L2={219,234,304}∪{236,237,238,239,240,244
 // ——S7 补缺六条显式钉 L2（scheduler/guard.go riskClassByType），其余 L0；
@@ -69,6 +71,25 @@ import (
 //   REC-240：URL 字段冻结=顶层 fileUrl（210/211/218/224 推送族同名一致），objectName
 //      降级迁移期只读别名（T3.2 冒烟后撤，203 targetRoom 同型），Required 补齐
 //      fileUrl（原 [groupName] 漏 URL 必填=目录欠账 D-10 销账）。
+//
+// ---- 管理台直提型补目录（2026-11-28） ----
+//
+// 缺口根因（仅目录一层）：102/301/302/305/306/307 端侧执行器均已实装
+// （feature:executor ExecutorRegistry），服务端 ClassifyRisk 亦已定级（102/301/302/
+// 306/307 在 plannedActionNames 内=L0；305 刻意不登记 → 未登记 fail-closed L2，
+// REV-SRV-05「305 同 304 L2 门」，dryrun.go/guard.go 注与端侧 RobotQueueRemoveExecutor
+// 自报 L2 同级；以 protocol/risk-levels.json 为准），handleCommandSubmit 本就放行
+// ——但 adminCommandCatalog 未登记，管理台下拉开不出这 6 型（admin-e2e 实测：Cron
+// 工作台默认值 102 在目录里不存在，下拉显示 201 而实际提交 102）。REST 兼容面
+// （openapi_registry.go 排除集全量登记：11/101/102/283/301/302/305/306/307）维持不收，
+// 本批不动注册表；端侧 App 目录镜像（fixture 三份字节锁）亦不动——冻结夹具
+// protocol/fixtures/admin-command-examples.json 保持 53 条，本 6 型不入夹具
+// （Kotlin CatalogExampleContractTest 不覆盖；catalog_test.go 显式例外集锁定）。
+// 参数字段逐一对照 IntentNormalizer 读取路径（见各条行注）；真机取证口径 =
+// docs/delivery/R15-MATRIX.md（102/306/301/302 达标各 5 发以空参数提交；307 配置链
+// S6 验收、非本型回执；305 无回执——B 批 L2 待跑）。同批在 handleCommandSubmit 为
+// 本 6 型补 compat 必填表 fail-fast（consoleOnlyCatalogTypes 选择；表外类型透传，
+// REST 面内类型行为不变）。
 type adminCommandEntry struct {
 	Type     int
 	Name     string
@@ -117,11 +138,20 @@ const (
 	// rawMsgNotePayloadEcho：动作/运维类——回执 rawMsg=指令原文（commands.payload
 	// 回查，compat 层缺失回填）。
 	rawMsgNotePayloadEcho = "回执 rawMsg=指令原文（commands.payload 回查，compat 缺失回填）"
+	// rawMsgNoteDeviceReport：管理台直提型 301/302（RobotLogExecutorBase）——日志文本
+	// 取尾部快照（或 log 指定文本，≤8192 字）经端→云 WS 上报帧另行回传（type=301/302，
+	// socketType=2；SR-06 脱敏归端口实现方）；回执 rawMsg=指令原文。
+	rawMsgNoteDeviceReport = "日志文本经端→云 WS 上报帧另行回传（type=301/302，socketType=2，≤8192 字，SR-06 脱敏）；回执 rawMsg=指令原文"
+	// rawMsgNoteQueueSnapshot：管理台直提型 306（RobotQueueGetExecutor）——端侧待执行
+	// 队列快照 messageIdList（showMessageHistory=true 另附 commandList）经结构化上行
+	// 另行推送（socketType=2）；回执 rawMsg=指令原文。
+	rawMsgNoteQueueSnapshot = "端侧待执行队列快照 messageIdList（showMessageHistory=true 另附 commandList）经结构化上行另行推送（socketType=2）；回执 rawMsg=指令原文"
 )
 
 // rawMsgNote 返回条目的 rawMsg 语义注记（按结果数据通道三分；通道归属 =
 // feature:executor ExecutorRegistry 出口绑定：querySink={501,502,509}、
-// structured={503~508,511~515}，510 上传日志与动作类无数据本体轨道）。
+// structured={503~508,511~515}，510 上传日志与动作类无数据本体轨道；
+// 管理台直提型 301/302 走 MessageReportSink 上报帧、306 走 StructuredResultSink）。
 func rawMsgNote(commandType int) string {
 	switch commandType {
 	case 502:
@@ -130,6 +160,10 @@ func rawMsgNote(commandType int) string {
 		return rawMsgNoteQueryData
 	case 503, 504, 505, 506, 507, 508, 511, 512, 513, 514, 515:
 		return rawMsgNoteStructured
+	case 301, 302:
+		return rawMsgNoteDeviceReport
+	case 306:
+		return rawMsgNoteQueueSnapshot
 	default:
 		return rawMsgNotePayloadEcho
 	}
@@ -195,6 +229,13 @@ func commandParamSchema(example string, required []string) map[string]any {
 }
 
 var adminCommandCatalog = []adminCommandEntry{
+	// 102 控制台提示（管理台直提型；ConsoleToastExecutor）：字段=errorCode(int)+
+	// errorReason(string)，均**可选**（Beans.kt intOrNull/stringOrNull；缺省 0/空串）
+	// → Required=nil；example 携带两字段=提示内容本体（空参数形态仅记录不弹窗）。
+	// 端侧 60s 节流+二次熔断：窗口内第二条**停止无障碍主功能**并弹系统对话框——
+	// 非纯提示，管理台连发须知情（分级仍按 risk-levels.json=L0，本表不另立）。
+	// 真机达标 5/5 以空参数提交（R15-MATRIX A 批）。不产生数据本体，rawMsg 默认支线。
+	{102, "控制台提示", "L0", nil, `{"type":102,"errorCode":1001,"errorReason":"示例提示文本"}`, "运维", StatusImplemented},
 	{201, "停止任务回首页", "L0", nil, `{"type":201}`, "会话与循环", StatusImplemented},
 	// 202 冻结决策（2026-11-05）：upstream 202=无字段（仅重启主循环）；我方 B1
 	// 开关扩展为执行器语义权威——开关字段=loopEnabled（string "true"/"false"，
@@ -328,8 +369,40 @@ var adminCommandCatalog = []adminCommandEntry{
 	// RequiredInSync 锁内）。
 	{240, "添加群公告网页", "L2", []string{"groupName", "fileUrl"}, `{"type":240,"groupName":"交付群","fileUrl":"https://example.com/board"}`, "群·写操作", StatusImplemented},
 	{244, "退出群", "L2", []string{"groupName"}, `{"type":244,"groupName":"交付群"}`, "群·写操作", StatusImplemented},
+	// 301/302 运行/错误日志上报（管理台直提型；RobotLogExecutorBase）：唯一字段
+	// log(string，可选)——IntentNormalizer.normalizeRobotLog：log 指定即上报该文本、
+	// 缺省=端口尾部快照（≤8192 字，空则 NODE_NOT_FOUND）。提交面主语义=拉取设备
+	// 日志尾部 → example 取空参数形态（真机达标各 5 发均以 {type} 提交，前置=设备
+	// 日志通道非空）；log 为覆盖语义，不入示例防误导（此处登记）。数据本体经
+	// WS 上报帧另行回传（rawMsgNoteDeviceReport）。WS 会话须在线。
+	{301, "运行日志上报", "L0", nil, `{"type":301}`, "运维", StatusImplemented},
+	{302, "错误日志上报", "L0", nil, `{"type":302}`, "运维", StatusImplemented},
 	{303, "接口连通测试", "L0", nil, `{"type":303}`, "运维", StatusImplemented},
 	{304, "清空待执行队列", "L2", nil, `{"type":304}`, "队列", StatusImplemented},
+	// 305 移除待执行指令（管理台直提型；RobotQueueRemoveExecutor）：originalContent=
+	// 待移除 messageId（=服务端 commandId，端侧 PauseManager.deferred 按 commandId
+	// 键），中英逗号分隔批量；缺省即 invalid 101001（IntentNormalizer.
+	// normalizeQueueRemove；messageIds 为兼容别名，提交面要求 canonical
+	// originalContent——同 203 titleList 口径，compat 必填表同步收编 305 行）。
+	// 端侧幂等恒成功（未找到的 id 记说明不报错）。**L2 刻意不登记**（REV-SRV-05
+	// 「305 同 304 L2 门」：队列操作须经独立 approver；dryrun.go/guard.go 注、端侧
+	// 执行器自报 L2；risk-levels.json 无 305=未登记 fail-closed，登记即拆门）→ 提交
+	// 先落 awaiting_approval，决议后携 approvalId 重交。真机无回执（R15-MATRIX B 批
+	// 待跑：队列中待执行指令 ≥1 为前置）——status 维持 implemented。
+	{305, "移除待执行指令", "L2", []string{"originalContent"}, `{"type":305,"originalContent":"3fa85f64-5717-4562-b3fc-2c963f66afa6"}`, "队列", StatusImplemented},
+	// 306 查询待执行队列（管理台直提型；RobotQueueGetExecutor）：唯一字段
+	// showMessageHistory——**字符串** "true"（IntentNormalizer: extraString(...)?.
+	// lowercase()=="true"；JSON 布尔 true 非 JsonPrimitive 字符串 → 被忽略为 false，
+	// 与 202 loopEnabled 同坑）→ example 用字符串形态示范；Required=nil（真机达标
+	// 5 发以空参数提交）。快照经结构化上行另行推送（rawMsgNoteQueueSnapshot）。
+	{306, "查询待执行队列", "L0", nil, `{"type":306,"showMessageHistory":"true"}`, "队列", StatusImplemented},
+	// 307 配置更新通知（管理台直提型；RobotConfigUpdatedExecutor）：**载荷忽略**
+	// （通知即全量重拉 GET /api/v2/device-config，校验+原子落盘+读回；失败=保持旧
+	// 配置）→ Required=nil、example 仅 type。常规触发源=管理台保存设备域期望值后
+	// 经 pipeline 下发（config_state_admin.go notifyDeviceConfigUpdated，幂等键
+	// config-notify-*）；REST 面不收。真机：配置链 S6 五步验收通过（非本型 ≥5 回执，
+	// R15-MATRIX B 批 🟡）。
+	{307, "配置更新通知（全量重拉）", "L0", nil, `{"type":307}`, "设备配置", StatusImplemented},
 	{501, "查询群信息（按名单）", "L0", []string{"selectList"}, `{"type":501,"selectList":["成员甲、成员乙、成员丙、成员丁"]}`, "查询", StatusVerified},
 	{502, "查询好友列表", "L0", nil, `{"type":502}`, "查询", StatusVerified},
 	{503, "查询我的信息", "L0", nil, `{"type":503}`, "查询", StatusImplemented},
@@ -378,4 +451,15 @@ var adminCommandCatalog = []adminCommandEntry{
 	// 随注册表放行（L0，无企微 UI 副作用——设备本地配置写）。rawMsg=指令原文
 	// （无查询数据本体轨道，rawMsgNote 默认支线）。
 	{601, "设备运行时段配置下发", "L0", []string{"domain", "version", "runtimeWindow.enabled", "runtimeWindow.startMinute", "runtimeWindow.endMinute"}, `{"type":601,"domain":"runtime_window","version":1,"runtimeWindow":{"enabled":true,"startMinute":480,"endMinute":1320}}`, "设备配置", StatusImplemented},
+}
+
+// consoleOnlyCatalogTypes 为「管理台直提型」集合：在目录内、但**不在** REST 兼容面
+// 注册表（api/openapi_registry.go 排除集）——管理台 /admin/commands 是其唯一提交面。
+// 用途：①handleCommandSubmit 仅为本集合补 compat 必填表 fail-fast（REST 面内类型
+// 本就经兼容面 prevalidate，行为不变；本集合此前无任何提交面必填校验，305 缺
+// originalContent 要到端侧才 101001）；②catalog_registry_test 锁「集合 = 目录中
+// OpenAPIIntent 为空的类型」（防 REST 面被悄悄放开或目录混入未登记型）；
+// ③catalog_test 夹具同步锁的显式例外（冻结夹具不收本集合）。两处同步维护。
+var consoleOnlyCatalogTypes = map[int]bool{
+	102: true, 301: true, 302: true, 305: true, 306: true, 307: true,
 }

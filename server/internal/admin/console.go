@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"cn.worktool.open/server/internal/api/compat"
 	"cn.worktool.open/server/internal/scheduler"
 	"cn.worktool.open/server/internal/statemachine"
 	"cn.worktool.open/server/internal/store/sqlite"
@@ -534,6 +535,17 @@ func (s *Server) handleCommandSubmit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		payload = string(raw)
+	}
+	// 管理台直提型（consoleOnlyCatalogTypes：REST 兼容面不收、本面是唯一提交面）补
+	// 必填 fail-fast（2026-11-28）：同一张 compat 必填表（表外类型透传）。此前本面对
+	// 305 缺 originalContent 不设防——要到端侧 IntentNormalizer 才以 101001 拒绝，管理台
+	// 看到的是一条失败指令而非提交错误。REST 面内类型维持既有宽容面（行为不变；
+	// 其 fail-fast 在兼容面 router）。
+	if consoleOnlyCatalogTypes[req.CommandType] {
+		if err := compat.ValidateRequired(req.CommandType, payload); err != nil {
+			(&adminError{http.StatusBadRequest, "INVALID_PAYLOAD", "载荷必填校验失败: " + err.Error()}).write(w)
+			return
+		}
 	}
 	ctx := r.Context()
 	// 管理面设备暂停门 + 目标归一（P0 修复：裸 robotId 必须→deviceId——派发泵

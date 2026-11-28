@@ -68,6 +68,15 @@ var requiredFields = map[int][]fieldSpec{
 	234: {
 		{Path: "friend.name", Kind: kindString, Desc: "联系人名称"},
 	},
+	// 305 移除待执行指令（2026-11-28 管理台直提型补目录）：originalContent = 待移除
+	// messageId（=服务端 commandId）中英逗号分隔批量——端侧 IntentNormalizer.
+	// normalizeQueueRemove 缺省即 invalid 101001（messageIds 为兼容别名，提交面要求
+	// canonical originalContent，同 203 titleList 口径）。305 不在 REST 兼容面注册表
+	// （语义由 DELETE …/queue/{commandId} 等价承接），本行由管理台 /admin/commands
+	// 直提面消费（admin handleCommandSubmit 仅对 consoleOnlyCatalogTypes 调用本表）。
+	305: {
+		{Path: "originalContent", Kind: kindString, Desc: "待移除指令 messageId（逗号分隔）"},
+	},
 }
 
 // FieldError 为一条结构化字段错误（422 响应 errors[] 元素；结构化字段错误
