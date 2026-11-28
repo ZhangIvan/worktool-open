@@ -586,6 +586,10 @@ commandId，逗号分隔；`messageIds` 为端侧兼容别名，提交面要求 
 - 真点击 E2E（`admin-actions-e2e.mjs` 新增 K 段 16 例）：**76/76**，0 页面异常、0 脚本错误、3 个预期内失败请求
   （采集 503、回调探测 400、305 缺字段 400）。服务端二进制与 `dist` 均由本批工作树构建。证据在沙箱 outputs
   `e2e-c6/evidence2/`（结果 JSON、18 张截图、服务端日志）。
+- **提交后复跑**（在 `49d6ebb` 上由 HEAD 重新 `go build` 二进制再跑同一脚本）：**76/76**、16 个 K 断言全过、rc=0。
+  证据归档 `local-private/evidence/2026-11-28/admin-actions-console-types/`（`head-rerun/`、
+  `mutation-original-catalog/`，以及首轮因断言按键序比较字符串而误报 102/306 两例的 `run1-keyorder-false-fail/`——
+  已改为规范化比较，如实留档）。
 - **变异验证**：①用 `git stash` 回退 catalog.go+console.go 到原状（53 条、无 fail-fast）重建二进制——K0 红（len=53、
   6 型全无）、K2 红（53 options）、K3 真选中 102 时 `selectOption` 超时 FATAL（= 用户遇到的「下拉开不出」），FATAL 之前
   的 55 个基线断言全过（共执行 59 例：56 过，K0 / K2 / FATAL 3 红）；②Go 侧把 306 示例改成布尔 →
