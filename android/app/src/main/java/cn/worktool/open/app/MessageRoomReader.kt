@@ -264,12 +264,6 @@ internal class ApprovedRoomReader(
     }
 }
 
-/**
- * 适配 [MessageCollectionProfiles] 的 readRoom:(UiNode)->RoomReadResult.Verified? 契约（拒绝折叠为 null）。
-     * F-6 加固（独审）：默认 spec 为未校准合成常量，误入生产会静默读错结构——
-     * 未校准 spec 显式抛错而非静默使用；生产接入必须显式传入 CALIBRATION-C/D
-     * 批准的真实结构（经 review 校验器链），合成 spec 仅测试可用。
-     */
     /** 仅测试桥（F-6）：命名即警示；生产路径用 asApprovedReadRoom(spec)（含未校准 require 守卫）。 */
     fun asApprovedReadRoomForTest(
         spec: RoomPageStructure = RoomPageStructure.SYNTHETIC_UNCALIBRATED,
@@ -301,7 +295,7 @@ internal class ApprovedRoomReader(
             return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "获准行内存在嵌套列表")
         // 发送者结构：气泡外层内有则取它（真实页面两种骨架都在外层内，不会被时间头里的裸 ViewGroup 误导——
         // 2026-11-28 独立审计 L3）；合成草稿结构放在行的直接子节点上，保留整行存在性检查作为回退。
-        if (descendants(outer).none { it.className == spec.senderStructureClass } && rowNodes.none { it.className == spec.senderStructureClass })
+        if (descendants(outer).none { it.className == spec.senderStructureClass } && children(row).none { it.className == spec.senderStructureClass })
             return RoomReadResult.Rejected(RoomReadRejection.SYSTEM_ROW, "缺发送者结构")
         val body = OriginalApkTextTreeProfile.bodyContainer(outer, spec, avatarInbound)
             ?: return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "正文容器≠1")

@@ -103,7 +103,7 @@ internal object OriginalApkTextTreeProfile {
         // 发送者结构先在气泡外层内查找（真实页面的两种骨架都在外层内；整行 DFS 会先撞上时间头里的节点），
         // 找不到再退回整行——合成草稿结构把发送者放在行的直接子节点上（2026-11-28 独立审计 L3 + 既有契约）。
         val senderGroup=descendants(outer,spec).firstOrNull { it.className==spec.senderStructureClass }
-            ?: descendants(row,spec).firstOrNull { it.className==spec.senderStructureClass } ?: error("Missing sender structure")
+            ?: children(row).firstOrNull { it.className==spec.senderStructureClass } ?: error("Missing sender structure")
         val names=descendants(senderGroup,spec).filter { it.className==spec.displayTitleClass }.mapNotNull { it.text?.takeIf(String::isNotBlank) }
         check(names.isNotEmpty() && names.size<=16) { "Missing sender text" }
         val headers=children.filter { it.className=="android.widget.LinearLayout" }

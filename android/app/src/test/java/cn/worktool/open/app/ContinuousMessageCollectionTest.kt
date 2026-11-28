@@ -132,7 +132,7 @@ class ContinuousMessageCollectionTest {
                 1, 3 -> { skip.set("event-shape: not a reviewed WeCom conversation window event"); null }
                 2 -> { skip.set("not-approved (fingerprint/expiry differ from the local decision)"); null }
                 4 -> testObservation(WeworkMessageBean(type=101))
-                else -> throw IllegalStateException("root-window-mismatch")
+                else -> if (n % 2 == 1) throw IllegalStateException("root-window-mismatch") else testObservation(WeworkMessageBean(type=101))
             }
         }
     }
@@ -146,10 +146,10 @@ class ContinuousMessageCollectionTest {
         assertTrue(gate.diagnostic, gate.diagnostic.contains("跳过（not-approved") && gate.diagnostic.contains("[?/2048 #2]") && gate.diagnostic.contains("事件=2"))
         gate.onAccessibilityEvent(event())
         assertTrue("噪声不得覆盖有意义的原因: ${gate.diagnostic}", gate.diagnostic.contains("跳过（not-approved") && gate.diagnostic.contains("事件=3"))
-        // 提取器返回空但没写原因：不算新的跳过
-        val silent = VerifiedMessageExtractor { _, _ -> null }
-        ContinuousMessageCollection(extractor = silent, generation = { 1 }, skipReason = CaptureSkipReason()).also { }
-        assertTrue(gate.diagnostic.contains("[?/2048 #2]"))
+        // 提取器返回空但没写原因：不算新的跳过（同一个 skip 槽、序号不变）
+        val silent = ContinuousMessageCollection(extractor = VerifiedMessageExtractor { _, _ -> null }, generation = { 1 }, skipReason = s.skip)
+        silent.onAccessibilityEvent(event())
+        assertTrue(silent.diagnostic, !silent.diagnostic.contains("跳过（") && silent.diagnostic.contains("事件=1"))
     }
 
     @Test fun successClearsStaleReasonsAndExceptionCarriesTheMessageWithTag() {
@@ -160,5 +160,7 @@ class ContinuousMessageCollectionTest {
         assertEquals("本地发送通道已接纳；服务端持久接收未确认", gate.diagnostic)
         gate.onAccessibilityEvent(event()) // #5 异常
         assertTrue(gate.diagnostic, gate.diagnostic.contains("异常（[?/2048 #5] IllegalStateException: root-window-mismatch") && !gate.diagnostic.contains("跳过（"))
+        gate.onAccessibilityEvent(event()) // #6 再次成功：历史异常不得再当作当前状态
+        assertEquals("本地发送通道已接纳；服务端持久接收未确认", gate.diagnostic)
     }
 }
