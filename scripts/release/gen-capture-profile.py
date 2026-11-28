@@ -66,14 +66,23 @@ SOURCE_HASHES: Dict[str, str] = {  # OriginalApkTextTreeProfile.sourceHashes（�
 SUPPORTED_LIST_CLASSES = ("android.widget.ListView", "androidx.recyclerview.widget.RecyclerView")
 PROFILE_ID_FORMAT = re.compile(r"[A-Za-z0-9_.:-]{1,128}")  # MessageCaptureReviewValidator.PROFILE_ID_FORMAT
 HASH_FORMAT = re.compile(r"[0-9a-f]{64}")
+CLASS_SHORT = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")  # nonConversationWindowClasses：类名短名（与事件 className.substringAfterLast('.') 同口径）
+MAX_EXCLUDED_WINDOW_CLASSES = 16
 PLACEHOLDER_WORDS = {"todo", "tbd", "placeholder", "n/a", "na", "none", "null", "pending", "dummy", "fake"}
+# 样例身份（profile.example.json）：文档 §0 规定样例不得原样进正式包——生成器默认拒绝，仅验收/演练可显式 --allow-sample-identity
+SAMPLE_PROFILE_ID_PREFIX = "sample-"
+SAMPLE_SIGNED_BY = "sample-signer"
+ALLOW_SAMPLE_IDENTITY = False  # 由 --allow-sample-identity 置真
+# MessageCollectionProfiles.ACTIVITIES 的同值镜像：已评审的会话页面 Activity 类名短名。按类名识别的分支先于排除集，
+# 把它们写进 nonConversationWindowClasses 是死配置（生成时拦住，不让它出现在待签署的档案里）。
+CONVERSATION_ACTIVITIES = ("ExternalGroupMessageListActivity", "ExternalWechatUserMessageListActivity", "MessageListActivity")
 APP_VERSION_BUDGET = 128  # "name(code)" 的 UTF-8 预算
 TITLE_BUDGET = 1024      # title 的字符数与 UTF-8 字节数预算
 SIGNER_BUDGET = 128      # CalibrationProvenanceSignOff.of：signedBy 的 UTF-8 预算
 MAX_MATERIAL_BYTES = 64 * 1024  # 描述档 / 复核记录各自的字节上限
 
 # RoomPageStructure 的全部字段（与数据类声明同序）：(字段, 类型, 是否必填)。类型：
-#   str / int / bool / str_list / str_or_null / int_or_null
+#   str / int / bool / str_list / str_or_null / int_or_null / class_short_set
 STRUCTURE_FIELDS: Tuple[Tuple[str, str, bool], ...] = (
     ("expectedPackageName", "str", True),
     ("listClass", "str", True),
@@ -96,12 +105,14 @@ STRUCTURE_FIELDS: Tuple[Tuple[str, str, bool], ...] = (
     ("maxChildren", "int", True),
     ("displayTitleId", "str_or_null", False),
     ("windowStateEventIgnoresClass", "bool", False),
+    ("nonConversationWindowClasses", "class_short_set", False),
     ("inboundAvatarClass", "str_or_null", False),
     ("bodyDepthWithAvatar", "int_or_null", False),
 )
 STRUCTURE_DEFAULTS: Dict[str, Any] = {
     "displayTitleId": None,
     "windowStateEventIgnoresClass": False,
+    "nonConversationWindowClasses": [],
     "inboundAvatarClass": None,
     "bodyDepthWithAvatar": None,
 }
@@ -128,6 +139,7 @@ SYNTHETIC_UNCALIBRATED: Dict[str, Any] = {
     "maxChildren": 200,
     "displayTitleId": None,
     "windowStateEventIgnoresClass": False,
+    "nonConversationWindowClasses": [],
     "inboundAvatarClass": None,
     "bodyDepthWithAvatar": None,
 }
@@ -168,6 +180,11 @@ def check_embedded_constants(repo_root: Path) -> None:
             raise ProfileError("生成器常量 ALGORITHM 与 OriginalApkTextTreeProfile.algorithm 不一致（App 侧改了？同步生成器）")
         if pairs != list(SOURCE_HASHES.items()):
             raise ProfileError("生成器常量 SOURCE_HASHES 与 OriginalApkTextTreeProfile.sourceHashes 不一致（App 侧改了？同步生成器）")
+    events_kt = app_src / "MessageCollectionProfiles.kt"
+    if events_kt.is_file():
+        block = re.search(r"ACTIVITIES\s*=\s*setOf\(([^)]*)\)", events_kt.read_text(encoding="utf-8"))
+        if not block or tuple(re.findall(r'"([^"]+)"', block.group(1))) != CONVERSATION_ACTIVITIES:
+            raise ProfileError("生成器常量 CONVERSATION_ACTIVITIES 与 MessageCollectionProfiles.ACTIVITIES 不一致（App 侧改了？同步生成器）")
     if driver_kt.is_file():
         pkg = re.search(r'WETARGET_PACKAGE(?:\s*:\s*String)?\s*=\s*"([^"]+)"', driver_kt.read_text(encoding="utf-8"))
         if pkg and pkg.group(1) != TARGET_PACKAGE:
@@ -382,6 +399,14 @@ def validate_structure(raw: Any, package_name: str, scope_room_type: int, title:
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ProfileError(f"{where} 必须是 >= 1 的整数或 null")
             out[name] = value
+        elif kind == "class_short_set":
+            if not isinstance(value, list) or len(value) > MAX_EXCLUDED_WINDOW_CLASSES:
+                raise ProfileError(f"{where} 必须是不超过 {MAX_EXCLUDED_WINDOW_CLASSES} 项的字符串数组（可为空）")
+            if any(not isinstance(x, str) or not CLASS_SHORT.fullmatch(x) for x in value):
+                raise ProfileError(f"{where} 的每一项都必须是类名短名（不含包名点号与 $，如 WwMainActivity）")
+            if len(set(value)) != len(value):
+                raise ProfileError(f"{where} 含重复项")
+            out[name] = list(value)
         else:  # pragma: no cover - 编程错误
             raise ProfileError(f"未知字段类型 {kind}")
     if out["expectedPackageName"] != package_name:
@@ -392,6 +417,13 @@ def validate_structure(raw: Any, package_name: str, scope_room_type: int, title:
         raise ProfileError("structure.roomType 必须等于 scope.roomType（注册表把读取器结构与复核记录绑定）")
     if (out["inboundAvatarClass"] is None) != (out["bodyDepthWithAvatar"] is None):
         raise ProfileError("structure.inboundAvatarClass 与 structure.bodyDepthWithAvatar 必须同时校准或同时为空")
+    if out["nonConversationWindowClasses"] and not out["windowStateEventIgnoresClass"]:
+        # 排除集只在「类名不可信」路径上被读取；开关关闭时它是死配置，却会出现在待签署的档案里误导评审。
+        raise ProfileError("structure.nonConversationWindowClasses 只在 structure.windowStateEventIgnoresClass=true 时生效")
+    dead = sorted(set(out["nonConversationWindowClasses"]) & set(CONVERSATION_ACTIVITIES))
+    if dead:
+        # 会话页面的 Activity 类名走「类名可信」分支（先于排除集判断），排除它们是死配置。
+        raise ProfileError("structure.nonConversationWindowClasses 含已评审的会话页面类（死配置）: " + ", ".join(dead))
     if out == SYNTHETIC_UNCALIBRATED:
         raise ProfileError("structure 不得为合成草稿结构（RoomPageStructure.SYNTHETIC_UNCALIBRATED）")
     # 以下三条设备读取器运行时才会拒（SCOPE_UNCLEAR），但会让档案「装配 READY 却永不采集」——生成时就拦住。
@@ -517,6 +549,11 @@ def build_model(profile: Dict[str, Any], repo_root: Path, now_ms: int, max_valid
     sign_version = as_int(sign, "version", "signOff")
     if sign_version < 1:
         raise ProfileError("signOff.version 必须 >= 1")
+    if not ALLOW_SAMPLE_IDENTITY and (profile_id.startswith(SAMPLE_PROFILE_ID_PREFIX) or signed_by == SAMPLE_SIGNED_BY):
+        raise ProfileError(
+            "样例身份（profileId 以 sample- 开头或 signedBy=sample-signer）不得进入产品档案：改成真实的档案 ID 与签署者；"
+            "仅验收/演练可显式加 --allow-sample-identity"
+        )
 
     m: Dict[str, Any] = {
         "profile_id": profile_id,
@@ -610,6 +647,8 @@ def structure_values(structure: Dict[str, Any]) -> Dict[str, str]:
             values[key] = "null" if v is None else kotlin_str(v)
         elif kind == "int_or_null":
             values[key] = "null" if v is None else str(v)
+        elif kind == "class_short_set":
+            values[key] = ", ".join(kotlin_str(x) for x in v)
     return values
 
 
@@ -828,6 +867,14 @@ def _negative_cases(example: Dict[str, Any]) -> List[Tuple[str, Callable[[Dict[s
         ("遍历深度小于标题深度", _set(["structure", "maxDepth"], 5), "maxDepth 必须 >= structure.titleDepth"),
         ("合成草稿结构", _synthetic_structure, "合成草稿结构"),
         ("有头像类但无对应正文深度", _set(["structure", "bodyDepthWithAvatar"], None), "必须同时校准"),
+        ("排除集含带包名的类名", _set(["structure", "nonConversationWindowClasses"], ["com.tencent.wework.launch.WwMainActivity"]), "类名短名"),
+        ("排除集含非字符串", _set(["structure", "nonConversationWindowClasses"], [1]), "类名短名"),
+        ("排除集含重复项", _set(["structure", "nonConversationWindowClasses"], ["WwMainActivity", "WwMainActivity"]), "structure.nonConversationWindowClasses 含重复项"),
+        ("开关关闭却配置排除集", _set(["structure", "windowStateEventIgnoresClass"], False), "只在 structure.windowStateEventIgnoresClass=true"),
+        ("排除集超过 16 项", _set(["structure", "nonConversationWindowClasses"], ["Excluded%d" % i for i in range(17)]), "字符串数组（可为空）"),
+        ("排除集含嵌套类名 $", _set(["structure", "nonConversationWindowClasses"], ["WwMainActivity$1"]), "类名短名"),
+        ("排除集是裸字符串", _set(["structure", "nonConversationWindowClasses"], "WwMainActivity"), "字符串数组（可为空）"),
+        ("排除集含已评审的会话页面类", _set(["structure", "nonConversationWindowClasses"], ["MessageListActivity"]), "已评审的会话页面类（死配置）"),
         ("缺必填结构字段", _del(["structure", "titleDepth"]), "structure.titleDepth 缺失"),
         ("结构含未知字段", lambda p: p["structure"].__setitem__("roomTyp", 3), "structure 含未知字段"),
         ("哈希大写", _set(["evidence", "pageEvidenceSha256"], real_page.upper()), "小写 hex"),
@@ -850,6 +897,8 @@ def _negative_cases(example: Dict[str, Any]) -> List[Tuple[str, Callable[[Dict[s
 
 
 def selftest() -> int:
+    global ALLOW_SAMPLE_IDENTITY
+    ALLOW_SAMPLE_IDENTITY = True  # 自测以样例为输入：显式放行样例身份（下面另有一条负例验证默认是拒绝的）
     checks = 0
     negatives = 0
 
@@ -894,6 +943,7 @@ def selftest() -> int:
         ok("internal object ReviewedCaptureProfileProvider : ProductCaptureProfileProvider" in kotlin, "提供者实现接口")
         ok("internal object ProductCaptureProfileAssembly" in kotlin and "const val injected: Boolean = true" in kotlin, "装配位有提供者形态")
         ok(not re.search(r"\{\{[A-Z0-9_]+\}\}", kotlin.split("*/", 1)[1]), "Kotlin 正文无残留占位符")
+        ok('nonConversationWindowClasses = setOf("WwMainActivity"),' in kotlin, "排除集渲染为 setOf(类名短名)")
         desc_file = (out1 / MATERIAL_DIR / DESCRIPTOR_FILE).read_bytes()
         review_file = (out1 / MATERIAL_DIR / review_name).read_bytes()
         embedded_desc = re.search(r'DESCRIPTOR_BYTES: ByteArray = """(.*?)"""\.toByteArray', kotlin, re.S)
@@ -939,6 +989,10 @@ def selftest() -> int:
         candidate = copy.deepcopy(example)
         mutate(candidate)
         expect_reject(name, candidate, now, needle)
+    # 样例身份：默认拒绝，显式 --allow-sample-identity 才放行（本函数开头已放行，这里临时收回）
+    ALLOW_SAMPLE_IDENTITY = False
+    expect_reject("样例身份未获显式允许", copy.deepcopy(example), now, "样例身份")
+    ALLOW_SAMPLE_IDENTITY = True
     # 有效期已过：时钟推进到 expiresAt 之后（单独一个时钟，不与上面的 now 共用）
     expect_reject(
         "有效期已过", copy.deepcopy(example), parse_instant(example["validity"]["expiresAt"], "expiresAt") + 1, "有效期已过",
@@ -948,6 +1002,7 @@ def selftest() -> int:
     special["scope"]["title"] = 'a$b"c\\d \x01 😀 {{TITLE}} /* x */'
     special["signOff"]["signedBy"] = 'rev$iewer "q" \\z'
     special["target"]["versionName"] = "5.0.13$"
+    special["structure"]["nonConversationWindowClasses"] = []  # 空排除集必须渲染成合法的空 setOf()
     special["evidence"].pop("pageEvidenceFile")
     special["evidence"].pop("roomReaderEvidenceFile")
     Path(tmp, "in").mkdir(parents=True, exist_ok=True)  # 共享临时目录可能被外部清掉：写前重建
@@ -959,6 +1014,7 @@ def selftest() -> int:
     ok(r'const val TITLE = "a\$b\"c\\d \u0001 😀 {{TITLE}} /* x */"' in kt3, "kotlin_str 转义 $ \" \\ 与控制字符")
     ok(r'const val SIGNED_BY = "rev\$iewer \"q\" \\z"' in kt3, "signedBy 转义")
     ok(r'val TARGET = TargetAppVersion("5.0.13\$",' in kt3, "versionName 转义")
+    ok("nonConversationWindowClasses = setOf()," in kt3, "空排除集渲染为 setOf()")
     ok(r'''"a${'$'}b\"c\\d \u0001 😀 {{TITLE}} /* x */"''' in kt3, "kotlin_raw 只转义 $，JSON 转义原样保留")
     ok(kt3.count("{{TITLE}}") == 3, "值里的 {{TITLE}}（头注释 + 标题常量 + 复核记录）原样保留、不被二次替换")
     header = kt3[: kt3.index("\n */\npackage")]  # 只看文件头注释：字符串常量里的 /* 是合法的
@@ -974,6 +1030,7 @@ def selftest() -> int:
 # ---------------------------------------------------------------- 入口
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    global ALLOW_SAMPLE_IDENTITY
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
@@ -990,7 +1047,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--max-validity-days", type=int, default=DEFAULT_MAX_VALIDITY_DAYS, help=f"有效期上限（天，默认 {DEFAULT_MAX_VALIDITY_DAYS}）")
     parser.add_argument("--force", action="store_true", help="覆盖 --out 里生成器自己的文件")
     parser.add_argument("--selftest", action="store_true", help="用模板样例自测（生成/确定性/哈希/负例）")
+    parser.add_argument(
+        "--allow-sample-identity", action="store_true",
+        help="显式允许样例身份（profileId 以 sample- 开头或 signedBy=sample-signer）——仅验收/演练；正式包不得使用",
+    )
     args = parser.parse_args(argv)
+    ALLOW_SAMPLE_IDENTITY = bool(args.allow_sample_identity)
     try:
         if args.selftest:
             return selftest()

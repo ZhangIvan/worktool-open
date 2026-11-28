@@ -42,7 +42,7 @@
 ### 2.3 `structure`：RoomPageStructure（校准读取结构）
 设备读取会话页面的「结构常数」，**全部来自真机取证，不得凭推断填写**：
 - 来源：lab 变体的结构探针（`LabStructureSnapshotReceiver`，输出不含任何文本）或 `uiautomator dump` 经 `test/calib_sanitize.py` 净化的夹具。已入库参考：`android/app/src/test/resources/capture/wecom-5_0_13-84802/README.md`（两种入向骨架的实证表）。
-- 样例值（企微 5.0.13）的含义：列表 `android.widget.ListView`（只支持 ListView / RecyclerView）；气泡外层 `android.widget.RelativeLayout`；机器人行 `inboundMarkerClass=android.view.ViewGroup`、`bodyDepth=1`；真人行 `inboundAvatarClass=android.widget.ImageView`、`bodyDepthWithAvatar=3`；标题节点 `displayTitleClass=android.widget.TextView`、`titleDepth=11`、`displayTitleId=o6j`；`windowStateEventIgnoresClass=true`（MIUI 上会话窗口不发带 Activity 类名的窗口状态事件，靠列表容器 2048 事件触发）；遍历预算 `maxDepth=32`（真实树深 21）、`maxNodes=4096`、`maxRows=100`、`maxChildren=200`。
+- 样例值（企微 5.0.13）的含义：列表 `android.widget.ListView`（只支持 ListView / RecyclerView）；气泡外层 `android.widget.RelativeLayout`；机器人行 `inboundMarkerClass=android.view.ViewGroup`、`bodyDepth=1`；真人行 `inboundAvatarClass=android.widget.ImageView`、`bodyDepthWithAvatar=3`；标题节点 `displayTitleClass=android.widget.TextView`、`titleDepth=11`、`displayTitleId=o6j`；`windowStateEventIgnoresClass=true`（MIUI 上会话窗口不发带 Activity 类名的窗口状态事件，靠列表容器 2048 事件触发）；`nonConversationWindowClasses=["WwMainActivity"]`（已知不是会话页面的窗口类名短名排除集——把企微拉到前台时首页的窗口状态事件会先到并占掉一次性快照额度，2026-11-28 真机实证；只在开关为 true 时允许配置，生成器会拒绝死配置）；遍历预算 `maxDepth=32`（真实树深 21）、`maxNodes=4096`、`maxRows=100`、`maxChildren=200`。
 - 生成器拒绝：与 scope 不一致的 roomType、不受支持的列表类、合成草稿结构（`RoomPageStructure.SYNTHETIC_UNCALIBRATED`）、头像类与正文深度只填一个、预算 < 1，以及三条「装配能 READY 但设备永远采不到」的组合：`maxDepth < titleDepth`（遍历到不了标题节点）、`titleUtf8Budget` 小于标题字节数、标题本身就是 `placeholderTexts` 里的占位文本。
 
 ### 2.4 `evidence`：三份证据哈希从哪来
@@ -71,7 +71,7 @@
 ## 3. 生成
 
 ```bash
-# 0) 生成器自测（纯标准库；生成/确定性/哈希/转义 + 40 个负例 + 生成器常量与 App 源码逐字比对）
+# 0) 生成器自测（纯标准库；生成/确定性/哈希/转义 + 负例 + 生成器常量与 App 源码逐字比对；已在 .github/workflows/android.yml 里跑）
 python3 scripts/release/gen-capture-profile.py --selftest
 
 # 1) 复制模板并逐字段改成已评审的值（不要直接用样例）
@@ -94,6 +94,8 @@ python3 scripts/release/gen-capture-profile.py \
 ```
 
 - 同一输入 → 逐字节相同的输出（无时间戳）。重新生成后 `diff -r` 应无差异。
+- **样例身份默认被拒绝**：`profileId` 以 `sample-` 开头或 `signedBy=sample-signer` 时生成器报错（§0 的机械门禁）。只有验收/演练才加 `--allow-sample-identity`；正式包必须用真实的档案 ID 与签署者。
+- `structure.nonConversationWindowClasses` 不得含已评审的会话页面类（`MessageListActivity` 等，按类名识别的分支先于排除集，是死配置），生成器会拒绝。
 - 生成器会先把 App 侧会做的形状校验（`MessageCaptureReviewValidator` / `CalibrationProvenanceSignOff` / `CaptureProfileRegistry` / `OriginalApkTextTreeProfile.supportsList` / `BundledCaptureProfiles.descriptorAvailability`）在生成前做一遍，任一不满足即报错、不落任何文件——不要生成一份「到设备上才发现装配被拒」的档案。生成器镜像的几个 App 常量（算法名、源哈希、目标包名）每次生成前都与 App 源码逐字比对——落地时就抓到过一次手抄少一位的源哈希（那种档案到设备上会被判 INVALID）。
 - **为什么把材料以 JSON 字面量嵌在 Kotlin 里，而不是打成 assets**：(1) 一个源文件就是完整档案，评审者只看一份文本；(2) 描述档/复核记录的字节在生成时就确定、哈希随之确定，设备侧仍按字节重算校验；(3) 不需要给 debug/release 再接一套 assets 源目录，也没有「主 APK 里未校准描述档被覆盖/被读到」的歧义。代价：材料在 dex 里是字符串常量（`unzip -p <apk> 'classes*.dex' | grep -a -c '<profileId>'` 可见；注意 debug 包是多 dex），不能像 assets 那样单独替换——这正是要的（替换 = 重新生成 = 重新评审）。
 
@@ -149,7 +151,7 @@ sha256sum $APK
 
 ## 7. 本次落地时的验证记录（2026-11-28，沙箱）
 
-见提交说明与交付报告；要点：默认 `assembleDebug` / `assembleRelease` 成功且 dex 中提供者类 0 处；带样例档案的 `assembleDebug` / `assembleRelease` 成功且 dex 中提供者类存在；`ProductCaptureProfileDefaultTest` + `ProductCaptureProfileWiringTest` + `BundledCaptureProfilesOverrideTest`（默认构建）与 `ProductCaptureProfileInjectedTest` + `ProductCaptureProfileWiringTest`（带档案构建）全部通过；labDebug 清单合并后 application = LabApp，`LabCaptureProfileTest` 等既有测试通过；生成器 `--selftest` 34 项检查 + 40 个负例，另对 14 条规则做了「删掉规则看自测是否变红」的变异抽查，全部变红。
+见提交说明与交付报告；要点：默认 `assembleDebug` / `assembleRelease` 成功且 dex 中提供者类 0 处；带样例档案的 `assembleDebug` / `assembleRelease` 成功且 dex 中提供者类存在；`ProductCaptureProfileDefaultTest` + `ProductCaptureProfileWiringTest` + `BundledCaptureProfilesOverrideTest`（默认构建）与 `ProductCaptureProfileInjectedTest` + `ProductCaptureProfileWiringTest`（带档案构建）全部通过；labDebug 清单合并后 application = LabApp，`LabCaptureProfileTest` 等既有测试通过；生成器 `--selftest`（检查数与负例数以脚本输出为准；2026-11-28 晚：36 项检查 + 49 个负例），另对 14 条规则做了「删掉规则看自测是否变红」的变异抽查，全部变红。
 
 ## 8. 已知边界
 
