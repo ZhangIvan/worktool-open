@@ -39,7 +39,10 @@
         <package android:name="com.tencent.wework" />
     </queries>
 
+    <!-- 进程入口 WorkToolApp（2026-11-28）：产品变体的采集校准档案装载点——默认构建装入的是 null
+         （等价于此前没有 Application 类）；labDebug 叠加层把 name 改为 LabApp。 -->
     <application
+        android:name=".WorkToolApp"
         android:allowBackup="false"
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"

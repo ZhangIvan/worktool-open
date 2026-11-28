@@ -36,6 +36,52 @@ val worktoolCandidateRevision: String? = providers.gradleProperty("worktoolCandi
     }
 }?.lowercase()
 
+// 产品变体「已评审采集校准档案」构建期注入口（2026-11-28）：-PworktoolCaptureProfile=<目录>（或环境变量
+// WORKTOOL_CAPTURE_PROFILE）非空时，把该目录作为额外的 Kotlin 源目录挂到 debug/release（替换默认的
+// src/captureProfileOff 恒 null 形态；目录内容由 scripts/release/gen-capture-profile.py 生成），并给 testDebug
+// 挂上针对生成提供者的单测；未带属性 = 不编译任何额外源码，BundledCaptureProfiles.materialSource 恒为 null。
+// labDebug 永远不挂（lab 用自己的 LabCaptureProfile 验收装配位，避免双份）。
+// 配置期响亮失败：显式给出但为空（如 shell 变量未设置导致的 -PworktoolCaptureProfile=）/ 目录不存在 / 不含 .kt /
+// 不是档案目录（没有提供者实现与装配位有提供者形态）/ 指向模板目录——一律不静默回落到「未注入」
+//（那会让一个本应带档案的构建悄悄变成不带）。流程与安全边界：docs/ops/CAPTURE-PROFILE.md。
+val captureProfileTemplateDir: File = File(projectDir, "capture-profile-template")
+val captureProfileRequest: String? = listOfNotNull(
+    providers.gradleProperty("worktoolCaptureProfile").orNull,
+    providers.environmentVariable("WORKTOOL_CAPTURE_PROFILE").orNull,
+).firstOrNull()
+val productCaptureProfileDir: File? = captureProfileRequest?.let { raw ->
+    if (raw.isBlank()) {
+        throw GradleException(
+            "worktoolCaptureProfile / WORKTOOL_CAPTURE_PROFILE 被设置为空值：要么不设置（= 不带档案的普通构建），" +
+                "要么给出 scripts/release/gen-capture-profile.py 输出的 kotlin/ 目录",
+        )
+    }
+    val dir = File(raw.trim()).let { if (it.isAbsolute) it else rootProject.projectDir.resolve(it) }.canonicalFile
+    if (!dir.isDirectory) {
+        throw GradleException("worktoolCaptureProfile 指向的目录不存在: $dir（相对路径按 android/ 解析）")
+    }
+    val template = captureProfileTemplateDir.canonicalFile
+    if (dir == template || dir.path.startsWith(template.path + File.separator)) {
+        throw GradleException(
+            "worktoolCaptureProfile 不能指向模板目录 $template：它是生成器的输入，先用 " +
+                "scripts/release/gen-capture-profile.py 生成档案目录",
+        )
+    }
+    val kotlinSources = dir.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
+    if (kotlinSources.isEmpty()) {
+        throw GradleException("worktoolCaptureProfile 目录下没有任何 .kt 文件: $dir（应指向生成器输出的 kotlin/ 子目录）")
+    }
+    // 必须真的是一份档案目录：同时提供 ProductCaptureProfileProvider 的实现与 object ProductCaptureProfileAssembly
+    //（有提供者形态）。随便一个源码目录（如 src/captureProfileOff）若被放过，带属性的构建会悄悄变成不带档案。
+    val kotlinText = kotlinSources.joinToString("\n") { it.readText() }
+    if (!kotlinText.contains("ProductCaptureProfileProvider") || !kotlinText.contains("object ProductCaptureProfileAssembly")) {
+        throw GradleException(
+            "worktoolCaptureProfile 目录不是一份档案目录（缺提供者实现或装配位有提供者形态）: $dir",
+        )
+    }
+    dir
+}
+
 android {
     namespace = "cn.worktool.open.app"
     compileSdk = 34
@@ -126,6 +172,20 @@ android {
         // main 源集不含本类；未来新增 buildType 若未挂任一形态=编译期响亮失败（不静默回退）。
         getByName("debug") { java.srcDir("src/reliablePlaneOff/java") }
         getByName("release") { java.srcDir("src/reliablePlaneOff/java") }
+        // 采集校准档案装配位（2026-11-28）：debug/release 二选一——注入目录（有提供者形态）或
+        // src/captureProfileOff（恒 null 形态）；两者同 FQN，同时挂 = Redeclaration。
+        // labDebug 不在此列：其形态在 src/labDebug（恒 null），注入目录永不挂到 labDebug。
+        for (productVariant in listOf("debug", "release")) {
+            getByName(productVariant) {
+                if (productCaptureProfileDir != null) java.srcDir(productCaptureProfileDir)
+                else java.srcDir("src/captureProfileOff/java")
+            }
+        }
+        // 装配位两种形态各自的严格单测，按构建二选一挂到 testDebug（接线一致性测试在 src/test，两种构建都跑）：
+        // 默认构建 = src/testCaptureProfileOff（恒 null 形态）；带档案构建 = src/testCaptureProfile（针对生成提供者）。
+        getByName("testDebug") {
+            java.srcDir(if (productCaptureProfileDir != null) "src/testCaptureProfile/java" else "src/testCaptureProfileOff/java")
+        }
     }
 }
 
@@ -309,6 +369,20 @@ val wtGenerateLabCaptureTitleRes = tasks.register<GenerateLabCaptureTitleRes>("w
 }
 
 androidComponents {
+    finalizeDsl { ext ->
+        // 模板目录 android/app/capture-profile-template/ 永不参与编译（显式排除）：它只放生成器的输入
+        //（档案 JSON 与 .kt.tmpl），任何源集的 java 源目录都不得落在它里面。
+        //（AGP 8.5 的 srcDirs 是「追加」函数、不可读回；可读的是 directories: Set<String>。）
+        val template = captureProfileTemplateDir.canonicalFile
+        ext.sourceSets.forEach { set ->
+            val leaking = set.java.directories
+                .map { projectDir.toPath().resolve(it).toFile().canonicalFile }
+                .filter { it == template || it.path.startsWith(template.path + File.separator) }
+            if (leaking.isNotEmpty()) {
+                throw GradleException("模板目录不得作为源目录: sourceSet ${set.name} -> $leaking")
+            }
+        }
+    }
     onVariants(selector().withBuildType("labDebug")) { variant ->
         variant.sources.res?.addGeneratedSourceDirectory(
             wtGenerateLabNetworkConfig,

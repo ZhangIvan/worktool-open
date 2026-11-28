@@ -12,10 +12,14 @@
     （EndpointPolicy 注册表为进程内易失态，配对后重装/重建进程若不恢复则主界面
     自启会话被本地拒拨，设备永不在线）。
 -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- 2026-11-28：main 清单为产品变体注册了进程入口 WorkToolApp（采集校准档案装载点）；labDebug 在此显式
+         替换为 LabApp（tools:replace）——否则清单合并按属性冲突报错，而不是悄悄取其一。 -->
     <application
         android:name="cn.worktool.open.app.lab.LabApp"
+        tools:replace="android:name"
         android:networkSecurityConfig="@xml/network_security_config">
 
         <activity android:name="cn.worktool.open.app.lab.LabRecoveryHistoryActivity" android:exported="false" />

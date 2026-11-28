@@ -44,9 +44,11 @@ internal object BundledCaptureProfiles {
     private const val maxAssetBytes = 64 * 1024
 
     /**
-     * 运行时材料来源（2026-11-27）：**只有 lab 源集的采集验收装配会设置**（见 labDebug 的 LabCaptureProfile）。
-     * 生产装配从不设置 → 恒为 null → 走 [reviewed] + APK 资产（当前都为空/未校准，采集关闭）。
-     * 它不是生产启用开关：正式启用必须走 reviewed-device-calibration 材料入包 + 评审。
+     * 运行时材料来源（2026-11-27）：默认恒为 null → 走 [reviewed] + APK 资产（当前都为空/未校准，采集关闭）。
+     * 写入点只有两处，且都要求「构建期显式携带材料」：labDebug 的验收装配（LabCaptureProfile.install，仅 lab 源集）；
+     * 产品变体的进程入口 WorkToolApp.onCreate，但它只是把 ProductCaptureProfileAssembly 给出的来源装进来——
+     * 默认构建的装配位恒 null（src/captureProfileOff），只有带 -PworktoolCaptureProfile 注入了已评审档案的构建
+     * 才会非空（docs/ops/CAPTURE-PROFILE.md）。它不是运行期开关：资源覆盖、环境变量、系统属性都翻不动它。
      */
     @Volatile internal var materialSource: CaptureMaterialSource? = null
 

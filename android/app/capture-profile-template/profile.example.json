@@ -1,0 +1,63 @@
+{
+  "_readme": [
+    "产品变体采集校准档案的输入模板（gen-capture-profile.py --input 的对象）。",
+    "以 _ 开头的键会被忽略，仅作说明；其余键严格校验（未知键即报错）。",
+    "这是一份「样例」：目标企微 5.0.13(84802)、会话页面标题「群聊(4)」、roomType 3（内部群），",
+    "结构常数与两份证据哈希取自仓库内真机净化夹具，signedBy 是占位身份。",
+    "正式启用前须由所有者复核每个字段、改成真实的签署者与有效期，并按 docs/ops/CAPTURE-PROFILE.md 登记。",
+    "validity / signOff 的时间既可写带时区的 ISO-8601（推荐），也可写 epoch 毫秒整数。"
+  ],
+  "schemaVersion": 1,
+  "profileId": "sample-wecom-5_0_13-84802-group-chat",
+  "target": {
+    "packageName": "com.tencent.wework",
+    "versionName": "5.0.13",
+    "versionCode": 84802
+  },
+  "scope": {
+    "title": "群聊(4)",
+    "roomType": 3
+  },
+  "structure": {
+    "expectedPackageName": "com.tencent.wework",
+    "listClass": "android.widget.ListView",
+    "bubbleContainerClass": "android.widget.RelativeLayout",
+    "inboundMarkerClass": "android.view.ViewGroup",
+    "bodyContainerClass": "android.widget.RelativeLayout",
+    "bodyDepth": 1,
+    "inboundAvatarClass": "android.widget.ImageView",
+    "bodyDepthWithAvatar": 3,
+    "windowStateEventIgnoresClass": true,
+    "mediaClass": "android.widget.ImageView",
+    "loadingClass": "android.widget.ProgressBar",
+    "senderStructureClass": "android.view.ViewGroup",
+    "titleBarContainerClass": "android.widget.LinearLayout",
+    "displayTitleClass": "android.widget.TextView",
+    "titleDepth": 11,
+    "roomType": 3,
+    "titleUtf8Budget": 1024,
+    "placeholderTexts": [
+      "解析中"
+    ],
+    "maxRows": 100,
+    "maxDepth": 32,
+    "maxNodes": 4096,
+    "maxChildren": 200,
+    "displayTitleId": "o6j"
+  },
+  "evidence": {
+    "pageEvidenceSha256": "61d38275cd6c1a8f649e61f9549e35dd7456e9bd060a73081cd9070d540b8dee",
+    "pageEvidenceFile": "android/app/src/test/resources/capture/wecom-5_0_13-84802/group-chat-incoming-human-structure-probe.txt",
+    "roomReaderEvidenceSha256": "426b9631f03df8f075dc17ab24ba1502bc15061925518b392bac87bd56c89125",
+    "roomReaderEvidenceFile": "android/app/src/test/resources/capture/wecom-5_0_13-84802/group-chat-incoming-robot-reply-sanitized.xml"
+  },
+  "validity": {
+    "validFrom": "2026-11-28T00:00:00Z",
+    "expiresAt": "2027-02-26T00:00:00Z"
+  },
+  "signOff": {
+    "signedBy": "sample-signer",
+    "signedAt": "2026-11-28T00:00:00Z",
+    "version": 1
+  }
+}

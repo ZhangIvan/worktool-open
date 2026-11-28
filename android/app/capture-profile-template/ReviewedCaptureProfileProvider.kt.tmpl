@@ -1,0 +1,102 @@
+/*
+ * 由 scripts/release/gen-capture-profile.py 生成——请勿手改（手改会破坏材料/签署/哈希的一致性，设备上的注册表会拒绝装配）。
+ * 输入 JSON sha256: {{SOURCE_JSON_SHA256}}
+ * profileId: {{PROFILE_ID}}
+ * 目标: {{TARGET_DISPLAY}}   scope: title={{TITLE}} roomType={{ROOM_TYPE}}
+ *
+ * 这是启用「读取消息正文」的安全边界材料：入包前须经所有者评审并登记（docs/ops/CAPTURE-PROFILE.md）。
+ */
+package cn.worktool.open.app
+
+import android.content.Context
+
+/** 构建期注入的产品采集校准档案提供者（{{PROFILE_ID}}）。描述档与复核记录以生成时的字节原样入包。 */
+internal object ReviewedCaptureProfileProvider : ProductCaptureProfileProvider {
+    const val PROFILE_ID = {{PROFILE_ID_ESCAPED}}
+    const val SIGNED_BY = {{SIGNED_BY_ESCAPED}}
+    const val SIGN_OFF_VERSION = {{SIGN_OFF_VERSION}}
+    const val SIGNED_AT_MILLIS = {{SIGNED_AT_MILLIS}}L
+    val TARGET = TargetAppVersion({{VERSION_NAME_ESCAPED}}, {{VERSION_CODE}}L)
+    const val TITLE = {{TITLE_ESCAPED}}
+    const val ROOM_TYPE = {{ROOM_TYPE}}
+    const val VALID_FROM_MILLIS = {{VALID_FROM_MILLIS}}L
+    const val VALID_UNTIL_MILLIS = {{VALID_UNTIL_MILLIS}}L
+    const val PAGE_EVIDENCE_SHA256 = "{{PAGE_EVIDENCE_SHA256}}"
+    const val READER_EVIDENCE_SHA256 = "{{ROOM_READER_EVIDENCE_SHA256}}"
+    /** 生成时算好的两份材料哈希——复核记录里登记的就是它们；设备上的注册表会用入包字节重算比对。 */
+    const val DESCRIPTOR_SHA256 = "{{DESCRIPTOR_SHA256}}"
+    const val REVIEW_RECORD_SHA256 = "{{REVIEW_RECORD_SHA256}}"
+
+    private const val DESCRIPTOR_ASSET = "message-text-original-profile.json"
+
+    /** 描述档字节（与 material/ 目录下的文件逐字节相同）。 */
+    private val DESCRIPTOR_BYTES: ByteArray = """{{DESCRIPTOR_JSON}}""".toByteArray(Charsets.UTF_8)
+
+    /** 复核记录字节（与 material/ 目录下的文件逐字节相同）。 */
+    private val REVIEW_BYTES: ByteArray = """{{REVIEW_JSON}}""".toByteArray(Charsets.UTF_8)
+
+    /** 校准读取结构（roomType 与复核记录一致；签署会把这份结构与材料哈希绑定）。 */
+    val roomReaderSpec: RoomPageStructure = RoomPageStructure(
+        expectedPackageName = {{S_EXPECTED_PACKAGE_NAME}},
+        listClass = {{S_LIST_CLASS}},
+        bubbleContainerClass = {{S_BUBBLE_CONTAINER_CLASS}},
+        inboundMarkerClass = {{S_INBOUND_MARKER_CLASS}},
+        bodyContainerClass = {{S_BODY_CONTAINER_CLASS}},
+        bodyDepth = {{S_BODY_DEPTH}},
+        mediaClass = {{S_MEDIA_CLASS}},
+        loadingClass = {{S_LOADING_CLASS}},
+        senderStructureClass = {{S_SENDER_STRUCTURE_CLASS}},
+        titleBarContainerClass = {{S_TITLE_BAR_CONTAINER_CLASS}},
+        displayTitleClass = {{S_DISPLAY_TITLE_CLASS}},
+        titleDepth = {{S_TITLE_DEPTH}},
+        roomType = {{S_ROOM_TYPE}},
+        titleUtf8Budget = {{S_TITLE_UTF8_BUDGET}},
+        placeholderTexts = setOf({{S_PLACEHOLDER_TEXTS}}),
+        maxRows = {{S_MAX_ROWS}},
+        maxDepth = {{S_MAX_DEPTH}},
+        maxNodes = {{S_MAX_NODES}},
+        maxChildren = {{S_MAX_CHILDREN}},
+        displayTitleId = {{S_DISPLAY_TITLE_ID}},
+        windowStateEventIgnoresClass = {{S_WINDOW_STATE_EVENT_IGNORES_CLASS}},
+        inboundAvatarClass = {{S_INBOUND_AVATAR_CLASS}},
+        bodyDepthWithAvatar = {{S_BODY_DEPTH_WITH_AVATAR}},
+    )
+
+    override fun source(context: Context): BundledCaptureProfiles.CaptureMaterialSource = materialSource()
+
+    /** 材料来源（档案包 + 字节来源成对）；与 lab 样例一样在运行时铸造签署，之后走生产同一条装配路径。 */
+    fun materialSource(): BundledCaptureProfiles.CaptureMaterialSource =
+        BundledCaptureProfiles.CaptureMaterialSource(bundle(), ::loadAsset)
+
+    fun bundle(): BundledCaptureProfile {
+        val signOff = CalibrationProvenanceSignOff.of(
+            PROFILE_ID,
+            sha256(DESCRIPTOR_BYTES),
+            SIGNED_BY,
+            SIGNED_AT_MILLIS,
+            SIGN_OFF_VERSION,
+            sha256(REVIEW_BYTES),
+            roomReaderSpec,
+        ) ?: error("capture sign-off rejected by its own shape rules")
+        return BundledCaptureProfile(TARGET, CaptureInstallOrigin.DeviceCalibrated(roomReaderSpec, signOff))
+    }
+
+    /** 字节来源：只认设备入口会问的两个文件名，其它一律拒绝（绝不回落到 APK 资产里的未校准描述档）。 */
+    fun loadAsset(name: String): ByteArray = when (name) {
+        DESCRIPTOR_ASSET -> DESCRIPTOR_BYTES.copyOf()
+        MessageCaptureReviewValidator.expectedFileName(PROFILE_ID) -> REVIEW_BYTES.copyOf()
+        else -> error("unexpected capture asset: $name")
+    }
+
+    private fun sha256(bytes: ByteArray): String = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+}
+
+/** 装配位「有提供者」形态（带 -PworktoolCaptureProfile 时替换 src/captureProfileOff，仅 debug/release）。 */
+internal object ProductCaptureProfileAssembly {
+    const val injected: Boolean = true
+
+    fun source(context: Context): BundledCaptureProfiles.CaptureMaterialSource? = ReviewedCaptureProfileProvider.source(context)
+
+    internal fun materialSource(): BundledCaptureProfiles.CaptureMaterialSource? = ReviewedCaptureProfileProvider.materialSource()
+}

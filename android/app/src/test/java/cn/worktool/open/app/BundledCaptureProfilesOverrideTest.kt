@@ -9,8 +9,9 @@ import org.junit.Assert.assertSame
 import org.junit.Test
 
 /**
- * BundledCaptureProfiles.materialSource 的生产默认与成对语义（2026-11-27）：只有 lab 源集会设置它；
- * 产品变体里它恒为 null，装配走生产常量 + APK 资产（当前为空/未校准 → 采集关闭）。
+ * BundledCaptureProfiles.materialSource 的生产默认与成对语义（2026-11-27）：默认产品构建里它恒为 null
+ *（装配位恒 null，见 ProductCaptureProfileDefaultTest），装配走生产常量 + APK 资产（当前为空/未校准 → 采集关闭）；
+ * 非空只可能来自构建期显式携带的材料（lab 验收装配，或 -PworktoolCaptureProfile 注入的已评审档案）。
  */
 class BundledCaptureProfilesOverrideTest {
     @Test
