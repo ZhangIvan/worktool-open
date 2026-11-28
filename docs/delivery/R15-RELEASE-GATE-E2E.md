@@ -326,16 +326,19 @@ BRANCH 2620 / 3193 = **82.1%**（原 2350 / 3193）。`core:protocol` 用例 351
 - **514 / 510 不纳入 v0.1.0**（依赖的注册表开关与管理台提交有组合冲突，产品层未解耦）。
 - **v0.1.0 不带 283**（§8.3）。
 
-### 8.5 候选发布件（构建自最终 HEAD `d7e6667`，其后只有文档提交）
+### 8.5 候选发布件（构建自最终 HEAD `71dccdf`，2026-11-28；含管理台目录补 6 型与采集通路全部修正）
 
 | 件（`local-private/build/`） | sha256 | 说明 |
 |------------------------------|--------|------|
-| `release/worktool-open-server-d7e6667-linux-amd64.tar.gz` | `01f20dcb…0f8bb5` | Linux 部署包：服务端 + `wt-backup` + 管理台前端 + 部署脚本 + `REVISION`。由 `scripts/release/build-release.sh` 在**干净检出**上产出，出包前自动跑部署包自测（38 项通过） |
-| `release/wtos-windows-amd64-d7e6667.exe` | `efdaaa8a…3d98b4` | Windows 单文件（同配方） |
-| `app-release-signed-d7e6667.apk` | `9288954a…c099c9` | 正式密钥签名，v2 + v3，证书指纹 `8d3aab9f…13ab`，零 lab 内容 |
+| `release/worktool-open-server-71dccdf-linux-amd64.tar.gz` | `96e9a9826e5750510c3a3502f9d39f3f501c88deee1fd43192cf1c1db02c90ed` | Linux 部署包：服务端 + `wt-backup` + 管理台前端 + 部署脚本 + `REVISION`。在**干净浅克隆**上由 `scripts/release/build-release.sh` 产出，出包前部署包自测全部通过 |
+| `release/wtos-windows-amd64-71dccdf.exe` | `4d508958339ca856eea12a388536528318785d770a8a2846ae40246adfca680a` | Windows 单文件（同配方） |
+| `app-release-signed-71dccdf.apk` | `3afdf113236c75f647f8794e7ed5b76116f37da6ac9ce184a003ce9b2fcca004` | 正式密钥签名，v2 + v3（v1 关），证书指纹 `8d3aab9f…13ab`；零 lab 内容（CA/配对页/LabApp/验收档案均不在包内）；口令未出现在构建日志 |
 
-三件都**没有注入版本号**（尚未打标签，`/server-version` 如实上报 `unknown`）。打 `v0.1.0` 标签时用
-`scripts/release/build-release.sh --version v0.1.0` 重新出服务端包；APK 的 `versionName` 是 0.1.0，已在这份包里。
+服务端与 Android 的代码 HEAD 是 `d4e0e32`/`4623f64`，`71dccdf` 只是文档提交。三件都**没有注入版本号**（尚未打标签）。
+打 `v0.1.0` 标签时用 `scripts/release/build-release.sh --version v0.1.0` 重新出服务端包。
+
+本 HEAD 上的真跑结论：服务端 21 包 `-race` 首跑全绿（浅克隆，1025 个测试）；仓库门禁与 Node 回归 25/25 通过；
+Android 产品变体 824 例、lab 变体 880 例 0 失败；管理台真点击 E2E 76/76（独立复现，两种变异如实变红）。
 
 ## 9. 采集真机验收：进展、真因与待决（2026-11-26 晚，用户已授权）
 
