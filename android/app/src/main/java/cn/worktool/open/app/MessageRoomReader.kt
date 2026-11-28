@@ -106,6 +106,16 @@ internal data class RoomPageStructure(
      */
     val displayTitleId: String? = null,
     /**
+     * 会话窗口事件的识别（2026-11-28 真机实证）：提取器预筛只认「类名 ∈ 会话 Activity」的窗口状态事件；
+     * 但 MIUI/Android 12 上的企微 5.0.13 发出的 TYPE_WINDOW_STATE_CHANGED 携带的是 android.widget.FrameLayout，
+     * 按类名预筛会让采集永不触发（真机事件画像：FrameLayout/32×4，无一携带 Activity 类名）。
+     * true = 触发源改为「窗口状态事件（32，只看来源包）」或「校准的消息列表容器（[listClass]）的内容变化事件（2048）」；
+     * 两者都先过「事件所属窗口是当前激活+获焦应用窗口」的元数据预检，再由窗口守卫与页面标题范围校验把关。
+     * 2026-11-28 真机窗口清单：企微会话页有两个应用窗口（会话窗口 + 右缘侧栏把手），唯一的 FrameLayout/32
+     * 来自把手窗口（非激活），会话窗口自己不发窗口状态事件；列表容器的 2048 事件才是可靠触发。
+     */
+    val windowStateEventIgnoresClass: Boolean = false,
+    /**
      * 带头像的入向行（真人消息）：气泡外层首子节点是该类（头像 ImageView）时也判入向。
      * 2026-11-27 真机样本实证：企微 5.0.13 的真人行 = [头像, 内容列(发送者头部, 正文), 空尾]，
      * 与机器人行（[发送者头部, 正文]，无头像）不同；只认 [inboundMarkerClass] 会把真人行当成出向行跳过。
@@ -237,8 +247,25 @@ internal object MessageRoomReader {
         return RoomReadResult.Verified(room, capturable)
     }
 
-    /**
-     * 适配 [MessageCollectionProfiles] 的 readRoom:(UiNode)->RoomReadResult.Verified? 契约（拒绝折叠为 null）。
+/**
+ * 生产读取器：折叠为 null 的契约不变（[RoomReadResult.Rejected] → null），但记下最近一次被拒的原因
+ * （拒绝枚举 + 固定说明，不含任何页面内容），供采集诊断在「Unverified conversation」处指明是哪一条校验不过。
+ * 2026-11-28 补：此前提取器只能报「未校验的会话」，真机现场无从判断是标题、加载指示还是行结构。
+ */
+internal class ApprovedRoomReader(
+    private val spec: RoomPageStructure,
+    private val expectedRoom: VerifiedRoom?,
+) : (UiNode) -> RoomReadResult.Verified? {
+    @Volatile var lastRejection: String? = null
+        private set
+    override fun invoke(root: UiNode): RoomReadResult.Verified? = when (val result = MessageRoomReader.readRoom(root, spec, expectedRoom = expectedRoom)) {
+        is RoomReadResult.Verified -> { lastRejection = null; result }
+        is RoomReadResult.Rejected -> { lastRejection = "${result.reason}: ${result.detail}"; null }
+    }
+}
+
+/**
+ * 适配 [MessageCollectionProfiles] 的 readRoom:(UiNode)->RoomReadResult.Verified? 契约（拒绝折叠为 null）。
      * F-6 加固（独审）：默认 spec 为未校准合成常量，误入生产会静默读错结构——
      * 未校准 spec 显式抛错而非静默使用；生产接入必须显式传入 CALIBRATION-C/D
      * 批准的真实结构（经 review 校验器链），合成 spec 仅测试可用。
@@ -251,13 +278,13 @@ internal object MessageRoomReader {
     fun asApprovedReadRoom(
         spec: RoomPageStructure,
         expectedRoom: VerifiedRoom? = null,
-    ): (UiNode) -> RoomReadResult.Verified? {
+    ): ApprovedRoomReader {
         require(spec != RoomPageStructure.SYNTHETIC_UNCALIBRATED) {
             "未校准合成 RoomPageStructure 禁止用于生产 readRoom（须传入 CALIBRATION-C/D 批准结构）"
         }
         // Rejecting a known synthetic value is not evidence of calibration. The caller must
         // independently bind real page/reader evidence and approval; production remains disabled.
-        return { root -> readRoom(root, spec, expectedRoom = expectedRoom) as? RoomReadResult.Verified }
+        return ApprovedRoomReader(spec, expectedRoom)
     }
 
     /** 行校验：返回 null=该行是可采的入向纯文本行；否则返回该行被跳过的原因。 */
@@ -272,7 +299,9 @@ internal object MessageRoomReader {
         val rowNodes = descendants(row)
         if (rowNodes.any { OriginalApkTextTreeProfile.supportsList(it.className) })
             return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "获准行内存在嵌套列表")
-        if (rowNodes.none { it.className == spec.senderStructureClass })
+        // 发送者结构：气泡外层内有则取它（真实页面两种骨架都在外层内，不会被时间头里的裸 ViewGroup 误导——
+        // 2026-11-28 独立审计 L3）；合成草稿结构放在行的直接子节点上，保留整行存在性检查作为回退。
+        if (descendants(outer).none { it.className == spec.senderStructureClass } && rowNodes.none { it.className == spec.senderStructureClass })
             return RoomReadResult.Rejected(RoomReadRejection.SYSTEM_ROW, "缺发送者结构")
         val body = OriginalApkTextTreeProfile.bodyContainer(outer, spec, avatarInbound)
             ?: return RoomReadResult.Rejected(RoomReadRejection.SCOPE_UNCLEAR, "正文容器≠1")

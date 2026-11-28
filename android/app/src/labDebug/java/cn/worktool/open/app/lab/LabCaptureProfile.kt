@@ -25,7 +25,7 @@ import kotlinx.serialization.json.put
  *
  * 用途：真机采集验收。构建时 `-PworktoolLabCaptureTitle=<会话显示标题>` → lab 变体生成资源
  * `wt_lab_capture_title`；[install] 读到非空标题就把一份「一次性验收档案」装进
- * [BundledCaptureProfiles.reviewedOverride]，设备随后走**与生产完全同一条**装配/注册/选择路径。
+ * [BundledCaptureProfiles.materialSource]（档案包 + 运行时材料来源成对），设备随后走**与生产完全同一条**装配/注册/选择路径。
  * 未带属性（资源为空串）→ 什么都不装；产品变体永远读不到非空值，生产默认（采集关闭）逐字不变。
  *
  * 这**不是生产启用开关**：档案的身份是 `lab-acceptance`，材料在运行时生成而非入包评审；
@@ -42,8 +42,10 @@ internal object LabCaptureProfile {
     private val TARGET = TargetAppVersion("5.0.13", 84802L)
     // 证据哈希 = 仓库内真机净化夹具文件的 sha256
     //（android/app/src/test/resources/capture/wecom-5_0_13-84802/）
-    const val PAGE_EVIDENCE_SHA256 = "426b9631f03df8f075dc17ab24ba1502bc15061925518b392bac87bd56c89125"
-    const val READER_EVIDENCE_SHA256 = "2bf37a6e2ebfe11dd3a286d056d240b99159affc859e94f676cdcf8724385d58"
+    // 页面证据 = 真人入向页面的结构探针（带头像骨架与「群聊(N)」标题的出处）；读取器证据 = 机器人行净化夹具。
+    // 两者都必须等于仓库内对应文件的 sha256（LabCaptureProfileTest 逐字核对）。
+    const val PAGE_EVIDENCE_SHA256 = "61d38275cd6c1a8f649e61f9549e35dd7456e9bd060a73081cd9070d540b8dee"
+    const val READER_EVIDENCE_SHA256 = "426b9631f03df8f075dc17ab24ba1502bc15061925518b392bac87bd56c89125"
     private const val DESCRIPTOR_ASSET = "message-text-original-profile.json"
     const val TARGET_PACKAGE = "com.tencent.wework"
 
@@ -57,6 +59,7 @@ internal object LabCaptureProfile {
         bodyDepth = 1,
         inboundAvatarClass = "android.widget.ImageView", // 真人行：头像在气泡外层首子节点（2026-11-27 真机探针）
         bodyDepthWithAvatar = 3,                          // 真人行正文在 内容列 > 包装 > 正文 之下
+        windowStateEventIgnoresClass = true,             // MIUI 的窗口状态事件带 FrameLayout 而非 Activity 类名（2026-11-28 真机事件画像）
         mediaClass = "android.widget.ImageView",
         loadingClass = "android.widget.ProgressBar",
         senderStructureClass = "android.view.ViewGroup",

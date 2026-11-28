@@ -266,15 +266,16 @@ internal class CaptureProfileRegistry(private val clock: () -> Long = System::cu
         val entry = entries.values.singleOrNull { it.state == State.ACTIVE } ?: return null
         val activation = entry.activation ?: return null
         if (!isCurrent(entry, activation)) return null
+        val reader = MessageRoomReader.asApprovedReadRoom(
+            entry.roomReaderSpec, VerifiedRoom(entry.approval.title, entry.approval.roomType),
+        )
         val profile = ApprovedMessageTextProfile(
             identity = entry.identity,
             approval = entry.approval,
-            readRoom = MessageRoomReader.asApprovedReadRoom(
-                entry.roomReaderSpec, VerifiedRoom(entry.approval.title, entry.approval.roomType),
-            ),
+            readRoom = reader,
             roomReaderSpec = entry.roomReaderSpec.snapshot(),
         )
-        return ActiveCaptureProfile(profile, entry.reviewRecordBytes.copyOf(), entry.signOff) {
+        return ActiveCaptureProfile(profile, entry.reviewRecordBytes.copyOf(), entry.signOff, roomRejection = { reader.lastRejection }) {
             isCurrent(entry, activation)
         }
     }
@@ -296,6 +297,8 @@ internal class CaptureProfileRegistry(private val clock: () -> Long = System::cu
         val profile: ApprovedMessageTextProfile,
         val reviewRecordBytes: ByteArray,
         val signOff: CalibrationProvenanceSignOff?,
+        /** 最近一次 readRoom 被拒的原因（枚举+固定说明，不含内容）；null = 上次读取通过。诊断用。 */
+        val roomRejection: () -> String? = { null },
         val isCurrent: () -> Boolean,
     ) {
         fun reviewFor(scope: CaptureScope): String? {
@@ -315,6 +318,7 @@ internal class CaptureProfileRegistry(private val clock: () -> Long = System::cu
             openAttempt: (Long, MessageCaptureApproval, MessageCalibrationIdentity) -> CaptureObservationAttempt?,
             capture: (Int) -> MessageCaptureWindowLease?,
             reject: (String) -> Unit = {},
+            eventWindowActive: (Int) -> String? = { null },
         ): VerifiedMessageExtractor? {
             val (identity, approval) = profile
             val expectedVersion = TargetAppVersion(identity.versionName, identity.versionCode)
@@ -322,7 +326,7 @@ internal class CaptureProfileRegistry(private val clock: () -> Long = System::cu
             return MessageCollectionProfiles(listOf(scoped), clock).create(
                 identity, reviewRecordBytes, versionCurrent = { installedVersion() == expectedVersion },
                 openAttempt = { generation -> openAttempt(generation, approval, identity) }, capture = capture,
-                reject = reject,
+                reject = reject, roomRejection = roomRejection, eventWindowActive = eventWindowActive,
             )
         }
     }

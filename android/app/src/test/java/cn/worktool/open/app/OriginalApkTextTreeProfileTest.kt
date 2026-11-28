@@ -114,6 +114,55 @@ class OriginalApkTextTreeProfileTest {
         }
         assertEquals(0,reads)
     }
+    @Test fun fineDenialReasonSurvivesTheCoarseCallSite() {
+        // 2026-11-28 独立审计：allowed() 里的细原因码此前被调用点的粗原因码覆盖，诊断永远只显示后者。
+        val reasons = mutableListOf<String>()
+        var current = true
+        val ex = MessageCollectionProfiles(listOf(profile().copy(authorizationCurrent = { current }))).create(identity, review,
+            versionCurrent = { true }, openAttempt = { null }, capture = { null }, reject = { reasons += it })!!
+        current = false
+        assertTrue(ex.extract(event()).isEmpty())
+        assertEquals(listOf("runtime-authorization-false (see device events for the reason)"), reasons)
+        current = true
+        assertTrue(ex.extract(event().copy(className = "android.widget.FrameLayout")).isEmpty())
+        assertEquals("event-shape: not a reviewed WeCom conversation window event", reasons.last())
+    }
+
+    @Test fun roomRejectionReasonReachesTheDiagnostic() {
+        val rejecting = profile().copy(readRoom = { null }) // 页面校验不过（读取器折叠为 null）
+        val ex = MessageCollectionProfiles(listOf(rejecting)).create(identity, review, versionCurrent = { true },
+            openAttempt = { CaptureObservationAttempt({ true }, { true }) }, capture = { rootLease { tree() } },
+            roomRejection = { "SCOPE_UNCLEAR: 当前会话不在同意范围" })!!
+        val error = assertThrows(IllegalStateException::class.java) { ex.extract(event()) }
+        assertEquals("Unverified conversation: SCOPE_UNCLEAR: 当前会话不在同意范围", error.message)
+    }
+
+    @Test
+    fun classAgnosticWindowEventMustComeFromTheActiveWindowBeforeClaimingAnAttempt() {
+        // 2026-11-28 真机：企微打开会话时来了若干 FrameLayout/32，第一个来自别的窗口 → WINDOW_ID_MISMATCH 却已占额；
+        // 会话窗口自己不发带 Activity 类名的状态事件，校准的消息列表容器（ListView）的 2048 才是可靠触发。
+        var attempts = 0
+        val reasons = mutableListOf<String>()
+        val attempt: (Long) -> CaptureObservationAttempt? = { attempts++; CaptureObservationAttempt({ true }, { true }) }
+        val frame = event().copy(eventType = 32, className = "android.widget.FrameLayout")
+        val calibrated = profile().copy(roomReaderSpec = RoomPageStructure.SYNTHETIC_UNCALIBRATED.copy(roomType = 1, windowStateEventIgnoresClass = true))
+        fun build(p: ApprovedMessageTextProfile, active: ((Int) -> String?)? = null) =
+            MessageCollectionProfiles(listOf(p)).create(identity, review, versionCurrent = { true }, openAttempt = attempt, capture = { null },
+                reject = { reasons += it }, eventWindowActive = active ?: { null })!!
+        assertTrue(build(calibrated, active = { "evt-window=9 active=7a+f+t1 wins=[7a+f+t1,9a-f-t1]" }).extract(frame).isEmpty())
+        assertEquals("非激活窗口的事件不得占用额度", 0, attempts)
+        assertTrue(reasons.single().startsWith("event-window-not-active"))
+        runCatching { build(calibrated).extract(frame) } // 进入额度与取窗（这里 capture=null → 抛错）
+        assertEquals(1, attempts)
+        runCatching { build(calibrated).extract(event().copy(className = "android.widget.ListView")) }
+        assertEquals("校准的列表容器的 2048 也是触发源", 2, attempts)
+        assertTrue(build(calibrated).extract(event().copy(className = "android.widget.FrameLayout")).isEmpty())
+        assertEquals("其它控件的 2048 不触发", 2, attempts)
+        assertTrue(build(profile()).extract(frame).isEmpty()) // 开关关：同类事件仍是噪声
+        assertEquals(2, attempts)
+        assertEquals("event-shape: not a reviewed WeCom conversation window event", reasons.last())
+    }
+
     @Test fun wrongTitleOrRevokedAuthorizationStopsBeforeBodyTraversal() {
         // A malformed root would throw in the parser; wrong title returns without traversing it.
         val base=profile { VerifiedRoom("another-title",1) }

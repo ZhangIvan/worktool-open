@@ -25,9 +25,31 @@ internal fun <W : Any, R : Any> createRuntimeCaptureConsumer(
     monotonicClock: () -> Long = System::nanoTime,
 ): ContinuousMessageCollection {
     val skip = CaptureSkipReason()
+    // 只看窗口元数据（不读节点）：事件所属窗口必须是唯一的前台窗口且激活+获焦+应用类型——与
+    // queryWindowEndpoint 的选窗规则同口径。任何读失败都按「不是」处理（保守）。
+    // 返回 null = 事件所属窗口就是当前唯一前台窗口；否则给出简短清单（窗口 id/激活/获焦/类型，不含任何内容），
+    // 真机上据此判断「会话窗口自己的事件到底来没来、来的时候前台是谁」。
+    val eventWindowActive: (Int) -> String? = { id ->
+        runCatching {
+            if (!windowSource.isCurrentService()) return@runCatching "service-not-current"
+            val wins = windowSource.windows()
+            fun describe(w: W) = "${windowSource.id(w)}" + (if (windowSource.flags(w).active) "a+" else "a-") +
+                (if (windowSource.flags(w).focused) "f+" else "f-") + "t${windowSource.type(w)}"
+            val all = wins.joinToString(",", prefix = "[", postfix = "]") { describe(it) }
+            val foreground = wins.filter { windowSource.flags(it).let { f -> f.active || f.focused } }
+            val selected = foreground.singleOrNull()
+            when {
+                selected == null -> "foreground=${foreground.size} wins=$all"
+                windowSource.id(selected) != id -> "evt-window=$id active=${describe(selected)} wins=$all"
+                !(windowSource.flags(selected).active && windowSource.flags(selected).focused) -> "evt-window=$id flags=${describe(selected)} wins=$all"
+                windowSource.type(selected) != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION -> "evt-window=$id type=${windowSource.type(selected)} wins=$all"
+                else -> null
+            }
+        }.getOrElse { "window-metadata-read-failed: ${it.javaClass.simpleName}" }
+    }
     val extractor = profile?.extractor(clock, installedVersion, authorized, openAttempt, capture = { eventWindowId ->
         openMessageCaptureWindow(windowSource, asNode, bindingCurrent, eventWindowId, monotonicClock)
-    }, reject = { reason -> skip.last = reason })
+    }, reject = { reason -> skip.set(reason) }, eventWindowActive = eventWindowActive)
     return ContinuousMessageCollection(
         extractor = extractor,
         generation = { if (bindingCurrent()) generation() else null },

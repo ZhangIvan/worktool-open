@@ -34,6 +34,8 @@ internal class MessageCollectionProfiles(private val approved:List<ApprovedMessa
         openAttempt: (Long) -> CaptureObservationAttempt?,
         capture: (Int) -> MessageCaptureWindowLease?,
         reject: (String) -> Unit = {},
+        roomRejection: () -> String? = { null },
+        eventWindowActive: (Int) -> String? = { null },
     ): VerifiedMessageExtractor? {
         val profile=approved.singleOrNull { it.identity==identity } ?: return null
         val a=profile.approval
@@ -44,43 +46,65 @@ internal class MessageCollectionProfiles(private val approved:List<ApprovedMessa
             reviewRecord==null || sha256(reviewRecord)!=a.reviewRecordSha256 ||
             !Regex("[A-Za-z0-9_.:-]{1,128}").matches(a.profileId) || a.title.isBlank() ||
             !withinUtf8(a.title,1024) || a.roomType !in 1..4 || !withinUtf8(appVersion,128))return null
+        // 单次提取内「先到的原因胜出」：allowed()/isCurrent()/admitted() 内部给出的细原因码，不得被调用点
+        // 紧接着写的粗原因码覆盖（2026-11-28 独立审计：此前是单槽「最后写入胜出」，细原因码永远到不了诊断）。
+        var firstReason: String? = null
+        fun deny(reason: String) { if (firstReason == null) firstReason = reason }
         fun allowed():Boolean {
             val now=clock()
-            if (!(a.scopeKind=="display_title_class" && a.allowVisibleSnapshots && a.allowSameTitleRooms)) { reject("approval-flags"); return false }
-            if (!(a.validFrom<=now && now<a.expiresAt)) { reject("approval-validity-window"); return false }
+            if (!(a.scopeKind=="display_title_class" && a.allowVisibleSnapshots && a.allowSameTitleRooms)) { deny("approval-flags"); return false }
+            if (!(a.validFrom<=now && now<a.expiresAt)) { deny("approval-validity-window"); return false }
             val auth = runCatching { profile.authorizationCurrent() }
-                .onFailure { reject("runtime-authorization-threw: ${it.javaClass.simpleName}") }
+                .onFailure { deny("runtime-authorization-threw: ${it.javaClass.simpleName}") }
                 .getOrDefault(false)
-            if (!auth) { reject("runtime-authorization-false (see device events for the reason)"); return false }
+            if (!auth) { deny("runtime-authorization-false (see device events for the reason)"); return false }
             return true
         }
         // Revocation denies new admissions and final publication. An already admitted bounded
         // extraction can finish reading in memory; no lock is held across accessibility Binder reads.
         // We do not promise to interrupt an in-flight read or erase already-read memory immediately.
         fun isCurrent() = allowed() && versionCurrent() && allowed()
-        return VerifiedMessageExtractor { event, generation ->
-            if (!allowed()) { reject("not-authorized-or-out-of-validity"); return@VerifiedMessageExtractor null }
+        val body = VerifiedMessageExtractor { event, generation ->
+            if (!allowed()) { deny("not-authorized-or-out-of-validity"); return@VerifiedMessageExtractor null }
             // 非会话窗口事件（输入法、弹窗、企微侧边栏小窗口，以及携带控件类名的内容变化事件）是常态：
             // 安静跳过并记原因，而不是抛异常——2026-11-27 真机：异常会把会话事件的处理结果从诊断里冲掉。
-            if (!(event.eventType in EVENTS && event.packageName == WETARGET_PACKAGE &&
-                    event.className?.substringAfterLast('.') in ACTIVITIES))
-            { reject("event-shape: not a reviewed WeCom conversation window event"); return@VerifiedMessageExtractor null }
+            // 会话事件的识别按校准描述：默认要求类名 ∈ 已评审的会话 Activity；校准为 true 时窗口状态事件（32）
+            // 只看来源包（MIUI 实测这类事件携带 FrameLayout 而不是 Activity 类名）。
+            // MIUI/Android 12 实测（2026-11-28 事件画像 + 窗口清单）：会话窗口进入前台不发带 Activity 类名的窗口状态事件；
+            // 唯一的 FrameLayout/32 来自右缘侧栏把手窗口（非激活）。可靠信号是校准的消息列表容器（ListView）的
+            // 内容变化事件（会话显示期间 89 个）。因此类名不可信时的触发源 = 窗口状态事件 或 列表容器内容变化事件；
+            // 两者都要先过「事件所属窗口是当前激活+获焦应用窗口」的元数据预检，再占用额度。
+            val eventClass = event.className?.substringAfterLast('.')
+            val calibrated = profile.roomReaderSpec
+            val conversationEvent = event.packageName == WETARGET_PACKAGE && (
+                eventClass in ACTIVITIES && event.eventType in EVENTS ||
+                    calibrated.windowStateEventIgnoresClass &&
+                        (event.eventType == 32 || event.eventType == 2048 && eventClass == calibrated.listClass.substringAfterLast('.')))
+            if (!conversationEvent)
+            { deny("event-shape: not a reviewed WeCom conversation window event"); return@VerifiedMessageExtractor null }
             val eventWindowId = event.windowId?.takeIf { it >= 0 } ?: error("Unknown event window")
-            if (!isCurrent()) { reject("authorization-or-version-changed"); return@VerifiedMessageExtractor null }
-            val attempt = openAttempt(generation) ?: run { reject("no-open-attempt"); return@VerifiedMessageExtractor null }
+            // 类名不可信的窗口状态事件：占用一次性快照额度之前，先用窗口元数据确认事件所属窗口就是
+            // 当前唯一的前台窗口（激活+获焦+应用类型，与 queryWindowEndpoint 的选窗规则同口径）。
+            // 2026-11-28 真机：企微打开会话时来了 4 个 FrameLayout/32，第一个来自别的窗口 →
+            // WINDOW_ID_MISMATCH 却已占额，真正的会话窗口事件随后 no-open-attempt。
+            val notActive = if (eventClass in ACTIVITIES) null else eventWindowActive(eventWindowId)
+            if (notActive != null)
+            { deny("event-window-not-active: $notActive"); return@VerifiedMessageExtractor null }
+            if (!isCurrent()) { deny("authorization-or-version-changed"); return@VerifiedMessageExtractor null }
+            val attempt = openAttempt(generation) ?: run { deny("no-open-attempt"); return@VerifiedMessageExtractor null }
             fun admitted() = allowed() && attempt.current()
-            if (!isCurrent() || !admitted()) { reject("attempt-not-admitted"); return@VerifiedMessageExtractor null }
+            if (!isCurrent() || !admitted()) { deny("attempt-not-admitted"); return@VerifiedMessageExtractor null }
             val lease = capture(eventWindowId) ?: error("No active tree")
             lease.use {
                 val root = lease.initialRoot
                 check(root.packageName == WETARGET_PACKAGE && root.windowId == eventWindowId) { "root-window-mismatch" }
-                if (!admitted()) { reject("attempt-not-admitted-before-read"); return@VerifiedMessageExtractor null }
-                val observed=profile.readRoom(root) ?: error("Unverified conversation")
+                if (!admitted()) { deny("attempt-not-admitted-before-read"); return@VerifiedMessageExtractor null }
+                val observed=profile.readRoom(root) ?: error("Unverified conversation: ${roomRejection() ?: "unknown rejection"}")
                 val room=observed.room
-                if(room.title!=a.title || room.roomType!=a.roomType || !admitted()) { reject("scope-mismatch: page title/room type differs from the approved scope");
+                if(room.title!=a.title || room.roomType!=a.roomType || !admitted()) { deny("scope-mismatch: page title/room type differs from the approved scope");
                     return@VerifiedMessageExtractor null } // scope BEFORE
                 val messages=OriginalApkTextTreeProfile.parseVerifiedRows(observed.rows,profile.roomReaderSpec)
-                if(messages.isEmpty()) { reject("no-capturable-row"); return@VerifiedMessageExtractor null }
+                if(messages.isEmpty()) { deny("no-capturable-row"); return@VerifiedMessageExtractor null }
                 check(messages.size in 1..100) { "message-count" }
                 var contentBytes=0
                 for(message in messages) {
@@ -96,11 +120,11 @@ internal class MessageCollectionProfiles(private val approved:List<ApprovedMessa
                         items.sumOf { it.text!!.toByteArray(Charsets.UTF_8).size }
                     check(contentBytes<=128*1024) { "content-budget" } // bound aggregate allocation before JSON materialization
                 }
-                if (!isCurrent() || !attempt.current()) { reject("changed-before-publish"); return@VerifiedMessageExtractor null }
+                if (!isCurrent() || !attempt.current()) { deny("changed-before-publish"); return@VerifiedMessageExtractor null }
                 val after = lease.confirmRoot()
-                if (!admitted()) { reject("attempt-not-admitted-after-root"); return@VerifiedMessageExtractor null }
-                check(after.packageName==root.packageName && after.windowId==root.windowId && profile.readRoom(after)?.room==room) { "Window or room changed" }
-                if(!admitted()) { reject("not-admitted-after-window-confirm"); return@VerifiedMessageExtractor null }
+                if (!admitted()) { deny("attempt-not-admitted-after-root"); return@VerifiedMessageExtractor null }
+                check(after.packageName==root.packageName && after.windowId==root.windowId && profile.readRoom(after)?.room==room) { "Window or room changed: ${roomRejection() ?: "room differs after re-read"}" }
+                if(!admitted()) { deny("not-admitted-after-window-confirm"); return@VerifiedMessageExtractor null }
                 val bean=WeworkMessageBean(type=101,roomType=room.roomType,extras=mapOf(
                     "titleList" to JsonArray(listOf(JsonPrimitive(room.title))),
                     "messageList" to Json.encodeToJsonElement(ListSerializer(SubMessageBean.serializer()),messages),
@@ -112,10 +136,14 @@ internal class MessageCollectionProfiles(private val approved:List<ApprovedMessa
                         put("observedAt",clock())
                     }))
                 check(wireFits(bean)) { "wire-budget" }
-                if (!isCurrent() || !attempt.current()) { reject("changed-before-publish"); return@VerifiedMessageExtractor null }
+                if (!isCurrent() || !attempt.current()) { deny("changed-before-publish"); return@VerifiedMessageExtractor null }
                 lease.checkpoint()
                 VerifiedMessageObservation(bean, attempt)
             }
+        }
+        return VerifiedMessageExtractor { event, generation ->
+            firstReason = null
+            try { body.extract(event, generation) } finally { firstReason?.let(reject) }
         }
     }
     companion object {
