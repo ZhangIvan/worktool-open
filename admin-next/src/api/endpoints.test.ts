@@ -1,0 +1,141 @@
+// getCommandDetail 归约单测:拍平服务端嵌套响应 {command, events, results},并从 results 里最近一条
+// exec_result 推导 errorCode / lastError。2026-11-26 无头 E2E 发现的「详情抽屉字段全 —、E15 面板永不出现」
+// 就是这个归约缺失导致的。api() 在模块边界打桩,零网络。
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('./client', () => ({
+  api: vi.fn(),
+  apiText: vi.fn(),
+}))
+
+import { api } from './client'
+import { getCommandDetail } from './endpoints'
+
+const apiMock = vi.mocked(api)
+
+beforeEach(() => {
+  apiMock.mockReset()
+})
+
+describe('getCommandDetail:嵌套响应拍平', () => {
+  it('{command:{…}, events, results} → 顶层即指令字段,events/results 保留,commandId 取内层', async () => {
+    apiMock.mockResolvedValue({
+      command: { commandId: 'c-1', state: 'succeeded', type: 203, target: 'dev-1' },
+      events: [{ edge: 'E03', toState: 'succeeded' }],
+      results: [],
+    })
+    const d = await getCommandDetail('c-1')
+    expect(d).toMatchObject({ commandId: 'c-1', state: 'succeeded', type: 203, target: 'dev-1' })
+    expect(d.events).toEqual([{ edge: 'E03', toState: 'succeeded' }])
+    expect(d.results).toEqual([])
+    expect(apiMock).toHaveBeenCalledWith('/api/v1/admin/commands/c-1')
+  })
+
+  it('已是扁平的响应同样成立(对扁平形态不破坏)', async () => {
+    apiMock.mockResolvedValue({ commandId: 'c-2', state: 'queued', events: [{ edge: 'E01' }] })
+    const d = await getCommandDetail('c-2')
+    expect(d).toMatchObject({ commandId: 'c-2', state: 'queued' })
+    expect(d.events).toEqual([{ edge: 'E01' }])
+  })
+
+  it('内层缺 commandId 时用 URL 上的 id 回填;内层给了空串也回填', async () => {
+    apiMock.mockResolvedValueOnce({ command: { state: 'queued' } })
+    expect((await getCommandDetail('url-id')).commandId).toBe('url-id')
+
+    apiMock.mockResolvedValueOnce({ command: { commandId: '' } })
+    expect((await getCommandDetail('url-id-2')).commandId).toBe('url-id-2')
+  })
+
+  it('非对象响应(null / 数组 / 字符串)原样透传,不抛', async () => {
+    apiMock.mockResolvedValueOnce(null)
+    expect(await getCommandDetail('x')).toBeNull()
+    apiMock.mockResolvedValueOnce([1, 2])
+    expect(await getCommandDetail('x')).toEqual([1, 2])
+    apiMock.mockResolvedValueOnce('str')
+    expect(await getCommandDetail('x')).toBe('str')
+  })
+
+  it('command 是数组时不当内层用(退回 raw)', async () => {
+    apiMock.mockResolvedValue({ command: ['not', 'an', 'object'], state: 'running' })
+    const d = await getCommandDetail('c-3')
+    expect(d.state).toBe('running')
+    expect(d.commandId).toBe('c-3')
+  })
+
+  it('events/results 在顶层而非内层时也能取到', async () => {
+    apiMock.mockResolvedValue({
+      command: { commandId: 'c-4' },
+      events: [{ edge: 'E02' }],
+      results: [{ kind: 'exec_result', payload: { errorCode: 7 } }],
+    })
+    const d = await getCommandDetail('c-4')
+    expect(d.events).toEqual([{ edge: 'E02' }])
+    expect(d.errorCode).toBe(7)
+  })
+})
+
+describe('getCommandDetail:errorCode / lastError 由 results 推导', () => {
+  it('取「最近一条」携带 errorCode 的 exec_result:后覆盖前', async () => {
+    apiMock.mockResolvedValue({
+      command: { commandId: 'c' },
+      results: [
+        { kind: 'exec_result', payload: { errorCode: 5 } },
+        { kind: 'exec_result', payload: { errorCode: 9 } },
+      ],
+    })
+    expect((await getCommandDetail('c')).errorCode).toBe(9)
+  })
+
+  it('errorCode 0 显式表示成功 → null(不保留之前的非零码)', async () => {
+    apiMock.mockResolvedValue({
+      command: { commandId: 'c' },
+      results: [
+        { kind: 'exec_result', payload: { errorCode: 5 } },
+        { kind: 'exec_result', payload: { errorCode: 0 } },
+      ],
+    })
+    expect((await getCommandDetail('c')).errorCode).toBeNull()
+  })
+
+  it('不携带 errorCode 的 exec_result 与非 exec_result 行不改变已得值', async () => {
+    apiMock.mockResolvedValue({
+      command: { commandId: 'c' },
+      results: [
+        { kind: 'exec_result', payload: { errorCode: 11 } },
+        { kind: 'exec_result', payload: { foo: 1 } },
+        { kind: 'query_result', payload: { errorCode: 99 } },
+      ],
+    })
+    expect((await getCommandDetail('c')).errorCode).toBe(11)
+  })
+
+  it('无任何携带码的行:errorCode 为 undefined(与列表口径同源:未推导)', async () => {
+    apiMock.mockResolvedValue({ command: { commandId: 'c' }, results: [{ kind: 'query_result' }] })
+    expect((await getCommandDetail('c')).errorCode).toBeUndefined()
+  })
+
+  it('字符串数字码被 Number() 归一;非数字码(NaN)→ null', async () => {
+    apiMock.mockResolvedValueOnce({ command: {}, results: [{ kind: 'exec_result', payload: { errorCode: '42' } }] })
+    expect((await getCommandDetail('c')).errorCode).toBe(42)
+    apiMock.mockResolvedValueOnce({ command: {}, results: [{ kind: 'exec_result', payload: { errorCode: 'abc' } }] })
+    expect((await getCommandDetail('c')).errorCode).toBeNull()
+  })
+
+  it('lastError 取最后一条非空字符串;空串不覆盖', async () => {
+    apiMock.mockResolvedValue({
+      command: { commandId: 'c' },
+      results: [
+        { kind: 'exec_result', lastError: 'first' },
+        { kind: 'exec_result', lastError: '' },
+        { kind: 'exec_result', lastError: 'second' },
+        { kind: 'exec_result', lastError: '' },
+      ],
+    })
+    expect((await getCommandDetail('c')).lastError).toBe('second')
+  })
+
+  it('results 含 null 行不崩', async () => {
+    apiMock.mockResolvedValue({ command: { commandId: 'c' }, results: [null, { kind: 'exec_result', payload: { errorCode: 3 } }] })
+    expect((await getCommandDetail('c')).errorCode).toBe(3)
+  })
+})

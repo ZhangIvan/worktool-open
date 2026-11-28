@@ -59,6 +59,8 @@ jobs:
 
   # admin-next 是管理台的正式继任者（新功能只进 admin-next），此前完全没有 CI 门禁：
   # 至少保证类型检查与生产构建是绿的（2026-11-25 补）。
+  # 2026-11-28 补单测门禁：usePolling 的 deps 重启缺陷是 E2E 才抓到的，纯逻辑/钩子应有更快的判别层；
+  # test:unit = vitest run（单次），放在 build 之后——构建红了先看构建，构建绿了再看测试。
   admin-next:
     runs-on: ubuntu-latest
     steps:
@@ -74,4 +76,10 @@ jobs:
         working-directory: admin-next
       - name: 生产构建
         run: npm run build
+        working-directory: admin-next
+      - name: 单测文件类型检查（vitest/@testing-library 类型面）
+        run: npm run typecheck:test
+        working-directory: admin-next
+      - name: 单元测试（vitest run）
+        run: npm run test:unit
         working-directory: admin-next

@@ -17,5 +17,8 @@
     "noFallthroughCasesInSwitch": true,
     "noUncheckedSideEffectImports": true
   },
-  "include": ["src"]
+  // 生产编译面:只含 src 下的产品源码。单测(*.test.ts/tsx)与测试基座(src/test/)由
+  // tsconfig.test.json 单独检查(tsc -b 在此构建里看不到 vitest 的类型,测试文件若混进来会报错)。
+  "include": ["src"],
+  "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx", "src/test"]
 }
