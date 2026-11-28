@@ -9,6 +9,9 @@
 //   console-direct catalog types 102/301/302/305/306/307 (pick in the send panel, type params, click submit, read the server back;
 //   305 is L2 → pending approval, rejected in the UI; 305 without originalContent is refused at submit)
 //   detail drawer (real edge names) · capture (disabled ⇒ read-only notice)
+//   + N 通讯加密开关 (2026-11-28): real click 开启/关闭 on the settings page, proven by GET /settings + the audit
+//     trail AND by real v2 WebSocket sessions opened from this script (accepted when off, refused with
+//     "encryption policy unavailable or unmet" when on), then restored to off.
 //
 // Preconditions are created through the public API, not through the UI under test: a never-connecting device is paired
 // through POST /api/v2/pair (so the device ledger has a row and the pages get a target scope), queued commands are
@@ -21,7 +24,7 @@ import { chromium } from 'playwright';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 
 const BASE = process.env.WT_BASE || 'http://127.0.0.1:8471';
 const AT = process.env.WT_AT, APT = process.env.WT_APT, CB_PORT = Number(process.env.WT_CB_PORT || 18464);
@@ -63,6 +66,21 @@ const waitUntil = async (fn, timeoutMs, intervalMs = 400) => { const t0 = Date.n
 // in another order — key order is not part of the payload contract, so compare canonical forms, not raw strings.
 const canon = (v) => JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x)) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x);
 
+// ---- minimal v2 spec client for the encryption probe (spec §5.2.2/§5.4.1; same formulas as test/e2e/run_cross_e2e.py) ----
+// Frames are built here with node:crypto; the WebSocket itself is opened inside the browser page (see v2Probe below).
+// Only what the encryption switch acts on: a hello (empty payload, HMAC over sha256("")) with a chosen
+// capabilities.encryptTypeMax, and optionally one plaintext business frame (socketType 3, encryptType 0, HMAC valid)
+// sent after hello_ack. Result: {helloAck: boolean, close:{code,reason}|null, timeout}.
+const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+const POLICY_REASON = 'encryption policy unavailable or unmet';
+const frameMeta = (tokenHex, commandId, seq, digest, tokenVersion) => {
+  const ts = Date.now(), nonce = randomBytes(16).toString('hex'), eventId = randomUUID();
+  const hmac = createHmac('sha256', Buffer.from(tokenHex, 'hex')).update(`${commandId}|${eventId}|${seq}|${ts}|${nonce}|${digest}`, 'utf8').digest('hex');
+  return { ver: 2, ts, nonce, hmac, seq, eventId, commandId, tokenVersion };
+};
+const WS_BASE = BASE.replace(/^http/, 'ws');
+const rawPublicHex = (publicKey) => publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex');
+
 // ---- loopback callback receiver (the server probes GET and expects 200 + application/json) --------
 const cbHits = [];
 const receiver = http.createServer((req, res) => {
@@ -92,6 +110,37 @@ const lastToast = async (re, ms = 12000) => waitUntil(async () => { const ts = a
 const clickAwait = async (loc, re, ms = 12000) => { await markToasts(); await loc.click(); return lastToast(re, ms); };
 const rowFor = (needle) => page.locator('tbody tr', { hasText: needle }).first();
 const DEV_PREFIX = 'e2e-offline-';
+// The WebSocket runs INSIDE the browser page (Chromium's client), not in Node: the server's closeWith only writes the
+// close frame and relies on the peer to close (the Android/OkHttp client does), and Node's undici WebSocket defers its
+// 'close' event until the server drops TCP — so the refusal is never surfaced there. Chromium fires 'close' on the
+// close frame, with the server's code and reason, which is exactly what the N section asserts.
+const v2Probe = (deviceId, tokenHex, wsPath, encryptTypeMax, plaintextBusiness, tokenVersion = 1) => {
+  const helloFrame = JSON.stringify({ type: 'hello', deviceId, tokenVersion, lastEpoch: 0, lastReceivedSeq: 0,
+    capabilities: { clientVersion: 'admin-e2e/1.0', encryptTypeMax, commands: [] }, meta: frameMeta(tokenHex, '', 1, EMPTY_SHA256, tokenVersion) });
+  let businessFrame = null;
+  if (plaintextBusiness) {
+    const item = { type: 513, errorCode: 0, errorReason: '', runTime: '2026-11-28 12:00:00', timeCost: 1, successList: [], failList: [], metaJson: '{"dispatchId":"e2e-encryption-probe"}' };
+    const list = JSON.parse(canon([item])); // sent bytes are already canonical, so the server re-canonicalizes to the same digest
+    const digest = createHash('sha256').update(canon(list), 'utf8').digest('hex');
+    const d = new Date(), p = (n) => String(n).padStart(2, '0');
+    const messageId = `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}#${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}#${randomUUID()}`;
+    businessFrame = JSON.stringify({ socketType: 3, messageId, meta: frameMeta(tokenHex, '', 2, digest, tokenVersion), apiSend: 1, encryptType: 0, list });
+  }
+  return page.evaluate(({ url, hello, business }) => new Promise((resolve) => {
+    const out = { helloAck: false, close: null, timeout: false };
+    const ws = new WebSocket(url);
+    const timer = setTimeout(() => { out.timeout = true; try { ws.close(); } catch {} resolve(out); }, 10000);
+    ws.addEventListener('open', () => ws.send(hello));
+    ws.addEventListener('message', (ev) => {
+      let m = null; try { m = JSON.parse(ev.data); } catch {}
+      if (!m || m.type !== 'hello_ack' || out.helloAck) return;
+      out.helloAck = true;
+      if (business) ws.send(business); else { try { ws.close(); } catch {} }
+    });
+    ws.addEventListener('close', (ev) => { clearTimeout(timer); out.close = { code: ev.code, reason: ev.reason }; resolve(out); });
+    ws.addEventListener('error', () => {});
+  }), { url: WS_BASE + wsPath, hello: helloFrame, business: businessFrame });
+};
 
 try {
   // ---- login (admin + approver) -------------------------------------------------------------------
@@ -329,6 +378,54 @@ try {
   check('S6 界面「人工复位」熔断器 → 服务端确认', /熔断已人工复位/.test(br), br);
 
   // ==================================================================================================
+  // N. 通讯加密开关(FR-43):PUT /settings/encryption {enabled} — persisted admin_settings comm_encryption_enabled + audit
+  //    admin_settings_encryption (encryption_required=1|0); GET /settings projects it as encryption.{enabled,enforced}.
+  //    Semantics (gateway/encryption_policy.go enforceEncryption, read per hello and per business frame): when required,
+  //    a session must declare v2 AES-GCM capability (encryptTypeMax>=2) or hello is refused, and every business frame must
+  //    be encryptType=2 or the session is closed with "encryption policy unavailable or unmet"; when off, capability
+  //    negotiation stays. It does NOT touch callback delivery (HTTP + HMAC/TLS, unrelated path).
+  //    Proven by: server read-back + audit, AND real v2 WebSocket sessions opened from this script against a probe
+  //    device paired with real ed25519/x25519 keys (same frame formulas as test/e2e/run_cross_e2e.py). Restored to off.
+  // ==================================================================================================
+  const encPanel = page.locator('.panel', { has: page.locator('.panel-title', { hasText: '通讯加密' }) });
+  const encryptionOf = async () => (await api(P.settings)).json?.encryption ?? {};
+  const encAudit = async () => (await api(P.auditLogs + '?kind=admin_settings_encryption')).json?.entries ?? [];
+  const enc0 = await encryptionOf();
+  check('N0 基线:服务端加密开关为关(生产默认),设置页「通讯加密」块显示同值,且尚无加密审计行',
+    enc0.enabled === false && enc0.enforced === false && /"enabled": false/.test(await encPanel.locator('pre').innerText()) && (await encAudit()).length === 0, JSON.stringify(enc0));
+  const ed = generateKeyPairSync('ed25519'), x = generateKeyPairSync('x25519');
+  const ENC = 'e2e-enc-' + Date.now().toString(36);
+  const encCode = (await api(P.pairingCodes, 'POST', {})).json?.pairingCode;
+  const encPair = await pair({ pairingCode: encCode, deviceId: ENC, deviceName: 'E2E 加密探针', ed25519PublicKey: rawPublicHex(ed.publicKey), x25519EphemeralPublicKey: rawPublicHex(x.publicKey) });
+  const encToken = encPair.json?.deviceToken, encTokenVersion = encPair.json?.tokenVersion;
+  const newSession = async () => (await fetch(BASE + '/api/v2/device-sessions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceId: ENC }) })).json();
+  check('N0b 经公开配对接口为加密探针配对设备(真实 ed25519/x25519 公钥;201,deviceToken 64 hex,tokenVersion=1),可建 v2 会话',
+    encPair.status === 201 && /^[0-9a-f]{64}$/.test(encToken || '') && encTokenVersion === 1 && /^\/api\/v2\/device-sessions\//.test((await newSession()).wsPath || ''), `status=${encPair.status} token=${String(encToken).slice(0, 6)}…`);
+  const probeOff1 = await v2Probe(ENC, encToken, (await newSession()).wsPath, 0, false, encTokenVersion);
+  check('N1 开关关:不声明 AES-GCM 能力(encryptTypeMax=0)的会话 hello 被接受(hello_ack;能力协商保留)', probeOff1.helloAck === true && !probeOff1.timeout, JSON.stringify(probeOff1));
+  const onToast = await clickAwait(encPanel.locator('button', { hasText: /^开启$/ }), /已请求开启加密|HTTP_|SETTINGS|HTTP \d/);
+  const encOn = await waitUntil(async () => { const e = await encryptionOf(); return e.enabled === true ? e : ''; }, 8000);
+  const aOn = (await encAudit())[0];
+  check('N2 真点「开启」→ 服务端 GET /settings encryption.enabled=enforced=true;审计 admin_settings_encryption 最新一行 detail=encryption_required=1',
+    /已请求开启加密/.test(onToast) && encOn?.enabled === true && encOn?.enforced === true && aOn?.detail === 'encryption_required=1', `${onToast} || ${JSON.stringify(encOn || {})} audit=${JSON.stringify(aOn ?? {})}`);
+  await waitUntil(async () => /"enabled": true/.test(await encPanel.locator('pre').innerText()) && /"enforced": true/.test(await encPanel.locator('pre').innerText()), 12000);
+  check('N2b 设置页「通讯加密」块随刷新显示 enabled=true / enforced=true', true);
+  await shot('10b-encryption-on');
+  const probeOn0 = await v2Probe(ENC, encToken, (await newSession()).wsPath, 0, false, encTokenVersion);
+  check('N3 开关开:无 AES-GCM 能力的会话在 hello 即被拒(关闭码 4400 + 原因「encryption policy unavailable or unmet」,无 hello_ack)——网关真的按开关要求 v2 AES-GCM 能力',
+    !probeOn0.helloAck && probeOn0.close?.code === 4400 && probeOn0.close.reason === POLICY_REASON, JSON.stringify(probeOn0));
+  const probeOn1 = await v2Probe(ENC, encToken, (await newSession()).wsPath, 2, true, encTokenVersion);
+  check('N4 开关开:声明 encryptTypeMax=2 的会话 hello_ack 正常,但随后的明文业务帧(HMAC 有效、其它校验全过)被拒(4400 同原因)——「拒绝明文业务帧」',
+    probeOn1.helloAck === true && probeOn1.close?.code === 4400 && probeOn1.close.reason === POLICY_REASON, JSON.stringify(probeOn1));
+  const offToast = await clickAwait(encPanel.locator('button', { hasText: /^关闭$/ }), /已请求关闭加密|HTTP_|SETTINGS|HTTP \d/); // confirm() accepted by the dialog handler
+  const encOff = await waitUntil(async () => { const e = await encryptionOf(); return e.enabled === false ? e : ''; }, 8000);
+  const aOff = (await encAudit())[0];
+  check('N5 真点「关闭」(确认弹窗)→ 服务端 encryption.enabled=false(恢复原值)且审计最新一行 encryption_required=0',
+    /已请求关闭加密/.test(offToast) && encOff?.enabled === false && encOff?.enforced === false && aOff?.detail === 'encryption_required=0', `${offToast} || ${JSON.stringify(encOff || {})} audit=${JSON.stringify(aOff ?? {})}`);
+  const probeOff2 = await v2Probe(ENC, encToken, (await newSession()).wsPath, 0, false, encTokenVersion);
+  check('N6 切回后:无 AES-GCM 能力的会话 hello 再次被接受(hello_ack)——开关可逆,不把测试值留在库里', probeOff2.helloAck === true && encOff?.enabled === false, JSON.stringify(probeOff2));
+
+  // ==================================================================================================
   // A. approvals: the approver must see which command is being approved; reject path through the UI
   // ==================================================================================================
   const l2 = await api(P.commands, 'POST', { target: DEV, type: 219, params: { type: 219, groupName: 'e2e-演练群' } });
@@ -450,6 +547,12 @@ try {
   await waitUntil(async () => /未启用采集观测/.test(await text()), 20000);
   const xt = await text();
   check('X1 采集页(服务端未启用):明确说明只读,旗标名与服务端一致(此前写成 -enable-message-capture)', /-enable-message-observations/.test(xt) && (await page.locator('[data-testid="capture-create"]').isDisabled()), (xt.match(/未启用[^\n]*/g) || []).join(' / ').slice(0, 200));
+  // 2026-11-28: the policy badge must say disabled (the 503 face), the create button's tooltip must give the real
+  // reason, and revoke must be disabled too. (The enabled states approval_required/ready are proven by admin-capture-e2e.mjs.)
+  await waitUntil(async () => (await page.locator('[data-testid="capture-policy"]').getAttribute('data-policy')) === 'disabled', 10000);
+  const badgeX = await page.locator('[data-testid="capture-policy"]').innerText();
+  check('X1b 策略状态徽记显示 disabled(服务端未开留存 → 503 的只读面),按钮 tooltip 说明未启用而非「缺归属/接收器」;「撤销授权」同样不可点',
+    /disabled/.test(badgeX) && /未启用采集观测/.test(badgeX) && /服务端未启用采集观测,无法建授权/.test(await page.locator('[data-testid="capture-create"]').getAttribute('title')) && (await page.locator('[data-testid="capture-revoke"]').isDisabled()), badgeX.replace(/\n/g, ' | '));
   await shot('14-capture-disabled');
 
   // ---- hygiene -------------------------------------------------------------------------------------

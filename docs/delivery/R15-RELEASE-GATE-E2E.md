@@ -558,7 +558,7 @@ ViewGroup（例如时间头容器），发送者结构会取错——这正是�
 | 11 | 详情抽屉·事件轨迹 | 标签取 `code ?? state` → 显示成序号 | 行是 `edge / fromState / toState` | 用边沿名 + 迁移；执行码由 `results` 里的 exec_result 推导 | D1 |
 | 12 | 定时任务 | 预览传 `cronExpr`（服务端读 `expr`）→ 400；创建缺 `target` 且带未定义字段 `command` → 400 | `cron_admin.go` handleCronJobPreview / Create | 改参数；创建补目标 / 指令 / 参数字段。**E2E 又抓到我自己的一个错**：默认指令初值取 102，而管理台目录里根本没有 102——下拉显示首项 201「停止任务回首页」、提交的却是 102；现取目录内的无害查询（513 → 306 → 505）并随目录就绪收敛 | R0–R5 |
 | 13 | 批次 | 名称读 `name`（实为 `note`）→ 恒「—」；按钮按 `draft` 渲染（状态是 `open / submitted / closed`）→ **按钮永不出现** | `batches_admin.go` 列表与提交 / 取消 | 改读；`open` 可提交 / 取消，`submitted` 可取消 | B1–B3 |
-| 14 | 采集授权 | 模板 `{"scope","ttlSeconds"}` 与严格字段集不符 → 400；提示里的旗标名写错 | `sqlite.CaptureGrantRequest`；旗标是 `-enable-message-observations` | 模板由 `GET /grants/context` 的授权上下文生成；旗标名改正 | 仅未启用路径 X1（**启用态未实测**） |
+| 14 | 采集授权 | 模板 `{"scope","ttlSeconds"}` 与严格字段集不符 → 400；提示里的旗标名写错 | `sqlite.CaptureGrantRequest`；旗标是 `-enable-message-observations` | 模板由 `GET /grants/context` 的授权上下文生成；旗标名改正 | 未启用路径 X1/X1b；启用态 G0–G15（admin-capture-e2e.mjs，2026-11-28 补，见下） |
 | 15 | 设备·配对码 | 有效期读 `expiresInMs`（服务端是 `expiresAt / ttlSeconds`）→ 不显示 | `admin.go` pairingCodeResponse | 改读 | P2 |
 
 **验收**：新增 `test/e2e/admin-next/admin-actions-e2e.mjs` 与 `run-admin-actions-e2e.sh`（说明见同目录 README）。
@@ -580,6 +580,32 @@ ViewGroup（例如时间头容器），发送者结构会取错——这正是�
 **未覆盖（如实）**：采集授权启用态（服务端默认不启用，沙箱未开旗标）；通讯加密开启 / 关闭按钮（没点，它改的是
 全局会话策略）；**`admin-e2e.mjs` 的 37 例本次没有重跑**——它依赖真机，真机正被采集验收占用。其基线是 `571dd74`，
 之后 admin-next 的全部改动就是本节这一批，**主链路需要择机重跑**后才能说「管理台整体已被实测」。
+（前两项已于 2026-11-28 补测，见下一段；37 例主链路仍未重跑。）
+
+**2026-11-28 补测：采集授权启用态 + 通讯加密开关**（HEAD `97b1eb8` 上，服务端二进制由同一 HEAD 构建）。
+- **通讯加密**（`admin-actions-e2e.mjs` 新增 N 段 10 例，总数 76 → **86/86**）：它是什么见 `test/e2e/admin-next/README.md`
+  「N 段」。验法三层：`GET /settings` 读回 `encryption.enabled/enforced`、审计 `admin_settings_encryption`
+  `encryption_required=1|0`，以及**在同一浏览器页面里开真实 v2 WebSocket 会话**（真实 ed25519/x25519 配对、spec 同式
+  造帧）：开关关时无 AES-GCM 能力的 hello 得 `hello_ack`；真点「开启」后同样的 hello 被 4400「encryption policy
+  unavailable or unmet」拒、`encryptTypeMax=2` 会话的明文业务帧同样被拒；真点「关闭」后读回 false、无能力会话再次被接受。
+  原值为关，跑完仍为关。不影响回调投递（HTTP+HMAC/TLS 另一条路），故没有「回调报文形态」这一项。
+- **采集启用态**（新脚本 `admin-capture-e2e.mjs` + `run-admin-capture-e2e.sh`，单独起带旗标的服务端实例）：
+  `mode=capture`（X11 组合态：`-enable-query-retention -enable-message-observations -message-observation-policy … -enable-robot-registry
+  -enable-combined-d2-registry`）**30/30**；`mode=disabled`（只开留存，三个采集接口都 200 的未启用态）**5/5**。前置按服务端
+  强制顺序经接口造并把每一道拒绝读回（无机器人归属 → 409；无 type-11 接收器 → 409；接收器绑到回环 → 200），
+  再在界面真填真点：模板=上下文（含 `captureMode=single_snapshot_v1`）→「创建授权」→ `GET /grants` 读回字段逐项=填写值、
+  `policyState` `approval_required→ready`、审计 `message_observation_grant{approve-visible-snapshot}`；负例三条（重叠 409、
+  占位串 409、未知字段 400）界面显示服务端原因；「撤销授权」→ revoked=true、`policyState` 回 `approval_required`、撤销审计。
+- **顺带修掉的界面缺陷**（`admin-next/src/views/Capture.tsx`、`state/live.ts`）：①轮询不随设备作用域重启——首次进入时 target
+  异步才到、首轮只拿到 null，授权上下文要等满 30s 周期才出现，期间模板空白、「创建授权」灰掉且 tooltip 把原因说成
+  「缺归属/接收器」（首轮 E2E 20s 内都没等到模板，就是这个）；②策略状态只埋在观测 JSON 里，创建/撤销后只刷 grants 不刷 obs；
+  ③「未启用」只认 grants 的 503，留存开、采集旗标关时各接口全 200，按钮只是灰掉、旗标提示不出现；④创建响应被丢弃，
+  只能去列表 JSON 里找 grantId；模板缺服务端 advertised 的 `captureMode`。
+- **变异抽查**（每处都红，恢复后全绿）：服务端去掉授权审计 → 仅 G5 红（27/28）；服务端 `policyState` 永不 ready →
+  G4/G6 红（28/30）；前端去掉授权后的观测重读 → G6a 红（重读晚 4.3s=下一个 8s 轮询；29/30）；服务端 `enforceEncryption`
+  不再生效 → 仅 N3/N4 红（84/86）；前端把「开启」接成关 → N2/N3/N4 红（83/86）。
+- **仍未覆盖**：设备真正上报一条观测经界面读回（需真机，11-28 真机验收已跑通但不在本脚本内）；`admin-e2e.mjs` 37 例主链路。
+  证据目录 `local-private/evidence/2026-11-28/admin-capture-encryption/`（三次终跑的结果 JSON、截图、服务端日志与五次变异日志）。
 
 **契约层有、界面仍没有**（登记，未做）：设备运行时段下发（`PUT /settings/device/{id}/runtime-window`）、机器人登记与
 绑定（`/robots*`）、白名单（`/whitelist`）、事件回调开关（`/settings/event-callbacks`）、熔断调参

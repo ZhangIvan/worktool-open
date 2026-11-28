@@ -71,8 +71,53 @@ bash run-admin-actions-e2e.sh <repo> <server-bin> <pw-dir> <tmpfs 工作目录> 
 305 缺 originalContent 在提交时被服务端 400 拒绝）、详情抽屉
 （真实边沿名）、采集页（未启用 = 只读提示）。
 
-不覆盖：采集授权启用态（服务端默认不启用）、通讯加密开关（不点，改的是全局会话策略）。L2 只驳回、绝不批准。
+不覆盖：L2 只驳回、绝不批准。采集**启用态**与通讯加密开关见下面两段（2026-11-28 补）。
 
 等待一律用 Node 侧轮询 + `page.evaluate`（同样不要用 `page.waitForFunction`）。toast 会停留 4 秒多，脚本在每次
 动作前给已有 toast 打标，只认动作之后新出现的那一条。结果 JSON、截图、导出样本与服务端日志写在证据目录；
 变异验证的做法与结果见 `docs/delivery/R15-RELEASE-GATE-E2E.md` §11。
+
+### N 段：通讯加密开关（admin-actions-e2e.mjs，2026-11-28）
+
+它是什么：设置页「通讯加密(FR-43)」的 开启/关闭 = `PUT /settings/encryption {enabled}` → 持久化 `admin_settings`
+的 `comm_encryption_enabled` + 审计 `admin_settings_encryption`（detail `encryption_required=1|0`），`GET /settings`
+投影为 `encryption.{enabled,enforced}`。语义（`gateway/encryption_policy.go enforceEncryption`，逐 hello 与逐业务帧
+读库）：开启后不声明 v2 AES-GCM 能力（`encryptTypeMax<2`）的会话在 hello 即被拒，业务帧必须 `encryptType=2`，否则
+以 4400「encryption policy unavailable or unmet」关闭；关闭只保留能力协商；**不影响回调投递**（HTTP+HMAC/TLS，另一条路）。
+
+验法：N0–N6 共 10 例。服务端读回（`GET /settings` + 审计）之外，脚本用 node:crypto 按 spec §5.2.2/§5.4.1 造帧
+（与 `test/e2e/run_cross_e2e.py` 同式），**在同一个浏览器页面里**开真实 v2 WebSocket 会话（配对用真实 ed25519/x25519
+公钥）：开关关 → `encryptTypeMax=0` 的 hello 得 `hello_ack`；真点「开启」→ 同样的 hello 被 4400 拒；`encryptTypeMax=2`
+的会话 `hello_ack` 正常、随后一帧 HMAC 有效的明文业务帧被 4400 拒；真点「关闭」（确认弹窗）→ 读回 false、审计
+`=0`，无能力会话再次被接受。原值是关，跑完仍是关。WebSocket 跑在页面里而不是 Node：服务端 `closeWith` 只写关闭帧、
+靠对端断开（Android/OkHttp 会断），Node 自带的 WebSocket 要等服务端断 TCP 才派发 `close`，拿不到关闭码。
+
+### 采集启用态：admin-capture-e2e.mjs（2026-11-28）
+
+```bash
+bash run-admin-capture-e2e.sh <repo> <server-bin> <pw-dir> <tmpfs 工作目录> <证据目录> [port] [cb-port] [mode]
+```
+
+单独起一个带旗标的服务端实例：`mode=capture`（默认）= `-enable-query-retention -enable-message-observations
+-message-observation-policy incoming-text-snapshot-24h-v1 -enable-robot-registry -enable-combined-d2-registry`
+（建授权要求设备有「当前可信归属」= 机器人绑定，再加已登记的 type-11 接收器；D2 与注册表同开必须显式
+`-enable-combined-d2-registry`，即 X11 组合态——这是与管理台 86 例所用的生产默认态不同的运行时，所以分开跑）；
+`mode=disabled` = 只开 `-enable-query-retention`（三个采集接口都 200 的「未启用」态）。
+
+前置按服务端的强制顺序经接口造，每一道拒绝都读回：配对设备 → 上下文 409（无机器人归属）→ 登记并绑定机器人 →
+仍 409（无 type-11 接收器）→ 把 type-11 回调绑到脚本自带的回环接收器 → 上下文 200（expectedOwner / expectedCallback
+/ maxValidUntil / supportedCaptureModes）。随后在界面：模板逐键等于该上下文（含服务端 advertised 的
+`captureMode=single_snapshot_v1`）、策略徽记 `approval_required` → 填 approvalRef / profileId / profileHash / appVersion /
+roomType / title / 有效期（2h）→ 真点「创建授权」→ `GET /grants` 读回（grantId、字段=填写值、revoked=false、
+captureMode、budgetSpent=false）、`policyState=ready`、审计 `message_observation_grant{approve-visible-snapshot,…}`；
+负例：同范围重提（409）、占位串未替换（409）、多出未知字段（400），界面都显示服务端原因且授权数不变；
+填 grantId 真点「撤销授权」（确认弹窗）→ revoked=true、`policyState` 回 `approval_required`、撤销审计。结果 30/30
+（`mode=disabled` 5/5）。不覆盖：设备真正上报一条观测（需真机，见 `capture-acceptance` 的 11-28 真机记录）。
+
+这一轮修掉的界面缺陷（都在 `admin-next/src/views/Capture.tsx` / `state/live.ts`）：①授权上下文等三个轮询不随设备作用域
+重启——首轮只拿到 null，模板要等满 30s 周期才出现，期间「创建授权」灰掉且 tooltip 把原因说成「缺归属/接收器」；
+②策略状态只埋在观测 JSON 里，且创建/撤销后只刷 grants 不刷 obs；③「未启用」只认 grants 的 503，留存开、采集旗标关
+的态下各接口全 200，按钮只是灰掉、提示不出现；④创建响应被丢弃，操作者只能去列表 JSON 里找 grantId；模板缺
+captureMode。变异抽查（每处必红）：服务端去掉授权审计 → 仅 G5 红；服务端 `policyState` 永不 ready → G4/G6 红；
+前端去掉授权后的观测重读 → G6a 红（重读晚 4.3s = 下一个 8s 轮询）；服务端 `enforceEncryption` 不再生效 → 仅 N3/N4 红；
+前端把「开启」接成关 → N2/N3/N4 红。

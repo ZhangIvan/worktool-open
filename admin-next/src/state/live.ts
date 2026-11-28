@@ -9,7 +9,10 @@ export interface Polling<T> {
   lastAt: number | null
 }
 
-export function usePolling<T>(fn: () => Promise<T>, intervalMs: number): Polling<T> {
+// deps:轮询随这些值重启(设备作用域 target 这类异步才到的入参)。2026-11-28 采集页真点击 E2E 发现:首次挂载时
+// target 还是空串,首轮拿到的是 null,而 effect 只认 intervalMs —— 作用域到了也不会立刻补拉,30s 周期的
+// 授权上下文要等整整一个周期才出现,期间模板空白、按钮灰掉且 tooltip 把原因说成「缺归属/接收器」。
+export function usePolling<T>(fn: () => Promise<T>, intervalMs: number, deps: readonly unknown[] = []): Polling<T> {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState<Error | null>(null)
   const [loading, setLoading] = useState(true)
@@ -50,7 +53,7 @@ export function usePolling<T>(fn: () => Promise<T>, intervalMs: number): Polling
       if (timer) clearTimeout(timer)
       document.removeEventListener('visibilitychange', onVis)
     }
-  }, [intervalMs, refresh])
+  }, [intervalMs, refresh, ...deps])
 
   return { data, error, loading, refresh, lastAt }
 }
