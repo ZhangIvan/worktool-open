@@ -77,8 +77,13 @@ internal class CalibrationProvenanceSignOff private constructor(
     }
 }
 
+// 签署快照必须密封结构里的**每一个**集合字段：调用方此后改它手里的 Set，不能改变已签署的结构
+//（binds 用 == 比较；2026-11-28 独立审计：nonConversationWindowClasses 加入后漏封）。
 private fun RoomPageStructure.snapshot(): RoomPageStructure =
-    copy(placeholderTexts = java.util.Collections.unmodifiableSet(LinkedHashSet(placeholderTexts)))
+    copy(
+        placeholderTexts = java.util.Collections.unmodifiableSet(LinkedHashSet(placeholderTexts)),
+        nonConversationWindowClasses = java.util.Collections.unmodifiableSet(LinkedHashSet(nonConversationWindowClasses)),
+    )
 
 internal class CaptureProfileRegistry(private val clock: () -> Long = System::currentTimeMillis) {
 

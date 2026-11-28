@@ -71,12 +71,27 @@ val productCaptureProfileDir: File? = captureProfileRequest?.let { raw ->
     if (kotlinSources.isEmpty()) {
         throw GradleException("worktoolCaptureProfile 目录下没有任何 .kt 文件: $dir（应指向生成器输出的 kotlin/ 子目录）")
     }
-    // 必须真的是一份档案目录：同时提供 ProductCaptureProfileProvider 的实现与 object ProductCaptureProfileAssembly
-    //（有提供者形态）。随便一个源码目录（如 src/captureProfileOff）若被放过，带属性的构建会悄悄变成不带档案。
-    val kotlinText = kotlinSources.joinToString("\n") { it.readText() }
-    if (!kotlinText.contains("ProductCaptureProfileProvider") || !kotlinText.contains("object ProductCaptureProfileAssembly")) {
+    // 必须真的是一份档案目录：生成器只产出一个 ReviewCaptureProfileProvider.kt，正文（去掉注释后）同时有
+    // ProductCaptureProfileProvider 的实现、object ProductCaptureProfileAssembly 与 `const val injected: Boolean = true`。
+    // 守卫按「形态」而不是注释里的词——纯子串匹配能被一句 KDoc 满足（2026-11-28 独立审计：captureProfileOff
+    // 此前被拒只是因为它的注释碰巧没写这个词；放过 = 带属性的构建悄悄变成不带档案，而 assembleRelease 不跑注入测试）。
+    if (kotlinSources.size != 1 || kotlinSources.single().name != "ReviewedCaptureProfileProvider.kt") {
         throw GradleException(
-            "worktoolCaptureProfile 目录不是一份档案目录（缺提供者实现或装配位有提供者形态）: $dir",
+            "worktoolCaptureProfile 目录必须恰好包含生成器产出的一个 ReviewCaptureProfileProvider.kt: " +
+                kotlinSources.joinToString(", ") { it.name },
+        )
+    }
+    val kotlinCode = kotlinSources.single().readText()
+        .replace(Regex("/\\*.*?\\*/", RegexOption.DOT_MATCHES_ALL), "")
+        .replace(Regex("^\\s*//.*$", RegexOption.MULTILINE), "")
+    val hasForm = listOf(
+        Regex(""":\s*ProductCaptureProfileProvider\b"""),            // 提供者实现
+        Regex("""\bobject\s+ProductCaptureProfileAssembly\b"""),     // 装配位
+        Regex("""const\s+val\s+injected\s*:\s*Boolean\s*=\s*true"""), // 有提供者形态
+    ).all { it.containsMatchIn(kotlinCode) }
+    if (!hasForm) {
+        throw GradleException(
+            "worktoolCaptureProfile 目录不是一份档案目录（缺提供者实现、装配位或 injected=true 形态）: $dir",
         )
     }
     dir

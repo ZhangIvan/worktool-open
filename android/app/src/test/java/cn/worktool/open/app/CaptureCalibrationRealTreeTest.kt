@@ -359,10 +359,24 @@ class CaptureCalibrationRealTreeTest {
         assertTrue("$result", result is RoomReadResult.Verified)
         val message: SubMessageBean = OriginalApkTextTreeProfile.parseVerifiedRows((result as RoomReadResult.Verified).rows, real_5_0_13).single()
         assertEquals(listOf("human-sender"), message.nameList)
-        // 外层与整行都没有发送者结构 → 系统行（时间头里的 ViewGroup 不能顶替：它不是 senderStructureClass 以外的任何东西……
-        // 这里时间头里放的是裸 ViewGroup，所以它会被回退命中——回退只为合成草稿结构保留，真实两种骨架都在外层内先命中）。
-        val noSenderAnywhere = humanIncomingRow(withSenderHeader = false)
-        assertEquals(noIncoming, MessageRoomReader.readRoom(realPage(robotFixture, listOf(noSenderAnywhere)), real_5_0_13))
+        // 外层与行的直接子节点都没有发送者结构 → 系统行。回退只看行的**直接子节点**（合成草稿结构把发送者放在那里），
+        // 不做整行 DFS——否则时间头深处的裸 ViewGroup 会顶替发送者结构（把「13:12」当名字）。
+        // 判别用例：整行唯一的 ViewGroup 就在时间头里。把回退改回 descendants(row) → 读取器变 Verified、解析器返回
+        // 名字为 13:12 的消息，下面两条断言都会失败（2026-11-28 独立审计：此前没有任何夹具能区分新旧回退）。
+        val onlyViewGroupInTimeHeader = humanIncomingRow(withSenderHeader = false).also(::withViewGroupInTimeHeader)
+        assertEquals(noIncoming, MessageRoomReader.readRoom(realPage(robotFixture, listOf(onlyViewGroupInTimeHeader)), real_5_0_13))
+        assertTrue(
+            "解析器的回退必须与读取器同口径：时间头里的 ViewGroup 不是发送者结构",
+            OriginalApkTextTreeProfile.tryParseRow(onlyViewGroupInTimeHeader, real_5_0_13) == null,
+        )
+        // 对照：合成草稿结构（发送者是行的直接子节点）仍被回退命中——回退没有被整个删掉。
+        val draftRow = humanIncomingRow(withSenderHeader = false).also { r ->
+            r.children += Node(
+                "android.view.ViewGroup", null, null, listOf(0, 1656, 1080, 1777),
+                mutableListOf(Node("android.widget.TextView", null, "draft-sender", listOf(0, 1656, 1080, 1777))),
+            )
+        }
+        assertEquals(listOf("draft-sender"), OriginalApkTextTreeProfile.tryParseRow(draftRow, real_5_0_13)!!.nameList)
     }
 
     @Test

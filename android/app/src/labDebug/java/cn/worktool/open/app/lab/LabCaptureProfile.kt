@@ -49,7 +49,11 @@ internal object LabCaptureProfile {
     private const val DESCRIPTOR_ASSET = "message-text-original-profile.json"
     const val TARGET_PACKAGE = "com.tencent.wework"
 
-    /** 校准读取结构：与 CaptureCalibrationRealTreeTest 的 5.0.13 常数同值（真机净化夹具实证）。 */
+    /**
+     * 校准读取结构：**树结构常数**与 CaptureCalibrationRealTreeTest 的 5.0.13 常数同值（真机净化夹具实证）；
+     * 事件触发的两个开关（windowStateEventIgnoresClass / nonConversationWindowClasses）来自 2026-11-28 真机事件画像，
+     * 那个测试的常数里没有（它只测树解析）。与产品注入档案（scripts/release/gen-capture-profile.py 的样例）逐字段同值。
+     */
     fun spec(roomType: Int = 3): RoomPageStructure = RoomPageStructure(
         expectedPackageName = TARGET_PACKAGE,
         listClass = "android.widget.ListView",
