@@ -18,7 +18,7 @@
 
 ## group-chat-incoming-human-structure-probe.txt（2026-11-27 新增）
 
-真人（账号 ovan）在测试群发出的两条纯文本入向消息所在页面的结构探针输出（lab 变体 `LabStructureSnapshotReceiver`，
+真人在测试群发出的两条纯文本入向消息所在页面的结构探针输出（lab 变体 `LabStructureSnapshotReceiver`，
 `status=OK`）。格式：`深度|类名|资源ID|边界|子节点数|可点击|…|文本长度`，**不含任何文本**（末列只是长度）。
 
 它实证了**真人入向行与 AI/机器人行是两种骨架**：

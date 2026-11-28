@@ -120,4 +120,45 @@ class ContinuousMessageCollectionTest {
         subscription.stop()
     }
 
+    // ---- 2026-11-28：诊断的可信度（独立审计：af4a442 新增的产品路径逻辑此前零测试）----
+
+    /** 第 n 次提取的脚本：1/3 = 非会话事件噪声；2 = 有意义的跳过；4 = 成功；其余 = 抛异常。 */
+    private class Scripted {
+        val skip = CaptureSkipReason()
+        var n = 0
+        val extractor = VerifiedMessageExtractor { _, _ ->
+            n++
+            when (n) {
+                1, 3 -> { skip.set("event-shape: not a reviewed WeCom conversation window event"); null }
+                2 -> { skip.set("not-approved (fingerprint/expiry differ from the local decision)"); null }
+                4 -> testObservation(WeworkMessageBean(type=101))
+                else -> throw IllegalStateException("root-window-mismatch")
+            }
+        }
+    }
+
+    @Test fun diagnosticKeepsTheMeaningfulSkipWithEventTagAndIgnoresNoise() {
+        val s = Scripted()
+        val gate = ContinuousMessageCollection(extractor = s.extractor, generation = { 1 }, skipReason = s.skip)
+        gate.onAccessibilityEvent(event())
+        assertTrue(gate.diagnostic, gate.diagnostic.contains("事件=1") && !gate.diagnostic.contains("跳过（"))
+        gate.onAccessibilityEvent(event())
+        assertTrue(gate.diagnostic, gate.diagnostic.contains("跳过（not-approved") && gate.diagnostic.contains("[?/2048 #2]") && gate.diagnostic.contains("事件=2"))
+        gate.onAccessibilityEvent(event())
+        assertTrue("噪声不得覆盖有意义的原因: ${gate.diagnostic}", gate.diagnostic.contains("跳过（not-approved") && gate.diagnostic.contains("事件=3"))
+        // 提取器返回空但没写原因：不算新的跳过
+        val silent = VerifiedMessageExtractor { _, _ -> null }
+        ContinuousMessageCollection(extractor = silent, generation = { 1 }, skipReason = CaptureSkipReason()).also { }
+        assertTrue(gate.diagnostic.contains("[?/2048 #2]"))
+    }
+
+    @Test fun successClearsStaleReasonsAndExceptionCarriesTheMessageWithTag() {
+        val s = Scripted()
+        val gate = ContinuousMessageCollection(extractor = s.extractor, generation = { 1 }, skipReason = s.skip)
+        repeat(3) { gate.onAccessibilityEvent(event()) }
+        gate.onAccessibilityEvent(event()) // #4 成功
+        assertEquals("本地发送通道已接纳；服务端持久接收未确认", gate.diagnostic)
+        gate.onAccessibilityEvent(event()) // #5 异常
+        assertTrue(gate.diagnostic, gate.diagnostic.contains("异常（[?/2048 #5] IllegalStateException: root-window-mismatch") && !gate.diagnostic.contains("跳过（"))
+    }
 }

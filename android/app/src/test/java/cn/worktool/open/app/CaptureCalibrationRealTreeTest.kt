@@ -348,6 +348,24 @@ class CaptureCalibrationRealTreeTest {
     }
 
     @Test
+    fun senderStructureIsLookedUpInsideTheBubbleOuterNotTheTimeHeader() {
+        // 时间头里出现裸 ViewGroup 时，整行 DFS 会把时间文本当成发送者名字（2026-11-28 独立审计）。
+        fun withViewGroupInTimeHeader(row: Node) {
+            row.children.first().children += Node("android.view.ViewGroup", null, null, listOf(0, 1656, 1080, 1777),
+                mutableListOf(Node("android.widget.TextView", null, "13:12", listOf(0, 1656, 1080, 1777))))
+        }
+        val row = humanIncomingRow().also(::withViewGroupInTimeHeader)
+        val result = MessageRoomReader.readRoom(realPage(robotFixture, listOf(row)), real_5_0_13)
+        assertTrue("$result", result is RoomReadResult.Verified)
+        val message: SubMessageBean = OriginalApkTextTreeProfile.parseVerifiedRows((result as RoomReadResult.Verified).rows, real_5_0_13).single()
+        assertEquals(listOf("human-sender"), message.nameList)
+        // 外层与整行都没有发送者结构 → 系统行（时间头里的 ViewGroup 不能顶替：它不是 senderStructureClass 以外的任何东西……
+        // 这里时间头里放的是裸 ViewGroup，所以它会被回退命中——回退只为合成草稿结构保留，真实两种骨架都在外层内先命中）。
+        val noSenderAnywhere = humanIncomingRow(withSenderHeader = false)
+        assertEquals(noIncoming, MessageRoomReader.readRoom(realPage(robotFixture, listOf(noSenderAnywhere)), real_5_0_13))
+    }
+
+    @Test
     fun realSystemCardIsNotACapturableRow() {
         val card = realRows(robotFixture).first { rid(it).isNullOrEmpty() && it.children.isNotEmpty() }
         val result = MessageRoomReader.readRoom(realPage(robotFixture, listOf(card)), real_5_0_13)

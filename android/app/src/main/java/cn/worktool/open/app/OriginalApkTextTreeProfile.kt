@@ -53,13 +53,6 @@ internal object OriginalApkTextTreeProfile {
         runCatching { parseRow(row, spec) }.getOrNull()
 
     /**
-     * 行内唯一的气泡外层（[RoomPageStructure.bubbleContainerClass]）；读取器的行过滤与解析共用。
-     * 任一子节点读不到 → null（不下结论）。
-     */
-    internal fun bubbleOuter(row: UiNode, spec: RoomPageStructure): UiNode? =
-        readableKids(row)?.filter { it.className == spec.bubbleContainerClass }?.singleOrNull()
-
-    /**
      * 入向判定（2026-11-27 真人样本校准，证据见测试资源 group-chat-incoming-human-structure-probe.txt）。
      * 企微 5.0.13 的入向行有两种骨架，都以「气泡外层的第一个子节点」区分方向：
      * - 真人行：首子节点是**头像**（[RoomPageStructure.inboundAvatarClass]），其后是内容列
@@ -107,7 +100,10 @@ internal object OriginalApkTextTreeProfile {
         check(contents.none { it.className==spec.loadingClass || it.className==spec.mediaClass }) { "Loading or nontext body" }
         val text=contents.filter { it.className==spec.displayTitleClass }.singleOrNull()?.text ?: error("Nontext body")
         check(text.isNotBlank() && text !in spec.placeholderTexts && text.length<=8192) { "Empty/loading/oversized text" }
-        val senderGroup=descendants(row,spec).firstOrNull { it.className==spec.senderStructureClass } ?: error("Missing sender structure")
+        // 发送者结构先在气泡外层内查找（真实页面的两种骨架都在外层内；整行 DFS 会先撞上时间头里的节点），
+        // 找不到再退回整行——合成草稿结构把发送者放在行的直接子节点上（2026-11-28 独立审计 L3 + 既有契约）。
+        val senderGroup=descendants(outer,spec).firstOrNull { it.className==spec.senderStructureClass }
+            ?: descendants(row,spec).firstOrNull { it.className==spec.senderStructureClass } ?: error("Missing sender structure")
         val names=descendants(senderGroup,spec).filter { it.className==spec.displayTitleClass }.mapNotNull { it.text?.takeIf(String::isNotBlank) }
         check(names.isNotEmpty() && names.size<=16) { "Missing sender text" }
         val headers=children.filter { it.className=="android.widget.LinearLayout" }

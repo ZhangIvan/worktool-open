@@ -30,7 +30,7 @@ internal fun ContinuousMessageCollection(
     execute,
 )
 
-private fun rootLease(roots: () -> UiNode?): MessageCaptureWindowLease? {
+internal fun rootLease(roots: () -> UiNode?): MessageCaptureWindowLease? {
     val root = roots() ?: return null
     return object : MessageCaptureWindowLease {
         override val initialRoot = root

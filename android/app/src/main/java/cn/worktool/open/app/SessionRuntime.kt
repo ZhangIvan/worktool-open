@@ -151,7 +151,7 @@ class SessionRuntime(
     private var messageCollection: MessageCollectionSubscription? = null
     @Volatile private var captureConsent: RuntimeCaptureConsent? = null
     private val captureDenialLock = Any()
-    private var lastCaptureDenial: String? = null
+    private var lastCaptureDenialKey: String? = null
     private var lastCaptureDenialAt = 0L
     private fun currentCaptureConsent() = captureConsent
     internal fun captureRows()=currentCaptureConsent()?.rows().orEmpty()
@@ -614,10 +614,12 @@ class SessionRuntime(
                             val ok = controller.allowed(a, i)
                             if (!ok) {
                                 val why = "采集授权拒绝：${controller.denial()}"
+                                // 去重键抹掉数字：租约剩余毫秒数每次都不同，按原文比较永远「不相等」。
+                                val key = why.replace(Regex("\\d+"), "#")
                                 val nowMs = clock()
                                 synchronized (captureDenialLock) {
-                                    if (why != lastCaptureDenial || nowMs - lastCaptureDenialAt > 30000) {
-                                        lastCaptureDenial = why; lastCaptureDenialAt = nowMs; appendEvent(why)
+                                    if (key != lastCaptureDenialKey || nowMs - lastCaptureDenialAt > 30000) {
+                                        lastCaptureDenialKey = key; lastCaptureDenialAt = nowMs; appendEvent(why)
                                     }
                                 }
                             }

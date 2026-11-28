@@ -176,4 +176,23 @@ class CaptureConsentTest {
         assertEquals(1,c.rows(1).size)
     }
 
+    @Test fun denialNamesWhyAuthorizationIsFalse() {
+        // 2026-11-28：真机上 allowed() 为假时只有「false」，看不到是租约、范围还是本机同意。
+        val calibration = MessageCalibrationIdentity("synthetic", 1, "c".repeat(64))
+        val approval = MessageCaptureApproval("synthetic-profile", review, "d".repeat(64), "e".repeat(64),
+            "synthetic-room", 1, time - 1000, time + 60000, "display_title_class", true, true)
+        val c = consent()
+        assertFalse(c.allowed(1, approval, calibration))
+        assertTrue("${c.denial()}", c.denial()!!.startsWith("lease-or-generation"))
+        sync(c)
+        assertFalse(c.allowed(1, approval, calibration))
+        assertTrue("${c.denial()}", c.denial()!!.startsWith("not-approved"))
+        assertFalse(c.allowed(1, approval.copy(title = "another-room"), calibration))
+        assertEquals("scope-match (scopes=1)", c.denial())
+        assertTrue(c.decide(1, id, true))
+        assertTrue(c.allowed(1, approval, calibration)); assertNull(c.denial())
+        assertTrue(c.decide(1, id, false))
+        assertFalse(c.allowed(1, approval, calibration))
+        assertTrue(c.denial()!!.startsWith("not-approved"))
+    }
 }

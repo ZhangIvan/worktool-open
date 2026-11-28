@@ -4,6 +4,9 @@
 package cn.worktool.open.app.lab
 
 import cn.worktool.open.app.BundledCaptureProfiles
+import cn.worktool.open.app.RoomReadResult
+import cn.worktool.open.app.MessageRoomReader
+import cn.worktool.open.app.OriginalApkTextTreeProfile
 import cn.worktool.open.app.CaptureInstallOrigin
 import cn.worktool.open.app.CaptureProfileAvailability
 import cn.worktool.open.app.TargetAppVersion
@@ -116,5 +119,25 @@ class LabCaptureProfileTest {
         )
         assertEquals(3, hashes.toSet().size)
         for (h in hashes) assertTrue(h, Regex("[0-9a-f]{64}").matches(h))
+    }
+
+    @Test
+    fun evidenceHashesBindToTheCommittedFiles() {
+        // 复核记录里的证据哈希必须等于仓库内对应文件的 sha256（2026-11-28 独立审计：此前绑定的是旧证据）。
+        val dir = "src/test/resources/capture/wecom-5_0_13-84802/"
+        fun sha(name: String) = cn.worktool.open.app.MessageCollectionProfiles.sha256(java.io.File(dir + name).readBytes())
+        assertEquals(sha("group-chat-incoming-human-structure-probe.txt"), LabCaptureProfile.PAGE_EVIDENCE_SHA256)
+        assertEquals(sha("group-chat-incoming-robot-reply-sanitized.xml"), LabCaptureProfile.READER_EVIDENCE_SHA256)
+    }
+
+    @Test
+    fun deviceSpecVerifiesTheRealHumanPage() {
+        // 设备上真正运行的 spec()（而不是测试里的手抄副本）在真人页面的真实无障碍树上恰好识别两条入向行。
+        val page = probeTree("capture/wecom-5_0_13-84802/group-chat-incoming-human-structure-probe.txt")
+        val result = MessageRoomReader.readRoom(page, LabCaptureProfile.spec())
+        assertTrue("$result", result is RoomReadResult.Verified)
+        val messages = OriginalApkTextTreeProfile.parseVerifiedRows((result as RoomReadResult.Verified).rows, LabCaptureProfile.spec())
+        assertEquals(2, messages.size)
+        assertTrue(messages.all { it.sender == 0 && it.textType == 1 })
     }
 }

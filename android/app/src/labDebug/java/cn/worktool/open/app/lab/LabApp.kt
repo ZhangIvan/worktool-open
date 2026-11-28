@@ -27,6 +27,9 @@ class LabApp : Application() {
     override fun onCreate() {
         super.onCreate()
         restoreLabHostException()
+        // 采集验收材料来源同样是进程内易失态（2026-11-28 独立审计）：只在配对页装入的话，进程重启后
+        // 主界面冷恢复会话时它是空的，同意对话框会误报「缺少审核通过的采集校准材料」。
+        LabCaptureProfile.install(this)
         // DEC-4/E8（2026-11-14）：安装 lab 专属节点树调试入口绑定器（产品变体不装载
         // 本类——MainActivity 的 labNodeTreeDebugEntryBinder 恒 null，按钮保持 gone）。
         cn.worktool.open.app.installLabNodeTreeDebugEntry()
