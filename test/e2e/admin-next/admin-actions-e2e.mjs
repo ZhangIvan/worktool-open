@@ -408,8 +408,9 @@ try {
   const aOn = (await encAudit())[0];
   check('N2 真点「开启」→ 服务端 GET /settings encryption.enabled=enforced=true;审计 admin_settings_encryption 最新一行 detail=encryption_required=1',
     /已请求开启加密/.test(onToast) && encOn?.enabled === true && encOn?.enforced === true && aOn?.detail === 'encryption_required=1', `${onToast} || ${JSON.stringify(encOn || {})} audit=${JSON.stringify(aOn ?? {})}`);
-  await waitUntil(async () => /"enabled": true/.test(await encPanel.locator('pre').innerText()) && /"enforced": true/.test(await encPanel.locator('pre').innerText()), 12000);
-  check('N2b 设置页「通讯加密」块随刷新显示 enabled=true / enforced=true', true);
+  // waitUntil 超时只返回 false、不抛——此前恒传 true 是永真断言（2026-11-28 独立审计）。
+  const encShown = await waitUntil(async () => /"enabled": true/.test(await encPanel.locator('pre').innerText()) && /"enforced": true/.test(await encPanel.locator('pre').innerText()), 12000);
+  check('N2b 设置页「通讯加密」块随刷新显示 enabled=true / enforced=true', encShown === true, (await encPanel.locator('pre').innerText().catch(() => '')).slice(0, 200));
   await shot('10b-encryption-on');
   const probeOn0 = await v2Probe(ENC, encToken, (await newSession()).wsPath, 0, false, encTokenVersion);
   check('N3 开关开:无 AES-GCM 能力的会话在 hello 即被拒(关闭码 4400 + 原因「encryption policy unavailable or unmet」,无 hello_ack)——网关真的按开关要求 v2 AES-GCM 能力',

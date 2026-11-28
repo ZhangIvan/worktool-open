@@ -169,7 +169,13 @@ await approveF.click();
 const approvalSettled = (prefix) => {
   const tables = [...document.querySelectorAll('table')];
   const has = (tbl) => !!tbl && [...tbl.querySelectorAll('tr')].some((r) => r.innerText.includes(prefix));
-  return !has(tables[0]) && tables.length > 1 && has(tables[tables.length - 1]);
+  // 页面布局：待决表在前（有待决行时才渲染成 <table>），已决议表（决议历史）恒为最后一张。
+  // 已决议 = 该行不在除最后一张表之外的任何表里，且最后一张表里的这一行带「结果」列（approved/rejected/通过/拒绝）——
+  // 只看「最后一张表含这一行」不行：只剩待决表时它也是最后一张（2026-11-28 独立审计 + Chromium 五布局对照）。
+  // 不要求两张表都在：待决清空后那一块变成空状态框，页面上只剩已决议表（此前 tables.length > 1 让单表布局白等 25 秒）。
+  if (tables.length === 0) return false;
+  const decidedRow = (tbl) => !!tbl && [...tbl.querySelectorAll('tr')].some((r) => r.innerText.includes(prefix) && /approved|rejected|consumed|通过|拒绝/i.test(r.innerText));
+  return !tables.slice(0, -1).some(has) && decidedRow(tables[tables.length - 1]);
 };
 await waitUntil(() => page.evaluate(approvalSettled, aid.slice(0, 8)), 25000);
 t = await scanText('审批-决议后');

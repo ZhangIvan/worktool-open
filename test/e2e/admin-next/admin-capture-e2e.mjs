@@ -135,7 +135,8 @@ async function enabledFlow() {
     const grantPanel = page.locator('.panel', { has: page.locator('.panel-title', { hasText: '有效授权' }) });
     const grantBody = grantPanel.locator('textarea');
     const tplMs = await waitUntil(async () => (/expectedOwner/.test(await grantBody.inputValue()) ? Date.now() - tNav : 0), 20000, 200);
-    check('G0 进入采集页后授权模板 promptly 出现(设备作用域异步到达后各轮询立即重启;修复前上下文要等满 30s 周期,首轮 E2E 20s 内都没等到)', tplMs > 0 && tplMs < 10000, `template after ${tplMs} ms`);
+    // 阈值 20s：修复前上下文要等满 30s 轮询周期，任何 <30s 的阈值都能区分；10s 在慢宿主上偶发越界（2026-11-28 晚实测 10.2s，磁盘元数据 5~17ms/文件）。
+    check('G0 进入采集页后授权模板 promptly 出现(设备作用域异步到达后各轮询立即重启;修复前上下文要等满 30s 周期,首轮 E2E 20s 内都没等到)', tplMs > 0 && tplMs < 20000, `template after ${tplMs} ms`);
     const tpl = JSON.parse(await grantBody.inputValue());
     const headText = await text();
     // maxValidUntil is "now + 24h" at each context call: the page's own poll happened after Y7 and before this fresh
@@ -198,16 +199,24 @@ async function enabledFlow() {
     await shot('02-ready');
 
     // Negative paths — each must be refused by the server, shown by the page, and leave the grant count unchanged.
+    // 负例必须真的被服务端以对应状态码拒绝：只匹配 toast 文案的话，409 退化成 400 也全绿（2026-11-28 独立审计）。
+    const refusedWith = (since, code) => {
+      const hit = badResponses.slice(since).filter((x) => /message-observations\/grants$/.test(x));
+      return hit.length === 1 && hit[0].startsWith(code + ' ');
+    };
+    const dupBefore = badResponses.length;
     const dupToast = await clickAwait(page.locator('[data-testid="capture-create"]'), /Approval not applied|scoped approval|授权已创建/);
-    check('G8 负例:同范围再次提交(重叠)→ 服务端 409 CAPTURE_APPROVAL_REJECTED,界面显示服务端原因,授权数不变', /Approval not applied/.test(dupToast) && (await grantsList()).length === n0 + 1, dupToast);
+    check('G8 负例:同范围再次提交(重叠)→ 服务端 409 CAPTURE_APPROVAL_REJECTED,界面显示服务端原因,授权数不变', /Approval not applied/.test(dupToast) && refusedWith(dupBefore, 409) && (await grantsList()).length === n0 + 1, dupToast);
     const placeholder = { ...filled, title: 'E2E 采集会话-占位 ' + stamp, profileHash: '<设备采集档案哈希>' };
     await grantBody.fill(JSON.stringify(placeholder, null, 2));
+    const phBefore = badResponses.length;
     const phToast = await clickAwait(page.locator('[data-testid="capture-create"]'), /Approval not applied|scoped approval|授权已创建/);
-    check('G9 负例:占位串未替换(profileHash 非法)→ 服务端 409,界面显示原因,授权数不变', /Approval not applied/.test(phToast) && (await grantsList()).length === n0 + 1, phToast);
+    check('G9 负例:占位串未替换(profileHash 非法)→ 服务端 409,界面显示原因,授权数不变', /Approval not applied/.test(phToast) && refusedWith(phBefore, 409) && (await grantsList()).length === n0 + 1, phToast);
     const unknown = { ...filled, title: 'E2E 采集会话-未知字段 ' + stamp, extra: 1 };
     await grantBody.fill(JSON.stringify(unknown, null, 2));
+    const ukBefore = badResponses.length;
     const ukToast = await clickAwait(page.locator('[data-testid="capture-create"]'), /Approval not applied|scoped approval|授权已创建/);
-    check('G10 负例:多出未知字段 → 服务端 400 INVALID_APPROVAL(严格字段集),界面显示原因,授权数不变', /scoped approval/.test(ukToast) && (await grantsList()).length === n0 + 1, ukToast);
+    check('G10 负例:多出未知字段 → 服务端 400 INVALID_APPROVAL(严格字段集),界面显示原因,授权数不变', /scoped approval/.test(ukToast) && refusedWith(ukBefore, 400) && (await grantsList()).length === n0 + 1, ukToast);
     await shot('03-negatives');
 
     // Revoke in the UI: type the grantId, click, accept the confirm dialog.
