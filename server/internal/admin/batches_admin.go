@@ -899,8 +899,12 @@ func batchRowPayload(row *batchRowDraft) (string, error) {
 		var probe map[string]json.RawMessage
 		// 字面量 null 能被成功解码成 nil map，随后对 nil map 赋值会 panic（与 console.go 单发提交同款，
 		// 2026-11-28 独立审计发现批次路径漏修）。
-		if err := json.Unmarshal(row.Payload, &probe); err != nil || probe == nil {
+		if err := json.Unmarshal(row.Payload, &probe); err != nil {
 			return "", fmt.Errorf("payload 须为 JSON 对象: %w", err)
+		}
+		if probe == nil {
+			// 两分支分开报错：合并成一个 %w 会在 nil 错误上渲染成 %!w(<nil>) 并原样进管理台的行错误（2026-11-28 独立审计）。
+			return "", errors.New("payload 须为 JSON 对象（字面量 null 不是对象）")
 		}
 		if _, hasType := probe["type"]; !hasType {
 			probe["type"], _ = json.Marshal(row.Type)

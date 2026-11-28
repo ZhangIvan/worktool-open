@@ -45,6 +45,9 @@ func (h *Hub) RedeliverSyntheticReliableCommand(ctx context.Context, device, id 
 	if err = json.Unmarshal(withEpoch(r[2], epoch), &obj); err != nil {
 		return err
 	}
+	if obj == nil {
+		return errors.New("gateway: reliable loopback bridge: frame payload is not a JSON object")
+	}
 	obj["ts"] = json.RawMessage(r[4])
 	obj["originalCreatedAt"] = obj["ts"]
 	raw, err := json.Marshal(obj)

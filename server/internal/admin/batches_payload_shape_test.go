@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -11,8 +12,14 @@ import (
 func TestBatchRowPayloadRejectsNonObjectPayload(t *testing.T) {
 	for _, p := range []string{`null`, `[]`, `1`, `"x"`, `true`, `{`} {
 		row := &batchRowDraft{Type: 513, Payload: json.RawMessage(p)}
-		if out, err := batchRowPayload(row); err == nil {
+		out, err := batchRowPayload(row)
+		if err == nil {
 			t.Fatalf("payload %s 应返回错误，got %q", p, out)
+		}
+		// 错误文案会原样进管理台的行错误（results[].message）：不得带 fmt 对 nil 错误的渲染残留
+		//（2026-11-28 独立审计：null 分支 err 为 nil，合并成一句 %w 会得到 %!w(<nil>)）。
+		if strings.Contains(err.Error(), "%!w(") {
+			t.Fatalf("payload %s 的错误文案带 %%!w 残留: %v", p, err)
 		}
 	}
 	// 合法对象照常：缺 type 注入行 type；已带 type 原样。

@@ -92,6 +92,10 @@ func (s *Service) UpdateAuthorizedAdminCronJob(ctx context.Context, jobID string
 			if err := json.Unmarshal([]byte(cur.Payload), &obj); err != nil {
 				return &CronInputError{Err: fmt.Errorf("scheduler/cron: type 变更须改写载荷 type 键，但现有 payload 非对象（请显式传 payload）: %w", err)}
 			}
+			if obj == nil {
+				// 字面量 null 能被成功解码成 nil map，随后 obj["type"]=… 会 panic（与 console.go / batches_admin.go 同款守卫）。
+				return &CronInputError{Err: errors.New("scheduler/cron: type 变更须改写载荷 type 键，但现有 payload 是 JSON null（请显式传 payload）")}
+			}
 			typeRaw, merr := json.Marshal(*patch.CommandType)
 			if merr != nil {
 				return &CronInputError{Err: merr}
