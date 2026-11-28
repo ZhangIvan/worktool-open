@@ -60,6 +60,7 @@ internal object LabCaptureProfile {
         inboundAvatarClass = "android.widget.ImageView", // 真人行：头像在气泡外层首子节点（2026-11-27 真机探针）
         bodyDepthWithAvatar = 3,                          // 真人行正文在 内容列 > 包装 > 正文 之下
         windowStateEventIgnoresClass = true,             // MIUI 的窗口状态事件带 FrameLayout 而非 Activity 类名（2026-11-28 真机事件画像）
+        nonConversationWindowClasses = setOf("WwMainActivity"), // 企微首页的窗口事件会先到并占掉一次性快照额度（2026-11-28 真机实证）
         mediaClass = "android.widget.ImageView",
         loadingClass = "android.widget.ProgressBar",
         senderStructureClass = "android.view.ViewGroup",

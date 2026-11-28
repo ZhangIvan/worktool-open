@@ -145,7 +145,7 @@ class OriginalApkTextTreeProfileTest {
         val reasons = mutableListOf<String>()
         val attempt: (Long) -> CaptureObservationAttempt? = { attempts++; CaptureObservationAttempt({ true }, { true }) }
         val frame = event().copy(eventType = 32, className = "android.widget.FrameLayout")
-        val calibrated = profile().copy(roomReaderSpec = RoomPageStructure.SYNTHETIC_UNCALIBRATED.copy(roomType = 1, windowStateEventIgnoresClass = true))
+        val calibrated = profile().copy(roomReaderSpec = RoomPageStructure.SYNTHETIC_UNCALIBRATED.copy(roomType = 1, windowStateEventIgnoresClass = true, nonConversationWindowClasses = setOf("WwMainActivity")))
         fun build(p: ApprovedMessageTextProfile, active: ((Int) -> String?)? = null) =
             MessageCollectionProfiles(listOf(p)).create(identity, review, versionCurrent = { true }, openAttempt = attempt, capture = { null },
                 reject = { reasons += it }, eventWindowActive = active ?: { null })!!
@@ -161,6 +161,13 @@ class OriginalApkTextTreeProfileTest {
         assertTrue(build(profile()).extract(frame).isEmpty()) // 开关关：同类事件仍是噪声
         assertEquals(2, attempts)
         assertEquals("event-shape: not a reviewed WeCom conversation window event", reasons.last())
+        // 已知非会话页面(企微首页 WwMainActivity)的窗口事件:开关开也不触发、不占额度(2026-11-28 真机:它曾先到并占掉额度)。
+        val home = event().copy(eventType = 32, className = "com.tencent.wework.launch.WwMainActivity")
+        assertTrue(build(calibrated).extract(home).isEmpty())
+        assertEquals("首页窗口事件不得占用额度", 2, attempts)
+        // 对照:排除集为空时同一事件会进入额度与取窗(这里 capture=null → 抛错),证明排除集是它不占额度的原因。
+        runCatching { build(calibrated.copy(roomReaderSpec = calibrated.roomReaderSpec.copy(nonConversationWindowClasses = emptySet()))).extract(home) }
+        assertEquals("排除集为空时首页窗口事件会占用额度(对照)", 3, attempts)
     }
 
     @Test fun wrongTitleOrRevokedAuthorizationStopsBeforeBodyTraversal() {

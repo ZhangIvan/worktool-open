@@ -116,6 +116,13 @@ internal data class RoomPageStructure(
      */
     val windowStateEventIgnoresClass: Boolean = false,
     /**
+     * 类名不可信时已知「不是会话页面」的窗口类名短名（排除集）。2026-11-28 真机实证:把企微拉到前台时,
+     * 首页 WwMainActivity 的窗口状态事件(32、窗口激活)先到并通过预检,占掉一次性快照额度后读取时
+     * 「消息列表数目=0」,随后聊天页的列表事件全部 no-open-attempt——能否采到取决于事件时序。
+     * 排除集里的事件按噪声跳过,不占额度。默认空集。
+     */
+    val nonConversationWindowClasses: Set<String> = emptySet(),
+    /**
      * 带头像的入向行（真人消息）：气泡外层首子节点是该类（头像 ImageView）时也判入向。
      * 2026-11-27 真机样本实证：企微 5.0.13 的真人行 = [头像, 内容列(发送者头部, 正文), 空尾]，
      * 与机器人行（[发送者头部, 正文]，无头像）不同；只认 [inboundMarkerClass] 会把真人行当成出向行跳过。

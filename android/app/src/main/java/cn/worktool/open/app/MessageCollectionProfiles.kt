@@ -78,7 +78,7 @@ internal class MessageCollectionProfiles(private val approved:List<ApprovedMessa
             val calibrated = profile.roomReaderSpec
             val conversationEvent = event.packageName == WETARGET_PACKAGE && (
                 eventClass in ACTIVITIES && event.eventType in EVENTS ||
-                    calibrated.windowStateEventIgnoresClass &&
+                    calibrated.windowStateEventIgnoresClass && eventClass !in calibrated.nonConversationWindowClasses &&
                         (event.eventType == 32 || event.eventType == 2048 && eventClass == calibrated.listClass.substringAfterLast('.')))
             if (!conversationEvent)
             { deny("event-shape: not a reviewed WeCom conversation window event"); return@VerifiedMessageExtractor null }
