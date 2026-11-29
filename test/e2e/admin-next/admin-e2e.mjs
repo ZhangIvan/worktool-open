@@ -174,7 +174,11 @@ const approvalSettled = (prefix) => {
   // 只看「最后一张表含这一行」不行：只剩待决表时它也是最后一张（2026-11-28 独立审计 + Chromium 五布局对照）。
   // 不要求两张表都在：待决清空后那一块变成空状态框，页面上只剩已决议表（此前 tables.length > 1 让单表布局白等 25 秒）。
   if (tables.length === 0) return false;
-  const decidedRow = (tbl) => !!tbl && [...tbl.querySelectorAll('tr')].some((r) => r.innerText.includes(prefix) && /approved|rejected|consumed|通过|拒绝/i.test(r.innerText));
+  // 只看「结果」列（第 2 个单元格）：整行匹配会被含「通过/拒绝」字样的指令名误中（如 212「通过全部待处理好友请求」）。
+  const decidedRow = (tbl) => !!tbl && [...tbl.querySelectorAll('tr')].some((r) => {
+    const cells = [...r.querySelectorAll('td')].map((c) => c.innerText);
+    return cells.length >= 2 && cells.some((c) => c.includes(prefix)) && /approved|rejected|consumed|通过|拒绝/i.test(cells[1]);
+  });
   return !tables.slice(0, -1).some(has) && decidedRow(tables[tables.length - 1]);
 };
 await waitUntil(() => page.evaluate(approvalSettled, aid.slice(0, 8)), 25000);

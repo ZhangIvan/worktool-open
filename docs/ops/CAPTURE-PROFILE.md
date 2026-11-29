@@ -95,6 +95,7 @@ python3 scripts/release/gen-capture-profile.py \
 
 - 同一输入 → 逐字节相同的输出（无时间戳）。重新生成后 `diff -r` 应无差异。
 - **样例身份默认被拒绝**：`profileId` 以 `sample-` 开头或 `signedBy=sample-signer` 时生成器报错（§0 的机械门禁）。只有验收/演练才加 `--allow-sample-identity`；正式包必须用真实的档案 ID 与签署者。
+- `structure.nonConversationWindowClasses: null` 与缺省等价（空排除集）；其余类型不合法即报错。样例身份判定不分大小写、忽略首尾空白。
 - `structure.nonConversationWindowClasses` 不得含已评审的会话页面类（`MessageListActivity` 等，按类名识别的分支先于排除集，是死配置），生成器会拒绝。
 - 生成器会先把 App 侧会做的形状校验（`MessageCaptureReviewValidator` / `CalibrationProvenanceSignOff` / `CaptureProfileRegistry` / `OriginalApkTextTreeProfile.supportsList` / `BundledCaptureProfiles.descriptorAvailability`）在生成前做一遍，任一不满足即报错、不落任何文件——不要生成一份「到设备上才发现装配被拒」的档案。生成器镜像的几个 App 常量（算法名、源哈希、目标包名）每次生成前都与 App 源码逐字比对——落地时就抓到过一次手抄少一位的源哈希（那种档案到设备上会被判 INVALID）。
 - **为什么把材料以 JSON 字面量嵌在 Kotlin 里，而不是打成 assets**：(1) 一个源文件就是完整档案，评审者只看一份文本；(2) 描述档/复核记录的字节在生成时就确定、哈希随之确定，设备侧仍按字节重算校验；(3) 不需要给 debug/release 再接一套 assets 源目录，也没有「主 APK 里未校准描述档被覆盖/被读到」的歧义。代价：材料在 dex 里是字符串常量（`unzip -p <apk> 'classes*.dex' | grep -a -c '<profileId>'` 可见；注意 debug 包是多 dex），不能像 assets 那样单独替换——这正是要的（替换 = 重新生成 = 重新评审）。

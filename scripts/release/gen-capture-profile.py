@@ -172,6 +172,12 @@ def check_embedded_constants(repo_root: Path) -> None:
     app_src = repo_root / "android" / "app" / "src" / "main" / "java" / "cn" / "worktool" / "open" / "app"
     profile_kt = app_src / "OriginalApkTextTreeProfile.kt"
     driver_kt = app_src / "AccessibilityUiDriver.kt"
+    events_kt = app_src / "MessageCollectionProfiles.kt"
+    if app_src.is_dir():
+        # 源码树在而文件不在（改名/移动）→ 必须报错而不是静默跳过：镜像常量可能已过期（2026-11-29 独立审计）。
+        missing = [q.name for q in (profile_kt, driver_kt, events_kt) if not q.is_file()]
+        if missing:
+            raise ProfileError(f"App 源码目录存在但缺少 {missing}：无法逐字比对生成器常量（文件改名/移动了？同步生成器）")
     if profile_kt.is_file():
         text = profile_kt.read_text(encoding="utf-8")
         alg = re.search(r'const val algorithm\s*=\s*"([^"]+)"', text)
@@ -180,7 +186,6 @@ def check_embedded_constants(repo_root: Path) -> None:
             raise ProfileError("生成器常量 ALGORITHM 与 OriginalApkTextTreeProfile.algorithm 不一致（App 侧改了？同步生成器）")
         if pairs != list(SOURCE_HASHES.items()):
             raise ProfileError("生成器常量 SOURCE_HASHES 与 OriginalApkTextTreeProfile.sourceHashes 不一致（App 侧改了？同步生成器）")
-    events_kt = app_src / "MessageCollectionProfiles.kt"
     if events_kt.is_file():
         block = re.search(r"ACTIVITIES\s*=\s*setOf\(([^)]*)\)", events_kt.read_text(encoding="utf-8"))
         if not block or tuple(re.findall(r'"([^"]+)"', block.group(1))) != CONVERSATION_ACTIVITIES:
@@ -549,7 +554,9 @@ def build_model(profile: Dict[str, Any], repo_root: Path, now_ms: int, max_valid
     sign_version = as_int(sign, "version", "signOff")
     if sign_version < 1:
         raise ProfileError("signOff.version 必须 >= 1")
-    if not ALLOW_SAMPLE_IDENTITY and (profile_id.startswith(SAMPLE_PROFILE_ID_PREFIX) or signed_by == SAMPLE_SIGNED_BY):
+    if not ALLOW_SAMPLE_IDENTITY and (
+        profile_id.strip().casefold().startswith(SAMPLE_PROFILE_ID_PREFIX) or signed_by.strip().casefold() == SAMPLE_SIGNED_BY
+    ):
         raise ProfileError(
             "样例身份（profileId 以 sample- 开头或 signedBy=sample-signer）不得进入产品档案：改成真实的档案 ID 与签署者；"
             "仅验收/演练可显式加 --allow-sample-identity"
@@ -992,6 +999,14 @@ def selftest() -> int:
     # 样例身份：默认拒绝，显式 --allow-sample-identity 才放行（本函数开头已放行，这里临时收回）
     ALLOW_SAMPLE_IDENTITY = False
     expect_reject("样例身份未获显式允许", copy.deepcopy(example), now, "样例身份")
+    for nm, mutate, needle in (
+        ("样例身份大小写变体", _set(["signOff", "signedBy"], "Sample-Signer"), "样例身份"),
+        ("样例身份带尾空格", _set(["signOff", "signedBy"], "sample-signer "), "样例身份"),
+        ("样例档案 ID 大小写变体", _set(["profileId"], "Sample-x"), "样例身份"),
+    ):
+        cand = copy.deepcopy(example)
+        mutate(cand)
+        expect_reject(nm, cand, now, needle)
     ALLOW_SAMPLE_IDENTITY = True
     # 有效期已过：时钟推进到 expiresAt 之后（单独一个时钟，不与上面的 now 共用）
     expect_reject(

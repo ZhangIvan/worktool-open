@@ -46,12 +46,15 @@ jobs:
       - name: 检出仓库
         uses: actions/checkout@v4
 
+      - name: 采集档案生成器自测（纯标准库；生成/确定性/哈希/负例 + 常量与 App 源码逐字比对）
+        # job 默认 working-directory 是 android/；脚本在仓库根的 scripts/release/，必须显式回到仓库根
+        #（2026-11-29 独立审计：不写这一行则 runner 上找不到脚本，整条 Android 车道在 Gradle 之前就红）。
+        working-directory: ${{ github.workspace }}
+        run: python3 -I scripts/release/gen-capture-profile.py --selftest
+
       # C-7：base64 secret 落盘（在任意 gradle 运行前执行——签名配置在配置期即校验
       # 文件存在）。仅当 WORKTOOL_KEYSTORE_B64 配置时生效；文件只进当轮 runner 临时
       # 目录，日志无回显（set +x），job 结束随 runner 销毁。
-      - name: 采集档案生成器自测（纯标准库；生成/确定性/哈希/负例 + 常量与 App 源码逐字比对）
-        run: python3 -I scripts/release/gen-capture-profile.py --selftest
-
       - name: Release 签名密钥落盘（WORKTOOL_KEYSTORE_B64 → $RUNNER_TEMP）
         if: env.WORKTOOL_KEYSTORE_B64_SET == 'true'
         env:

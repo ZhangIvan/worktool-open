@@ -49,6 +49,7 @@ val captureProfileRequest: String? = listOfNotNull(
     providers.gradleProperty("worktoolCaptureProfile").orNull,
     providers.environmentVariable("WORKTOOL_CAPTURE_PROFILE").orNull,
 ).firstOrNull()
+
 val productCaptureProfileDir: File? = captureProfileRequest?.let { raw ->
     if (raw.isBlank()) {
         throw GradleException(
@@ -81,9 +82,49 @@ val productCaptureProfileDir: File? = captureProfileRequest?.let { raw ->
                 kotlinSources.joinToString(", ") { it.name },
         )
     }
-    val kotlinCode = kotlinSources.single().readText()
-        .replace(Regex("/\\*.*?\\*/", RegexOption.DOT_MATCHES_ALL), "")
-        .replace(Regex("^\\s*//.*$", RegexOption.MULTILINE), "")
+    /**
+     * 去掉 Kotlin 注释（块注释可嵌套、整行与行尾的行注释）；字符串字面量（含原始字符串）里的注释起始序列原样保留。
+     *（本注释里不能出现块注释起始符：Kotlin 块注释可嵌套，会把后面的代码一起吞掉。）
+     * 用途：档案目录的形态判定只看代码，不看注释——否则一句行尾注释就能满足守卫（2026-11-29 独立审计）。
+     */
+    fun stripKotlinComments(src: String): String {
+    val out = StringBuilder()
+    var i = 0
+    while (i < src.length) {
+        val c = src[i]
+        val n = if (i + 1 < src.length) src[i + 1] else ' '
+        when {
+            c == '/' && n == '/' -> while (i < src.length && src[i] != '\n') i++
+            c == '/' && n == '*' -> {
+                var depth = 1
+                i += 2
+                while (i < src.length && depth > 0) {
+                    if (src[i] == '/' && i + 1 < src.length && src[i + 1] == '*') { depth++; i += 2 }
+                    else if (src[i] == '*' && i + 1 < src.length && src[i + 1] == '/') { depth--; i += 2 }
+                    else i++
+                }
+            }
+            c == '"' && src.startsWith("\"\"\"", i) -> {
+                val end = src.indexOf("\"\"\"", i + 3)
+                val stop = if (end < 0) src.length else end + 3
+                out.append(src, i, stop)
+                i = stop
+            }
+            c == '"' -> {
+                out.append(c)
+                i++
+                while (i < src.length && src[i] != '"') {
+                    if (src[i] == '\\' && i + 1 < src.length) { out.append(src[i]); i++ }
+                    if (i < src.length) { out.append(src[i]); i++ }
+                }
+                if (i < src.length) { out.append('"'); i++ }
+            }
+            else -> { out.append(c); i++ }
+        }
+    }
+    return out.toString()
+    }
+    val kotlinCode = stripKotlinComments(kotlinSources.single().readText())
     val hasForm = listOf(
         Regex(""":\s*ProductCaptureProfileProvider\b"""),            // 提供者实现
         Regex("""\bobject\s+ProductCaptureProfileAssembly\b"""),     // 装配位
