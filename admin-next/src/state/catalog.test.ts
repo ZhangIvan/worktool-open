@@ -14,8 +14,13 @@ function cat(overrides: Partial<CatalogData> = {}): CatalogData {
       [203, { type: 203, name: '发送文本消息', required: ['titleList', 'receivedContent'] }],
       [201, { type: 201, name: '无必填项指令', required: [] }],
     ]),
-    statusLegend: { queued: '已入队(待会话投递)', succeeded: '成功' },
-    riskLegend: { L2: '高风险(群解散/删联系人/清缓存等,需独立审批)', L0: '只读(不改变任何状态)' },
+    statusLegend: { queued: '已入队（待会话投递）', succeeded: '成功' },
+    // 服务端原文(console.go handleCatalog riskLegend):全角括号、全角逗号
+    riskLegend: {
+      L0: '只读/零副作用（查询类）',
+      L1: '低风险写操作（可撤销/定向）',
+      L2: '高风险（群解散/删联系人/清缓存等，需独立审批）',
+    },
     ...overrides,
   }
 }
@@ -47,9 +52,16 @@ describe('cmdName / cmdLabel', () => {
 })
 
 describe('riskText:取图例括号前主干', () => {
-  it('有图例:截到第一个「(」之前', () => {
+  it('服务端图例(全角括号):截到第一个「（」之前,三级各自的主干', () => {
+    // 此前只切半角 "(",而服务端图例是全角「高风险（…）」→ 生产上根本不截断,风险列整句输出
     expect(riskText(cat(), 'L2')).toBe('高风险')
-    expect(riskText(cat(), 'L0')).toBe('只读')
+    expect(riskText(cat(), 'L1')).toBe('低风险写操作')
+    expect(riskText(cat(), 'L0')).toBe('只读/零副作用')
+  })
+
+  it('半角括号的图例同样截断(两种括号都认)', () => {
+    const c = cat({ riskLegend: { L2: '高风险(群解散/删联系人/清缓存等,需独立审批)' } })
+    expect(riskText(c, 'L2')).toBe('高风险')
   })
 
   it('无图例或目录 null:原样回显风险码;空值 →「—」', () => {
@@ -66,16 +78,15 @@ describe('riskText:取图例括号前主干', () => {
 
 describe('stateText:图例优先,目录外状态词走内置兜底表', () => {
   it('图例命中:返回官方完整句(不截括号)', () => {
-    expect(stateText(cat(), 'queued')).toBe('已入队(待会话投递)')
+    expect(stateText(cat(), 'queued')).toBe('已入队（待会话投递）')
   })
 
-  it('图例未命中:内置兜底表(created/dispatching/running/approved/rejected/pending/dead/delivered/retrying/timeout)', () => {
+  it('图例未命中:目录外状态词走内置兜底表(created/dispatching/running/approved/pending/dead/delivered/retrying/timeout)', () => {
     const c = cat({ statusLegend: {} })
     expect(stateText(c, 'created')).toBe('已创建')
     expect(stateText(c, 'dispatching')).toBe('下发中')
     expect(stateText(c, 'running')).toBe('执行中')
     expect(stateText(c, 'approved')).toBe('已批准')
-    expect(stateText(c, 'rejected')).toBe('已驳回')
     expect(stateText(c, 'pending')).toBe('待审批')
     expect(stateText(c, 'dead')).toBe('死信')
     expect(stateText(c, 'delivered')).toBe('已投递')
@@ -83,10 +94,7 @@ describe('stateText:图例优先,目录外状态词走内置兜底表', () => {
     expect(stateText(c, 'timeout')).toBe('超时')
   })
 
-  it('目录 null 时同样走兜底表;兜底表外的词(如 queued)原样回显英文;空值 →「—」', () => {
-    // 如实钉一个盲点:兜底表没有 queued / succeeded / waiting 等词,目录未就绪时这些状态会裸露英文。
-    // 目录就绪时由服务端 statusLegend 覆盖,所以这是「目录未到」的瞬态降级,还是算缺陷,由所有者定(本批不改实现)。
-    expect(stateText(null, 'queued')).toBe('queued')
+  it('兜底表外的词原样回显;空值 →「—」', () => {
     expect(stateText(null, 'created')).toBe('已创建')
     expect(stateText(cat(), 'brand_new')).toBe('brand_new')
     expect(stateText(cat(), undefined)).toBe('—')
@@ -94,21 +102,33 @@ describe('stateText:图例优先,目录外状态词走内置兜底表', () => {
     expect(stateText(cat(), '')).toBe('—')
   })
 
-  it('目录未就绪时裸露英文的服务端状态词(如实钉现状;是否算缺陷由所有者定)', () => {
-    // 服务端 statusLegend(console.go handleCatalog)共 8 个词:queued / dispatched / succeeded / failed /
-    // expired / rejected / execution_unknown / awaiting_approval;内置兜底表只与它重合 rejected。
-    // 目录未到(首帧、目录请求失败——后者见 catalogLoad.test.ts 的「永不重试」)时,这些词以英文码直接
-    // 出现在台账里;rejected 则在目录就绪前后措辞不同(兜底「已驳回」vs 图例「拒收」)。
-    expect(stateText(null, 'succeeded')).toBe('succeeded')
-    expect(stateText(null, 'failed')).toBe('failed')
-    expect(stateText(null, 'dispatched')).toBe('dispatched')
-    expect(stateText(null, 'expired')).toBe('expired')
-    expect(stateText(null, 'awaiting_approval')).toBe('awaiting_approval')
-    expect(stateText(null, 'execution_unknown')).toBe('execution_unknown')
-    expect(stateText(null, 'rejected')).toBe('已驳回')
-    expect(stateText(cat({ statusLegend: { rejected: '拒收' } }), 'rejected')).toBe('拒收')
-    // 目录就绪但图例漏词时同样裸露
-    expect(stateText(cat({ statusLegend: {} }), 'succeeded')).toBe('succeeded')
+  // 服务端 statusLegend(console.go handleCatalog)的原文,逐词照抄;兜底表必须与之一致,
+  // 目录就绪前后(首帧、目录请求失败)文案才不跳字、不裸露英文。
+  const SERVER_LEGEND: Record<string, string> = {
+    queued: '已入队（待会话投递）',
+    dispatched: '已下发（待回执）',
+    succeeded: '成功',
+    failed: '失败',
+    expired: '超期',
+    rejected: '拒收',
+    execution_unknown: '结果未知（对账中）',
+    awaiting_approval: '待审批（L2）',
+  }
+
+  it('服务端 8 个状态词:目录 null 时走兜底表给出官方措辞(不裸露英文)', () => {
+    for (const [k, v] of Object.entries(SERVER_LEGEND)) {
+      expect(stateText(null, k), k).toBe(v)
+    }
+  })
+
+  it('目录就绪前后文案一致:图例命中、图例漏词、目录 null 三条路同一措辞', () => {
+    const full = cat({ statusLegend: { ...SERVER_LEGEND } })
+    const holes = cat({ statusLegend: {} })
+    for (const [k, v] of Object.entries(SERVER_LEGEND)) {
+      expect(stateText(full, k), k).toBe(v)
+      expect(stateText(holes, k), k).toBe(v)
+      expect(stateText(null, k), k).toBe(v)
+    }
   })
 })
 

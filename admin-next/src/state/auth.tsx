@@ -7,20 +7,48 @@ import { configureAuth } from '../api/client'
 const ADMIN_KEY = 'wt-next.adminToken'
 const APPROVER_KEY = 'wt-next.approverToken'
 
-/** 深链吸收:AuthProvider 挂载期一次性调用。导出只为可单测,行为与此前模块内闭包完全一致。 */
+/** 单个字段解码:畸形百分号编码(abc% / %E0%A4%A)时 decodeURIComponent 抛 URIError。
+ *  按「该字段缺席」处理而不是让异常冒泡 —— 此前 Provider 的挂载 effect 没有 try/catch,
+ *  一个畸形的 approver 就会让 React 卸载整棵树(白屏),而 token 已从地址栏抹掉却没落盘。 */
+function decodeField(raw: string): string | undefined {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return undefined
+  }
+}
+
+/** 抹除字段后收尾:去掉因此残留在 # 旁 / 结尾的 & 分隔符(如 "#&"、"#/queue&"),只剩 # 时清空。 */
+function tidyHash(h: string): string {
+  let s = h
+  let prev = ''
+  while (s !== prev) {
+    prev = s
+    s = s.replace(/^#&+/, '#').replace(/&+$/, '')
+  }
+  return s === '#' ? '' : s
+}
+
+/** 深链吸收:AuthProvider 挂载期一次性调用。导出只为可单测。 */
 export function absorbDeepLink(): { admin?: string; approver?: string } {
   const out: { admin?: string; approver?: string } = {}
   const hash = window.location.hash ?? ''
+  let changed = false
   const m = hash.match(/[#&]token=([^&]+)/)
   if (m) {
-    out.admin = decodeURIComponent(m[1])
+    const v = decodeField(m[1])
+    if (v !== undefined) out.admin = v
     window.location.hash = hash.replace(/([#&])token=[^&]+/, '$1')
+    changed = true
   }
   const m2 = hash.match(/[#&]approver=([^&]+)/)
   if (m2) {
-    out.approver = decodeURIComponent(m2[1])
+    const v = decodeField(m2[1])
+    if (v !== undefined) out.approver = v
     window.location.hash = (window.location.hash ?? '').replace(/([#&])approver=[^&]+/, '$1')
+    changed = true
   }
+  if (changed) window.location.hash = tidyHash(window.location.hash ?? '')
   return out
 }
 

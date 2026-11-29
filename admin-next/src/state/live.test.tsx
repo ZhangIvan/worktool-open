@@ -72,23 +72,82 @@ describe('usePolling:首轮与间隔', () => {
     expect(result.current.loading).toBe(false)
   })
 
-  it('页面不可见时不拉取;回到可见时立即补拉一次(并恢复排程)', async () => {
+  it('页面不可见时不拉取;回到可见时立即补拉一次(不等挂起的定时器到期),并恢复排程', async () => {
     const fn = vi.fn(async () => 'x')
     mockVisibility('hidden')
     const { result } = renderHook(() => usePolling(fn, 1000))
     await flush()
     // 隐藏态:首轮不调用,但定时器照排(到期时仍按可见性判断)
     expect(fn).toHaveBeenCalledTimes(0)
+    expect(vi.getTimerCount()).toBe(1)
 
+    // 隐藏期间定时器到期:仍不拉取,再排下一个
     await advance(1000)
     expect(fn).toHaveBeenCalledTimes(0)
+    expect(vi.getTimerCount()).toBe(1)
 
-    // 回到可见:onVis 仅在「没有挂起定时器」时补拉;此刻定时器已被上一轮消费(执行完才排下一个,
-    // 而隐藏态 tick 走完后会再排一个),所以这里用 advance 让隐藏态排程到期后再切可见,验证到期拉取。
-    mockVisibility('visible')
-    await advance(1000)
+    // 回到可见:此刻有一个挂起定时器,但补拉不得等它到期 —— 不推进任何时间、不等微任务 fn 就应被调用
+    // (此前的实现把 timer 赋值后从不置回 null,onVis 永远不触发,最坏要等满一个 intervalMs)
+    act(() => {
+      mockVisibility('visible')
+    })
     expect(fn).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+    await flush()
     expect(result.current.data).toBe('x')
+    // 补拉完成后恢复排程:恰好一个定时器,到期再拉一次
+    expect(vi.getTimerCount()).toBe(1)
+    await advance(1000)
+    expect(fn).toHaveBeenCalledTimes(2)
+  })
+
+  it('稳定态下隐藏→显示同样立即补拉(不等间隔),且只留一个定时器', async () => {
+    const fn = vi.fn(async () => 'x')
+    const { result } = renderHook(() => usePolling(fn, 30_000))
+    await flush()
+    expect(fn).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(1)
+
+    mockVisibility('hidden')
+    await advance(10_000)
+    expect(fn).toHaveBeenCalledTimes(1)
+
+    // 采集页场景:隐藏 10s 后回来,不该再等剩下的 20s
+    act(() => {
+      mockVisibility('visible')
+    })
+    expect(fn).toHaveBeenCalledTimes(2)
+    await flush()
+    expect(result.current.data).toBe('x')
+    expect(vi.getTimerCount()).toBe(1)
+    await advance(20_000)
+    expect(fn).toHaveBeenCalledTimes(2)
+    await advance(10_000)
+    expect(fn).toHaveBeenCalledTimes(3)
+  })
+
+  it('首轮在途时隐藏→显示:不重入、不开并行的第二条轮询链;在途完成后只排一个定时器', async () => {
+    const d = deferred<string>()
+    const fn = vi.fn(() => d.promise)
+    const { result } = renderHook(() => usePolling(fn, 1000))
+    expect(fn).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+
+    // 首轮还没返回就来回切可见性:此前 timer 仍为 null,onVis 会再开一条 tick → fn 并发第二次
+    mockVisibility('hidden')
+    mockVisibility('visible')
+    mockVisibility('hidden')
+    mockVisibility('visible')
+    expect(fn).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+
+    await act(async () => {
+      d.resolve('first')
+    })
+    await flush()
+    expect(fn).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(1)
+    expect(result.current.data).toBe('first')
   })
 
   it('fn 抛错时 error 落位、data 不被清空、loading 结束,且后续间隔照常继续', async () => {
@@ -263,32 +322,48 @@ describe('usePolling:卸载清理', () => {
     expect(fn).toHaveBeenCalledTimes(1)
   })
 
-  it('卸载时若 fn 在途:其完成后不再排定时器', async () => {
+  it('卸载时若 fn 在途:其完成后不再排定时器(先看定时器数,再推进时间)', async () => {
     const d = deferred<string>()
     const fn = vi.fn(() => d.promise)
     const { unmount } = renderHook(() => usePolling(fn, 1000))
     expect(fn).toHaveBeenCalledTimes(1)
 
     unmount()
+    expect(vi.getTimerCount()).toBe(0)
     await act(async () => {
       d.resolve('late')
     })
+    await flush()
+    // 关键断言:在途那轮完成后没有新的定时器被排上(若先 advance,泄漏的定时器会被消费掉,断言就空转了)
+    expect(vi.getTimerCount()).toBe(0)
     await advance(10_000)
     expect(fn).toHaveBeenCalledTimes(1)
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('卸载后移除 visibilitychange 监听(切可见不再触发拉取)', async () => {
+  it('卸载后移除 visibilitychange 监听:同一个处理函数被 removeEventListener 掉,切可见不再触发拉取', async () => {
+    const addSpy = vi.spyOn(document, 'addEventListener')
+    const removeSpy = vi.spyOn(document, 'removeEventListener')
     const fn = vi.fn(async () => 1)
     const { unmount } = renderHook(() => usePolling(fn, 1000))
     await flush()
     expect(fn).toHaveBeenCalledTimes(1)
 
+    const added = addSpy.mock.calls.filter(([t]) => t === 'visibilitychange').map(([, l]) => l)
+    expect(added).toHaveLength(1)
+
     unmount()
+    // 资源层面的断言:监听真的被摘掉(同一引用),而不是靠 stopped 标志把回调变成空转
+    const removed = removeSpy.mock.calls.filter(([t]) => t === 'visibilitychange').map(([, l]) => l)
+    expect(removed).toEqual(added)
+
+    addSpy.mockRestore()
+    removeSpy.mockRestore()
     mockVisibility('hidden')
     mockVisibility('visible')
     await flush()
     expect(fn).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('稳定态下任何时刻至多只有一个挂起定时器', async () => {

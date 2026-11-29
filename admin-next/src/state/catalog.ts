@@ -32,7 +32,7 @@ let inflight: Promise<CatalogData> | null = null
 export async function loadCatalog(): Promise<CatalogData> {
   if (cache) return cache
   if (inflight) return inflight
-  inflight = api<{ commands: CatalogItem[]; statusLegend?: Record<string, string>; riskLegend?: Record<string, string> }>(
+  const p = api<{ commands: CatalogItem[]; statusLegend?: Record<string, string>; riskLegend?: Record<string, string> }>(
     '/api/v1/admin/catalog',
   ).then((raw) => {
     const commands = raw.commands ?? []
@@ -46,7 +46,13 @@ export async function loadCatalog(): Promise<CatalogData> {
     }
     return cache
   })
-  return inflight
+  inflight = p
+  // 失败(网络/非 2xx/正文解析抛错)就清掉 in-flight,否则页面生命周期内永远沿用它拒绝、永不重试。
+  // 成功时 cache 已落位,后续调用走首行返回;错误仍原样交给调用方处理,这里只负责清引用。
+  void p.catch(() => {
+    if (inflight === p) inflight = null
+  })
+  return p
 }
 
 /** 组件钩子:目录就绪前返回 null(视图各自给降级显示) */
@@ -71,24 +77,30 @@ export function cmdLabel(cat: CatalogData | null, type: number | undefined | nul
   return name ? `${name} ${type}` : String(type)
 }
 
-/** 风险中文:L2 → "高风险(需独立审批)" 简短版 */
+/** 风险中文:L2 → "高风险" 简短版 */
 export function riskText(cat: CatalogData | null, risk: string | undefined): string {
   if (!risk) return '—'
   const legend = cat?.riskLegend?.[risk]
   if (!legend) return risk
-  // 图例是完整句("高风险(群解散/删联系人/清缓存等,需独立审批)"),取括号前主干
-  return legend.split('(')[0]
+  // 图例是完整句("高风险（群解散/删联系人/清缓存等，需独立审批）"),取括号前主干。
+  // 服务端图例用全角括号,此前只切半角 "(" → 生产上根本不截断,风险列整句输出;两种都认。
+  return legend.split(/[（(]/)[0]
 }
 
-/** 状态中文:queued → 已入队 */
+/** 状态中文:queued → 已入队（待会话投递） */
 export function stateText(cat: CatalogData | null, state: string | undefined | null): string {
   if (!state) return '—'
   const hit = cat?.statusLegend?.[state]
   if (hit) return hit
-  // 兼容目录外状态词
+  // 目录未就绪时的兜底。服务端 statusLegend(console.go handleCatalog)的 8 个状态词逐词照抄其措辞,
+  // 保证目录就绪前后文案一致、不裸露英文;其余为目录外状态词的兼容翻译。
   const fallback: Record<string, string> = {
+    queued: '已入队（待会话投递）', dispatched: '已下发（待回执）',
+    succeeded: '成功', failed: '失败', expired: '超期',
+    rejected: '拒收', execution_unknown: '结果未知（对账中）',
+    awaiting_approval: '待审批（L2）',
     created: '已创建', dispatching: '下发中', running: '执行中',
-    approved: '已批准', rejected: '已驳回', pending: '待审批',
+    approved: '已批准', pending: '待审批',
     dead: '死信', delivered: '已投递', retrying: '重试中', timeout: '超时',
   }
   return fallback[state] ?? state

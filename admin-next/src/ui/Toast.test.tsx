@@ -1,5 +1,5 @@
 // Toast 单测:renderHook + 假定时器。断言的是可见契约(入列、fault 样式、4.2s 自动清除、多条叠加顺序、
-// 各自独立计时),而不是内部 id。卸载一节如实钉现状:挂起的自动清除定时器不被清掉(4.2s 后自然清零,不累积)。
+// 各自独立计时),而不是内部 id。卸载一节:挂起的自动清除定时器随 Provider 一起清掉(此前会空转 4.2s 后才自然清零)。
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ToastProvider, useToast } from './Toast'
@@ -99,20 +99,50 @@ describe('useToast.say:自动清除', () => {
     expect(msgs()).toEqual([])
     expect(vi.getTimerCount()).toBe(0)
   })
-})
 
-describe('useToast:卸载与 Provider 边界', () => {
-  it('卸载时不清挂起的自动清除定时器(如实钉现状);到点后定时器清零、页面无残留节点', async () => {
+  it('已到期的定时器从挂起集合移除:全部到期后卸载,无定时器可清也不出错', async () => {
     const { result, unmount } = mount()
     act(() => {
       result.current.say('a')
     })
-    expect(vi.getTimerCount()).toBe(1)
+    await advance(4200)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(() => unmount()).not.toThrow()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+describe('useToast:卸载与 Provider 边界', () => {
+  it('卸载即清掉全部挂起的自动清除定时器(getTimerCount 为 0),页面无残留节点', async () => {
+    const { result, unmount } = mount()
+    act(() => {
+      result.current.say('a')
+      result.current.say('b', 'fault')
+    })
+    expect(vi.getTimerCount()).toBe(2)
+    expect(msgs()).toEqual(['a', 'b'])
     unmount()
-    expect(vi.getTimerCount()).toBe(1)
+    expect(vi.getTimerCount()).toBe(0)
+    // 推进到原本的清除时刻:没有任何回调再醒来(定时器数保持 0、节点不存在)
     await advance(4200)
     expect(vi.getTimerCount()).toBe(0)
     expect(document.querySelector('.toast-dock')).toBeNull()
+  })
+
+  it('部分到期后卸载:剩余挂起的定时器同样被清', async () => {
+    const { result, unmount } = mount()
+    act(() => {
+      result.current.say('一')
+    })
+    await advance(2000)
+    act(() => {
+      result.current.say('二')
+    })
+    expect(vi.getTimerCount()).toBe(2)
+    unmount()
+    expect(vi.getTimerCount()).toBe(0)
+    await advance(4200)
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('Provider 外使用:抛错而不是静默 no-op', () => {

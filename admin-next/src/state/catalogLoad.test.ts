@@ -1,7 +1,6 @@
 // loadCatalog 单例缓存单测:cache / inflight 是模块级变量,每个用例都要拿一份全新的模块实例
 // (vi.resetModules + 动态 import),否则首个用例的成功结果会让后面的用例「看起来通过」。
-// api() 在模块边界打桩。失败后能否重试一节如实钉现状:inflight 失败后未清空 → 页面生命周期内永不重试,
-// 疑似缺陷,本批不改实现。
+// api() 在模块边界打桩。失败后:in-flight 被清空,下一次调用重新请求(此前失败后沿用已拒绝的 inflight,永不重试)。
 import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -85,14 +84,14 @@ describe('loadCatalog:单例缓存与 in-flight 去重', () => {
     expect(apiMock).toHaveBeenCalledTimes(1)
   })
 
-  it('响应为空正文(api() 解析为 undefined):归约时 raw.commands 抛 TypeError,loadCatalog 以 TypeError 拒绝(如实钉现状)', async () => {
+  it('响应为空正文(api() 解析为 undefined):归约时 raw.commands 抛 TypeError,loadCatalog 以 TypeError 拒绝', async () => {
     apiMock.mockResolvedValue(undefined)
     const { loadCatalog } = await fresh()
     await expect(loadCatalog()).rejects.toBeInstanceOf(TypeError)
   })
 })
 
-describe('loadCatalog:失败后的重试(如实钉现状,疑似缺陷未改)', () => {
+describe('loadCatalog:失败后的重试', () => {
   it('请求失败:共用 in-flight 的所有调用方都收到同一个错误', async () => {
     apiMock.mockRejectedValue(new Error('network down'))
     const { loadCatalog } = await fresh()
@@ -111,7 +110,7 @@ describe('loadCatalog:失败后的重试(如实钉现状,疑似缺陷未改)', (
     expect(apiMock).toHaveBeenCalledTimes(1)
   })
 
-  it('失败后再调用:不再发请求,直接沿着已失败的 in-flight 拒绝 —— inflight 失败后未清空,页面生命周期内永不重试', async () => {
+  it('失败后再调用:重新发请求,服务端恢复后拿到目录并落缓存(不再沿用已失败的 in-flight)', async () => {
     apiMock.mockRejectedValueOnce(new Error('network down'))
     const { loadCatalog } = await fresh()
     await expect(
@@ -119,17 +118,50 @@ describe('loadCatalog:失败后的重试(如实钉现状,疑似缺陷未改)', (
         () => 'ok',
         (e: unknown) => e,
       ),
-    ).resolves.toBeInstanceOf(Error)
-
-    // 即便此刻服务端已恢复(api 必定成功),第二次调用也救不回来:根本不会再请求
-    apiMock.mockResolvedValue(RAW)
-    await expect(
-      loadCatalog().then(
-        () => 'ok',
-        (e: unknown) => e,
-      ),
     ).resolves.toMatchObject({ message: 'network down' })
-    expect(apiMock).toHaveBeenCalledTimes(1)
+
+    // 服务端已恢复:第二次调用必须真的再请求,而不是沿着已拒绝的 in-flight 继续拒绝
+    apiMock.mockResolvedValue(RAW)
+    const cat = await loadCatalog()
+    expect(apiMock).toHaveBeenCalledTimes(2)
+    expect(cat.commands).toEqual(RAW.commands)
+    expect([...cat.byType.keys()]).toEqual([203, 201, 301])
+    // 成功后进入缓存:第三次调用不再请求,且与第二次解析到同一对象
+    expect(await loadCatalog()).toBe(cat)
+    expect(apiMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('连续失败两次都重新请求(第三次才成功):每次失败后 in-flight 都被清空', async () => {
+    apiMock.mockRejectedValueOnce(new Error('down 1')).mockRejectedValueOnce(new Error('down 2')).mockResolvedValue(RAW)
+    const { loadCatalog } = await fresh()
+    await expect(loadCatalog()).rejects.toMatchObject({ message: 'down 1' })
+    await expect(loadCatalog()).rejects.toMatchObject({ message: 'down 2' })
+    await expect(loadCatalog()).resolves.toMatchObject({ commands: RAW.commands })
+    expect(apiMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('归约抛错(空正文 TypeError)同样清空 in-flight,下次调用重新请求', async () => {
+    apiMock.mockResolvedValueOnce(undefined).mockResolvedValue(RAW)
+    const { loadCatalog } = await fresh()
+    await expect(loadCatalog()).rejects.toBeInstanceOf(TypeError)
+    await expect(loadCatalog()).resolves.toMatchObject({ commands: RAW.commands })
+    expect(apiMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('失败后的重试窗口内并发调用:仍只发一次请求(新 in-flight 去重)', async () => {
+    apiMock.mockRejectedValueOnce(new Error('network down'))
+    const { loadCatalog } = await fresh()
+    await expect(loadCatalog()).rejects.toMatchObject({ message: 'network down' })
+
+    const d = deferred<typeof RAW>()
+    apiMock.mockReturnValue(d.promise)
+    const p1 = loadCatalog()
+    const p2 = loadCatalog()
+    expect(apiMock).toHaveBeenCalledTimes(2)
+    d.resolve(RAW)
+    const [a, b] = await Promise.all([p1, p2])
+    expect(b).toBe(a)
+    expect(apiMock).toHaveBeenCalledTimes(2)
   })
 })
 

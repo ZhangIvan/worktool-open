@@ -36,21 +36,43 @@ export function usePolling<T>(fn: () => Promise<T>, intervalMs: number, deps: re
   useEffect(() => {
     let stopped = false
     let timer: ReturnType<typeof setTimeout> | null = null
-    const tick = async () => {
-      if (stopped) return
-      if (document.visibilityState === 'visible') {
-        await refresh()
+    // 在途标志:refresh 未返回前为 true。可见性事件与定时器回调都只在「不在途」时开新一轮,
+    // 保证同一时刻只有一条轮询链(此前首轮在途时隐藏→显示会再开一条并行链)。
+    let running = false
+    const clearTimer = () => {
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
       }
-      if (!stopped) timer = setTimeout(tick, intervalMs)
+    }
+    const tick = async () => {
+      if (stopped || running) return
+      running = true
+      clearTimer()
+      try {
+        if (document.visibilityState === 'visible') {
+          await refresh()
+        }
+      } finally {
+        running = false
+        if (!stopped) {
+          timer = setTimeout(() => {
+            timer = null
+            void tick()
+          }, intervalMs)
+        }
+      }
     }
     void tick()
+    // 隐藏→显示:不等挂起的定时器到期,立即补拉一次(定时器被清掉,补拉完成后重新排程,不会多出一条链)。
     const onVis = () => {
-      if (document.visibilityState === 'visible' && !timer) void tick()
+      if (document.visibilityState !== 'visible' || running) return
+      void tick()
     }
     document.addEventListener('visibilitychange', onVis)
     return () => {
       stopped = true
-      if (timer) clearTimeout(timer)
+      clearTimer()
       document.removeEventListener('visibilitychange', onVis)
     }
   }, [intervalMs, refresh, ...deps])
