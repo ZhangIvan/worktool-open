@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""acceptance.py -- 真机指令自测验收：按计划经管理台接口逐条下发指令，轮询到终态，读回回执错误码，对照预期，落证据。
+
+一条命令复跑（取代以前每次手点的取证）：
+    WT_BASE=https://<server> WT_AT=<admin token> [WT_APT=<approver token>] [WT_DEV=<deviceId>] \\
+    python3 test/e2e/device/acceptance.py test/e2e/device/plans/<plan>.json --out <evidence dir> [选项]
+
+计划 JSON：{"steps":[{"name":…, "type":N, "params":{…}, "expect":{"terminal":"succeeded","ec":0}|"any",
+                     "approve":true|false, "pre":[[adb 参数…],…], "post":[[adb 参数…],…]}]}
+  - expect 缺省 = {"terminal":"succeeded","ec":0}；写操作的「如实失败」用显式 expect 钉住（校准/闸未开时这是证据，不是回归）。
+  - params 里的 "<T>" 在整次运行中替换成同一个时间戳（撤回要逐字匹配刚发的那条）。
+  - pre/post 是设备侧复位动作（`adb <args…>`，数组里每个元素是一个参数；"sleep:N" 表示等待 N 秒），
+    坐标是设备相关的，写在计划里并注明。
+
+安全闸（默认最严，出证据而不是出事故）：
+  - 破坏性/不可逆/会碰到测试群以外真人的类型硬拒（DENY），任何参数都不放行；
+  - 写类型（WRITE）必须 --allow-writes；带会话名的参数必须命中 --allow-room / --allow-name；
+  - L1/L2 审批：只有步骤写 "approve": true 且给了 WT_APT 才会决议，否则把 awaiting_approval 如实记为不达预期。
+  - 设备离线直接退出；任何一发拿到 101003（设备被接管暂停）立即收班。
+退出码：全部达预期 0，否则 1。证据：<out>/receipts/<cid>.json（全量指令文档）、<out>/results.json、<out>/summary.md。
+"""
+import argparse
+import datetime
+import json
+import os
+import ssl
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+CTX = ssl.create_default_context()
+CTX.check_hostname = False
+CTX.verify_mode = ssl.CERT_NONE
+TERMINAL = ("succeeded", "failed", "rejected", "cancelled", "expired")
+
+# 绝不放行：不可逆（解散/删除/退群/清缓存/清队列）、会碰到测试群以外真人（加好友/待办/打卡/切换企业/批量）、
+# 或已知「点击真实发生而回执恒败」的副作用型（212/219/234/236/244）。要跑这些只能改这个文件并过评审。
+DENY = {203, 205, 206, 208, 209, 212, 213, 218, 219, 220, 221, 222, 223, 229, 230, 234, 235, 236, 237, 238, 239, 240, 243, 244, 304}
+# 对测试群有可见写入、但可逆或只落在测试群内的类型：需要 --allow-writes。
+WRITE = {204, 207, 210, 211, 224, 225, 226}
+ROOM_KEYS = ("groupName", "targetRoom", "titleList", "groupNames", "chatRoomName", "receivedName", "memberName", "friendName", "name")
+
+
+def log(msg):
+    print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+class Client:
+    def __init__(self, base, admin, approver=None):
+        self.base, self.admin, self.approver = base.rstrip("/"), admin, approver
+
+    def api(self, path, method="GET", body=None, tok=None, tries=4):
+        last = None
+        for k in range(tries):
+            req = urllib.request.Request(
+                self.base + path, method=method,
+                headers={"Authorization": "Bearer " + (tok or self.admin), "Content-Type": "application/json"},
+                data=json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None)
+            try:
+                with urllib.request.urlopen(req, timeout=30, context=CTX) as r:
+                    raw = r.read()
+                return json.loads(raw) if raw else {}
+            except urllib.error.HTTPError as e:
+                if e.code in (502, 503, 504, 429):
+                    last = e
+                    time.sleep(5 * (k + 1))
+                    continue
+                raise
+            except OSError as e:  # 主机过载/握手超时：有界重试
+                last = e
+                time.sleep(5 * (k + 1))
+        raise last
+
+    def device(self, dev):
+        d = self.api("/api/v1/admin/devices")
+        for x in d.get("devices", []) or []:
+            if x.get("deviceId") == dev:
+                return x
+        return None
+
+    def submit(self, dev, typ, params, approve, reason):
+        body = {"target": dev, "type": typ, "params": dict(params, type=typ)}
+        r = self.api("/api/v1/admin/commands", "POST", body)
+        if isinstance(r, dict) and r.get("state") == "awaiting_approval" and approve and self.approver:
+            aid = r.get("approvalId")
+            self.api(f"/api/v1/admin/approvals/{aid}/decision", "POST",
+                     {"decision": "approve", "approver": "wt-acceptance", "reason": reason}, tok=self.approver)
+            log(f"  审批 {str(aid)[:8]} 已决议，带 approvalId 重交")
+            body["approvalId"] = aid
+            r = self.api("/api/v1/admin/commands", "POST", body)
+        return r
+
+    def poll(self, cid, limit):
+        waited, delay, nf404, st = 0, 3, 0, ""
+        while waited < limit:
+            time.sleep(delay)
+            waited += delay
+            try:
+                d = self.api(f"/api/v1/admin/commands/{cid}")
+                nf404 = 0
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    nf404 += 1
+                    if nf404 >= 2:
+                        return {"terminal": "vanished", "ec": None, "state": "gone", "doc": {}}
+                    continue
+                raise
+            c = d.get("command") or {}
+            st = c.get("state", "")
+            if st in TERMINAL:
+                res = d.get("results") or []
+                ec = (res[0].get("payload", {}).get("errorCode") if res else None)
+                if ec is None:
+                    ec = c.get("errorCode")
+                reason = ""
+                for item in res:
+                    p = item.get("payload") or {}
+                    reason = p.get("errorReason") or p.get("reason") or p.get("message") or reason
+                if not reason:
+                    reason = c.get("errorReason") or c.get("reason") or ""
+                return {"terminal": c.get("terminalState") or st, "ec": ec, "state": st, "reason": reason, "doc": d}
+            if st == "execution_unknown":  # E17：不可知就是不可知，不再等
+                return {"terminal": "execution_unknown", "ec": None, "state": st, "reason": "", "doc": d}
+            delay = min(delay * 1.6, 20)
+        return {"terminal": "poll_timeout", "ec": None, "state": st, "reason": "", "doc": {}}
+
+
+def render(obj, stamp):
+    if isinstance(obj, str):
+        return obj.replace("<T>", stamp)
+    if isinstance(obj, list):
+        return [render(x, stamp) for x in obj]
+    if isinstance(obj, dict):
+        return {k: render(v, stamp) for k, v in obj.items()}
+    return obj
+
+
+def adb(adb_cmd, actions):
+    for act in actions:
+        if isinstance(act, str) and act.startswith("sleep:"):
+            time.sleep(float(act.split(":", 1)[1]))
+            continue
+        subprocess.run([adb_cmd] + [str(a) for a in act], capture_output=True, timeout=60)
+
+
+def check_safety(step, args):
+    typ = int(step["type"])
+    name = step.get("name") or str(typ)
+    if typ in DENY:
+        raise SystemExit(f"拒绝：{name}（{typ}）在硬拒清单里（不可逆/会碰到测试群以外的人）——不放行")
+    if typ in WRITE and not args.allow_writes:
+        raise SystemExit(f"拒绝：{name}（{typ}）是写类型，需要 --allow-writes")
+    for k, v in step.get("params", {}).items():
+        key = k.split(".")[-1]
+        if key not in ROOM_KEYS:
+            continue
+        vals = v if isinstance(v, list) else [v]
+        for x in vals:
+            if not isinstance(x, str):
+                continue
+            if key in ("receivedName", "memberName", "friendName", "name"):
+                if x not in args.allow_name:
+                    raise SystemExit(f"拒绝：{name} 的人名 {x!r} 不在 --allow-name 里")
+            elif x not in args.allow_room:
+                raise SystemExit(f"拒绝：{name} 的会话名 {x!r} 不在 --allow-room 里")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("plan")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--allow-writes", action="store_true")
+    ap.add_argument("--allow-room", action="append", default=[])
+    ap.add_argument("--allow-name", action="append", default=[])
+    ap.add_argument("--adb", default=os.environ.get("WT_ADB", "adb"))
+    ap.add_argument("--poll-max", type=int, default=330)
+    ap.add_argument("--dry-run", action="store_true", help="只做安全检查与计划展开，不下发")
+    ap.add_argument("--from", type=int, default=1, help="从第几步开始（1 起；单次调用有时限时分段跑）")
+    ap.add_argument("--to", type=int, default=0, help="跑到第几步（含）；0 = 到最后")
+    args = ap.parse_args()
+
+    base = os.environ.get("WT_BASE")
+    admin = os.environ.get("WT_AT")
+    if not base or not admin:
+        raise SystemExit("需要环境变量 WT_BASE 与 WT_AT（管理令牌只从环境读入，不写进仓库/证据）")
+    cli = Client(base, admin, os.environ.get("WT_APT"))
+    plan = json.load(open(args.plan, encoding="utf-8"))
+    steps = plan["steps"]
+    total = len(steps)
+    steps = steps[args.from - 1:(args.to if args.to else total)]
+    if not steps:
+        raise SystemExit(f"--from/--to 选不到任何步骤（计划共 {total} 步）")
+    for s in steps:
+        check_safety(s, args)
+    stamp = datetime.datetime.now().strftime("%m%d-%H%M%S")
+    out = os.path.abspath(args.out)
+    os.makedirs(os.path.join(out, "receipts"), exist_ok=True)
+    print(f"计划 {os.path.basename(args.plan)}：第 {args.from}~{args.from + len(steps) - 1}/{total} 步，<T>={stamp}")
+    if args.dry_run:
+        for s in steps:
+            print("  ", s["type"], json.dumps(render(s.get("params", {}), stamp), ensure_ascii=False)[:140], "→", s.get("expect", {"terminal": "succeeded", "ec": 0}))
+        return 0
+
+    dev = os.environ.get("WT_DEV")
+    if not dev:
+        d = cli.api("/api/v1/admin/devices")
+        on = [x for x in (d.get("devices") or []) if x.get("online") and str(x.get("deviceId", "")).startswith(("lab-", "wt-"))]
+        if len(on) != 1:
+            raise SystemExit(f"无法唯一确定在线设备（{len(on)} 台在线），请用 WT_DEV 指定")
+        dev = on[0]["deviceId"]
+    x = cli.device(dev) or {}
+    if not x.get("online"):
+        raise SystemExit(f"设备 {dev} 离线，退出")
+    status = str(x.get("status") or x.get("state") or "")
+    log(f"设备 {dev} 在线 status={status or '?'}")
+    if "pause" in status.lower():
+        raise SystemExit("设备处于暂停态：先在设备悬浮窗点「恢复」，再跑")
+
+    rows, all_ok = [], True
+    for i, s in enumerate(steps, args.from):
+        name = s.get("name") or f"{s['type']}"
+        expect = s.get("expect") or {"terminal": "succeeded", "ec": 0}
+        params = render(s.get("params", {}), stamp)
+        adb(args.adb, s.get("pre", []))
+        log(f"[{i}/{total}] {name} type={s['type']} {json.dumps(params, ensure_ascii=False)[:120]}")
+        r = cli.submit(dev, int(s["type"]), params, bool(s.get("approve")), f"acceptance: {os.path.basename(args.plan)} / {name}")
+        cid = (r or {}).get("commandId") or (r or {}).get("id") if isinstance(r, dict) else None
+        if not cid:
+            res = {"terminal": "submit_failed", "ec": None, "state": (r or {}).get("state") if isinstance(r, dict) else str(r)[:80],
+                   "reason": (r or {}).get("message") if isinstance(r, dict) else "", "doc": {"submit": r}}
+        elif isinstance(r, dict) and r.get("state") == "awaiting_approval":
+            res = {"terminal": "awaiting_approval", "ec": None, "state": "awaiting_approval", "reason": "未决议（步骤未开 approve 或缺 WT_APT）", "doc": {"submit": r}}
+        else:
+            res = cli.poll(cid, args.poll_max)
+        ok = expect == "any" or (res["terminal"] == expect.get("terminal") and (expect.get("ec") in (None, "any") or res["ec"] == expect.get("ec")))
+        all_ok = all_ok and ok
+        if cid:
+            json.dump(res.get("doc") or {}, open(os.path.join(out, "receipts", f"{cid}.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        row = {"i": i, "name": name, "type": s["type"], "cid": cid, "terminal": res["terminal"], "ec": res["ec"], "state": res["state"],
+               "reason": (res.get("reason") or "")[:160], "expect": expect, "ok": ok, "params": params,
+               "at": datetime.datetime.now().isoformat(timespec="seconds")}
+        rows.append(row)
+        log(f"  → {res['terminal']} ec={res['ec']} {('✓' if ok else '✗ 期望 ' + json.dumps(expect))} {row['reason'][:80]}")
+        adb(args.adb, s.get("post", []))
+        json.dump({"plan": os.path.basename(args.plan), "device": dev, "base": base, "stamp": stamp, "rows": rows, "allOk": all_ok},
+                  open(os.path.join(out, "results.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        if res["ec"] == 101003:
+            log("设备被接管暂停（101003），收班")
+            break
+        time.sleep(5)
+    with open(os.path.join(out, "summary.md"), "w", encoding="utf-8") as f:
+        f.write(f"# 真机指令验收 {os.path.basename(args.plan)}\n\n设备 `{dev}` · 服务端 `{base}` · <T>={stamp} · 全部达预期：{'是' if all_ok else '否'}\n\n")
+        f.write("| # | 步骤 | type | 终态 | ec | 达预期 | 原因/备注 |\n|---|---|---|---|---|---|---|\n")
+        for r in rows:
+            f.write(f"| {r['i']} | {r['name']} | {r['type']} | {r['terminal']} | {r['ec']} | {'✓' if r['ok'] else '✗'} | {r['reason'].replace('|', '/')} |\n")
+    log(f"SUMMARY {'ALL OK' if all_ok else 'MISMATCH'} → {out}")
+    return 0 if all_ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

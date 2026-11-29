@@ -1,0 +1,26 @@
+{
+  "_readme": [
+    "回归批（只读 + 纯本地型）：已真机达标的类型各发 1 次，全部预期 succeeded/0。",
+    "跑法：WT_BASE=… WT_AT=… python3 test/e2e/device/acceptance.py test/e2e/device/plans/regression-readonly.json --out <证据目录> --allow-room '朱杰、ovan、嘻嘻哈哈、哒哒哒'",
+    "前置：企微在前台（第一条 UI 型的 pre 会把企微拉到前台）；设备未暂停、干跑关。",
+    "201（停止任务回首页）按产品语义执行后设备保持暂停，不在自动批里跑；单独见 plans/201-last.json。",
+    "坐标/包名是这台测试机（RIG78，企微 5.0.13）的，换机要改 pre。"
+  ],
+  "steps": [
+    {"name": "设备资源", "type": 513, "params": {}},
+    {"name": "待执行队列", "type": 306, "params": {}},
+    {"name": "运行日志上报", "type": 301, "params": {}},
+    {"name": "错误日志上报", "type": 302, "params": {}},
+    {"name": "控制台提示", "type": 102, "params": {}},
+    {"name": "主循环关", "type": 202, "params": {"loopEnabled": "false"}},
+    {"name": "主循环开", "type": 202, "params": {"loopEnabled": "true"}},
+    {"name": "企微拉到前台", "type": 306, "params": {}, "pre": [["shell", "input", "keyevent", "KEYCODE_WAKEUP"], ["shell", "monkey", "-p", "com.tencent.wework", "-c", "android.intent.category.LAUNCHER", "1"], "sleep:3"]},
+    {"name": "最近会话", "type": 505, "params": {}},
+    {"name": "企业列表", "type": 506, "params": {}},
+    {"name": "群成员信息", "type": 512, "params": {"groupName": "朱杰、ovan、嘻嘻哈哈、哒哒哒"}, "post": [["shell", "input", "keyevent", "KEYCODE_BACK"], "sleep:1"]},
+    {"name": "群名信息", "type": 515, "params": {"groupName": "朱杰、ovan、嘻嘻哈哈、哒哒哒"}, "post": [["shell", "input", "keyevent", "KEYCODE_BACK"], "sleep:1"]},
+    {"name": "展示群信息", "type": 214, "params": {"groupName": "朱杰、ovan、嘻嘻哈哈、哒哒哒"}, "post": [["shell", "input", "keyevent", "KEYCODE_BACK"], "sleep:1"]},
+    {"name": "我的信息（最慢，130~250s）", "type": 503, "params": {}, "pre": [["shell", "monkey", "-p", "com.tencent.wework", "-c", "android.intent.category.LAUNCHER", "1"], "sleep:2"]},
+    {"name": "上传本地文件", "type": 509, "params": {}}
+  ]
+}

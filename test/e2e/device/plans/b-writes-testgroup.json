@@ -1,0 +1,37 @@
+{
+  "_readme": [
+    "B 批写入型（只落在专用测试群，可由 226 撤回或本就不写入）：224/210/211 → 各跟一条 226 撤回；204/207/225 预期如实失败。",
+    "跑法（必须显式放行）：WT_BASE=… WT_AT=… WT_APT=… python3 test/e2e/device/acceptance.py test/e2e/device/plans/b-writes-testgroup.json --out <证据目录>",
+    "      --allow-writes --allow-room '朱杰、ovan、嘻嘻哈哈、哒哒哒' --allow-name 哒哒哒 --allow-name 嘻嘻哈哈",
+    "前置：设备停在测试群聊天页（第一条 pre：拉起企微 → 点会话列表第二行（本机实测坐标 480,650）→ 核对截图标题为「群聊(4)」）。",
+    "      224 族共用的 openConversationViaHome 在会话列表页上有点击受理却不导航的老问题，停在聊天页最稳。",
+    "expect 是「当前真机校准状态下应得到的结果」：204（发送人结构未校准→201001）、207/225（输入框选择器占位→201002）是如实失败，",
+    "      改了校准就把对应 expect 改成 succeeded/0。207/225 失败后会停在子页面，用 post 的 BACK 复位。"
+  ],
+  "steps": [
+    {"name": "停在测试群聊天页", "type": 306, "params": {}, "pre": [["shell", "input", "keyevent", "KEYCODE_WAKEUP"], ["shell", "monkey", "-p", "com.tencent.wework", "-c", "android.intent.category.LAUNCHER", "1"], "sleep:2.5", ["shell", "input", "tap", "480", "650"], "sleep:3"]},
+    {"name": "224 推送链接", "type": 224, "approve": true,
+     "params": {"titleList": ["朱杰、ovan、嘻嘻哈哈、哒哒哒"], "objectName": "[WT-E2E] 224 自测 <T>", "extraText": "WorkTool 端侧自测，可忽略", "fileUrl": "https://example.com/wt-e2e/<T>"}},
+    {"name": "226 撤回 224", "type": 226, "approve": true,
+     "params": {"titleList": ["朱杰、ovan、嘻嘻哈哈、哒哒哒"], "originalContent": "[WT-E2E] 224 自测 <T>\nWorkTool 端侧自测，可忽略\nhttps://example.com/wt-e2e/<T>"}},
+    {"name": "210 推送小程序", "type": 210, "approve": true,
+     "params": {"titleList": ["朱杰、ovan、嘻嘻哈哈、哒哒哒"], "objectName": "[WT-E2E] 210 自测 <T>", "extraText": "WorkTool 端侧自测，可忽略", "fileUrl": "https://example.com/wt-e2e/mp-<T>"}},
+    {"name": "226 撤回 210", "type": 226, "approve": true,
+     "params": {"titleList": ["朱杰、ovan、嘻嘻哈哈、哒哒哒"], "originalContent": "[WT-E2E] 210 自测 <T>\nWorkTool 端侧自测，可忽略\nhttps://example.com/wt-e2e/mp-<T>"}},
+    {"name": "211 推送腾讯文档", "type": 211, "approve": true,
+     "params": {"titleList": ["朱杰、ovan、嘻嘻哈哈、哒哒哒"], "objectName": "[WT-E2E] 211 自测 <T>", "extraText": "WorkTool 端侧自测，可忽略", "fileUrl": "https://example.com/wt-e2e/doc-<T>"}},
+    {"name": "226 撤回 211", "type": 226, "approve": true,
+     "params": {"titleList": ["朱杰、ovan、嘻嘻哈哈、哒哒哒"], "originalContent": "[WT-E2E] 211 自测 <T>\nWorkTool 端侧自测，可忽略\nhttps://example.com/wt-e2e/doc-<T>"}},
+    {"name": "204 引用回复", "type": 204, "approve": true,
+     "expect": {"terminal": "failed", "ec": 201001},
+     "params": {"titleList": ["朱杰、ovan、嘻嘻哈哈、哒哒哒"], "receivedName": "哒哒哒", "originalContent": "[WT-E2E] 224 自测 <T>\nWorkTool 端侧自测，可忽略\nhttps://example.com/wt-e2e/<T>", "receivedContent": "[WT-E2E] 204 引用回复自测 <T>"}},
+    {"name": "207 修改群公告", "type": 207, "approve": true,
+     "expect": {"terminal": "failed", "ec": 201002},
+     "params": {"groupName": "朱杰、ovan、嘻嘻哈哈、哒哒哒", "announcement": "[WT-E2E] 207 公告自测 <T>（不应保存）"},
+     "post": [["shell", "input", "keyevent", "KEYCODE_BACK"], "sleep:1", ["shell", "input", "keyevent", "KEYCODE_BACK"], "sleep:1"]},
+    {"name": "225 修改成员备注", "type": 225, "approve": true,
+     "expect": {"terminal": "failed", "ec": 201002},
+     "params": {"groupName": "朱杰、ovan、嘻嘻哈哈、哒哒哒", "memberName": "嘻嘻哈哈", "markName": "[WT-E2E] 备注 <T>"},
+     "post": [["shell", "input", "keyevent", "KEYCODE_BACK"], "sleep:1", ["shell", "input", "keyevent", "KEYCODE_BACK"], "sleep:1", ["shell", "input", "keyevent", "KEYCODE_BACK"], "sleep:1"]}
+  ]
+}
