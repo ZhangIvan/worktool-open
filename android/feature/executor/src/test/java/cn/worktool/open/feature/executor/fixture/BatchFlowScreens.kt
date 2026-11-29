@@ -18,7 +18,10 @@ import cn.worktool.open.feature.executor.fake.fakeNode
  * 树形与 WeworkScreenRules 内置占位选择器一一对应（同 WeworkScreens.kt 口径）。
  */
 
-/** 富气泡聊天页：气泡行 = 发送人 TextView + 正文 TextView（ith，CHAT_MESSAGE_TEXT）。
+/** 富气泡聊天页：按**企微 5.0.13(84802) 真实骨架**建行（[Wecom5ChatSkeleton]；旧夹具的
+ *  「发送人 TextView + 正文 TextView 同父兄弟」骨架与真机不符——昵称在发送者头部 ViewGroup 内，
+ *  与正文容器是叔侄关系，2026-11-29 更正）。bubbles 的 (sender, content) 建为机器人入向行
+ *  （发送者头部 j78 > 昵称，正文容器为兄弟）；正文节点 = ith（CHAT_MESSAGE_TEXT）。
  *  W7 审计 F1 标注：实机 ith 为 clickable=false/long-clickable=true；fakeNode 基建
  *  LONG_CLICK 同判 isClickable（UiNode 接缝无 isLongClickable），故可长按节点在夹具
  *  里以 clickable 表达——生产路径经手势回退不依赖该属性（见 FakeExecutorNode 注释）。 */
@@ -34,20 +37,16 @@ class RichChatFixture(
         clickable = true,
     )
 
-    /** 气泡正文节点（长按/定位锚点；定位主径=findByText，回退=CHAT_MESSAGE_TEXT 选择器 ith——W7C3b 2026-11-15）。 */
-    val bubbleNodes: List<FakeExecutorNode> = bubbles.map { (sender, content) ->
-        fakeNode(text = content, resId = "com.tencent.wework:id/ith", cls = TEXT_VIEW, clickable = true)
+    private val rows: List<Wecom5ChatSkeleton.Row> = bubbles.map { (sender, content) ->
+        Wecom5ChatSkeleton.robotRow(nickname = sender, body = content)
     }
 
-    private val messageList: FakeExecutorNode = fakeNode(cls = VIEW_GROUP, scrollable = true) {
-        bubbles.forEachIndexed { index, (sender, _) ->
-            add(
-                fakeNode(cls = VIEW_GROUP) {
-                    add(fakeNode(text = sender, cls = TEXT_VIEW))
-                    add(bubbleNodes[index])
-                },
-            )
-        }
+    /** 气泡正文节点（长按/定位锚点；定位主径=findByText，回退=CHAT_MESSAGE_TEXT 选择器 ith——W7C3b 2026-11-15）。 */
+    val bubbleNodes: List<FakeExecutorNode> = rows.map { it.textNode }
+
+    /** 消息列表（真机：ListView j62 > 行 RelativeLayout cyi > 气泡外层 ixq）。 */
+    val messageList: FakeExecutorNode = Wecom5ChatSkeleton.listView().apply {
+        rows.forEach { add(it.node) }
     }
 
     val inputNode: FakeExecutorNode? =
@@ -77,13 +76,19 @@ class RichChatFixture(
         },
     )
 
-    fun bubbleContents(): List<String?> = messageList.children.map { it.textValue }
+    /** 当前列表内全部消息文本（先序；断言用）。 */
+    fun bubbleContents(): List<String?> = messageTexts(messageList)
 
-    /** 发送生效：输入框文本落为一条消息（send 点击效果闭包调用）。 */
+    private fun messageTexts(node: FakeExecutorNode): List<String?> = buildList {
+        node.textValue?.let { add(it) }
+        node.children.forEach { addAll(messageTexts(it)) }
+    }
+
+    /** 发送生效：输入框文本落为一条**出向行**（本机消息无昵称，真实骨架）并清空输入框（send 点击效果闭包调用）。 */
     fun commitInputAsMessage() {
         val text = inputNode?.textValue
         if (!text.isNullOrBlank()) {
-            messageList.add(fakeNode(text = text, cls = TEXT_VIEW))
+            messageList.add(Wecom5ChatSkeleton.outgoingRow(body = text).node)
             inputNode?.textValue = null
         }
     }

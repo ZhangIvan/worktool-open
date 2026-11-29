@@ -151,7 +151,10 @@ class BatchTargetIsolationTest(private val type: Int) {
         }
         val report = CommandRunner(driver, pauseAfterTimeout).execute(intent(listOf("A", "B")), registry)
         assertEquals(ExecutionStatus.PAUSED, report.status)
-        assertEquals(listOf("open-A", "await-chat-A"), report.executedSteps.map { it.id })
+        // 2026-11-29 进页校准后：open 步自己会等输入框（捷径进页校验），会话页没有输入框时等待里的 sleep 先触发暂停门——
+        // open-A 记为已执行、整单 PAUSED、await-chat 不再到达；已执行步骤仍保留、open-B 仍被暂停门挡住。
+        assertEquals(listOf("open-A"), report.executedSteps.map { it.id })
+        assertNull(report.errorStepId)
         assertTrue("open-B" in report.skippedStepIds)
         assertTrue(chats.values.all { it.messageTexts().isEmpty() })
         assertTrue(sink.batches.isEmpty())
