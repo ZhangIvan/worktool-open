@@ -65,4 +65,25 @@ class Customer507ScopeBoundaryTest {
         assertTrue(sink.results.isEmpty())
         assertEquals(1, base.actionLog.count { it.startsWith("scroll(") })
     }
+
+    @Test fun realDeviceRowShape_nonClickableLabelInsideClickableRichRow_isClickedThroughTheAncestor() {
+        // 2026-11-29 真机树：5.0.13 通讯录页的「我的客户」是富行 ViewGroup lqg（clickable=true），文字节点 mid1Txt 不可点。
+        val home = HomeFixture(listOf("synthetic"))
+        val contacts = ContactsFixture(withNewFriendsEntry = false)
+        val label = fakeNode(text = "我的客户", resId = "com.tencent.wework:id/mid1Txt", cls = TEXT_VIEW, clickable = false)
+        val richRow = fakeNode(resId = "com.tencent.wework:id/lqg", cls = VIEW_GROUP, clickable = true) { add(label) }
+        contacts.screen.root.add(richRow)
+        val base = FakeUiDriver().apply {
+            show(home.screen)
+            onClick(home.screen, home.contactsTab!!) { push(contacts.screen) }
+            onClick(contacts.screen, richRow) { push(FakeScreen("customers-page", fakeNode(cls = VIEW_GROUP))) } // 进页后没有列表 → 如实失败于读取，而不是「入口不可点」
+        }
+        val sink = RecordingStructuredSink()
+        val report = CommandRunner(base, FakePauseGate()).execute(CommandIntent.GetAllFriendInfo(),
+            ExecutorRegistry.of(GetAllFriendInfoExecutor(sink, timeouts = StepTimeouts(300, 100))))
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertFalse("不得再报入口不可点", report.errorReason.orEmpty().contains("non-clickable customer section"))
+        assertTrue("点的是可点富行", base.actionLog.any { it.startsWith("click(") && it.contains("lqg") })
+        assertTrue(sink.results.isEmpty())
+    }
 }

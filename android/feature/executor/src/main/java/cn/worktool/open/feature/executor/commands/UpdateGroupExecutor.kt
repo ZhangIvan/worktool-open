@@ -101,13 +101,21 @@ class UpdateGroupExecutor(
         id = "edit-announcement",
         description = "进入群公告并修改为 ${announcement.length} 字新公告",
     ) { driver ->
-        val entry = driver.currentRoot()
-            ?.let { rules.find(it, WeworkSelectorIds.SETTINGS_ANNOUNCEMENT_ENTRY) }
-            ?: return@PlanStep StepOutcome.Failure(
-                ExecutorErrorCodes.NODE_NOT_FOUND,
-                "群设置页「群公告」入口缺失",
-            )
-        clickOrReject(driver, entry, "「群公告」入口")
+        // 2026-11-29 真机：群设置页刚打开时只看一眼找不到入口（页面晚渲染）；入口是行内不可点的文字节点 hn1，
+        // 点击目标取最近可点祖先。有界等待 + 祖先点击。
+        val entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "群设置页「群公告」入口") { root ->
+            rules.find(root, WeworkSelectorIds.SETTINGS_ANNOUNCEMENT_ENTRY)
+        } ?: return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.NODE_NOT_FOUND,
+            "群设置页「群公告」入口缺失（${timeouts.awaitNodeMs}ms 内未出现）",
+        )
+        var target = entry
+        var hops = 0
+        while (!target.isClickable && hops < 6) {
+            target = target.parent ?: break
+            hops += 1
+        }
+        clickOrReject(driver, target, "「群公告」入口")
         val input = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "公告编辑输入框") { root ->
             rules.find(root, WeworkSelectorIds.SETTINGS_ANNOUNCEMENT_INPUT)
         } ?: return@PlanStep StepOutcome.Failure(
@@ -133,13 +141,20 @@ class UpdateGroupExecutor(
         id = "edit-group-remark",
         description = "修改群备注为「$remark」",
     ) { driver ->
-        val entry = driver.currentRoot()
-            ?.let { rules.findByText(it, "群备注") }
-            ?: return@PlanStep StepOutcome.Failure(
-                ExecutorErrorCodes.NODE_NOT_FOUND,
-                "群设置页「群备注」入口缺失",
-            )
-        clickOrReject(driver, entry, "「群备注」入口")
+        // 与「群公告」同口径（2026-11-29）：有界等待 + 点最近可点祖先
+        val entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "群设置页「群备注」入口") { root ->
+            rules.findByText(root, "群备注")
+        } ?: return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.NODE_NOT_FOUND,
+            "群设置页「群备注」入口缺失（${timeouts.awaitNodeMs}ms 内未出现）",
+        )
+        var target = entry
+        var hops = 0
+        while (!target.isClickable && hops < 6) {
+            target = target.parent ?: break
+            hops += 1
+        }
+        clickOrReject(driver, target, "「群备注」入口")
         val input = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "备注编辑输入框") { root ->
             rules.find(root, WeworkSelectorIds.SETTINGS_ANNOUNCEMENT_INPUT)
         } ?: return@PlanStep StepOutcome.Failure(

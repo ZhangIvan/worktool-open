@@ -178,6 +178,40 @@ class CommonStepsEnsureHomeTest {
     }
 
     @Test
+    fun `停在通讯录 Tab-点底栏消息 Tab 切回列表再定位（不按返回）`() {
+        // 2026-11-29 真机：207 从通讯录页出发，底栏 Tab 栏在，被当成首页 → 找不到会话行
+        val home = HomeFixture(conversations = listOf("群聊(4)"))
+        val contactsPage = FakeScreen(
+            name = "contacts-tab",
+            root = fakeNode(cls = VIEW_GROUP) {
+                add(fakeNode(text = "通讯录", resId = pkg + "o6j", cls = TEXT_VIEW))
+                add(
+                    fakeNode(cls = "androidx.recyclerview.widget.RecyclerView", scrollable = true) {
+                        add(fakeNode(text = "哒哒哒", cls = TEXT_VIEW))
+                    },
+                )
+                add(
+                    fakeNode(cls = "android.widget.LinearLayout", resId = pkg + "ibe") {
+                        add(fakeNode(text = "消息", cls = TEXT_VIEW, clickable = true, bounds = NodeRect(0, 2300, 216, 2337)))
+                        home.contactsTab?.let { add(it) }
+                    },
+                )
+            },
+        )
+        val chat = chatScreen("群聊(4)")
+        val driver = FakeUiDriver(FakeClock()).apply {
+            show(home.screen)
+            push(contactsPage)
+            onClick(contactsPage, contactsPage.root.children.last().children.first()) { pop() } // 点「消息」= 回消息页
+            onClick(home.screen, home.conversationNodes.getValue("群聊(4)")) { push(chat) }
+        }
+        val outcome = CommonSteps.openConversation(rules, "群聊(4)").action(driver)
+        assertEquals(StepOutcome.Success, outcome)
+        assertEquals(chat.name, driver.current?.name)
+        assertEquals("主界面上不得按返回", 0, backs(driver))
+    }
+
+    @Test
     fun `回不到消息首页-如实失败且不点击任何东西`() {
         val driver = FakeUiDriver(FakeClock()).apply { show(groupSettingsScreen()) } // 设置页下面没有首页
         val outcome = CommonSteps.openConversation(rules, "群聊(4)").action(driver)

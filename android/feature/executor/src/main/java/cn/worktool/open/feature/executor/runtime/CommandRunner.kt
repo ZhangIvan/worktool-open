@@ -172,8 +172,11 @@ class CommandRunner(
             (driver as? QueryWindowDriverFactory)?.openQueryWindowDriver() else null
         // 2026-11-24：506（左上抽屉导航）同样 opt-in 导航沉降——抽屉展开动画期间窗口清单在
         // 变，守卫的双读观测会抛 WINDOW_CONTEXT_CHANGED 且黏性毒化整发（真机 2/5 发实证）。
+        // 2026-11-29 真机：507（底部「通讯录」Tab 切换后进「我的客户」）同样在切换动画期被守卫拒（201099，两连拒）——
+        // 一并 opt-in。502 不开：它有精细的返回配速协议（FriendListEntryNavigationTest），落定等待会打乱它；真机 502 可过。
         if (plan.commandType == cn.worktool.open.core.protocol.MessageTypes.GET_MY_INFO ||
-            plan.commandType == cn.worktool.open.core.protocol.MessageTypes.GET_CORP_LIST) {
+            plan.commandType == cn.worktool.open.core.protocol.MessageTypes.GET_CORP_LIST ||
+            plan.commandType == cn.worktool.open.core.protocol.MessageTypes.GET_ALL_FRIEND_INFO) {
             queryDriver?.prepareProfileNavigation()
         }
         if (intent.commandType == cn.worktool.open.core.protocol.MessageTypes.GET_ALL_GROUP_INFO) {

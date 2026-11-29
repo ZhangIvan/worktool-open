@@ -72,10 +72,18 @@ class GetAllFriendInfoExecutor(
             rules.findAll(root, WeworkSelectorIds.MY_CUSTOMERS_ENTRY).singleOrNull()
         } ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND,
             "507 customer entry missing or ambiguous; inline customer section is uncalibrated")
-        if (!entry.isClickable) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,
+        // 2026-11-29 真机树：5.0.13 通讯录页的「我的客户」是富行 ViewGroup lqg（clickable=true），
+        // 文字节点 mid1Txt 本身不可点——点击目标取最近可点祖先（与 openConversation 的会话行同口径）。
+        var target: UiNode = entry
+        var hops = 0
+        while (!target.isClickable && hops < 6) {
+            target = target.parent ?: break
+            hops += 1
+        }
+        if (!target.isClickable) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED,
             "507 non-clickable customer section is unsupported without calibrated region boundaries")
         // Rejection and exceptions must not silently continue reading the previous page.
-        CommonSteps.clickOrReject(driver, entry, "Customer entry")
+        CommonSteps.clickOrReject(driver, target, "Customer entry")
     }
 
     /** Reject the known enterprise region on every page. This is not positive customer identity proof. */

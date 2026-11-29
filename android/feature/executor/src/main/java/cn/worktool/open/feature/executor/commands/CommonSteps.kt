@@ -282,11 +282,17 @@ internal object CommonSteps {
      */
     internal fun ensureMessageHome(driver: UiDriver, rules: WeworkScreenRules): StepOutcome? {
         val root = driver.currentRoot() ?: return null
-        val onHome = rules.bottomBarTab(root, WeworkSelectorIds.CONTACTS_TAB) != null
         val onConversationList = findConversationListContainer(root, rules)?.let {
             rules.find(it, WeworkSelectorIds.CONVERSATION_ITEM_NAME) != null
         } == true
-        if (onHome || onConversationList) return null
+        if (onConversationList) return null
+        // 2026-11-29 真机：底栏 Tab 栏在所有主界面 Tab（消息/通讯录/工作台…）上都在——上一条指令停在通讯录页时，
+        // 只看 Tab 栏会把它当成首页，直接找会话行必然失败（207 从通讯录页出发报「搜索结果未出现」）。
+        // 主界面但不是消息页 → 点底栏「消息」Tab 切回来（不按返回：主界面上连按两次返回会退出企微）。
+        rules.bottomBarTab(root, WeworkSelectorIds.CONTACTS_TAB)?.let {
+            val messageTab = rules.bottomBarTab(root, WeworkSelectorIds.MESSAGE_TAB) ?: return null
+            return clickOrReject(driver, messageTab, "「消息」Tab（主界面非消息页）").takeIf { it is StepOutcome.Failure }
+        }
         return ChatFlowSteps.goHome(driver, rules).takeIf { it is StepOutcome.Failure }
     }
 
@@ -408,6 +414,8 @@ internal object CommonSteps {
         id = "open-contacts-tab",
         description = "切换到底部「通讯录」Tab",
     ) { driver ->
+        // 不在这里加「先回首页」：502 有一套精细的返回配速协议（FriendListEntryNavigationTest），
+        // 从子页面出发的归位由 502 自己的 return-home 步负责（2026-11-29 试过在此回首页，打乱了该协议，已回退）。
         val tab = driver.currentRoot()
             ?.let { rules.bottomBarTab(it, WeworkSelectorIds.CONTACTS_TAB) }
             ?: return@PlanStep StepOutcome.Failure(
