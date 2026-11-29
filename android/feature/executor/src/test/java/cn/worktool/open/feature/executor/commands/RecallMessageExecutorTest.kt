@@ -17,7 +17,11 @@ import cn.worktool.open.feature.executor.fake.TEXT_VIEW
 import cn.worktool.open.feature.executor.intent.CommandIntent
 import cn.worktool.open.feature.executor.risk.RiskLevel
 import cn.worktool.open.feature.executor.runtime.CommandRunner
+import cn.worktool.open.core.accessibility.tree.UiNode
+import cn.worktool.open.feature.executor.fake.FakeScreen
+import cn.worktool.open.feature.executor.fake.VIEW_GROUP
 import cn.worktool.open.feature.executor.runtime.ExecutionStatus
+import cn.worktool.open.feature.executor.runtime.UiDriver
 import cn.worktool.open.feature.executor.runtime.StepTimeouts
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -76,6 +80,56 @@ class RecallMessageExecutorTest {
         assertEquals(RiskLevel.L0, report.riskLevel)
         assertTrue("撤回提示上屏", holder.node.parent != null)
         assertTrue(sink.batches.single().second.single().succeeded)
+    }
+
+    @Test
+    fun `进页时气泡尚未渲染-有界等待后命中并撤回`() {
+        // 2026-11-29 真机：进页校验只证明输入框已出现，消息列表晚半拍才渲染；旧实现只看一眼就判「未找到」。
+        val (fake, chat, _) = world()
+        val bubble = chat.bubbleNodes.single()
+        bubble.detachFromParent()
+        var rendered = false
+        val driver = object : UiDriver by fake {
+            var locatePolls = 0
+            override fun awaitNode(timeoutMs: Long, pollIntervalMs: Long, what: String, condition: (UiNode) -> UiNode?): UiNode? =
+                fake.awaitNode(timeoutMs, pollIntervalMs, what) { root ->
+                    // 只有「等气泡」的第二次轮询前，列表才把消息渲染出来
+                    if (what.contains("待撤回") && ++locatePolls == 2 && !rendered) { chat.screen.root.add(bubble); rendered = true }
+                    condition(root)
+                }
+        }
+        val report = CommandRunner(driver, gate).execute(intent(), registry)
+        assertEquals("reason=${report.errorReason} step=${report.errorStepId}", ExecutionStatus.SUCCEEDED, report.status)
+        assertTrue("气泡必须是在等待期间才出现的", rendered)
+    }
+
+    @Test
+    fun `真机形态-点撤回后先弹确认框-点确定后撤回提示上屏`() {
+        // 2026-11-29 真机实证：企微 5.0.13 点菜单「撤回」后弹「是否撤回该条消息？」（取消/确定），不点确定不会撤回。
+        val home = HomeFixture(conversations = listOf("测试群007"))
+        val chat = RichChatFixture(title = "测试群007", bubbles = listOf("机器人" to "你好~"))
+        val menu = MessageMenuFixture(items = setOf("撤回"))
+        val confirm = FakeScreen(
+            name = "recall-confirm",
+            root = fakeNode(cls = VIEW_GROUP) {
+                add(fakeNode(text = "是否撤回该条消息？", cls = TEXT_VIEW))
+                add(fakeNode(text = "取消", cls = TEXT_VIEW, clickable = true))
+                add(fakeNode(text = "确定", cls = TEXT_VIEW, clickable = true))
+            },
+        )
+        val notice = fakeNode(text = "机器人撤回了一条消息", cls = TEXT_VIEW)
+        val driver = FakeUiDriver(clock).apply {
+            show(home.screen)
+            onClick(home.screen, home.conversationNodes.getValue("测试群007")) { push(chat.screen) }
+            onClick(chat.screen, chat.bubbleNodes.single()) { push(menu.screen) }
+            onClick(menu.screen, menu.itemNodes.getValue("撤回")) { push(confirm) }
+            onClick(confirm, confirm.root.children.first { it.textValue == "确定" }) {
+                chat.screen.root.add(notice); pop(); pop()
+            }
+        }
+        val report = CommandRunner(driver, gate).execute(intent(), ExecutorRegistry.of(RecallMessageExecutor(sink, timeouts = timeouts)))
+        assertEquals("reason=${report.errorReason} step=${report.errorStepId}", ExecutionStatus.SUCCEEDED, report.status)
+        assertTrue("提示必须上屏（点了确定才会撤回）", chat.screen.root.children.any { it === notice })
     }
 
     @Test

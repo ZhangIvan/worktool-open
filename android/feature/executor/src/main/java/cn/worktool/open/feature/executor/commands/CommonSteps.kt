@@ -53,11 +53,13 @@ internal object CommonSteps {
         fun visibleConversationItem(r: UiNode): UiNode? =
             rules.findAll(r, WeworkSelectorIds.CONVERSATION_ITEM_NAME).firstOrNull { it.isVisibleToUser != false }
         fun onHome(r: UiNode): Boolean = rules.bottomBarTab(r, WeworkSelectorIds.CONTACTS_TAB) != null
-        if (driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "会话列表就绪（可见会话项）") { r -> visibleConversationItem(r) } == null) {
-            // 等不到会话项且页面没有底栏 Tab：多半是上一条指令的抽屉没收（506 的收抽屉在守卫驱动上偶发被吞）
+        // 已在聊天页（有输入框）：本步的目标会话可能就是它，不存在「会话项就绪」——不等待、不补返回。
+        val onChat = listOfNotNull(driver.currentRoot(), driver.currentActiveRoot()).any { rules.find(it, WeworkSelectorIds.CHAT_INPUT) != null }
+        if (!onChat && driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "会话列表就绪（可见会话项）") { r -> visibleConversationItem(r) } == null) {
+            // 等不到会话项、没有底栏 Tab、也没有输入框：多半是上一条指令的抽屉没收（506 的收抽屉在守卫驱动上偶发被吞）
             // → 补一次返回再等一轮；仍没有就按既有口径往下走（滚动/搜索兜底各自如实失败）。
             val current = driver.currentRoot()
-            if (current != null && !onHome(current)) {
+            if (current != null && !onHome(current) && rules.find(current, WeworkSelectorIds.CHAT_INPUT) == null) {
                 runCatching { driver.goBack() }
                 runCatching { driver.sleep(600) }
                 driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "会话列表就绪（补一次返回后）") { r -> visibleConversationItem(r) }

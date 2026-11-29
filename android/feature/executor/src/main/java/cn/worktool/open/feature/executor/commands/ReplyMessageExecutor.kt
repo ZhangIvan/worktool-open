@@ -60,7 +60,8 @@ class ReplyMessageExecutor(
             flow.record(CommonSteps.awaitChatReady(rules, timeouts).action(driver))
         },
         flow.guardedStep("locate-quoted-$target", "按发送人「${intent.quotedSender}」+原文定位被引用消息") { driver ->
-            val bubble = driver.locateQuoted(intent)
+            // 进页后消息列表可能还没渲染：有界等待被引用消息出现（与 226 同口径）
+            val bubble = ChatFlowSteps.awaitBubble(driver, rules, intent.quotedSender, intent.quotedContent, timeouts, "被引用消息气泡")
             if (bubble == null) {
                 flow.failTarget(
                     ExecutorErrorCodes.NODE_NOT_FOUND,

@@ -57,8 +57,8 @@ class RecallMessageExecutor(
             flow.record(CommonSteps.openConversation(rules, target).action(driver))
         },
         flow.guardedStep("locate-$target", "按原文定位机器人所发待撤回消息") { driver ->
-            val bubble = driver.currentRoot()
-                ?.let { ChatFlowSteps.locateBubble(it, rules, null, intent.originalContent) }
+            // 进页后消息列表可能还没渲染：有界等待气泡出现，而不是只看一眼（2026-11-29 真机实证）
+            val bubble = ChatFlowSteps.awaitBubble(driver, rules, null, intent.originalContent, timeouts, "待撤回消息气泡")
             if (bubble == null) {
                 flow.failTarget(ExecutorErrorCodes.NODE_NOT_FOUND, "会话内未找到待撤回消息（原文长度=${intent.originalContent.length}）")
             }
@@ -84,6 +84,12 @@ class RecallMessageExecutor(
                 appeared = driver.currentRoot()?.let { rules.findTextContains(it, "撤回了一条消息") }
                 if (appeared == null) {
                     driver.currentRoot()?.let { root ->
+                        // 2026-11-29 真机实证：企微 5.0.13 点菜单「撤回」后先弹「是否撤回该条消息？」（取消/确定），
+                        // 不点确定不会撤回。确认框在就点确定，再继续等提示。
+                        if (rules.findTextContains(root, "是否撤回") != null) {
+                            rules.findByText(root, "确定")?.let { ok -> runCatching { driver.click(ok) } }
+                            return@let
+                        }
                         rules.findByText(root, "我知道了")?.let { ack ->
                             runCatching { driver.click(ack) } // 关闭说明弹窗（失败不阻断：下轮再试）
                         }

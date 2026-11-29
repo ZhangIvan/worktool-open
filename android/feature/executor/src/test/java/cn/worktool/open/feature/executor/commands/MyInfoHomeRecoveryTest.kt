@@ -30,7 +30,10 @@ class MyInfoHomeRecoveryTest {
     @Test fun nestedPageRecoversHomeBeforeOpeningProfile() {
         val driver = world(2)
         assertEquals(ExecutionStatus.SUCCEEDED, run(driver).status)
-        assertEquals(listOf("back", "back"), driver.actionLog.take(2))
+        // 2026-11-29：goHome 每次返回后先立刻判到家，没到家等界面落定（sleep 500）再按——真机上键盘收起/切页瞬间
+        // 读到旧窗口，过早再按一次会从首页退出企微。两次返回、中间一次落定等待，是预期日志。
+        assertEquals(2, driver.actionLog.count { it == "back" })
+        assertTrue(driver.actionLog.indexOf("back") < driver.actionLog.indexOf("sleep(500)"))
         assertEquals(1, sink.results.size)
     }
     @Test fun homeDoesNotNavigateBack() {

@@ -94,6 +94,20 @@ internal object ChatFlowSteps {
     }
 
     /**
+     * 等待消息气泡出现再定位（226 撤回 / 204 引用回复共用）。进页校验只证明输入框已出现，消息列表常常晚半拍
+     * 才渲染——2026-11-29 真机：226 在进页后立刻取一次根，树里已有逐字一致的正文却报「未找到待撤回消息」。
+     * 有界等待 [timeouts.awaitNodeMs]，等不到返回 null，由调用方如实失败。
+     */
+    fun awaitBubble(
+        driver: UiDriver,
+        rules: WeworkScreenRules,
+        sender: String?,
+        content: String,
+        timeouts: StepTimeouts,
+        what: String,
+    ): UiNode? = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, what) { root -> locateBubble(root, rules, sender, content) }
+
+    /**
      * 行内预览文本（2026-11-25 真机校准）：自标题向上找 ≤4 层祖先，取祖先子树内首个
      * [WeworkSelectorIds.CONVERSATION_ITEM_PREVIEW]（n45）的非空文本；找不到返回 null，
      * 由调用方回退 [siblingSenderText]。只读、不点击。
@@ -255,6 +269,9 @@ internal object ChatFlowSteps {
     /** 抽屉打开时入口按钮贴到屏幕右缘（真机 1080 宽屏实测 left=992）；大于此值即视为「抽屉打开」。 */
     private const val DRAWER_OPEN_ENTRY_MIN_LEFT = 900
 
+    /** 返回键之后等界面落定的时长（键盘收起/页面切换动画；真机实测 <400ms）。 */
+    const val HOME_SETTLE_MS = 500L
+
     /**
      * 回企微消息首页（201/283 共用）：已在首页（底部 Tab 可见）→ 空过；
      * 否则逐层返回（上限 [maxBacks]），首页仍不可见 → NODE_NOT_FOUND。
@@ -264,8 +281,15 @@ internal object ChatFlowSteps {
         rules: WeworkScreenRules,
         maxBacks: Int = 8,
     ): StepOutcome {
-        fun atHome(): Boolean =
-            driver.currentRoot()?.let { rules.bottomBarTab(it, WeworkSelectorIds.CONTACTS_TAB) != null } == true
+        // 同时看主根与活动窗口根：键盘弹出/页面切换的瞬间 currentRoot 可能还是旧窗口（IME 或右缘把手窗），
+        // 只看它会把「已经到家」判成没到家（2026-11-29 真机：发完消息后紧接着的指令 8 次返回把企微退到桌面）。
+        fun roots(): List<UiNode> = listOfNotNull(driver.currentRoot(), driver.currentActiveRoot()).distinct()
+        // 到家的两个独立凭证（2026-11-29 真机树实证）：底栏容器 ibe 里的「通讯录」Tab；首页左上角的抽屉入口 o7p
+        // 贴在左缘（抽屉打开时它缩到右缘，所以贴左缘 = 首页且抽屉关着）。两者任一命中即到家。
+        fun atHome(): Boolean = roots().any { root ->
+            rules.bottomBarTab(root, WeworkSelectorIds.CONTACTS_TAB) != null ||
+                rules.find(root, WeworkSelectorIds.DRAWER_ENTRY)?.let { it.bounds.left < DRAWER_OPEN_ENTRY_MIN_LEFT } == true
+        }
 
         if (atHome()) return StepOutcome.Success
         // 企业抽屉打开态（2026-11-29 真机树实证）：抽屉入口 o7p 从左上 [0,95][138,227] 缩到右缘 [992,95][1080,227]，
@@ -278,6 +302,10 @@ internal object ChatFlowSteps {
         while (backs < maxBacks && !atHome()) {
             if (!driver.goBack()) break
             backs++
+            // 先立刻判一次（测试替身/快速切页时省一次等待）；没到家再等界面落定后重判——
+            // 键盘收起/页面切换的瞬间读到的是旧窗口，过早再按一次返回会从首页退出企微。
+            if (atHome()) break
+            driver.sleep(HOME_SETTLE_MS)
         }
         return if (atHome()) {
             StepOutcome.Success

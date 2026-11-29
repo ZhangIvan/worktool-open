@@ -4,6 +4,7 @@
 package cn.worktool.open.feature.executor.commands
 
 import cn.worktool.open.feature.executor.exec.ExecutorErrorCodes
+import cn.worktool.open.core.accessibility.tree.UiNode
 import cn.worktool.open.feature.executor.exec.StepOutcome
 import cn.worktool.open.feature.executor.fake.EDIT_TEXT
 import cn.worktool.open.feature.executor.fake.FakeClock
@@ -14,6 +15,7 @@ import cn.worktool.open.feature.executor.fake.VIEW_GROUP
 import cn.worktool.open.core.accessibility.tree.NodeRect
 import cn.worktool.open.feature.executor.fake.fakeNode
 import cn.worktool.open.feature.executor.fixture.HomeFixture
+import cn.worktool.open.feature.executor.runtime.UiDriver
 import cn.worktool.open.feature.executor.runtime.WeworkScreenRules
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -129,6 +131,50 @@ class CommonStepsEnsureHomeTest {
         assertEquals(chat.name, driver.current?.name)
         assertEquals("不按返回，只点入口 + 会话行", 0, backs(driver))
         assertEquals(2, clicks(driver))
+    }
+
+    @Test
+    fun `已在目标聊天页-不等待会话项也不补返回-直接定位成功`() {
+        val (driver, _, chat) = world()
+        driver.push(chat) // 上一条指令（如 224 发送）结束时停在聊天页
+        val outcome = CommonSteps.openConversation(rules, "群聊(4)").action(driver)
+        assertEquals(StepOutcome.Success, outcome)
+        assertEquals(chat.name, driver.current?.name)
+        assertEquals("回列表只按一次返回；聊天页没有会话项，不得再补一次返回", 1, backs(driver))
+        assertEquals("重进会话只点一次会话行", 1, clicks(driver))
+    }
+
+    @Test
+    fun `回不到首页时按满有界次数后如实失败（不会更多）`() {
+        val driver = FakeUiDriver(FakeClock()).apply { // 三层都不像首页：按满 3 次后停
+            show(groupSettingsScreen()); push(groupSettingsScreen()); push(groupSettingsScreen())
+        }
+        val outcome = ChatFlowSteps.goHome(driver, rules, maxBacks = 3)
+        assertTrue("$outcome", outcome is StepOutcome.Failure)
+        assertEquals(3, backs(driver))
+    }
+
+    @Test
+    fun `底栏 Tab 不可见但抽屉入口贴左缘-也判到家不按返回`() {
+        // 首页的第二个到家凭证：抽屉入口 o7p 贴左缘（真机树 [0,95][138,227]）；底栏形态漂移时兜底
+        val home = HomeFixture(conversations = listOf("群聊(4)"), withContactsTab = false)
+        home.screen.root.add(fakeNode(resId = pkg + "o7p", cls = TEXT_VIEW, clickable = true, bounds = NodeRect(0, 95, 138, 227)))
+        val driver = FakeUiDriver(FakeClock()).apply { show(home.screen) }
+        assertEquals(StepOutcome.Success, ChatFlowSteps.goHome(driver, rules))
+        assertEquals(0, backs(driver))
+    }
+
+    @Test
+    fun `键盘弹出时活动窗口是输入法-主根已到家即判到家`() {
+        // currentActiveRoot 返回 IME 窗口（不是企微），currentRoot 已是首页 → 必须判到家、不按返回
+        val home = HomeFixture(conversations = listOf("群聊(4)"))
+        val ime = fakeNode(cls = "android.inputmethodservice.SoftInputWindow") { add(fakeNode(text = "a", cls = TEXT_VIEW)) } // 形态上像输入法窗口：没有任何企微节点
+        val fake = FakeUiDriver(FakeClock()).apply { show(home.screen) }
+        val driver = object : UiDriver by fake {
+            override fun currentActiveRoot(): UiNode? = ime
+        }
+        assertEquals(StepOutcome.Success, ChatFlowSteps.goHome(driver, rules))
+        assertEquals(0, backs(fake))
     }
 
     @Test
