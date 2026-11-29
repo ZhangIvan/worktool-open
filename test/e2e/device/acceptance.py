@@ -63,15 +63,27 @@ class Client:
                     raw = r.read()
                 return json.loads(raw) if raw else {}
             except urllib.error.HTTPError as e:
-                if e.code in (502, 503, 504, 429):
+                if e.code in (502, 503, 504, 429):  # 瞬时（主机过载/管线持久状态未确认/限速）：退避后重试
                     last = e
-                    time.sleep(5 * (k + 1))
+                    time.sleep(6 * (k + 1))
                     continue
-                raise
+                body = ""
+                try:
+                    body = e.read().decode("utf-8", "replace")
+                except Exception:
+                    pass
+                return {"__http": e.code, "__body": body[:400]}
             except OSError as e:  # 主机过载/握手超时：有界重试
                 last = e
                 time.sleep(5 * (k + 1))
-        raise last
+        if isinstance(last, urllib.error.HTTPError):
+            body = ""
+            try:
+                body = last.read().decode("utf-8", "replace")
+            except Exception:
+                pass
+            return {"__http": last.code, "__body": body[:400]}
+        return {"__http": 0, "__body": repr(last)[:400]}
 
     def device(self, dev):
         d = self.api("/api/v1/admin/devices")
@@ -83,6 +95,14 @@ class Client:
     def submit(self, dev, typ, params, approve, reason):
         body = {"target": dev, "type": typ, "params": dict(params, type=typ)}
         r = self.api("/api/v1/admin/commands", "POST", body)
+        # FR-53 全局熔断：open 持续 60s，之后 half-open 放行试探提交（连续成功即闭合）。前面失败多了会触发——
+        # 这是服务端的保护，不是本条指令的问题：等一个冷却周期再试，最多 3 次。
+        for _ in range(3):
+            if not (isinstance(r, dict) and r.get("__http") == 503 and "CIRCUIT_OPEN" in str(r.get("__body"))):
+                break
+            log("  全局熔断 open，等 65s 后重试")
+            time.sleep(65)
+            r = self.api("/api/v1/admin/commands", "POST", body)
         if isinstance(r, dict) and r.get("state") == "awaiting_approval" and approve and self.approver:
             aid = r.get("approvalId")
             self.api(f"/api/v1/admin/approvals/{aid}/decision", "POST",
@@ -228,8 +248,11 @@ def main():
         r = cli.submit(dev, int(s["type"]), params, bool(s.get("approve")), f"acceptance: {os.path.basename(args.plan)} / {name}")
         cid = (r or {}).get("commandId") or (r or {}).get("id") if isinstance(r, dict) else None
         if not cid:
-            res = {"terminal": "submit_failed", "ec": None, "state": (r or {}).get("state") if isinstance(r, dict) else str(r)[:80],
-                   "reason": (r or {}).get("message") if isinstance(r, dict) else "", "doc": {"submit": r}}
+            # 下发失败如实记录（状态码 + 响应体），不中断整批；重试已在 Client.api 内做过有界退避
+            res = {"terminal": "submit_failed", "ec": None,
+                   "state": f"http {(r or {}).get('__http')}" if isinstance(r, dict) and "__http" in r else ((r or {}).get("state") if isinstance(r, dict) else str(r)[:80]),
+                   "reason": ((r or {}).get("__body") or (r or {}).get("message") or (r or {}).get("error") or "") if isinstance(r, dict) else str(r),
+                   "doc": {"submit": r}}
         elif isinstance(r, dict) and r.get("state") == "awaiting_approval":
             res = {"terminal": "awaiting_approval", "ec": None, "state": "awaiting_approval", "reason": "未决议（步骤未开 approve 或缺 WT_APT）", "doc": {"submit": r}}
         else:
