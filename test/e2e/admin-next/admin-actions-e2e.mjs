@@ -12,6 +12,11 @@
 //   + N 通讯加密开关 (2026-11-28): real click 开启/关闭 on the settings page, proven by GET /settings + the audit
 //     trail AND by real v2 WebSocket sessions opened from this script (accepted when off, refused with
 //     "encryption policy unavailable or unmet" when on), then restored to off.
+//   + F SR-11 外链资源域名白名单 (2026-11-29, R15-FILE-DOMAIN): on the settings page type two domains, really click
+//     「保存白名单」(= PUT /settings/file-domains, whole-list replace), read the server back (list + audit), remove one line
+//     and save again, an invalid domain (https://…) is flagged inline and the save is disabled while a direct PUT proves
+//     the server's own 400 + zero write; finally a fileUrl command submitted through the API is queued while the domain is
+//     registered and refused with FILE_DOMAIN_NOT_ALLOWED after the list is cleared (restored to empty).
 //
 // Preconditions are created through the public API, not through the UI under test: a never-connecting device is paired
 // through POST /api/v2/pair (so the device ledger has a row and the pages get a target scope), queued commands are
@@ -45,6 +50,7 @@ const P = {
   queue: pathOf('queue'), queueClears: pathOf('queue/clears'), approvals: pathOf('approvals'), cronJobs: pathOf('cron-jobs'),
   batches: pathOf('batches'), callbacks: pathOf('callbacks'), execLogs: pathOf('logs/executions'), auditLogs: pathOf('logs/audit'),
   tokens: pathOf('tokens'), settings: pathOf('settings'), observations: pathOf('message-observations'),
+  fileDomains: pathOf('settings/file-domains'),
 };
 log('routes: ' + Object.entries(ROUTES).map(([k, v]) => k + '=' + v).join(' '));
 log('api base: ' + B);
@@ -196,7 +202,11 @@ try {
   await waitUntil(async () => (await page.locator('tbody tr').count()) === 3, 15000);
   let qt = await text();
   check('Q1 队列页列出这 3 条排队指令(列表键 queue;此前读 rows → 表格恒空)', qids.every((id) => qt.includes(id.slice(0, 10))) && (await page.locator('tbody tr').count()) === 3, `rows=${await page.locator('tbody tr').count()}`);
-  check('Q1b 页头显示设备作用域,清空按钮可用', new RegExp(DEV.slice(0, 12)).test(qt) && (await page.locator('button', { hasText: '清空队列' }).isEnabled()));
+  // 设备作用域(舰队列表 → target)晚于队列表到达:等到页头出现作用域且按钮真正可点再断言(2026-11-29 实测
+  // 第二轮紧跟行数就断言会抢在作用域解析前读到 disabled → 假红;首轮同一代码是绿的)。
+  const qScopeOk = await waitUntil(async () => new RegExp(DEV.slice(0, 12)).test(await text()) && (await page.locator('button', { hasText: '清空队列' }).isEnabled()), 15000);
+  qt = await text();
+  check('Q1b 页头显示设备作用域,清空按钮可用', qScopeOk === true && new RegExp(DEV.slice(0, 12)).test(qt) && (await page.locator('button', { hasText: '清空队列' }).isEnabled()));
   await shot('02-queue');
   const third = qids[2];
   await clickAwait(rowFor(third.slice(0, 10)).locator('button', { hasText: '插队' }), /已请求插队/);
@@ -425,6 +435,70 @@ try {
     /已请求关闭加密/.test(offToast) && encOff?.enabled === false && encOff?.enforced === false && aOff?.detail === 'encryption_required=0', `${offToast} || ${JSON.stringify(encOff || {})} audit=${JSON.stringify(aOff ?? {})}`);
   const probeOff2 = await v2Probe(ENC, encToken, (await newSession()).wsPath, 0, false, encTokenVersion);
   check('N6 切回后:无 AES-GCM 能力的会话 hello 再次被接受(hello_ack)——开关可逆,不把测试值留在库里', probeOff2.helloAck === true && encOff?.enabled === false, JSON.stringify(probeOff2));
+
+  // ==================================================================================================
+  // F. SR-11 外链资源域名白名单(R15-FILE-DOMAIN):此前只有表、没有管理面——生产上带 fileUrl 的指令全拒且无法放行。
+  //    设置页「外链资源域名白名单」块:逐行输入 → 真点「保存白名单」= PUT /settings/file-domains 整体替换(幂等)
+  //    → 服务端 GET 读回 + 审计 file_domain_allowlist;删一行再保存(确认弹窗)→ 读回;非法域名(含 https://)界面
+  //    即时标红并禁用保存,直接 PUT 证明服务端自己的 400 零写入;最后经接口提交带 fileUrl 的 218:登记时入队、
+  //    清空后 403 FILE_DOMAIN_NOT_ALLOWED——证明门真的随这张表放行/拒收。结束时白名单为空(还原)。
+  // ==================================================================================================
+  const FD = P.fileDomains;
+  const fdGet = async () => (await api(FD)).json ?? {};
+  const fdAudit = async () => (await api(P.auditLogs + '?kind=file_domain_allowlist')).json?.entries ?? [];
+  const fdSubmit = (fileUrl) => api(P.commands, 'POST', { target: DEV, type: 218, params: { type: 218, objectName: 'e2e.pdf', fileUrl, fileType: 'pdf' } });
+  await go(ROUTES.Settings);
+  const fdPanel = page.locator('[data-testid="file-domains-panel"]');
+  await waitUntil(async () => /\/64/.test(await fdPanel.locator('[data-testid="file-domains-count"]').innerText()), 12000);
+  const fd0 = await fdGet();
+  const fdAudit0 = (await fdAudit()).length;
+  check('F0 基线:服务端 GET /settings/file-domains 可读且为空数组,设置页块计数与服务端一致',
+    Array.isArray(fd0.domains) && new RegExp(`^${fd0.domains.length}/64$`).test(await fdPanel.locator('[data-testid="file-domains-count"]').innerText()), JSON.stringify(fd0));
+  const D1 = 'e2e-cdn.example.com', D2 = 'e2e-static.example.net';
+  // 大写 + 首尾空白:界面逐行 trim/小写后提交(服务端保持严格,只收小写)。
+  await fdPanel.locator('[data-testid="file-domains-text"]').fill(`${D2}\n  ${D1.toUpperCase()}  \n\n`);
+  const fdToast1 = await clickAwait(fdPanel.locator('[data-testid="file-domains-save"]'), /白名单已保存|白名单无变化|未保存|HTTP/);
+  const fd1 = await waitUntil(async () => { const x = await fdGet(); return (x.domains ?? []).length === 2 ? x : ''; }, 8000);
+  const fdDomains1 = (fd1.domains ?? []).map((d) => d.domain);
+  // 界面表格随 refresh() 异步重绘:等到 2 行且含该域名再断言(此前紧跟服务端读回就数行 → 竞态)。
+  const fdUi1 = await waitUntil(async () => (await fdPanel.locator('[data-testid="file-domains-table"] tbody tr').count()) === 2 && /e2e-cdn\.example\.com/.test(await fdPanel.locator('[data-testid="file-domains-table"]').innerText()), 12000);
+  check('F1 填两行域名 → 真点「保存白名单」→ 服务端 GET 读回恰为两域名(按域名排序、已小写、addedBy=admin、addedAtMs>0),界面表格列出',
+    /白名单已保存\(新增 2,移除 0\)/.test(fdToast1) && fdDomains1.join() === [D1, D2].sort().join() && fd1.domains.every((d) => d.addedBy === 'admin' && d.addedAtMs > 0) && fdUi1 === true,
+    fdToast1 + ' || ' + JSON.stringify(fd1) + (fdUi1 ? '' : ' || 表格未跟上 rows=' + (await fdPanel.locator('[data-testid="file-domains-table"] tbody tr').count())));
+  const fdA1 = await fdAudit();
+  const fdA1d = fdA1[0] ? JSON.parse(fdA1[0].detail) : null;
+  check('F1b 审计 file_domain_allowlist 落一行(subject=domains;detail 含 added 两域名/removed 空/actor=admin/管理令牌派生 by)',
+    fdA1.length === fdAudit0 + 1 && fdA1[0].subject === 'domains' && (fdA1d.added ?? []).length === 2 && (fdA1d.removed ?? []).length === 0 && fdA1d.actor === 'admin' && /^admin-token:[0-9a-f]{16}/.test(fdA1d.by ?? ''), JSON.stringify(fdA1[0] ?? {}));
+  await shot('10c-file-domains');
+  // 删一行再保存:有移除 → confirm()(脚本 dialog 处理器一律接受)。
+  await waitUntil(async () => (await fdPanel.locator('[data-testid="file-domains-text"]').inputValue()).split('\n').filter(Boolean).length === 2, 12000);
+  await fdPanel.locator('[data-testid="file-domains-text"]').fill(`${D1}\n`);
+  const fdToast2 = await clickAwait(fdPanel.locator('[data-testid="file-domains-save"]'), /白名单已保存|白名单无变化|未保存|HTTP/);
+  const fd2 = await waitUntil(async () => { const x = await fdGet(); return (x.domains ?? []).length === 1 ? x : ''; }, 8000);
+  const fdA2d = JSON.parse(((await fdAudit())[0] ?? {}).detail ?? '{}');
+  const fdUi2 = await waitUntil(async () => (await fdPanel.locator('[data-testid="file-domains-table"] tbody tr').count()) === 1, 12000);
+  check('F2 删一行再保存(确认弹窗)→ 服务端读回只剩该域名;界面表格 1 行;审计 removed=[被删域名]',
+    /白名单已保存\(新增 0,移除 1\)/.test(fdToast2) && fd2.domains[0].domain === D1 && fdUi2 === true && (fdA2d.removed ?? []).join() === D2, fdToast2 + ' || ' + JSON.stringify(fd2) + ' audit=' + JSON.stringify(fdA2d));
+  // 非法域名(含 https://):界面即时标红、保存禁用(不发请求);绕过界面直接 PUT → 服务端 400 且零写入。
+  await fdPanel.locator('[data-testid="file-domains-text"]').fill(`${D1}\nhttps://bad.example.com/x.pdf`);
+  const fdErr = await fdPanel.locator('[data-testid="file-domains-errors"]').innerText();
+  check('F3 非法域名(含 https://):界面标出第 2 行原因并禁用「保存白名单」,服务端列表不变',
+    /第 2 行「https:\/\/bad\.example\.com\/x\.pdf」/.test(fdErr) && /小写域名/.test(fdErr) && await fdPanel.locator('[data-testid="file-domains-save"]').isDisabled() && (await fdGet()).domains.length === 1, fdErr.slice(0, 160));
+  const fdBad = await api(FD, 'PUT', { domains: [D1, 'https://bad.example.com/x.pdf'] });
+  check('F3b 绕过界面直接 PUT 非法域名 → 服务端 400 INVALID_FILE_DOMAIN 且零写入(列表不变、无新审计)',
+    fdBad.status === 400 && fdBad.json?.error === 'INVALID_FILE_DOMAIN' && (await fdGet()).domains.length === 1 && (await fdAudit()).length === fdAudit0 + 2, `${fdBad.status} ${fdBad.text.slice(0, 120)}`);
+  await fdPanel.locator('[data-testid="file-domains-reset"]').click();
+  // 门随表放行/拒收:经接口提交带 fileUrl 的 218(同一条 scheduler.Submit 管线)。
+  const fdPass = await fdSubmit(`https://${D1}/e2e.pdf`);
+  check('F4 域名在表:经接口提交带该 fileUrl 的 218 → 201 queued(门按表放行,不是假阳性)',
+    fdPass.status === 201 && fdPass.json?.state === 'queued', `${fdPass.status} ${fdPass.text.slice(0, 120)}`);
+  await fdPanel.locator('[data-testid="file-domains-text"]').fill('');
+  const fdToast3 = await clickAwait(fdPanel.locator('[data-testid="file-domains-save"]'), /白名单已保存|白名单无变化|未保存|HTTP/);
+  const fd3 = await waitUntil(async () => { const x = await fdGet(); return (x.domains ?? []).length === 0 ? x : ''; }, 8000);
+  const fdUi3 = await waitUntil(async () => /尚未登记任何域名/.test(await fdPanel.locator('[data-testid="file-domains-table"]').innerText()), 12000);
+  const fdDeny = await fdSubmit(`https://${D1}/e2e-2.pdf`);
+  check('F5 清空(空文本框保存,确认弹窗)→ 服务端读回 [],界面回空态;再提交同域 fileUrl → 403 FILE_DOMAIN_NOT_ALLOWED(表空即全拒;白名单还原为空)',
+    /白名单已保存\(新增 0,移除 1\)/.test(fdToast3) && fd3.domains.length === 0 && fdUi3 === true && fdDeny.status === 403 && fdDeny.json?.error === 'FILE_DOMAIN_NOT_ALLOWED', fdToast3 + ' || ' + `${fdDeny.status} ${fdDeny.text.slice(0, 120)}`);
 
   // ==================================================================================================
   // A. approvals: the approver must see which command is being approved; reject path through the UI

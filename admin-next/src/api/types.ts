@@ -316,6 +316,14 @@ export interface SettingsSnapshot {
   [k: string]: unknown
 }
 
+/** SR-11 外链资源域名白名单行(server/internal/admin/file_domains.go fileDomainItem);
+ * GET /settings/file-domains 按域名排序,空列表为 []。 */
+export interface FileDomainRow {
+  domain: string
+  addedBy?: string
+  addedAtMs?: number
+}
+
 /** GET /message-observations/grants/context?target=(message_capture.go CaptureApprovalContext)。 */
 export interface CaptureGrantContext {
   target?: string

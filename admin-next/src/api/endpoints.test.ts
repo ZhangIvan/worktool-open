@@ -9,12 +9,37 @@ vi.mock('./client', () => ({
 }))
 
 import { api } from './client'
-import { getCommandDetail } from './endpoints'
+import { getCommandDetail, getFileDomains, putFileDomains } from './endpoints'
 
 const apiMock = vi.mocked(api)
 
 beforeEach(() => {
   apiMock.mockReset()
+})
+
+describe('SR-11 外链域名白名单端点:请求形状(契约 = file_domains.go)', () => {
+  it('getFileDomains:GET /settings/file-domains,无选项(默认 GET、无 body)', async () => {
+    apiMock.mockResolvedValueOnce({ domains: [{ domain: 'a.com', addedBy: 'admin', addedAtMs: 1 }], count: 1 })
+    await expect(getFileDomains()).resolves.toMatchObject({ count: 1 })
+    expect(apiMock).toHaveBeenCalledWith('/api/v1/admin/settings/file-domains')
+  })
+
+  it('putFileDomains:PUT /settings/file-domains,体恰为 {domains:[…]}(服务端 DisallowUnknownFields;空数组 = 清空)', async () => {
+    apiMock.mockResolvedValueOnce({ domains: [], count: 0, changed: true, added: [], removed: ['a.com'] })
+    const r = await putFileDomains(['a.com', 'b.net'])
+    expect(apiMock).toHaveBeenCalledWith('/api/v1/admin/settings/file-domains', {
+      method: 'PUT',
+      body: { domains: ['a.com', 'b.net'] },
+    })
+    expect(r).toMatchObject({ changed: true, removed: ['a.com'] })
+    await putFileDomains([])
+    expect(apiMock).toHaveBeenLastCalledWith('/api/v1/admin/settings/file-domains', { method: 'PUT', body: { domains: [] } })
+  })
+
+  it('服务端 400 INVALID_FILE_DOMAIN 原样抛出(ApiError 不被吞),界面据此提示', async () => {
+    apiMock.mockRejectedValueOnce(new Error('第 1 项 "https://x" 非法:须为小写域名'))
+    await expect(putFileDomains(['https://x'])).rejects.toThrow(/非法/)
+  })
 })
 
 describe('getCommandDetail:嵌套响应拍平', () => {

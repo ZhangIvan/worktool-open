@@ -92,6 +92,22 @@ bash run-admin-actions-e2e.sh <repo> <server-bin> <pw-dir> <tmpfs 工作目录> 
 `=0`，无能力会话再次被接受。原值是关，跑完仍是关。WebSocket 跑在页面里而不是 Node：服务端 `closeWith` 只写关闭帧、
 靠对端断开（Android/OkHttp 会断），Node 自带的 WebSocket 要等服务端断 TCP 才派发 `close`，拿不到关闭码。
 
+### F 段：SR-11 外链资源域名白名单（admin-actions-e2e.mjs，2026-11-29，R15-FILE-DOMAIN）
+
+它是什么：设置页「外链资源域名白名单(SR-11)」块 = `GET/PUT /settings/file-domains`（`file_domains.go`）。PUT 为**整体替换**
+（幂等；缺席的删、新增的以 `admin` 登记；相同不写），有变更落审计 `file_domain_allowlist`；非法域名 400
+`INVALID_FILE_DOMAIN` 且零写入。调度器对含 `fileUrl` 的指令按此表放行/拒收（`guard.go checkFileURLDomains`，
+默认零域全拒）——此前这张表没有任何管理面，生产上带 `fileUrl` 的指令全拒且无法放行。
+
+验法：F0–F5 共 8 例，全部真点 + 服务端读回。填两行（含大写与首尾空白，界面 trim/小写）→ 真点「保存白名单」→
+`GET` 读回恰两域名（排序、`addedBy=admin`、`addedAtMs>0`）且界面表格 2 行；审计一行（subject=`domains`，detail
+`added` 两域名、`by=admin-token:…`）；删一行再保存（确认弹窗）→ 读回 1 行、审计 `removed=[被删]`；填
+`https://bad.example.com/x.pdf` → 界面标出第 2 行原因并禁用保存、服务端列表不变；绕过界面直接 PUT → 服务端 400
+`INVALID_FILE_DOMAIN`、列表不变、无新审计；经接口提交带已登记域 `fileUrl` 的 218 → 201 queued；清空（确认弹窗）→
+读回 `[]`、界面回空态，再提交同域 → 403 `FILE_DOMAIN_NOT_ALLOWED`。白名单跑完为空（还原）。首跑 93/94 的那一例
+（F1）是断言紧跟服务端读回就数界面表格行数的竞态，已改为等表格重绘；同日第二轮还抓到既有 Q1b 的作用域解析竞态
+（队列页「清空队列」在作用域到达前是 disabled），同样改为等待——两轮连跑 94/94。
+
 ### 采集启用态：admin-capture-e2e.mjs（2026-11-28）
 
 ```bash

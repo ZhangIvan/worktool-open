@@ -20,6 +20,7 @@ import type {
   CronJob,
   Device,
   ExecutionLogRow,
+  FileDomainRow,
   GuardSettingsBody,
   Loose,
   Overview,
@@ -235,6 +236,22 @@ export const putEncryptionSettings = (body: { enabled: boolean }) =>
   api<Loose>(`${B}/settings/encryption`, { method: 'PUT', body })
 export const putEventCallbackSettings = (body: Loose) =>
   api<Loose>(`${B}/settings/event-callbacks`, { method: 'PUT', body })
+/**
+ * SR-11 外链资源域名白名单(file_domains.go handleFileDomainsList):按域名排序;空列表 = []。
+ * 调度器对含 fileUrl 的指令(224/210/211/218/208/209…)校验域名 ∈ 此表,默认零域全拒
+ * (FILE_DOMAIN_NOT_ALLOWED),精确或子域匹配。
+ */
+export const getFileDomains = () => api<{ domains: FileDomainRow[]; count?: number }>(`${B}/settings/file-domains`)
+/**
+ * PUT /settings/file-domains {domains}:**整体替换**(幂等)——缺席的域名被移除,新增的以 admin
+ * 身份登记;相同则不写。非法域名(含 https://、端口、路径、大写)服务端 400 INVALID_FILE_DOMAIN,
+ * 且一个字节都不写。响应回传完整列表 + changed/added/removed。
+ */
+export const putFileDomains = (domains: string[]) =>
+  api<{ domains: FileDomainRow[]; count?: number; changed?: boolean; added?: string[]; removed?: string[] }>(
+    `${B}/settings/file-domains`,
+    { method: 'PUT', body: { domains } },
+  )
 export const resetBreaker = () => api<Loose>(`${B}/breaker/reset`, { method: 'POST' })
 export const putBreakerSettings = (body: Loose) =>
   api<Loose>(`${B}/settings/breaker`, { method: 'PUT', body })
