@@ -326,16 +326,16 @@ BRANCH 2620 / 3193 = **82.1%**（原 2350 / 3193）。`core:protocol` 用例 351
 - **514 / 510 不纳入 v0.1.0**（依赖的注册表开关与管理台提交有组合冲突，产品层未解耦）。
 - **v0.1.0 不带 283**（§8.3）。
 
-### 8.5 候选发布件（APK 构建 HEAD `da34a40`，服务端两件沿用 `b8ba6ef`，2026-11-29 晚）
+### 8.5 候选发布件（全部构建自 HEAD `b2dd27a`，2026-11-30 凌晨）
 
 | 件（`local-private/build/`） | sha256 | 说明 |
 |------------------------------|--------|------|
-| `release/worktool-open-server-b8ba6ef-linux-amd64.tar.gz` | `07d092a5d70dc9e26cff36575a9bd7cf6fd8d5ead42bca50e6355425a1dc6373` | Linux 部署包。服务端与管理台代码自 `b8ba6ef` 起未变（今晚只改执行端与测试脚本），件仍对应当前 HEAD |
-| `release/wtos-windows-amd64-b8ba6ef.exe` | `56cfa5cf9663528679298891e153401c8310640369d54e45759c7ff0395ed6a8` | Windows 单文件（同上） |
-| `app-release-signed-da34a40.apk` | `8a872fd66f847309f6b15a86956280d015780495ea37aaba243962da920a10c6` | 正式密钥签名，v2 + v3，证书指纹 `8d3aab9f…13ab`；零 lab 内容；正式包 dex 中采集档案提供者 0 处；含今晚执行端修复（消息列表晚渲染等待、撤回确认弹窗、回首页落定+双到家凭证、204 发送人结构、进页校验） |
+| `release/worktool-open-server-b2dd27a-linux-amd64.tar.gz` | `2576ae810e57dff0ec3fb2064b16e93583d438513fce175ea76ed11e764243c2` | Linux 部署包：服务端 + `wt-backup` + 管理台前端（含域名白名单设置块）+ 部署脚本 + `REVISION`。干净浅克隆产出，部署包自测通过 |
+| `release/wtos-windows-amd64-b2dd27a.exe` | `367adcffaed07aeb09aa69023021824a697a1e47e5e5f09fffe8ea16b923364f` | Windows 单文件 |
+| `app-release-signed-b2dd27a.apk` | `1f26b153edcbd99e866efc9c72e554d264759a1deda2227e12ddfed591894607` | 正式密钥签名，v2 + v3，证书指纹 `8d3aab9f…13ab`；零 lab 内容；正式包 dex 中采集档案提供者 0 处；含 11-29/30 全部执行端修复 |
 
-相对 11-29 下午 `b8ba6ef` 的 APK：执行端 `d1a1000` 等（见 §R15-MATRIX 11-29 晚）。仍未注入版本号（未打标签）。
-真机验收以同源 lab 验收包 `19535831` 完成（与 release APK 同一源码树）。早先的三件已删除。
+仍未注入版本号（未打标签）。本 HEAD 上的真跑：服务端 admin 包 + 全仓 build/vet；executor 1013 例 0 失败；admin-next 164 例 +
+动作 E2E 94/94（含 F0–F5）+ 采集 E2E 30/30；真机指令见 R15-MATRIX。早先的三件已删除。
 
 ## 9. 采集真机验收：进展、真因与待决（2026-11-26 晚，用户已授权）
 
