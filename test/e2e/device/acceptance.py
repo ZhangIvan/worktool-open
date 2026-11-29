@@ -177,8 +177,8 @@ def main():
     ap.add_argument("--adb", default=os.environ.get("WT_ADB", "adb"))
     ap.add_argument("--poll-max", type=int, default=330)
     ap.add_argument("--dry-run", action="store_true", help="只做安全检查与计划展开，不下发")
-    ap.add_argument("--from", type=int, default=1, help="从第几步开始（1 起；单次调用有时限时分段跑）")
-    ap.add_argument("--to", type=int, default=0, help="跑到第几步（含）；0 = 到最后")
+    ap.add_argument("--from", dest="step_from", type=int, default=1, help="从第几步开始（1 起；单次调用有时限时分段跑）")
+    ap.add_argument("--to", dest="step_to", type=int, default=0, help="跑到第几步（含）；0 = 到最后")
     args = ap.parse_args()
 
     base = os.environ.get("WT_BASE")
@@ -189,7 +189,7 @@ def main():
     plan = json.load(open(args.plan, encoding="utf-8"))
     steps = plan["steps"]
     total = len(steps)
-    steps = steps[args.from - 1:(args.to if args.to else total)]
+    steps = steps[args.step_from - 1:(args.step_to if args.step_to else total)]
     if not steps:
         raise SystemExit(f"--from/--to 选不到任何步骤（计划共 {total} 步）")
     for s in steps:
@@ -197,7 +197,7 @@ def main():
     stamp = datetime.datetime.now().strftime("%m%d-%H%M%S")
     out = os.path.abspath(args.out)
     os.makedirs(os.path.join(out, "receipts"), exist_ok=True)
-    print(f"计划 {os.path.basename(args.plan)}：第 {args.from}~{args.from + len(steps) - 1}/{total} 步，<T>={stamp}")
+    print(f"计划 {os.path.basename(args.plan)}：第 {args.step_from}~{args.step_from + len(steps) - 1}/{total} 步，<T>={stamp}")
     if args.dry_run:
         for s in steps:
             print("  ", s["type"], json.dumps(render(s.get("params", {}), stamp), ensure_ascii=False)[:140], "→", s.get("expect", {"terminal": "succeeded", "ec": 0}))
@@ -219,7 +219,7 @@ def main():
         raise SystemExit("设备处于暂停态：先在设备悬浮窗点「恢复」，再跑")
 
     rows, all_ok = [], True
-    for i, s in enumerate(steps, args.from):
+    for i, s in enumerate(steps, args.step_from):
         name = s.get("name") or f"{s['type']}"
         expect = s.get("expect") or {"terminal": "succeeded", "ec": 0}
         params = render(s.get("params", {}), stamp)
