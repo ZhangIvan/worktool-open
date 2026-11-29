@@ -43,6 +43,10 @@ internal object CommonSteps {
         id = stepId,
         description = "在会话列表定位会话「$conversationName」并点击进入聊天页（含正反向滚动搜索与搜索框兜底）",
     ) { driver ->
+        // 2026-11-29 真机实证（B 批回归）：上一条指令可能停在群设置页（512/515/214 读完成员不回列表）
+        // 或企业抽屉（506 读完不收）——本步若直接在当前页面找会话，必然落到搜索兜底并报「消息 Tab 缺失」。
+        // 先确认在消息首页：抽屉打开→收抽屉；既无底栏 Tab 又无会话列表容器→逐层返回；回不到首页如实失败。
+        ensureMessageHome(driver, rules).let { home -> if (home is StepOutcome.Failure) return@PlanStep home }
         val root = driver.currentRoot()
             ?: return@PlanStep StepOutcome.Failure(
                 ExecutorErrorCodes.NODE_NOT_FOUND,
@@ -232,6 +236,47 @@ internal object CommonSteps {
      * 容器（rules.find 按 CONVERSATION_ITEM_NAME 探测子树）；无会话项命中时退回
      * 首个可滚动节点（旧口径兜底）。防先序更前的横幅/页签等无关可滚动容器劫持。
      */
+    /**
+     * 进会话前的首页确认（2026-11-29）：
+     * - 企业抽屉打开（抽屉企业列表容器可见）→ 返回一次收抽屉（抽屉盖住会话列表；底栏 Tab 在树里仍可能可见，
+     *   只看 Tab 会误判「已在首页」）；
+     * - 已在首页（底栏「通讯录」Tab 可见）或当前页面本身就是带会话项的列表 → 不动（既有口径，零多余动作）；
+     * - 其它页面（群设置页、聊天页、搜索页…）→ [ChatFlowSteps.goHome] 逐层返回；回不到首页 → 如实失败。
+     * 返回 null = 可以继续在本步定位会话。
+     */
+    internal fun ensureMessageHome(driver: UiDriver, rules: WeworkScreenRules): StepOutcome? {
+        val root = driver.currentRoot() ?: return null
+        if (rules.find(root, WeworkSelectorIds.CORP_LIST_CONTAINER) != null) {
+            if (!driver.goBack()) {
+                return StepOutcome.Failure(ExecutorErrorCodes.ACTION_REJECTED, "企业抽屉打开且返回键被拒，无法回到会话列表")
+            }
+            return null
+        }
+        val onHome = rules.bottomBarTab(root, WeworkSelectorIds.CONTACTS_TAB) != null
+        val onConversationList = findConversationListContainer(root, rules)?.let {
+            rules.find(it, WeworkSelectorIds.CONVERSATION_ITEM_NAME) != null
+        } == true
+        if (onHome || onConversationList) return null
+        return ChatFlowSteps.goHome(driver, rules).takeIf { it is StepOutcome.Failure }
+    }
+
+    /**
+     * 尽力而为的归位步：收抽屉/回消息首页。命令结果不依赖本步（读成员/读企业列表已经完成），
+     * 任何失败都不改变命令成败——只是让设备停在消息列表，下一条指令不必从子页面起步。
+     */
+    fun returnHomeBestEffort(rules: WeworkScreenRules, stepId: String = "return-home"): PlanStep = PlanStep(
+        id = stepId,
+        description = "尽力而为：收起企业抽屉并回到企微消息首页（不改变命令结果）",
+        bestEffort = true,
+    ) { driver ->
+        try {
+            ChatFlowSteps.goHome(driver, rules)
+        } catch (_: Throwable) {
+            // 归位是清理动作，异常不上抛
+        }
+        StepOutcome.Success
+    }
+
     private fun findConversationListContainer(node: UiNode, rules: WeworkScreenRules): UiNode? {
         var firstScrollable: UiNode? = null
         fun visit(current: UiNode): UiNode? {

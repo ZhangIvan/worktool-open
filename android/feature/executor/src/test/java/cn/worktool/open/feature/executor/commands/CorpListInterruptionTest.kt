@@ -42,12 +42,13 @@ class CorpListInterruptionTest {
             var waited = false
             var drawerSleeps = 0
             var observationsAfterWait = 0
+            val sink = RecordingStructuredSink()
             val observedDriver = object : UiDriver by driver {
                 override fun sleep(ms: Long) {
                     driver.sleep(ms)
                     if (driver.current?.name == "synthetic-corp-wait") {
                         waited = true
-                        drawerSleeps++
+                        if (sink.results.isEmpty()) drawerSleeps++
                         if (interruptDuringWait) Thread.currentThread().interrupt()
                     }
                 }
@@ -57,14 +58,15 @@ class CorpListInterruptionTest {
                     super<UiDriver>.awaitNode(timeoutMs, pollIntervalMs, what, condition)
                 override fun currentRoot(): UiNode? {
                     val current = driver.currentRoot() ?: return null
+                    // 只统计「结果推送之前」的观测：读取步等待后必须恰好观测一次；结果推送之后末尾的尽力归位步
+                    //（2026-11-29：读完收抽屉）为了判断是否在首页也会读根节点，不属于「等待后的继续轮询」。
                     if (driver.current?.name == "synthetic-corp-wait" && waited) {
-                        observationsAfterWait++
+                        if (sink.results.isEmpty()) observationsAfterWait++
                         return ready
                     }
                     return current
                 }
             }
-            val sink = RecordingStructuredSink()
             val report = CommandRunner(observedDriver, FakePauseGate()).execute(
                 CommandIntent.GetCorpList(),
                 ExecutorRegistry.of(GetCorpListExecutor(sink, timeouts = StepTimeouts(20, 5))))

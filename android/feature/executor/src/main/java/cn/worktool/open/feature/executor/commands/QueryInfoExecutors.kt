@@ -160,7 +160,8 @@ class GetCorpListExecutor(
             riskLevel = riskLevel(intent),
             target = intent.targetDescription,
             paramsSummary = "source=drawer",
-            steps = listOf(openDrawerStep(), readAndPushStep()),
+            // 2026-11-29 真机实证：读完不收抽屉，下一条指令的会话定位在抽屉态下全部失败（搜索兜底「消息 Tab 缺失」）。
+            steps = listOf(openDrawerStep(), readAndPushStep(), CommonSteps.returnHomeBestEffort(rules, "close-drawer")),
         )
 
     private fun openDrawerStep(): PlanStep = PlanStep(

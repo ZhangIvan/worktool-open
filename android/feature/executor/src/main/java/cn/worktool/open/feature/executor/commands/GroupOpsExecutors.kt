@@ -204,6 +204,8 @@ class ShowGroupInfoExecutor(
                 CommonSteps.awaitChatReady(rules, timeouts),
                 CommonSteps.openGroupSettings(rules, timeouts),
                 readAndPushStep(intent),
+                // 2026-11-29 真机实证：读完停在群设置页，下一条指令的会话定位必然失败——尽力回消息列表（不改命令结果）。
+                CommonSteps.returnHomeBestEffort(rules),
             ),
         )
 
