@@ -113,7 +113,10 @@ class GetRecentListExecutor(
             target = intent.targetDescription,
             paramsSummary = "dedup=true",
             steps = listOf(
-                PlanStep(id = "go-home", description = "返回企微消息首页（会话列表所在页）") { driver ->
+                // 尽力步：从子页面回首页是窗口切换，步后的窗口守卫复核会在切换动画期以 QueryWindowRejected
+                // 结束整发（2026-11-29 真机：从聊天页出发的 505 → 201099；503 的归位步 11-25 同款）。
+                // 回不到首页时下一步读取会自己如实失败。
+                PlanStep(id = "go-home", description = "返回企微消息首页（会话列表所在页）", bestEffort = true) { driver ->
                     ChatFlowSteps.goHome(driver, rules)
                 },
                 readAndPushStep(),
@@ -160,8 +163,10 @@ class GetCorpListExecutor(
             riskLevel = riskLevel(intent),
             target = intent.targetDescription,
             paramsSummary = "source=drawer",
-            // 2026-11-29 真机实证：读完不收抽屉，下一条指令的会话定位在抽屉态下全部失败（搜索兜底「消息 Tab 缺失」）。
-            steps = listOf(openDrawerStep(), readAndPushStep(), CommonSteps.returnHomeBestEffort(rules, "close-drawer")),
+            steps = listOf(openDrawerStep(), readAndPushStep()),
+            // 2026-11-29 真机实证：读完不收抽屉，下一条指令的会话定位在抽屉态下全部失败。抽屉是本计划打开的，
+            // 守卫作用域关闭后用原生驱动收掉（守卫驱动在读取后被黏性拒绝，步骤内的返回发不出去）。
+            afterRun = { CommonSteps.returnHomeQuietly(it, rules) },
         )
 
     private fun openDrawerStep(): PlanStep = PlanStep(

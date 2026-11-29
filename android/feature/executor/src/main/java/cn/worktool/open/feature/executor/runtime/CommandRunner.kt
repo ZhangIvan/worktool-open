@@ -204,6 +204,11 @@ class CommandRunner(
             queryDriver?.close()
             plan.cleanup?.invoke()
         }
+        // 跑完后归位（2026-11-29）：只在计划**成功**后执行——失败/被打断/暂停时设备状态不确定（或用户已接管），
+        // 不再导航，交给下一条指令的首页确认兜底。查询守卫作用域已关闭，这里用原生驱动；异常不上抛。
+        if (outcomeReport.status == ExecutionStatus.SUCCEEDED) {
+            plan.afterRun?.let { hook -> runCatching { hook(driver) } }
+        }
         return outcomeReport
         } finally {
             // Also close ownership on foreground/pause/cleanup exceptions without changing them.

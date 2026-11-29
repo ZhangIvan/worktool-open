@@ -11,6 +11,7 @@ import cn.worktool.open.feature.executor.fake.FakeScreen
 import cn.worktool.open.feature.executor.fake.FakeUiDriver
 import cn.worktool.open.feature.executor.fake.TEXT_VIEW
 import cn.worktool.open.feature.executor.fake.VIEW_GROUP
+import cn.worktool.open.core.accessibility.tree.NodeRect
 import cn.worktool.open.feature.executor.fake.fakeNode
 import cn.worktool.open.feature.executor.fixture.HomeFixture
 import cn.worktool.open.feature.executor.runtime.WeworkScreenRules
@@ -22,7 +23,7 @@ import org.junit.Test
  * 进会话前的首页确认（2026-11-29 真机 B 批回归实证）：
  * 上一条指令停在群设置页（512/515/214 读完成员不回列表）或企业抽屉（506 读完不收）时，
  * [CommonSteps.openConversation] 此前直接在当前页面找会话 → 必然落到搜索兜底并报「消息 Tab 缺失」，
- * 之后整批指令连环失败。现在：抽屉打开先收抽屉；既无底栏 Tab 又无会话列表的页面先逐层返回；回不到首页如实失败。
+ * 之后整批指令连环失败。现在：既无底栏 Tab 又无会话列表的页面先逐层返回；回不到首页如实失败。
  */
 class CommonStepsEnsureHomeTest {
 
@@ -42,21 +43,20 @@ class CommonStepsEnsureHomeTest {
     )
 
     /**
-     * 企业抽屉（506 读完后停留的页面）：抽屉企业列表容器 `d88` 可见。
-     * 真机上抽屉盖住会话列表，但底栏 Tab 在 a11y 树里仍可见——夹具把底栏也放进去，证明只看 Tab 会误判「已在首页」。
+     * 企业抽屉打开态（506 读完后曾停留的页面）。真机树实证（2026-11-29）：抽屉打开时会话行与底栏 Tab
+     * 都不在树里（节点 99 vs 关闭时 207），抽屉容器 d88 则开/关两态都在——所以只能靠「Tab 与会话行缺席」识别。
      */
-    private fun drawerScreen(home: HomeFixture) = FakeScreen(
+    /** 抽屉打开态的入口按钮：从左上 [0,95][138,227] 缩到右缘 [992,95][1080,227]（真机实测）。 */
+    private val drawerEntryAtEdge = fakeNode(resId = pkg + "o7p", cls = TEXT_VIEW, clickable = true, bounds = NodeRect(992, 95, 1080, 227))
+
+    private fun drawerScreen(): FakeScreen = FakeScreen(
         name = "drawer",
         root = fakeNode(cls = VIEW_GROUP) {
             add(fakeNode(cls = "androidx.recyclerview.widget.RecyclerView", resId = pkg + "d88", scrollable = true) {
                 add(fakeNode(text = "斗金金", cls = TEXT_VIEW))
             })
-            add(
-                fakeNode(cls = "android.widget.LinearLayout", resId = pkg + "ibe") {
-                    add(home.messageTab)
-                    home.contactsTab?.let { add(it) }
-                },
-            )
+            add(fakeNode(text = "我的名片", cls = TEXT_VIEW))
+            add(drawerEntryAtEdge)
         },
     )
 
@@ -104,13 +104,31 @@ class CommonStepsEnsureHomeTest {
     }
 
     @Test
-    fun `企业抽屉打开-先收抽屉再定位（底栏 Tab 可见也不算已到首页）`() {
-        val (driver, home, chat) = world()
-        driver.push(drawerScreen(home)) // 506 读完后留下的抽屉
+    fun `企业抽屉打开-先收抽屉再定位`() {
+        val (driver, _, chat) = world()
+        driver.push(drawerScreen()) // 506 读完后留下的抽屉
         val outcome = CommonSteps.openConversation(rules, "群聊(4)").action(driver)
         assertEquals(StepOutcome.Success, outcome)
         assertEquals(chat.name, driver.current?.name)
         assertEquals("收抽屉只按一次返回", 1, backs(driver))
+    }
+
+    @Test
+    fun `抽屉打开-点右缘入口收抽屉（驱动的返回键关不掉它）`() {
+        // 抽屉下面没有可返回的页面：返回键在这台机器上关不掉抽屉（真机 2026-11-29 实证），只能点右缘入口。
+        val home = HomeFixture(conversations = listOf("群聊(4)"))
+        val chat = chatScreen("群聊(4)")
+        val drawer = drawerScreen()
+        val driver = FakeUiDriver(FakeClock()).apply {
+            show(drawer)
+            onClick(drawer, drawerEntryAtEdge) { show(home.screen) }
+            onClick(home.screen, home.conversationNodes.getValue("群聊(4)")) { push(chat) }
+        }
+        val outcome = CommonSteps.openConversation(rules, "群聊(4)").action(driver)
+        assertEquals(StepOutcome.Success, outcome)
+        assertEquals(chat.name, driver.current?.name)
+        assertEquals("不按返回，只点入口 + 会话行", 0, backs(driver))
+        assertEquals(2, clicks(driver))
     }
 
     @Test
@@ -123,17 +141,51 @@ class CommonStepsEnsureHomeTest {
     }
 
     @Test
-    fun `归位步-从设置页回到消息首页`() {
+    fun `读完归位-从设置页回到消息首页`() {
         val (driver, home, _) = world()
         driver.push(groupSettingsScreen())
-        val outcome = CommonSteps.returnHomeBestEffort(rules).action(driver)
-        assertEquals(StepOutcome.Success, outcome)
+        CommonSteps.returnHomeQuietly(driver, rules)
         assertEquals(home.screen.name, driver.current?.name)
     }
 
     @Test
-    fun `归位步-回不到首页也不失败（命令结果不依赖它）`() {
+    fun `读完归位-回不到首页也不抛（结果不依赖它）`() {
         val driver = FakeUiDriver(FakeClock()).apply { show(groupSettingsScreen()) }
-        assertEquals(StepOutcome.Success, CommonSteps.returnHomeBestEffort(rules).action(driver))
+        CommonSteps.returnHomeQuietly(driver, rules) // 不抛即通过
+        assertEquals("group-settings", driver.current?.name)
+    }
+
+    // ---- 点击受理但未导航（W9 实证）/ 进页慢：仍在列表时补点一次，两次都没进页如实失败 ----
+
+    private fun clickCountingWorld(vararg effects: (FakeUiDriver.() -> Unit)?) : Triple<FakeUiDriver, HomeFixture, FakeScreen> {
+        val home = HomeFixture(conversations = listOf("群聊(4)"))
+        val chat = chatScreen("群聊(4)")
+        val driver = FakeUiDriver(FakeClock()).apply { show(home.screen) }
+        var n = 0
+        driver.onClick(home.screen, home.conversationNodes.getValue("群聊(4)")) {
+            val effect = effects.getOrNull(n++)
+            effect?.invoke(this)
+        }
+        return Triple(driver, home, chat)
+    }
+
+    @Test
+    fun `点击受理但未导航-仍在列表时补点一次后进页`() {
+        val chat = chatScreen("群聊(4)")
+        val (driver, _, _) = clickCountingWorld(null, { push(chat) })
+        val outcome = CommonSteps.openConversation(rules, "群聊(4)").action(driver)
+        assertEquals(StepOutcome.Success, outcome)
+        assertEquals(chat.name, driver.current?.name)
+        assertEquals("第一次受理未导航，补点一次", 2, clicks(driver))
+    }
+
+    @Test
+    fun `两次都没进聊天页-如实VERIFY_FAILED且不带主页态继续`() {
+        val (driver, home, _) = clickCountingWorld(null, null)
+        val outcome = CommonSteps.openConversation(rules, "群聊(4)").action(driver)
+        assertTrue("$outcome", outcome is StepOutcome.Failure)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, (outcome as StepOutcome.Failure).errorCode)
+        assertEquals("只补点一次，不无限点", 2, clicks(driver))
+        assertEquals(home.screen.name, driver.current?.name)
     }
 }

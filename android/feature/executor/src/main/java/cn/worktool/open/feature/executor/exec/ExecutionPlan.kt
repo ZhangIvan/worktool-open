@@ -51,6 +51,12 @@ class ExecutionPlan(
      * 释放」；幂等性归调用方，如 AtomicSingleFlightGuard.release）。null=无清理。
      */
     val cleanup: (() -> Unit)? = null,
+    /**
+     * 跑完后归位（2026-11-29）：在查询守卫作用域**关闭之后**、用原生驱动执行的尽力而为动作（如读完收抽屉、
+     * 从群设置页回消息列表）。放在这里而不是步骤里，是因为守卫驱动在读取后常被黏性拒绝，连返回键都发不出去
+     * （真机实证：506 末尾/读取步内的归位时灵时不灵）。只在计划成功后执行；任何异常都被 [CommandRunner] 吞掉。
+     */
+    val afterRun: ((UiDriver) -> Unit)? = null,
     /** Local 201 evidence, never a recovery token or wire payload. */
     val stopHomeProgress: (() -> StopHomeProgress?)? = null,
     /** Pure local snapshot only; not invoked by dryRun. Scoped to this plan's reader. */

@@ -47,6 +47,22 @@ internal object CommonSteps {
         // 或企业抽屉（506 读完不收）——本步若直接在当前页面找会话，必然落到搜索兜底并报「消息 Tab 缺失」。
         // 先确认在消息首页：抽屉打开→收抽屉；既无底栏 Tab 又无会话列表容器→逐层返回；回不到首页如实失败。
         ensureMessageHome(driver, rules).let { home -> if (home is StepOutcome.Failure) return@PlanStep home }
+        // 回到首页后列表可能还在过渡态（抽屉收起/页面切换：行对用户尚不可见，或尚未渲染）——2026-11-29 真机：
+        // 506 收抽屉后紧接着的 512 找不到任何可见会话项，直接掉进滚动与搜索兜底。先等「可见会话项」出现
+        // （有界 awaitNodeMs），等不到再按既有口径往下走（滚动/搜索兜底各自如实失败）。
+        fun visibleConversationItem(r: UiNode): UiNode? =
+            rules.findAll(r, WeworkSelectorIds.CONVERSATION_ITEM_NAME).firstOrNull { it.isVisibleToUser != false }
+        fun onHome(r: UiNode): Boolean = rules.bottomBarTab(r, WeworkSelectorIds.CONTACTS_TAB) != null
+        if (driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "会话列表就绪（可见会话项）") { r -> visibleConversationItem(r) } == null) {
+            // 等不到会话项且页面没有底栏 Tab：多半是上一条指令的抽屉没收（506 的收抽屉在守卫驱动上偶发被吞）
+            // → 补一次返回再等一轮；仍没有就按既有口径往下走（滚动/搜索兜底各自如实失败）。
+            val current = driver.currentRoot()
+            if (current != null && !onHome(current)) {
+                runCatching { driver.goBack() }
+                runCatching { driver.sleep(600) }
+                driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "会话列表就绪（补一次返回后）") { r -> visibleConversationItem(r) }
+            }
+        }
         val root = driver.currentRoot()
             ?: return@PlanStep StepOutcome.Failure(
                 ExecutorErrorCodes.NODE_NOT_FOUND,
@@ -131,9 +147,26 @@ internal object CommonSteps {
                 "点击会话项「$conversationName」被界面拒绝",
             )
         }
-        val reachedChat = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "聊天页（输入框或标题=会话名）") { r ->
+        fun enteredChat(r: UiNode): UiNode? =
             rules.find(r, WeworkSelectorIds.CHAT_INPUT)
                 ?: rules.find(r, WeworkSelectorIds.CHAT_TITLE)?.takeIf { it.text == conversationName }
+        var reachedChat = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "聊天页（输入框或标题=会话名）") { r -> enteredChat(r) }
+        if (reachedChat == null) {
+            // 受理≠生效（W9 实证）或进页慢：仍在列表且目标行可见 → 再点一次（仅一次）；已经离开列表则不补点。
+            // 两次都没进聊天页 → 下方如实 VERIFY_FAILED，绝不带着主页态进入定位步。
+            ambiguous = false
+            val again = driver.currentRoot()?.let { findTarget(it) }
+            if (again != null && !ambiguous) {
+                var retry: UiNode = again
+                var retryHops = 0
+                while (!retry.isClickable && retryHops < 6) {
+                    retry = retry.parent ?: break
+                    retryHops += 1
+                }
+                if (driver.click(retry)) {
+                    reachedChat = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "聊天页（二次进页校验）") { r -> enteredChat(r) }
+                }
+            }
         }
         if (reachedChat == null) {
             return@PlanStep StepOutcome.Failure(
@@ -238,20 +271,15 @@ internal object CommonSteps {
      */
     /**
      * 进会话前的首页确认（2026-11-29）：
-     * - 企业抽屉打开（抽屉企业列表容器可见）→ 返回一次收抽屉（抽屉盖住会话列表；底栏 Tab 在树里仍可能可见，
-     *   只看 Tab 会误判「已在首页」）；
      * - 已在首页（底栏「通讯录」Tab 可见）或当前页面本身就是带会话项的列表 → 不动（既有口径，零多余动作）；
-     * - 其它页面（群设置页、聊天页、搜索页…）→ [ChatFlowSteps.goHome] 逐层返回；回不到首页 → 如实失败。
+     * - 其它页面（企业抽屉、群设置页、聊天页、搜索页…）→ [ChatFlowSteps.goHome] 逐层返回；回不到首页 → 如实失败。
+     * 真机树实证（2026-11-29）：抽屉打开时会话行与底栏 Tab 都不在树里（节点 99 vs 关闭时 207），所以「Tab 可见」
+     * 本身就能把抽屉态判成「不在首页」；抽屉的容器节点关闭后仍常驻树中，**不能**用它的存在性判断抽屉是否打开
+     * （第一版这么判，首页上恒为真 → 每次都先按一次返回把列表按没了）。
      * 返回 null = 可以继续在本步定位会话。
      */
     internal fun ensureMessageHome(driver: UiDriver, rules: WeworkScreenRules): StepOutcome? {
         val root = driver.currentRoot() ?: return null
-        if (rules.find(root, WeworkSelectorIds.CORP_LIST_CONTAINER) != null) {
-            if (!driver.goBack()) {
-                return StepOutcome.Failure(ExecutorErrorCodes.ACTION_REJECTED, "企业抽屉打开且返回键被拒，无法回到会话列表")
-            }
-            return null
-        }
         val onHome = rules.bottomBarTab(root, WeworkSelectorIds.CONTACTS_TAB) != null
         val onConversationList = findConversationListContainer(root, rules)?.let {
             rules.find(it, WeworkSelectorIds.CONVERSATION_ITEM_NAME) != null
@@ -261,20 +289,24 @@ internal object CommonSteps {
     }
 
     /**
-     * 尽力而为的归位步：收抽屉/回消息首页。命令结果不依赖本步（读成员/读企业列表已经完成），
-     * 任何失败都不改变命令成败——只是让设备停在消息列表，下一条指令不必从子页面起步。
+     * 读完归位（尽力而为）：查询类执行器读完页面后、**推送结果之前**调用——收抽屉/从群设置页回到消息列表。
+     * 放在读取步内而不是计划末尾：查询指令的结果一推送，后续步在守卫驱动上容易被黏性拒绝静默吞掉
+     * （2026-11-29 真机：506 末尾的归位步从未收起抽屉）。任何异常都不上抛，不影响已读到的结果。
      */
-    fun returnHomeBestEffort(rules: WeworkScreenRules, stepId: String = "return-home"): PlanStep = PlanStep(
-        id = stepId,
-        description = "尽力而为：收起企业抽屉并回到企微消息首页（不改变命令结果）",
-        bestEffort = true,
-    ) { driver ->
-        try {
-            ChatFlowSteps.goHome(driver, rules)
-        } catch (_: Throwable) {
-            // 归位是清理动作，异常不上抛
+    fun returnHomeQuietly(driver: UiDriver, rules: WeworkScreenRules) {
+        // 守卫驱动上单次返回可能被观测拒绝吞掉（2026-11-29 真机：同一包 506 的收抽屉时灵时不灵）——
+        // 有界重试：最多两次返回，每次之后等页面稳定再看到没到家。
+        repeat(2) {
+            try {
+                val outcome = ChatFlowSteps.goHome(driver, rules)
+                if (outcome !is StepOutcome.Failure) return
+                if (!driver.goBack()) return
+                driver.sleep(600)
+            } catch (_: Throwable) {
+                // 归位是清理动作：异常不上抛、不影响结果
+                try { driver.sleep(600) } catch (_: Throwable) {}
+            }
         }
-        StepOutcome.Success
     }
 
     private fun findConversationListContainer(node: UiNode, rules: WeworkScreenRules): UiNode? {

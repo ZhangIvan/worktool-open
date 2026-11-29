@@ -137,7 +137,7 @@ class QueryInfoExecutorsTest {
         val (_, payload) = structured.results.single()
         val corps = payload["corpList"].toString()
         assertTrue(corps.contains("A公司") && corps.contains("B公司"))
-        // 2026-11-29 真机实证：读完不收抽屉，下一条指令的会话定位在抽屉态下全部失败——现在末尾有尽力归位步。
+        // 2026-11-29 真机实证：读完不收抽屉，下一条指令的会话定位在抽屉态下全部失败——现在读取步推送结果前收抽屉。
         assertEquals("读完企业列表须回到消息首页（收抽屉）", home.screen.name, driver.current?.name)
     }
 
@@ -171,8 +171,7 @@ class QueryInfoExecutorsTest {
         val dry = CommandRunner(driver, gate).dryRun(CommandIntent.GetCorpList(), registry)
         assertEquals(0, driver.actionLog.size)
         assertEquals(0, structured.results.size)
-        // 开抽屉 + 读取 + 尽力归位（2026-11-29：读完收抽屉）；干跑零动作
-        assertEquals(3, dry.plannedSteps.size)
+        assertEquals(2, dry.plannedSteps.size)
     }
 
     // ---- 横切：暂停 + 干跑（以 503 为代表） ----

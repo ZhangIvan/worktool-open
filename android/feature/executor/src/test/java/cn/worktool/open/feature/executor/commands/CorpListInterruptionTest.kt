@@ -42,13 +42,20 @@ class CorpListInterruptionTest {
             var waited = false
             var drawerSleeps = 0
             var observationsAfterWait = 0
+            var returningHome = false
+            var servedReady = false
             val sink = RecordingStructuredSink()
             val observedDriver = object : UiDriver by driver {
+                override fun goBack(): Boolean {
+                    // 读完后、推送前的归位（2026-11-29：收抽屉）从这里开始；之后的等待/观测不属于读取步的「等待后轮询」。
+                    returningHome = true
+                    return driver.goBack()
+                }
                 override fun sleep(ms: Long) {
                     driver.sleep(ms)
                     if (driver.current?.name == "synthetic-corp-wait") {
                         waited = true
-                        if (sink.results.isEmpty()) drawerSleeps++
+                        if (!returningHome) drawerSleeps++
                         if (interruptDuringWait) Thread.currentThread().interrupt()
                     }
                 }
@@ -58,10 +65,10 @@ class CorpListInterruptionTest {
                     super<UiDriver>.awaitNode(timeoutMs, pollIntervalMs, what, condition)
                 override fun currentRoot(): UiNode? {
                     val current = driver.currentRoot() ?: return null
-                    // 只统计「结果推送之前」的观测：读取步等待后必须恰好观测一次；结果推送之后末尾的尽力归位步
-                    //（2026-11-29：读完收抽屉）为了判断是否在首页也会读根节点，不属于「等待后的继续轮询」。
                     if (driver.current?.name == "synthetic-corp-wait" && waited) {
-                        if (sink.results.isEmpty()) observationsAfterWait++
+                        // 等待后的第一次观测即读到就绪根；此后读取步不得再轮询。读完后、推送前的归位（2026-11-29：收抽屉）
+                        // 为了判断是否在首页也会读根节点——那不是「等待后的继续轮询」，不计。
+                        if (!servedReady) { observationsAfterWait++; servedReady = true }
                         return ready
                     }
                     return current

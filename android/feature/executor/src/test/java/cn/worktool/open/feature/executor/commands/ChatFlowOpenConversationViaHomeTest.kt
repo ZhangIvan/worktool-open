@@ -180,7 +180,8 @@ class ChatFlowOpenConversationViaHomeTest {
         assertEquals(ExecutorErrorCodes.VERIFY_FAILED, (outcome as StepOutcome.Failure).errorCode)
         assertTrue(outcome.reason.contains("聊天页未出现"))
         assertEquals("home", driver.current?.name)
-        assertEquals("捷径 1 次 + 稳健路径 1 次后停止", 2, clicks(driver))
+        // 捷径 1 次 + 稳健路径 1 次 + 稳健路径进页校验未过时补点 1 次（2026-11-29：受理≠生效/进页慢），之后停止
+        assertEquals("有界补点后停止", 3, clicks(driver))
         assertTrue("绝不带主页态进入输入", driver.actionLog.none { it.startsWith("input(") })
     }
 
