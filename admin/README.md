@@ -22,7 +22,7 @@ UI：单文件 SPA（`index.html`），Hash 路由多视图 + 左侧导航（图
 | 回调日志 | `GET …/callbacks/logs?status=`（成功/失败/重试次数） |
 | 指令执行日志 | `GET …/logs/executions?commandId=&target=`（时间线：E01→E18 状态流转轨迹） |
 | 系统审计日志 | `GET …/logs/audit?kind=`（谁在什么时候做了什么，SR-12） |
-| 设置 | guard 限流/白名单策略（`PUT …/settings/guard`）、熔断状态+人工复位（`POST …/breaker/reset`）、分级查询（`GET …/risk/{type}`）、L1 白名单 CRUD（`/api/v1/admin/whitelist`）、API Token（`GET …/tokens` 仅 hash 前 8 位 + 签发/吊销）、通讯加密开关（FR-43，`PUT …/settings/encryption`） |
+| 设置 | guard 限流/白名单策略（`PUT …/settings/guard`）、熔断状态+人工复位（`POST …/breaker/reset`）、分级查询（`GET …/risk/{type}`）、L1 白名单 CRUD（`/api/v1/admin/whitelist`）、API Token（`GET …/tokens` 仅 hash 前 8 位 + 签发/吊销）、通讯加密开关（FR-43，`PUT …/settings/encryption`）、SR-11 外链资源域名白名单（admin-next 设置页「外链资源域名白名单」块：逐行输入 → `PUT …/settings/file-domains` 整体替换，见 `docs/ops/FILE-DOMAIN-ALLOWLIST.md`） |
 
 上表为 README 历史口径；实际 17 路由另含：工作台 home、设备详情 devices-detail、添加设备 devices-pair、新建任务 tasks-send、任务轨迹 tasks-current、任务中心 tasks-history、指令队列 tasks-queue、定时任务 tasks-cron、OpenAPI 接入 int-api、安全设置 settings 细分（`index.html:1033-1052` ROUTES）。
 
@@ -63,6 +63,8 @@ UI：单文件 SPA（`index.html`），Hash 路由多视图 + 左侧导航（图
 | GET | `/api/v1/admin/settings` | guard/熔断/加密开关/计数汇总 |
 | PUT | `/api/v1/admin/settings/guard` | L1 限速/白名单默认策略（即时 `SetGuardConfig` + 持久化 `admin_settings` 表） |
 | PUT | `/api/v1/admin/settings/encryption` | FR-43 业务帧加密要求（默认关；配置与审计原子持久化，网关实际强制） |
+| GET | `/api/v1/admin/settings/file-domains` | SR-11 外链资源域名白名单（R15-FILE-DOMAIN，2026-11-29）：`{domains:[{domain,addedBy,addedAtMs}],count}` 按域名排序，空=`[]`。调度器对含 `fileUrl` 的指令校验域名 ∈ 此表（精确或子域），默认零域=全拒 `FILE_DOMAIN_NOT_ALLOWED` |
+| PUT | `/api/v1/admin/settings/file-domains` | 同表白名单**整体替换**（幂等）：体 `{domains:["a.com",…],actor?}`（≤64 个；域名小写 `[a-z0-9.-]`、不含 scheme/端口/路径/空格、≤253，非法 400 `INVALID_FILE_DOMAIN` 且零写入；`[]`=清空）。缺席的删、新增的以 `actor`（缺省 `admin`）与服务端时钟登记，相同则不写；有变更同事务落审计 `file_domain_allowlist`（subject=`domains`，detail JSON `{added,removed,actor,by,count}`，`by`=管理令牌派生身份）。响应 `{domains,count,changed,added,removed}` |
 | POST | `/api/v1/admin/breaker/reset` | 熔断人工复位（复位留审计） |
 | GET | `/api/v1/admin/risk/{type}` | 实时分级查询（单一事实源 `scheduler.ClassifyRisk`；未登记 L2 fail-closed） |
 | GET/POST/DELETE | `/api/v1/admin/whitelist` | L1 接收人白名单 CRUD（scheduler 导出面直通，配置即强制） |

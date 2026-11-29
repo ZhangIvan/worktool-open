@@ -182,6 +182,10 @@ func (s *Server) Register(mux *http.ServeMux) {
 	amux.HandleFunc("PUT /api/v1/admin/settings/guard", s.handleGuardSettings)
 	amux.HandleFunc("PUT /api/v1/admin/settings/encryption", s.handleEncryptionSettings)
 	amux.HandleFunc("PUT /api/v1/admin/settings/event-callbacks", s.handleEventCallbackSettings)
+	// SR-11 外链资源域名白名单管理面（file_domains.go；R15-FILE-DOMAIN）：GET 列表 /
+	// PUT 整体替换（幂等）+ 审计 file_domain_allowlist。
+	amux.HandleFunc("GET /api/v1/admin/settings/file-domains", s.handleFileDomains)
+	amux.HandleFunc("PUT /api/v1/admin/settings/file-domains", s.handleFileDomains)
 	amux.HandleFunc("POST /api/v1/admin/breaker/reset", s.handleBreakerReset)
 	amux.HandleFunc("PUT /api/v1/admin/settings/breaker", s.handleBreakerSettings) // S5 熔断参数调整
 	amux.HandleFunc("GET /api/v1/admin/risk/{type}", s.handleRiskQuery)

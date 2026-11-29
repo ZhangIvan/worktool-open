@@ -1672,11 +1672,60 @@ func deriveTokenScope(robotID string) string {
 
 // AddAllowedFileDomain 登记外链资源域白名单（SR-11；upsert）。
 func (db *DB) AddAllowedFileDomain(ctx context.Context, domain, addedBy string, at time.Time) error {
-	_, err := db.sql.ExecContext(ctx, `
+	return db.PutAllowedFileDomainTx(ctx, nil, domain, addedBy, at)
+}
+
+// AllowedFileDomain 为白名单一行投影（管理面 GET /settings/file-domains 的行形状）。
+type AllowedFileDomain struct {
+	Domain  string
+	AddedBy string
+	AtMs    int64
+}
+
+// PutAllowedFileDomainTx 登记或覆盖一条白名单（SR-11；upsert——覆盖 added_by/at_ms）。
+// tx 可为 nil（直连）；管理面整体替换须传事务，与删除 + 审计同事务（单连接池下
+// 事务内直连会等待事务释放造成死锁）。
+func (db *DB) PutAllowedFileDomainTx(ctx context.Context, tx *sql.Tx, domain, addedBy string, at time.Time) error {
+	_, err := db.exec(ctx, tx)(`
 INSERT INTO allowed_file_domains(domain, added_by, at_ms) VALUES (?,?,?)
 ON CONFLICT(domain) DO UPDATE SET added_by=excluded.added_by, at_ms=excluded.at_ms`,
 		domain, addedBy, at.UnixMilli())
 	return err
+}
+
+// DeleteAllowedFileDomainTx 删除一条白名单（不存在 = 无行受影响，不报错）。tx 可为 nil。
+func (db *DB) DeleteAllowedFileDomainTx(ctx context.Context, tx *sql.Tx, domain string) error {
+	_, err := db.exec(ctx, tx)(`DELETE FROM allowed_file_domains WHERE domain=?`, domain)
+	return err
+}
+
+// ListAllowedFileDomains 返回全部白名单行（按域名排序；空切片 = 未登记任何域）。
+func (db *DB) ListAllowedFileDomains(ctx context.Context) ([]AllowedFileDomain, error) {
+	return db.ListAllowedFileDomainsTx(ctx, nil)
+}
+
+// ListAllowedFileDomainsTx 事务/直连自适应的白名单行查询（tx 可为 nil）。管理面整体
+// 替换在同一事务内读现状再写，避免并发 PUT 之间的读-写竞态。
+func (db *DB) ListAllowedFileDomainsTx(ctx context.Context, tx *sql.Tx) ([]AllowedFileDomain, error) {
+	var out []AllowedFileDomain
+	rows, err := func() (*sql.Rows, error) {
+		if tx != nil {
+			return tx.QueryContext(ctx, `SELECT domain, added_by, at_ms FROM allowed_file_domains ORDER BY domain`)
+		}
+		return db.sql.QueryContext(ctx, `SELECT domain, added_by, at_ms FROM allowed_file_domains ORDER BY domain`)
+	}()
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var d AllowedFileDomain
+		if err := rows.Scan(&d.Domain, &d.AddedBy, &d.AtMs); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }
 
 // AllowedFileDomains 返回全部登记的文件域名（空切片 = 未登记任何域 → 任何 fileUrl 拒收）。
