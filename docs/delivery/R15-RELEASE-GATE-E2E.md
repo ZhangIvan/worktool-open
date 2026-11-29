@@ -326,16 +326,18 @@ BRANCH 2620 / 3193 = **82.1%**（原 2350 / 3193）。`core:protocol` 用例 351
 - **514 / 510 不纳入 v0.1.0**（依赖的注册表开关与管理台提交有组合冲突，产品层未解耦）。
 - **v0.1.0 不带 283**（§8.3）。
 
-### 8.5 候选发布件（构建自最终 HEAD `c2b604a`，2026-11-28 晚）
+### 8.5 候选发布件（构建自 HEAD `b8ba6ef`，2026-11-29）
 
 | 件（`local-private/build/`） | sha256 | 说明 |
 |------------------------------|--------|------|
-| `release/worktool-open-server-c2b604a-linux-amd64.tar.gz` | `53b9379793c4e853c26ab82b3750e5c169ec22d37befa5e1be9176bad2c76967` | Linux 部署包：服务端 + `wt-backup` + 管理台前端 + 部署脚本 + `REVISION`。在**干净浅克隆**上产出，出包前部署包自测全部通过 |
-| `release/wtos-windows-amd64-c2b604a.exe` | `32b8c314543a8a13d0b5b1ca14d1813e0f7a22db2b495229cdecfa528df5b557` | Windows 单文件 |
-| `app-release-signed-c2b604a.apk` | `f8a3eb6fd97e9c80bda6be9857764b28c6d51ef97453faf6c579952c43647817` | 正式密钥签名，v2 + v3，证书指纹 `8d3aab9f…13ab`；零 lab 内容；dex 中采集档案提供者 0 处（默认构建采集关闭）；口令未出现在构建日志 |
+| `release/worktool-open-server-b8ba6ef-linux-amd64.tar.gz` | `07d092a5d70dc9e26cff36575a9bd7cf6fd8d5ead42bca50e6355425a1dc6373` | Linux 部署包：服务端 + `wt-backup` + 管理台前端 + 部署脚本 + `REVISION`。干净浅克隆产出，部署包自测通过 |
+| `release/wtos-windows-amd64-b8ba6ef.exe` | `56cfa5cf9663528679298891e153401c8310640369d54e45759c7ff0395ed6a8` | Windows 单文件 |
+| `app-release-signed-b8ba6ef.apk` | `dff32e92cb6810e092ddbfd5eb508f812acb1f2145b16f18938238fc548c8d1e` | 正式密钥签名，v2 + v3，证书指纹 `8d3aab9f…13ab`；零 lab 内容；正式包 dex 中采集档案提供者 0 处 |
 
-三件都没有注入版本号（尚未打标签）。相对下午 `830de1e` 三件的变化：服务端两处 nil-map 守卫 + 一处错误文案；Android 签署快照密封
-与 Gradle 守卫；管理台无产品代码改动（只有测试与 CI）。本 HEAD 上的真跑结论见 §9.8、§10.6。早先的三件（`830de1e`）已删除。
+相对 11-28 的 `c2b604a`：执行端（204 发送人校准、进页校验与补点、首页确认、跑完后归位、505 尽力步）、管理台六条缺陷修复
+（含回可见补拉、深链畸形不再白屏、目录失败可重试）、CI 自测步骤修正、真机验收脚本。仍未注入版本号（未打标签）。
+本 HEAD 的真跑：服务端 21 包见 §9.8；executor 1005 例 / app 835 例 0 失败；admin-next 145 例单测 + 动作 E2E 86/86 +
+采集 E2E 30/30；真机指令回归 12/13（§R15-MATRIX 2026-11-29）。早先的三件已删除。
 
 ## 9. 采集真机验收：进展、真因与待决（2026-11-26 晚，用户已授权）
 
