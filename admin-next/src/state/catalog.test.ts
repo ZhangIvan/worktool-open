@@ -85,13 +85,30 @@ describe('stateText:图例优先,目录外状态词走内置兜底表', () => {
 
   it('目录 null 时同样走兜底表;兜底表外的词(如 queued)原样回显英文;空值 →「—」', () => {
     // 如实钉一个盲点:兜底表没有 queued / succeeded / waiting 等词,目录未就绪时这些状态会裸露英文。
-    // 目录就绪时由服务端 statusLegend 覆盖,所以这是「目录未到」的瞬态降级,不是常态缺陷。
+    // 目录就绪时由服务端 statusLegend 覆盖,所以这是「目录未到」的瞬态降级,还是算缺陷,由所有者定(本批不改实现)。
     expect(stateText(null, 'queued')).toBe('queued')
     expect(stateText(null, 'created')).toBe('已创建')
     expect(stateText(cat(), 'brand_new')).toBe('brand_new')
     expect(stateText(cat(), undefined)).toBe('—')
     expect(stateText(cat(), null)).toBe('—')
     expect(stateText(cat(), '')).toBe('—')
+  })
+
+  it('目录未就绪时裸露英文的服务端状态词(如实钉现状;是否算缺陷由所有者定)', () => {
+    // 服务端 statusLegend(console.go handleCatalog)共 8 个词:queued / dispatched / succeeded / failed /
+    // expired / rejected / execution_unknown / awaiting_approval;内置兜底表只与它重合 rejected。
+    // 目录未到(首帧、目录请求失败——后者见 catalogLoad.test.ts 的「永不重试」)时,这些词以英文码直接
+    // 出现在台账里;rejected 则在目录就绪前后措辞不同(兜底「已驳回」vs 图例「拒收」)。
+    expect(stateText(null, 'succeeded')).toBe('succeeded')
+    expect(stateText(null, 'failed')).toBe('failed')
+    expect(stateText(null, 'dispatched')).toBe('dispatched')
+    expect(stateText(null, 'expired')).toBe('expired')
+    expect(stateText(null, 'awaiting_approval')).toBe('awaiting_approval')
+    expect(stateText(null, 'execution_unknown')).toBe('execution_unknown')
+    expect(stateText(null, 'rejected')).toBe('已驳回')
+    expect(stateText(cat({ statusLegend: { rejected: '拒收' } }), 'rejected')).toBe('拒收')
+    // 目录就绪但图例漏词时同样裸露
+    expect(stateText(cat({ statusLegend: {} }), 'succeeded')).toBe('succeeded')
   })
 })
 

@@ -7,7 +7,8 @@ import { configureAuth } from '../api/client'
 const ADMIN_KEY = 'wt-next.adminToken'
 const APPROVER_KEY = 'wt-next.approverToken'
 
-function absorbDeepLink(): { admin?: string; approver?: string } {
+/** 深链吸收:AuthProvider 挂载期一次性调用。导出只为可单测,行为与此前模块内闭包完全一致。 */
+export function absorbDeepLink(): { admin?: string; approver?: string } {
   const out: { admin?: string; approver?: string } = {}
   const hash = window.location.hash ?? ''
   const m = hash.match(/[#&]token=([^&]+)/)
