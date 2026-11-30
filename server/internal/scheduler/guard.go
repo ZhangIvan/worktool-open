@@ -440,15 +440,37 @@ func (s *Service) AddAllowedFileDomain(ctx context.Context, domain, by string) e
 // fileBase64（内嵌内容）不受域约束；仅 URL 形态需过白名单。
 func (s *Service) checkFileURLDomains(ctx context.Context, payload string) error {
 	var probe struct {
-		FileURL string `json:"fileUrl"`
+		FileURL    string `json:"fileUrl"`
+		WeComFiles []struct {
+			FileURL string `json:"fileUrl"`
+		} `json:"weworkMessageList"`
 	}
-	if err := json.Unmarshal([]byte(payload), &probe); err != nil || probe.FileURL == "" {
-		return nil // 无 fileUrl 字段（或非 JSON 对象——静态校验兜底）→ 不适用
+	if err := json.Unmarshal([]byte(payload), &probe); err != nil {
+		return nil // 非 JSON 对象——静态校验兜底
 	}
-	u, err := url.Parse(probe.FileURL)
+	// 2026-11-30 独立审计：229/230 的文件项在 weworkMessageList[*].fileUrl 里，此前只探测顶层 → 完全绕过 SR-11
+	//（端侧对文件项 fail-closed 所以当前不可利用，但一旦接线即任意域 URL 可入队）。顶层与每个文件项逐个校验。
+	if probe.FileURL != "" {
+		if err := s.checkOneFileURL(ctx, probe.FileURL); err != nil {
+			return err
+		}
+	}
+	for _, item := range probe.WeComFiles {
+		if item.FileURL == "" {
+			continue
+		}
+		if err := s.checkOneFileURL(ctx, item.FileURL); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) checkOneFileURL(ctx context.Context, fileURL string) error {
+	u, err := url.Parse(fileURL)
 	if err != nil || u.Host == "" {
 		return &GuardError{Code: ErrCodeFileDomain,
-			Msg: fmt.Sprintf("fileUrl %q 不可解析（SR-11 fail-closed）", probe.FileURL)}
+			Msg: fmt.Sprintf("fileUrl %q 不可解析（SR-11 fail-closed）", fileURL)}
 	}
 	allowed, err := s.db.AllowedFileDomains(ctx)
 	if err != nil {

@@ -14,7 +14,8 @@
 
 安全闸（默认最严，出证据而不是出事故）：
   - 破坏性/不可逆/会碰到测试群以外真人的类型硬拒（DENY），任何参数都不放行；
-  - 写类型（WRITE）必须 --allow-writes；带会话名的参数必须命中 --allow-room / --allow-name；
+  - 写类型（WRITE）必须 --allow-writes；带会话名的参数必须命中 --allow-room；带人名的参数（含 @ 列表）必须命中 --allow-name；
+    带 addMembers/removeMembers（拉人/踢人）的步骤一律硬拒；
   - L1/L2 审批：只有步骤写 "approve": true 且给了 WT_APT 才会决议，否则把 awaiting_approval 如实记为不达预期。
   - 设备离线直接退出；任何一发拿到 101003（设备被接管暂停）立即收班。
 退出码：全部达预期 0，否则 1。证据：<out>/receipts/<cid>.json（全量指令文档）、<out>/results.json、<out>/summary.md。
@@ -41,6 +42,11 @@ DENY = {203, 205, 206, 208, 209, 212, 213, 218, 219, 220, 221, 222, 223, 229, 23
 # 对测试群有可见写入、但可逆或只落在测试群内的类型：需要 --allow-writes。
 WRITE = {204, 207, 210, 211, 224, 225, 226, 238}  # 238 批量文本：单目标 × 多条，足迹同 224 重复（目标仍受 --allow-room 约束）
 ROOM_KEYS = ("groupName", "targetRoom", "titleList", "groupNames", "chatRoomName", "receivedName", "memberName", "friendName", "name")
+# 人名键(会碰到具体的人):必须命中 --allow-name。2026-11-30 独立审计:此前 addMembers/removeMembers/at/atList 不在任何名单里,
+# 计划写 "removeMembers":["某某"] 只需 --allow-writes 就放行——与文件头「绝不放行测试群以外真人」自相矛盾。
+NAME_KEYS = ("receivedName", "memberName", "friendName", "name", "addMembers", "removeMembers", "at", "atList", "personName", "userName")
+# 含「踢人/拉人」参数的步骤一律硬拒:不可逆且直接作用到具体的人(验收脚本不碰)。
+PEOPLE_MUTATING = {"removeMembers", "addMembers"}
 
 
 def log(msg):
@@ -174,13 +180,15 @@ def check_safety(step, args):
         raise SystemExit(f"拒绝：{name}（{typ}）是写类型，需要 --allow-writes")
     for k, v in step.get("params", {}).items():
         key = k.split(".")[-1]
-        if key not in ROOM_KEYS:
+        if key in PEOPLE_MUTATING:
+            raise SystemExit(f"拒绝：{name} 带 {key}（拉人/踢人，直接作用到具体的人且不可逆）——验收脚本不放行")
+        if key not in ROOM_KEYS and key not in NAME_KEYS:
             continue
         vals = v if isinstance(v, list) else [v]
         for x in vals:
             if not isinstance(x, str):
                 continue
-            if key in ("receivedName", "memberName", "friendName", "name"):
+            if key in NAME_KEYS:
                 if x not in args.allow_name:
                     raise SystemExit(f"拒绝：{name} 的人名 {x!r} 不在 --allow-name 里")
             elif x not in args.allow_room:

@@ -1,7 +1,7 @@
 // SR-11 外链资源域名白名单:设置页文本框 ↔ 域名集合的纯函数(解析/校验/回填)。
 // 校验规则镜像服务端 server/internal/admin/file_domains.go validateFileDomain:
 //   小写、[a-z0-9.-]+、不含 scheme/端口/路径/空格、长度 ≤253、≤64 个;
-//   外加首尾不能是 . 或 -、不能有空标签(连续点)、单标签 ≤63。
+//   外加首尾不能是 . 或 -、不能有空标签(连续点)、单标签 ≤63、至少两段(localhost 例外)。
 // 服务端是单一事实源:界面这边先拦一道(即时提示、不发必 400 的请求),服务端仍独立再校验。
 // 与服务端的差别只有一处是刻意的:界面把每行先 toLowerCase(DNS 不区分大小写),服务端保持严格。
 
@@ -35,6 +35,8 @@ export function domainProblem(d: string): string | null {
     if (label === '') return '不能含空标签(连续的点)'
     if (label.length > MAX_FILE_LABEL_LEN) return `标签 ${label.slice(0, 24)}… 超过 ${MAX_FILE_LABEL_LEN} 字符`
   }
+  // 单标签(如 com)会放行整个顶级域——一个手误等于关掉白名单;唯独本机回环名 localhost 放行(与服务端同规则,2026-11-30)
+  if (!d.includes('.') && d !== 'localhost') return '单标签域名会放行整个顶级域(至少两段,如 example.com)'
   return null
 }
 

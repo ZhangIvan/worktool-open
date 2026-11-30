@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -230,6 +231,11 @@ func TestAdminFileDomainsPutInvalid(t *testing.T) {
 		{"含空格", `{"domains":["exa mple.com"]}`, "INVALID_FILE_DOMAIN"},
 		{"大写", `{"domains":["EXAMPLE.com"]}`, "INVALID_FILE_DOMAIN"},
 		{"下划线", `{"domains":["ex_ample.com"]}`, "INVALID_FILE_DOMAIN"},
+		// 2026-11-30 独立审计：单标签会放行整个顶级域；actor 字符集；JSON 尾随垃圾
+		{"单标签 com", `{"domains":["com"]}`, "INVALID_FILE_DOMAIN"},
+		{"actor 含换行", `{"domains":["keep.example.com"],"actor":"admin\nforged"}`, "INVALID_BODY"},
+		{"actor 含空格", `{"domains":["keep.example.com"],"actor":"a b"}`, "INVALID_BODY"},
+		{"JSON 尾随垃圾", `{"domains":["keep.example.com"]} garbage`, "INVALID_BODY"},
 		{"空串", `{"domains":[""]}`, "INVALID_FILE_DOMAIN"},
 		{"首连字符", `{"domains":["-bad.com"]}`, "INVALID_FILE_DOMAIN"},
 		{"尾点", `{"domains":["bad.com."]}`, "INVALID_FILE_DOMAIN"},
@@ -343,6 +349,23 @@ func TestAdminFileDomainsGateSubmissions(t *testing.T) {
 	if st != http.StatusForbidden || b["error"] != "FILE_DOMAIN_NOT_ALLOWED" {
 		t.Fatalf("未登记域应仍拒: %d %v", st, b)
 	}
+	// 2026-11-30 独立审计：点边界负测——「xcdn.example.com」不是 cdn.example.com 的子域（HasSuffix 不带点会误放行）
+	for _, bad := range []string{"https://xcdn.example.com/x.pdf", "https://cdn.example.com.evil.net/x.pdf", "https://notcdn.example.com/x.pdf"} {
+		st, b = submit(bad)
+		if st != http.StatusForbidden || b["error"] != "FILE_DOMAIN_NOT_ALLOWED" {
+			t.Fatalf("点边界 %s 应拒: %d %v", bad, st, b)
+		}
+	}
+	// 2026-11-30 独立审计：229/230 的文件项在 weworkMessageList[*].fileUrl 里，守卫必须探测到（此前只看顶层）。
+	nested := func(typ int, fileURL string) (int, map[string]any) {
+		return f.call(t, http.MethodPost, "/api/v1/admin/commands", `{"target":"`+target+`","type":`+strconv.Itoa(typ)+`,"params":{"type":`+strconv.Itoa(typ)+`,"titleList":["synthetic-room"],"weworkMessageList":[{"fileUrl":"`+fileURL+`","objectName":"a.pdf"}]}}`, true)
+	}
+	for _, typ := range []int{229, 230} {
+		st, b = nested(typ, "https://evil.example.org/x.pdf")
+		if st != http.StatusForbidden || b["error"] != "FILE_DOMAIN_NOT_ALLOWED" {
+			t.Fatalf("嵌套 fileUrl（%d）应被 SR-11 拒: %d %v", typ, st, b)
+		}
+	}
 	// 整体替换移除 cdn（换成 other）→ 再提交 cdn 拒收。
 	if st, b := f.call(t, http.MethodPut, fileDomainsPath, `{"domains":["other.example.net"]}`, true); st != http.StatusOK || len(toStrings(b["removed"])) != 1 {
 		t.Fatalf("替换应移除 cdn: %d %v", st, b)
@@ -355,6 +378,17 @@ func TestAdminFileDomainsGateSubmissions(t *testing.T) {
 	rows, err := f.db.QueryDump(context.Background(), `SELECT COUNT(*) FROM commands WHERE target=?`, target)
 	if err != nil || rows[0][0] != "2" {
 		t.Fatalf("放行指令应恰 2 行: %v %v", rows, err)
+	}
+}
+
+func TestAdminFileDomainsLocalhostException(t *testing.T) {
+	// 2026-11-30 独立审计：单标签一律拒（"com" 会放行全部 *.com），唯独本机回环名 localhost 放行（loopback 开发地址）。
+	f := newFixture(t)
+	if st, b := f.call(t, http.MethodPut, fileDomainsPath, `{"domains":["localhost","127.0.0.1"]}`, true); st != http.StatusOK || len(toStrings(b["added"])) != 2 {
+		t.Fatalf("localhost/回环 IP 应放行: %d %v", st, b)
+	}
+	if st, b := f.call(t, http.MethodPut, fileDomainsPath, `{"domains":["internal"]}`, true); st != http.StatusBadRequest || b["error"] != "INVALID_FILE_DOMAIN" {
+		t.Fatalf("单标签 internal 应拒: %d %v", st, b)
 	}
 }
 

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { MAX_FILE_DOMAINS, describeDomainErrors, domainLines, domainProblem, parseDomainLines } from './fileDomains'
 
 describe('domainProblem:与服务端 validateFileDomain 同规则', () => {
-  it('合法:多级域、单标签、IPv4 形态、punycode、253 字符(多标签拼)、63 字符标签', () => {
+  it('合法:多级域、localhost、IPv4 形态、punycode、253 字符(多标签拼)、63 字符标签', () => {
     expect(domainProblem('cdn.example.com')).toBeNull()
     expect(domainProblem('localhost')).toBeNull()
     expect(domainProblem('127.0.0.1')).toBeNull()
@@ -33,6 +33,12 @@ describe('domainProblem:与服务端 validateFileDomain 同规则', () => {
     const l254 = ['a'.repeat(63), 'a'.repeat(63), 'a'.repeat(63), 'a'.repeat(62)].join('.')
     expect(domainProblem(l254)).toBe('长度 254 超过 253')
     expect(domainProblem('d'.repeat(64) + '.com')).toMatch(/超过 63 字符/)
+  })
+
+  it('单标签(com / internal)会放行整个顶级域 → 拒绝;localhost 例外(2026-11-30 独立审计)', () => {
+    expect(domainProblem('com')).toMatch(/单标签/)
+    expect(domainProblem('internal')).toMatch(/单标签/)
+    expect(domainProblem('localhost')).toBeNull()
   })
 })
 

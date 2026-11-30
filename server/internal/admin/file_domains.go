@@ -49,6 +49,7 @@ const (
 // 只放小写字母、数字、点、连字符——scheme（://）、端口（:）、路径（/）、空格、
 // 大写、下划线、中文等一律不匹配。
 var fileDomainRe = regexp.MustCompile(`^[a-z0-9.-]+$`)
+var actorRe = regexp.MustCompile(`^[A-Za-z0-9_.@-]*$`)
 
 // validateFileDomain 单个域名形态校验（入参已 trim）。空串/超长/非法字符/首尾 . -/
 // 空标签（连续点）/超长标签 → error（文案直接进 400 message）。
@@ -64,13 +65,19 @@ func validateFileDomain(domain string) error {
 	if domain[0] == '.' || domain[0] == '-' || domain[len(domain)-1] == '.' || domain[len(domain)-1] == '-' {
 		return errors.New("不能以 . 或 - 开头/结尾")
 	}
-	for _, label := range strings.Split(domain, ".") {
+	labels := strings.Split(domain, ".")
+	for _, label := range labels {
 		if label == "" {
 			return errors.New("不能含空标签（连续的点）")
 		}
 		if len(label) > maxFileLabelLen {
 			return fmt.Errorf("标签 %q 超过 %d 字符", label, maxFileLabelLen)
 		}
+	}
+	// 2026-11-30 独立审计：单标签域名（如 "com"）会放行全部 *.com —— 一个手误等于关掉白名单。
+	// 本机回环名 localhost 是 loopback 开发地址，例外放行。
+	if len(labels) < 2 && domain != "localhost" {
+		return errors.New("单标签域名会放行整个顶级域（至少两段，如 example.com）")
 	}
 	return nil
 }
@@ -161,14 +168,15 @@ func (s *Server) handleFileDomainsPut(w http.ResponseWriter, r *http.Request) {
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil || req.Domains == nil {
+	if err := dec.Decode(&req); err != nil || req.Domains == nil || dec.More() {
 		(&adminError{http.StatusBadRequest, "INVALID_BODY",
 			`请求体须为 {"domains":["a.com",…],"actor":"可选"}（domains 必填，可为空数组=清空白名单）`}).write(w)
 		return
 	}
 	actor := strings.TrimSpace(req.Actor)
-	if len(actor) > 64 {
-		(&adminError{http.StatusBadRequest, "INVALID_BODY", "actor ≤64 字符（展示用）"}).write(w)
+	// 2026-11-30 独立审计：actor 会进 addedBy 与服务端日志行，限字符集防日志注入。
+	if len(actor) > 64 || !actorRe.MatchString(actor) {
+		(&adminError{http.StatusBadRequest, "INVALID_BODY", "actor ≤64 字符，仅 [A-Za-z0-9_.@-]（展示用）"}).write(w)
 		return
 	}
 	if actor == "" {
