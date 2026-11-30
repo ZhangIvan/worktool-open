@@ -50,7 +50,7 @@ class QueryWindowGuard(
     private fun beforeAction() {
         if (!minimumActionSpacing) return
         if (Thread.currentThread().isInterrupted) reject(QueryWindowRejection.NAVIGATION_INTERRUPTED)
-        if (attemptedAction) safely(QueryWindowRejection.NAVIGATION_WAIT_FAILED) { timing.sleep(800L) }
+        if (attemptedAction) safely(QueryWindowRejection.NAVIGATION_WAIT_FAILED) { timing.sleep(800L) } // 508 最小动作间隔（既有契约）
         if (Thread.currentThread().isInterrupted) reject(QueryWindowRejection.NAVIGATION_INTERRUPTED)
         // Callers reacquire the window and node after this delay, before any actual action.
         attemptedAction = true
@@ -71,7 +71,7 @@ class QueryWindowGuard(
     private fun settleNavigation() {
         if (!profileNavigation) return
         if (Thread.currentThread().isInterrupted) reject(QueryWindowRejection.NAVIGATION_INTERRUPTED)
-        safely(QueryWindowRejection.NAVIGATION_WAIT_FAILED) { timing.sleep(800) }
+        safely(QueryWindowRejection.NAVIGATION_WAIT_FAILED) { timing.sleep(NAVIGATION_SETTLE_MS) }
         if (Thread.currentThread().isInterrupted) reject(QueryWindowRejection.NAVIGATION_INTERRUPTED)
     }
 
@@ -222,4 +222,9 @@ class QueryWindowGuard(
 
     override fun sleep(ms: Long) = timing.sleep(ms)
     override fun nowMillis(): Long = timing.nowMillis()
+
+    companion object {
+        /** 导航后的落定等待（窗口切换动画期观测会以 WINDOW_* 拒绝整发）。502 的动作配速是 800+抖动，本值避开 800。 */
+        const val NAVIGATION_SETTLE_MS = 750L
+    }
 }

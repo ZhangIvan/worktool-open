@@ -469,6 +469,16 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
             ),
         )
 
+    /** 动态子串文本匹配的全部命中（226 撤回提示计数：新提示 = 条数比长按前多）。 */
+    fun findAllTextContains(root: UiNode, contains: String): List<UiNode> =
+        engine.resolveAll(
+            root,
+            SelectorDef(
+                id = "dynamic.textContains=$contains",
+                match = MatchSpec(textContains = contains, className = TEXT_VIEW),
+            ),
+        )
+
     /** 动态子串文本匹配（发送后消息上屏校验）。 */
     fun findTextContains(root: UiNode, contains: String): UiNode? =
         engine.resolveFirst(

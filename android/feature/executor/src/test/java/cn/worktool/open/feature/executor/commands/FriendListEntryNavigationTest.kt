@@ -26,6 +26,8 @@ class FriendListEntryNavigationTest {
         private fun window() = if (fixedWindow) 1 else windows.getOrPut(fake.current!!.name) { windows.size + 1 }
         override fun nowMillis() = if (frozenClock) 0L else fake.nowMillis()
         override fun sleep(ms: Long) {
+            // 守卫的导航落定（QueryWindowGuard.NAVIGATION_SETTLE_MS）不是 502 协议自己的睡眠，不计入 sleepCalls
+            if (ms == QueryWindowGuard.NAVIGATION_SETTLE_MS) return // 既不计数也不记日志：它不是 502 协议的动作
             sleepCalls++
             if (frozenClock) fake.actionLog += "sleep($ms)" else fake.sleep(ms)
             onSleep?.invoke()

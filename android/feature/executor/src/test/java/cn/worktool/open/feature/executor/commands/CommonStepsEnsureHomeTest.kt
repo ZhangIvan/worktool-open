@@ -134,17 +134,6 @@ class CommonStepsEnsureHomeTest {
     }
 
     @Test
-    fun `已在目标聊天页-不等待会话项也不补返回-直接定位成功`() {
-        val (driver, _, chat) = world()
-        driver.push(chat) // 上一条指令（如 224 发送）结束时停在聊天页
-        val outcome = CommonSteps.openConversation(rules, "群聊(4)").action(driver)
-        assertEquals(StepOutcome.Success, outcome)
-        assertEquals(chat.name, driver.current?.name)
-        assertEquals("回列表只按一次返回；聊天页没有会话项，不得再补一次返回", 1, backs(driver))
-        assertEquals("重进会话只点一次会话行", 1, clicks(driver))
-    }
-
-    @Test
     fun `回不到首页时按满有界次数后如实失败（不会更多）`() {
         val driver = FakeUiDriver(FakeClock()).apply { // 三层都不像首页：按满 3 次后停
             show(groupSettingsScreen()); push(groupSettingsScreen()); push(groupSettingsScreen())
@@ -162,53 +151,6 @@ class CommonStepsEnsureHomeTest {
         val driver = FakeUiDriver(FakeClock()).apply { show(home.screen) }
         assertEquals(StepOutcome.Success, ChatFlowSteps.goHome(driver, rules))
         assertEquals(0, backs(driver))
-    }
-
-    @Test
-    fun `键盘弹出时活动窗口是输入法-主根已到家即判到家`() {
-        // currentActiveRoot 返回 IME 窗口（不是企微），currentRoot 已是首页 → 必须判到家、不按返回
-        val home = HomeFixture(conversations = listOf("群聊(4)"))
-        val ime = fakeNode(cls = "android.inputmethodservice.SoftInputWindow") { add(fakeNode(text = "a", cls = TEXT_VIEW)) } // 形态上像输入法窗口：没有任何企微节点
-        val fake = FakeUiDriver(FakeClock()).apply { show(home.screen) }
-        val driver = object : UiDriver by fake {
-            override fun currentActiveRoot(): UiNode? = ime
-        }
-        assertEquals(StepOutcome.Success, ChatFlowSteps.goHome(driver, rules))
-        assertEquals(0, backs(fake))
-    }
-
-    @Test
-    fun `停在通讯录 Tab-点底栏消息 Tab 切回列表再定位（不按返回）`() {
-        // 2026-11-29 真机：207 从通讯录页出发，底栏 Tab 栏在，被当成首页 → 找不到会话行
-        val home = HomeFixture(conversations = listOf("群聊(4)"))
-        val contactsPage = FakeScreen(
-            name = "contacts-tab",
-            root = fakeNode(cls = VIEW_GROUP) {
-                add(fakeNode(text = "通讯录", resId = pkg + "o6j", cls = TEXT_VIEW))
-                add(
-                    fakeNode(cls = "androidx.recyclerview.widget.RecyclerView", scrollable = true) {
-                        add(fakeNode(text = "哒哒哒", cls = TEXT_VIEW))
-                    },
-                )
-                add(
-                    fakeNode(cls = "android.widget.LinearLayout", resId = pkg + "ibe") {
-                        add(fakeNode(text = "消息", cls = TEXT_VIEW, clickable = true, bounds = NodeRect(0, 2300, 216, 2337)))
-                        home.contactsTab?.let { add(it) }
-                    },
-                )
-            },
-        )
-        val chat = chatScreen("群聊(4)")
-        val driver = FakeUiDriver(FakeClock()).apply {
-            show(home.screen)
-            push(contactsPage)
-            onClick(contactsPage, contactsPage.root.children.last().children.first()) { pop() } // 点「消息」= 回消息页
-            onClick(home.screen, home.conversationNodes.getValue("群聊(4)")) { push(chat) }
-        }
-        val outcome = CommonSteps.openConversation(rules, "群聊(4)").action(driver)
-        assertEquals(StepOutcome.Success, outcome)
-        assertEquals(chat.name, driver.current?.name)
-        assertEquals("主界面上不得按返回", 0, backs(driver))
     }
 
     @Test

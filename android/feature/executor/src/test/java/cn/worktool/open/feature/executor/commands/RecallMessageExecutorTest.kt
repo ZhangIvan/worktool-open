@@ -133,6 +133,24 @@ class RecallMessageExecutorTest {
     }
 
     @Test
+    fun `视口里已有旧撤回提示-本次没撤成不得算成功`() {
+        // 2026-11-30 独立审计：成链里第 2/3 次 226 若确认框「确定」没点中，旧提示仍在视口，原判据（findTextContains）会假阳性
+        val home = HomeFixture(conversations = listOf("测试群007"))
+        val chat = RichChatFixture(title = "测试群007", bubbles = listOf("机器人" to "你好~"))
+        val menu = MessageMenuFixture(items = setOf("撤回"))
+        chat.screen.root.add(fakeNode(text = "机器人撤回了一条消息", cls = TEXT_VIEW)) // 上一条消息留下的旧提示
+        val driver = FakeUiDriver(clock).apply {
+            show(home.screen)
+            onClick(home.screen, home.conversationNodes.getValue("测试群007")) { push(chat.screen) }
+            onClick(chat.screen, chat.bubbleNodes.single()) { push(menu.screen) }
+            onClick(menu.screen, menu.itemNodes.getValue("撤回")) { pop() } // 菜单受理、但没有新提示（模拟确认框没点中）
+        }
+        val report = CommandRunner(driver, gate).execute(intent(), registry)
+        assertEquals("reason=${report.errorReason} step=${report.errorStepId}", ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
+    }
+
+    @Test
     fun `负例-消息不存在记败`() {
         val (driver, _, _) = world(withMessage = false)
         val report = CommandRunner(driver, gate).execute(intent(), registry)

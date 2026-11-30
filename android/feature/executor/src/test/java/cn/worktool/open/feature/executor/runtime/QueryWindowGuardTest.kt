@@ -96,7 +96,7 @@ class QueryWindowGuardTest {
         assertFalse(w.driver.goBack());assertEquals(1,w.backs)
         val before=w.timing.nowMillis()
         assertTrue(w.driver.click(w.driver.currentRoot()))
-        assertTrue(w.timing.nowMillis()-before>=800L);assertEquals(1,w.backs)
+        assertTrue(w.timing.nowMillis()-before>=QueryWindowGuard.NAVIGATION_SETTLE_MS);assertEquals(1,w.backs)
     }
 
     @Test fun readAndEveryActionRejectAfterForegroundLossAndLatch() {
@@ -306,7 +306,7 @@ class QueryWindowGuardTest {
             StepOutcome.Success
         }
         assertEquals(ExecutionStatus.SUCCEEDED, report.status)
-        assertEquals(listOf(800L), waits); assertEquals(1, original.actions)
+        assertEquals(listOf(QueryWindowGuard.NAVIGATION_SETTLE_MS), waits); assertEquals(1, original.actions)
     }
 
     @Test fun profileBackWaitsOnceAndOtherQueriesKeepImmediateChecks() {
@@ -316,18 +316,19 @@ class QueryWindowGuardTest {
         assertEquals(ExecutionStatus.SUCCEEDED, run(503, FactoryDriver(w)) {
             assertTrue(it.goBack()); StepOutcome.Success
         }.status)
-        assertEquals(1, w.backs); assertEquals(listOf(800L), waits)
-        val unchanged = World(); unchanged.root.effect = { unchanged.trusted = false; true }
-        unchanged.onSleep = { fail("502 must not opt into profile settling") }
-        assertEquals(ExecutionStatus.FAILED, run(502, FactoryDriver(unchanged)) {
+        assertEquals(1, w.backs); assertEquals(listOf(QueryWindowGuard.NAVIGATION_SETTLE_MS), waits)
+        // 502 也落定（2026-11-30 独立审计更正：真机 502 三发两败于同一 201099 家族；「不能开」只是测试把睡眠计数写死）
+        val settled = World(); settled.onSleep = { waits += it; settled.window = 2; settled.root = Node("contacts"); settled.trusted = true }
+        assertEquals(ExecutionStatus.SUCCEEDED, run(502, FactoryDriver(settled)) {
             it.click(it.currentRoot()!!); StepOutcome.Success
         }.status)
+        assertEquals(listOf(QueryWindowGuard.NAVIGATION_SETTLE_MS), waits.drop(1))
     }
 
     @Test fun profileStillRejectsMissingOrForeignWindowAfterWaitWithoutRetry() {
         val w = World(); val original = w.root; var waits = 0
         original.effect = { w.trusted = false; true }
-        w.onSleep = { waits++; assertEquals(800L, it) }
+        w.onSleep = { waits++; assertEquals(QueryWindowGuard.NAVIGATION_SETTLE_MS, it) }
         assertEquals(ExecutionStatus.FAILED, run(503, FactoryDriver(w)) {
             it.click(it.currentRoot()!!); fail("must not continue"); StepOutcome.Success
         }.status)

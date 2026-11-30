@@ -266,14 +266,17 @@ internal object ChatFlowSteps {
         }
     }
 
-    /** 抽屉打开时入口按钮贴到屏幕右缘（真机 1080 宽屏实测 left=992）；大于此值即视为「抽屉打开」。 */
-    private const val DRAWER_OPEN_ENTRY_MIN_LEFT = 900
+    // 抽屉入口 o7p 的横向位置按屏幕宽度相对判定（真机 1080 宽：关闭态 [0,95][138,227]，打开态贴右缘 [992,95][1080,227]）。
+    // 以根节点宽度为基准（真机 1080）；夹具/异常树宽度过窄时按 1080 算——宁可漏判抽屉再按返回（如实失败），不误判到家。
+    private fun screenWidth(root: UiNode): Int = maxOf(root.bounds.right, 1080)
+    private fun drawerEntryOnRightEdge(root: UiNode, entry: UiNode): Boolean = entry.bounds.left * 6 >= screenWidth(root) * 5
+    private fun drawerEntryOnLeftEdge(root: UiNode, entry: UiNode): Boolean = entry.bounds.right * 6 <= screenWidth(root)
 
     /** 返回键之后等界面落定的时长（键盘收起/页面切换动画；真机实测 <400ms）。 */
     const val HOME_SETTLE_MS = 500L
 
     /**
-     * 回企微消息首页（201/283 共用）：已在首页（底部 Tab 可见）→ 空过；
+     * 回企微消息首页（201/283 共用）：已在首页（底部 Tab 可见或抽屉入口贴左缘）→ 空过；
      * 否则逐层返回（上限 [maxBacks]），首页仍不可见 → NODE_NOT_FOUND。
      */
     fun goHome(
@@ -281,25 +284,28 @@ internal object ChatFlowSteps {
         rules: WeworkScreenRules,
         maxBacks: Int = 8,
     ): StepOutcome {
-        // 同时看主根与活动窗口根：键盘弹出/页面切换的瞬间 currentRoot 可能还是旧窗口（IME 或右缘把手窗），
-        // 只看它会把「已经到家」判成没到家（2026-11-29 真机：发完消息后紧接着的指令 8 次返回把企微退到桌面）。
-        fun roots(): List<UiNode> = listOfNotNull(driver.currentRoot(), driver.currentActiveRoot()).distinct()
         // 到家的两个独立凭证（2026-11-29 真机树实证）：底栏容器 ibe 里的「通讯录」Tab；首页左上角的抽屉入口 o7p
         // 贴在左缘（抽屉打开时它缩到右缘，所以贴左缘 = 首页且抽屉关着）。两者任一命中即到家。
-        fun atHome(): Boolean = roots().any { root ->
-            rules.bottomBarTab(root, WeworkSelectorIds.CONTACTS_TAB) != null ||
-                rules.find(root, WeworkSelectorIds.DRAWER_ENTRY)?.let { it.bounds.left < DRAWER_OPEN_ENTRY_MIN_LEFT } == true
-        }
-
+        // 只看 currentRoot：它在企微活动时已优先返回活动窗口的树；活动窗是输入法时 currentActiveRoot 不含任何企微节点，
+        // 多看它不会改变结论（独立审计 2026-11-30 更正：此前「同时看两根」在真机上是空操作）。
+        fun root(): UiNode? = driver.currentRoot()
+        fun atHome(): Boolean = root()?.let { r ->
+            rules.bottomBarTab(r, WeworkSelectorIds.CONTACTS_TAB) != null ||
+                rules.find(r, WeworkSelectorIds.DRAWER_ENTRY)?.let { drawerEntryOnLeftEdge(r, it) } == true
+        } == true
         if (atHome()) return StepOutcome.Success
         // 企业抽屉打开态（2026-11-29 真机树实证）：抽屉入口 o7p 从左上 [0,95][138,227] 缩到右缘 [992,95][1080,227]，
         // 会话行与底栏 Tab 都不在树里。驱动的全局返回键关不掉这个 Panel 窗口（adb 真实 BACK 键才能），连续返回会
         // 落到抽屉后面的主窗口、两次就退出企微——所以抽屉打开时点右缘的入口把它收起，而不是按返回。
-        driver.currentRoot()?.let { root -> rules.find(root, WeworkSelectorIds.DRAWER_ENTRY) }?.let { entry ->
-            if (entry.bounds.left >= DRAWER_OPEN_ENTRY_MIN_LEFT && driver.click(entry) && atHome()) return StepOutcome.Success
+        root()?.let { r -> rules.find(r, WeworkSelectorIds.DRAWER_ENTRY)?.let { entry -> r to entry } }?.let { (r, entry) ->
+            if (drawerEntryOnRightEdge(r, entry) && driver.click(entry) && atHome()) return StepOutcome.Success
         }
         var backs = 0
         while (backs < maxBacks && !atHome()) {
+            // 用户接管/会话失效时最不该连按返回（首页连按两次 = 退出企微）：中断即停。
+            if (Thread.currentThread().isInterrupted) {
+                return StepOutcome.Failure(ExecutorErrorCodes.STEP_ERROR, "回首页等待被中断（已返回 $backs 次）")
+            }
             if (!driver.goBack()) break
             backs++
             // 先立刻判一次（测试替身/快速切页时省一次等待）；没到家再等界面落定后重判——

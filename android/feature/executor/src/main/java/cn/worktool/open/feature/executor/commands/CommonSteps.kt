@@ -53,9 +53,8 @@ internal object CommonSteps {
         fun visibleConversationItem(r: UiNode): UiNode? =
             rules.findAll(r, WeworkSelectorIds.CONVERSATION_ITEM_NAME).firstOrNull { it.isVisibleToUser != false }
         fun onHome(r: UiNode): Boolean = rules.bottomBarTab(r, WeworkSelectorIds.CONTACTS_TAB) != null
-        // 已在聊天页（有输入框）：本步的目标会话可能就是它，不存在「会话项就绪」——不等待、不补返回。
-        val onChat = listOfNotNull(driver.currentRoot(), driver.currentActiveRoot()).any { rules.find(it, WeworkSelectorIds.CHAT_INPUT) != null }
-        if (!onChat && driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "会话列表就绪（可见会话项）") { r -> visibleConversationItem(r) } == null) {
+        // 注：聊天页在上面的首页确认里已被 goHome 退回列表（聊天页没有 Tab 栏也没有会话项），走到这里时一定不在聊天页。
+        if (driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "会话列表就绪（可见会话项）") { r -> visibleConversationItem(r) } == null) {
             // 等不到会话项、没有底栏 Tab、也没有输入框：多半是上一条指令的抽屉没收（506 的收抽屉在守卫驱动上偶发被吞）
             // → 补一次返回再等一轮；仍没有就按既有口径往下走（滚动/搜索兜底各自如实失败）。
             val current = driver.currentRoot()
@@ -274,10 +273,10 @@ internal object CommonSteps {
     /**
      * 进会话前的首页确认（2026-11-29）：
      * - 已在首页（底栏「通讯录」Tab 可见）或当前页面本身就是带会话项的列表 → 不动（既有口径，零多余动作）；
+     * - 主界面但不是消息页（通讯录/工作台…：Tab 栏在、会话项不在）→ 点底栏「消息」Tab 切回；
      * - 其它页面（企业抽屉、群设置页、聊天页、搜索页…）→ [ChatFlowSteps.goHome] 逐层返回；回不到首页 → 如实失败。
      * 真机树实证（2026-11-29）：抽屉打开时会话行与底栏 Tab 都不在树里（节点 99 vs 关闭时 207），所以「Tab 可见」
-     * 本身就能把抽屉态判成「不在首页」；抽屉的容器节点关闭后仍常驻树中，**不能**用它的存在性判断抽屉是否打开
-     * （第一版这么判，首页上恒为真 → 每次都先按一次返回把列表按没了）。
+     * 本身就能把抽屉态判成「不在首页」；抽屉的容器节点关闭后仍常驻树中，**不能**用它的存在性判断抽屉是否打开。
      * 返回 null = 可以继续在本步定位会话。
      */
     internal fun ensureMessageHome(driver: UiDriver, rules: WeworkScreenRules): StepOutcome? {
@@ -303,8 +302,9 @@ internal object CommonSteps {
      */
     fun returnHomeQuietly(driver: UiDriver, rules: WeworkScreenRules) {
         // 守卫驱动上单次返回可能被观测拒绝吞掉（2026-11-29 真机：同一包 506 的收抽屉时灵时不灵）——
-        // 有界重试：最多两次返回，每次之后等页面稳定再看到没到家。
+        // 有界重试：最多两次返回，每次之后等页面稳定再看到没到家。中断（用户接管/会话失效）即停，不再导航。
         repeat(2) {
+            if (Thread.currentThread().isInterrupted) return
             try {
                 val outcome = ChatFlowSteps.goHome(driver, rules)
                 if (outcome !is StepOutcome.Failure) return

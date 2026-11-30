@@ -6,6 +6,7 @@ package cn.worktool.open.feature.executor.commands
 import cn.worktool.open.core.protocol.MessageTypes
 import cn.worktool.open.feature.executor.exec.ExecutorErrorCodes
 import cn.worktool.open.feature.executor.exec.ExecutionPlan
+import cn.worktool.open.feature.executor.exec.PlanStep
 import cn.worktool.open.feature.executor.exec.StepOutcome
 import cn.worktool.open.feature.executor.exec.TypedCommandExecutor
 import cn.worktool.open.feature.executor.intent.CommandIntent
@@ -51,7 +52,10 @@ class RecallMessageExecutor(
         flow: TargetFlow,
         intent: CommandIntent.RecallMessage,
         target: String,
-    ) = listOf(
+    ): List<PlanStep> {
+        // 长按前视口里已有的撤回提示条数（verify 步用它区分「新提示」与「旧提示」，2026-11-30 独立审计）
+        var recallNoticesBefore = 0
+        return listOf(
         flow.guardedStep("open-$target", "定位会话「$target」并进入聊天页") { driver ->
             flow.beginTarget(target)
             flow.record(CommonSteps.openConversation(rules, target).action(driver))
@@ -68,6 +72,9 @@ class RecallMessageExecutor(
             val bubble = driver.currentRoot()
                 ?.let { ChatFlowSteps.locateBubble(it, rules, null, intent.originalContent) }
                 ?: return@guardedStep flow.failAsGuarded(ExecutorErrorCodes.NODE_NOT_FOUND, "待撤回消息已不可见")
+            // 记下长按前视口里已有的撤回提示条数：成功判据必须是「多出一条」（2026-11-30 独立审计：成链里第 2/3 次
+            // 226 若确认框「确定」没点中，旧提示仍在视口，原判据会假阳性）。
+            recallNoticesBefore = driver.currentRoot()?.let { rules.findAllTextContains(it, "撤回了一条消息") }?.size ?: 0
             flow.record(
                 ChatFlowSteps.longPressMenu(driver, rules, timeouts, bubble, WeworkSelectorIds.CHAT_MENU_RECALL, "撤回"),
             )
@@ -81,7 +88,10 @@ class RecallMessageExecutor(
             var waited = 0L
             var appeared: cn.worktool.open.core.accessibility.tree.UiNode? = null
             while (appeared == null && waited < deadline) {
-                appeared = driver.currentRoot()?.let { rules.findTextContains(it, "撤回了一条消息") }
+                // 新提示 = 视口里「你撤回了一条消息」的条数比长按前多（旧提示不算）。
+                appeared = driver.currentRoot()?.let { root ->
+                    rules.findAllTextContains(root, "撤回了一条消息").takeIf { it.size > recallNoticesBefore }?.lastOrNull()
+                }
                 if (appeared == null) {
                     driver.currentRoot()?.let { root ->
                         // 2026-11-29 真机实证：企微 5.0.13 点菜单「撤回」后先弹「是否撤回该条消息？」（取消/确定），
@@ -109,5 +119,6 @@ class RecallMessageExecutor(
             flow.finishTarget()
             StepOutcome.Success
         },
-    )
+        )
+    }
 }
