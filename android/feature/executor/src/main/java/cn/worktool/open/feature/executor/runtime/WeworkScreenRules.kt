@@ -69,6 +69,8 @@ object WeworkSelectorIds {
     const val GROUP_NAME_CONFIRM = "wework.group.name_confirm"
     /** 群设置页「群管理」行 → 二级页 GroupManagerActivity 里有「解散群聊」（2026-11-30 真机）。 */
     const val SETTINGS_GROUP_MANAGE_ENTRY = "wework.group.settings.manage_entry"
+    /** 群设置页主体 ViewPager pnv（2026-11-30 真机：「群管理」行偶发在首屏之下，需向下滚一次）。 */
+    const val SETTINGS_PAGER = "wework.group.settings.pager"
     /** 解散确认弹窗：正文「解散群聊后，所有群成员都会被移出群聊」+ 按钮「解散」（不是「确定」）。 */
     const val DIALOG_DISMISS_TEXT = "wework.dialog.dismiss_text"
     const val DIALOG_DISMISS_CONFIRM = "wework.dialog.dismiss_confirm"
@@ -625,6 +627,10 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
             ),
             WeworkSelectorIds.GROUP_NAME_CONFIRM to sel(text = "确定", className = TEXT_VIEW),
             WeworkSelectorIds.SETTINGS_GROUP_MANAGE_ENTRY to sel(text = "群管理", className = TEXT_VIEW),
+            WeworkSelectorIds.SETTINGS_PAGER to sel(
+                resourceId = "com.tencent.wework:id/pnv",
+                className = "android.view.View",
+            ),
             WeworkSelectorIds.DIALOG_DISMISS_TEXT to SelectorDef(
                 id = WeworkSelectorIds.DIALOG_DISMISS_TEXT,
                 match = MatchSpec(textContains = "解散群聊后", className = TEXT_VIEW),

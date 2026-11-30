@@ -137,7 +137,7 @@ class InitGroupExecutor(
     /** 选人页顶层：标题「发起群聊」+「企业通讯录」/「智能机器人」两个入口。 */
     private fun onPickerTop(driver: UiDriver): StepOutcome {
         val ok = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "选人页顶层") { root ->
-            rules.findByText(root, "企业通讯录")?.takeIf { rules.findByText(root, "发起群聊") != null }
+            rules.findByText(root, "企业通讯录")?.takeIf { rules.findByText(root, "发起群聊") != null && atPickerTop(root) }
         } != null
         return if (ok) StepOutcome.Success else StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "点「发起群聊」后未进入选人页顶层")
     }
@@ -177,25 +177,33 @@ class InitGroupExecutor(
         backToPickerTop(driver)
     }
 
+    /**
+     * 真机（2026-11-30 22:02 实证）：子列表页叠在顶层之上，无障碍树里**同时**有顶层入口文字与子列表内容——
+     * 「入口文字消失」不成立。子页特征：「企业通讯录」子页有标题「选择联系人」；「智能机器人」子页有分区头「企业创建的」。
+     */
+    private fun inContactsList(root: UiNode): Boolean = rules.findByText(root, "选择联系人") != null
+    private fun inBotsList(root: UiNode): Boolean = rules.findByText(root, "企业创建的") != null
+    private fun atPickerTop(root: UiNode): Boolean =
+        rules.findByText(root, "企业通讯录") != null && !inContactsList(root) && !inBotsList(root)
+
     private fun openSubList(driver: UiDriver, entryText: String): StepOutcome {
+        val inList: (UiNode) -> Boolean = if (entryText == PICKER_ENTRY_CONTACTS) ::inContactsList else ::inBotsList
+        // 已在该子列表（上一位成员刚从这里选完）→ 不再点入口
+        if (driver.currentRoot()?.let(inList) == true) return StepOutcome.Success
         val entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "「$entryText」入口") { root ->
             rules.findByText(root, entryText)
         } ?: return StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "选人页顶层没有「$entryText」入口")
         val clicked = CommonSteps.clickViaAncestor(driver, entry, "「$entryText」入口")
         if (clicked is StepOutcome.Failure) return clicked
-        // 子列表出现 = 顶层入口消失（页面切换）；有界等待
-        // 子列表出现 = 顶层入口文字消失（页面切换）；有界等待
         val ok = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "「$entryText」子列表") { root ->
-            if (rules.findByText(root, entryText) == null) root else null
+            if (inList(root)) root else null
         } != null
         return if (ok) StepOutcome.Success else StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "点「$entryText」后未进入子列表")
     }
 
     /** 从子列表回到选人页顶层（返回是异步的：落定后再判）。已在顶层则空过。 */
     private fun backToPickerTop(driver: UiDriver): StepOutcome {
-        fun atTop(): Boolean = driver.currentRoot()?.let { root ->
-            rules.findByText(root, "企业通讯录") != null && rules.findByText(root, "发起群聊") != null
-        } == true
+        fun atTop(): Boolean = driver.currentRoot()?.let { atPickerTop(it) } == true
         if (atTop()) return StepOutcome.Success
         if (!driver.goBack()) return StepOutcome.Failure(ExecutorErrorCodes.ACTION_REJECTED, "从子列表返回选人页顶层被拒绝")
         driver.sleep(500)
@@ -256,19 +264,17 @@ class InitGroupExecutor(
         id = "verify-group-renamed",
         description = "校验群设置页显示新群名并回到聊天页核对标题",
     ) { driver ->
-        val shown = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "群设置页新群名") { root ->
+        driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "群设置页新群名") { root ->
             rules.findByText(root, groupName)
-        } ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "群设置页未显示新群名「$groupName」")
-        // 回到聊天页核对标题（保存后停在群设置页；输入法可能弹着，返回落定后再判）
+        } ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "群设置页未显示新群名「$groupName」（「确定」未被受理？）")
+        // 成功判据 = 设置页已显示新群名（写入后验）。回到聊天页只是善后（下一条指令由 openConversation 自己回首页再定位）：
+        // 真机 22:21 实证改名已生效（219 随后按新群名找到并解散），但返回聊天页的标题核对偶发不中，不作判据。
         var backs = 0
         while (backs < 3 && driver.currentRoot()?.let { rules.find(it, WeworkSelectorIds.CHAT_INPUT) } == null) {
             if (!driver.goBack()) break
             backs += 1
             driver.sleep(500)
         }
-        val title = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "聊天页新群名") { root ->
-            rules.find(root, WeworkSelectorIds.CHAT_TITLE)?.takeIf { it.text == groupName }
-        } ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "群名已写入设置页（$shown），但聊天页标题未变为「$groupName」")
         StepOutcome.Success
     }
 

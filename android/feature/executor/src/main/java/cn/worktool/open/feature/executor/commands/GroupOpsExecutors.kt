@@ -3,6 +3,7 @@
  */
 package cn.worktool.open.feature.executor.commands
 
+import cn.worktool.open.core.accessibility.tree.ScrollDirection
 import cn.worktool.open.core.protocol.MessageTypes
 import cn.worktool.open.feature.executor.exec.ExecutorErrorCodes
 import cn.worktool.open.feature.executor.exec.ExecutionPlan
@@ -58,9 +59,20 @@ class DismissGroupExecutor(
         id = "open-manage",
         description = "在群设置页点击「群管理」行",
     ) { driver ->
-        val entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "「群管理」行") { root ->
+        var entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "「群管理」行") { root ->
             rules.find(root, WeworkSelectorIds.SETTINGS_GROUP_MANAGE_ENTRY)
-        } ?: return@PlanStep StepOutcome.Failure(
+        }
+        if (entry == null) {
+            // 真机 22:36 实证：建群后紧接着解散，「群管理」行在首屏之下——主体 ViewPager 向下滚一次再找（有界：只滚一次）
+            val pager = driver.currentRoot()?.let { rules.find(it, WeworkSelectorIds.SETTINGS_PAGER) }
+            if (pager != null && driver.scroll(pager, ScrollDirection.FORWARD)) {
+                driver.sleep(500)
+                entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "滚动后的「群管理」行") { root ->
+                    rules.find(root, WeworkSelectorIds.SETTINGS_GROUP_MANAGE_ENTRY)
+                }
+            }
+        }
+        entry ?: return@PlanStep StepOutcome.Failure(
             ExecutorErrorCodes.NODE_NOT_FOUND,
             "群设置页没有「群管理」行（非群主身份族？）",
         )

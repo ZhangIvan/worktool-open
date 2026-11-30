@@ -53,7 +53,7 @@ class InitGroupExecutorTest {
         assertEquals(listOf("张三", "李四"), world.selected)
         assertEquals("群名已写入编辑页并回写", "客户交付群", world.nameInput.textValue)
         assertEquals("客户交付群", world.nameValue.textValue)
-        assertEquals("聊天页标题已变", "客户交付群", world.chatAfterCreate.titleNode.textValue)
+        assertEquals("回到聊天页", world.chatAfterCreate.screen.name, world.driver.current?.name)
     }
 
     @Test

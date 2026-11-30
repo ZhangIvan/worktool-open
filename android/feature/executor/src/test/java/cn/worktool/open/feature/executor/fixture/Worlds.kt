@@ -107,6 +107,9 @@ class InitGroupWorld(
     val contactsList: FakeScreen = FakeScreen(
         "picker-contacts",
         fakeNode(cls = VIEW_GROUP) {
+            add(fakeNode(text = "发起群聊", resId = "com.tencent.wework:id/o6j", cls = TEXT_VIEW))
+            add(fakeNode(text = "智能机器人", cls = TEXT_VIEW))
+            add(fakeNode(text = "企业通讯录", cls = TEXT_VIEW))
             add(fakeNode(text = "选择联系人", resId = "com.tencent.wework:id/o6j", cls = TEXT_VIEW))
             contactRows.values.forEach { add(it) }
             add(doneButton)
@@ -117,6 +120,8 @@ class InitGroupWorld(
         "picker-bots",
         fakeNode(cls = VIEW_GROUP) {
             add(fakeNode(text = "发起群聊", resId = "com.tencent.wework:id/o6j", cls = TEXT_VIEW))
+            add(fakeNode(text = "智能机器人", cls = TEXT_VIEW))
+            add(fakeNode(text = "企业通讯录", cls = TEXT_VIEW))
             add(fakeNode(text = "企业创建的", cls = TEXT_VIEW))
             botRows.values.forEach { add(it) }
             add(doneButton)
