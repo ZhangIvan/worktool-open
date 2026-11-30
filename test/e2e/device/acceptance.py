@@ -38,13 +38,16 @@ TERMINAL = ("succeeded", "failed", "rejected", "cancelled", "expired")
 
 # 绝不放行：不可逆（解散/删除/退群/清缓存/清队列）、会碰到测试群以外真人（加好友/待办/打卡/切换企业/批量）、
 # 或已知「点击真实发生而回执恒败」的副作用型（212/219/234/236/244）。要跑这些只能改这个文件并过评审。
-DENY = {203, 205, 206, 208, 209, 212, 213, 218, 219, 220, 221, 222, 223, 229, 230, 234, 235, 236, 237, 239, 240, 243, 244, 304}
+DENY = {203, 205, 208, 209, 212, 213, 218, 220, 221, 222, 223, 227, 228, 229, 230, 234, 235, 236, 237, 239, 240, 243, 304}
 # 对测试群有可见写入、但可逆或只落在测试群内的类型：需要 --allow-writes。
-WRITE = {204, 207, 210, 211, 224, 225, 226, 238}  # 238 批量文本：单目标 × 多条，足迹同 224 重复（目标仍受 --allow-room 约束）
+# 2026-11-30 所有者裁决：「删除群/退群 → 先建群再删」放行：206 建群（selectList 走 --allow-name）、219 解散/244 退群
+#（groupName 走 --allow-room，只能对 206 刚建的群）进 WRITE；删除好友（234/236）不做；其余危险项仍 DENY（见 R16 手册）。
+WRITE = {204, 206, 207, 210, 211, 219, 224, 225, 226, 238, 244}
 ROOM_KEYS = ("groupName", "targetRoom", "titleList", "groupNames", "chatRoomName", "receivedName", "memberName", "friendName", "name")
 # 人名键(会碰到具体的人):必须命中 --allow-name。2026-11-30 独立审计:此前 addMembers/removeMembers/at/atList 不在任何名单里,
 # 计划写 "removeMembers":["某某"] 只需 --allow-writes 就放行——与文件头「绝不放行测试群以外真人」自相矛盾。
-NAME_KEYS = ("receivedName", "memberName", "friendName", "name", "addMembers", "removeMembers", "at", "atList", "personName", "userName")
+NAME_KEYS = ("receivedName", "memberName", "friendName", "name", "addMembers", "removeMembers", "at", "atList", "personName", "userName",
+             "selectList", "nameList")  # 206 建群拉人名单 / 205·227-230 接收人（审计二轮：此前不在任何名单）
 # 含「踢人/拉人」参数的步骤一律硬拒:不可逆且直接作用到具体的人(验收脚本不碰)。
 PEOPLE_MUTATING = {"removeMembers", "addMembers"}
 

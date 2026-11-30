@@ -440,7 +440,10 @@ func (s *Service) AddAllowedFileDomain(ctx context.Context, domain, by string) e
 // fileBase64（内嵌内容）不受域约束；仅 URL 形态需过白名单。
 func (s *Service) checkFileURLDomains(ctx context.Context, payload string) error {
 	var probe struct {
-		FileURL    string `json:"fileUrl"`
+		FileURL string `json:"fileUrl"`
+		// 独立审计二轮（2026-11-30）：224/210/211 的 iconUrl 端侧已接线（prefetchIconStep → RemoteFiles.fetch，
+		// OkHttp 跟随重定向）——不探测即任意域可入队。SR-11 定义覆盖「fileUrl/fileBase64 等外链资源」。
+		IconURL    string `json:"iconUrl"`
 		WeComFiles []struct {
 			FileURL string `json:"fileUrl"`
 		} `json:"weworkMessageList"`
@@ -452,6 +455,11 @@ func (s *Service) checkFileURLDomains(ctx context.Context, payload string) error
 	//（端侧对文件项 fail-closed 所以当前不可利用，但一旦接线即任意域 URL 可入队）。顶层与每个文件项逐个校验。
 	if probe.FileURL != "" {
 		if err := s.checkOneFileURL(ctx, probe.FileURL); err != nil {
+			return err
+		}
+	}
+	if probe.IconURL != "" {
+		if err := s.checkOneFileURL(ctx, probe.IconURL); err != nil {
 			return err
 		}
 	}

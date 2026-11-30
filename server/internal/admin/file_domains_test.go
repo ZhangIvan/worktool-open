@@ -366,6 +366,18 @@ func TestAdminFileDomainsGateSubmissions(t *testing.T) {
 			t.Fatalf("嵌套 fileUrl（%d）应被 SR-11 拒: %d %v", typ, st, b)
 		}
 	}
+	// 2026-11-30 审计二轮：224/210/211 的 iconUrl 端侧已接线下载——合法 fileUrl + 未登记 iconUrl 也必须拒；两者都登记才放行。
+	push := func(iconURL string) (int, map[string]any) {
+		return f.call(t, http.MethodPost, "/api/v1/admin/commands", `{"target":"`+target+`","type":224,"params":{"type":224,"titleList":["synthetic-room"],"objectName":"卡片","extraText":"x","fileUrl":"https://cdn.example.com/ok","iconUrl":"`+iconURL+`"}}`, true)
+	}
+	st, b = push("https://evil.example.org/icon.png")
+	if st != http.StatusForbidden || b["error"] != "FILE_DOMAIN_NOT_ALLOWED" {
+		t.Fatalf("224 iconUrl 未登记应被 SR-11 拒: %d %v", st, b)
+	}
+	st, b = push("https://cdn.example.com/icon.png")
+	if st != http.StatusCreated || b["state"] != "queued" {
+		t.Fatalf("224 iconUrl 已登记应放行: %d %v", st, b)
+	}
 	// 整体替换移除 cdn（换成 other）→ 再提交 cdn 拒收。
 	if st, b := f.call(t, http.MethodPut, fileDomainsPath, `{"domains":["other.example.net"]}`, true); st != http.StatusOK || len(toStrings(b["removed"])) != 1 {
 		t.Fatalf("替换应移除 cdn: %d %v", st, b)
@@ -376,8 +388,8 @@ func TestAdminFileDomainsGateSubmissions(t *testing.T) {
 	}
 	// 入队指令真实落库 2 条（放行不是假阳性），拒绝的不落指令行。
 	rows, err := f.db.QueryDump(context.Background(), `SELECT COUNT(*) FROM commands WHERE target=?`, target)
-	if err != nil || rows[0][0] != "2" {
-		t.Fatalf("放行指令应恰 2 行: %v %v", rows, err)
+	if err != nil || rows[0][0] != "3" {
+		t.Fatalf("放行指令应恰 3 行（含 224 iconUrl 已登记）: %v %v", rows, err)
 	}
 }
 
