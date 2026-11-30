@@ -133,6 +133,37 @@ class ModifyGroupMemberInfoExecutorTest {
         assertEquals("别人的备注框不得被写", null, other.markInput?.textValue)
     }
 
+    @Test
+    fun `长备注在格子里被截断-用前缀唯一命中定位-页面上按同一规则核对`() {
+        // 2026-11-30 真机：格子标签 "[WT-E2E] 225 复验 1130"（后半截被无障碍树截掉）；详情页显示完整备注
+        val world = MemberInfoWorld(membersInGroup = listOf("重点客户-王五-非常长的备注文本", "赵六"))
+        val truncated = "[WT-E2E] 225 复验 1130"
+        val gridLabel = world.settings.memberNodes.getValue("重点客户-王五-非常长的备注文本")
+        // 夹具里格子标签就是成员名；改成截断形态（名字节点文本被替换为前缀）
+        gridLabel.textValue = truncated
+        val remarkLine = fakeNode(text = "$truncated-153349", cls = TEXT_VIEW)
+        world.memberDetail.screen.root.add(remarkLine)
+        world.driver.onClick(world.settings.screen, gridLabel) { push(world.memberDetail.screen) }
+        val report = runner(world).execute(
+            CommandIntent.ModifyGroupMemberInfo(targetGroup = world.targetGroup, memberName = truncated, markName = "重点客户-王五", tagList = emptyList()),
+            registry,
+        )
+        assertEquals("step=${report.errorStepId}: ${report.errorReason}", ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals("重点客户-王五", world.memberDetail.markInput?.textValue)
+    }
+
+    @Test
+    fun `前缀命中不唯一-不猜-如实失败`() {
+        val world = MemberInfoWorld(membersInGroup = listOf("重点客户-王五-A", "重点客户-王五-B"))
+        val report = runner(world).execute(
+            CommandIntent.ModifyGroupMemberInfo(targetGroup = world.targetGroup, memberName = "重点客户-王五", markName = "x", tagList = emptyList()),
+            registry,
+        )
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals("open-member", report.errorStepId)
+        assertTrue("歧义时不得点击任何格子", world.driver.actionLog.none { it.startsWith("click(") && (it.contains("重点客户-王五-A") || it.contains("重点客户-王五-B")) })
+    }
+
     // ---- ② 节点缺失 ----
 
     @Test

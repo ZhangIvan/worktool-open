@@ -71,10 +71,10 @@ class ModifyGroupMemberInfoExecutor(
         // 或在网格重排（上一次改备注后标签变化）的瞬间落到相邻格子（实测出现「找 嘻嘻哈哈 却打开了 ovan 的页」）。
         // 改备注是写操作，开错页就是改错人：① 点最近可点祖先（格子本身）；② 进页后必须看到**该成员的名字**才继续。
         val member = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "成员「$memberName」") { root ->
-            rules.findByText(root, memberName)
+            findMemberLabel(root, memberName)
         } ?: return@PlanStep StepOutcome.Failure(
             ExecutorErrorCodes.NODE_NOT_FOUND,
-            "群设置成员列表未找到「$memberName」（格子标签显示的是备注时请用备注名）",
+            "群设置成员列表未找到「$memberName」（格子标签显示的是备注时请用备注名；长备注在无障碍树里会被截断，用前缀即可）",
         )
         var target = member
         var hops = 0
@@ -83,7 +83,7 @@ class ModifyGroupMemberInfoExecutor(
         if (clicked is StepOutcome.Failure) return@PlanStep clicked
         // 受理≠导航、导航≠开对人：成员详情页（真人/机器人）都显示成员名；补点一次后仍看不到即如实失败，不进入改写。
         fun onMemberPage(): Boolean = driver.currentRoot()?.let { root ->
-            rules.findByText(root, "查看全部群成员") == null && rules.findByText(root, memberName) != null
+            rules.findByText(root, "查看全部群成员") == null && findMemberLabel(root, memberName) != null
         } == true
         if (!onMemberPage()) {
             driver.sleep(600)
@@ -91,7 +91,7 @@ class ModifyGroupMemberInfoExecutor(
                 val again = clickOrReject(driver, target, "成员「$memberName」（补点）")
                 if (again is StepOutcome.Failure) return@PlanStep again
                 driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "成员「$memberName」详情页") { root ->
-                    if (rules.findByText(root, "查看全部群成员") == null) rules.findByText(root, memberName) else null
+                    if (rules.findByText(root, "查看全部群成员") == null) findMemberLabel(root, memberName) else null
                 } ?: return@PlanStep StepOutcome.Failure(
                     ExecutorErrorCodes.VERIFY_FAILED,
                     "打开的成员页不是「$memberName」（拒绝在未经核对的页面上改备注）",
@@ -178,16 +178,36 @@ class ModifyGroupMemberInfoExecutor(
         id = "back-to-chat",
         description = "返回群聊天页（变更完成）",
     ) { driver ->
-        // 真机：保存后可能停在备注页 → 成员详情页 → 群设置页 → 聊天页（最多三次），看到聊天输入框即停（夹具一步即到）。
+        // 真机（2026-11-30）：写入后输入法弹着（第一次 BACK 只关键盘）→ 保存后回到成员详情页 → 群设置页 → 聊天页。
+        // 全局返回是异步的：不等落定就连按会冲过头（真机 4 次返回停在群设置页）。每次返回后等页面落定再判，最多四次。
+        fun onChat(): Boolean = driver.currentRoot()?.let { rules.find(it, WeworkSelectorIds.CHAT_INPUT) } != null
         var backs = 0
-        while (backs < 3 && driver.currentRoot()?.let { rules.find(it, WeworkSelectorIds.CHAT_INPUT) } == null) {
+        while (backs < 4 && !onChat()) {
+            if (Thread.currentThread().isInterrupted) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.STEP_ERROR, "返回群聊页被中断")
             if (!driver.goBack()) break
             backs += 1
+            driver.sleep(HOME_SETTLE_MS)
         }
-        if (driver.currentRoot()?.let { rules.find(it, WeworkSelectorIds.CHAT_INPUT) } == null) {
+        if (!onChat()) {
             return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "返回后未回到群聊页（已返回 $backs 次）")
         }
         StepOutcome.Success
+    }
+
+    private companion object {
+        const val HOME_SETTLE_MS = 500L
+    }
+
+    /**
+     * 成员标签定位：精确文本优先；真机实证（2026-11-30）格子标签在无障碍树里是**截断文本**（长备注只留前半截），
+     * 所以精确不中时接受「唯一的前缀命中」（页面文本以 memberName 开头且 memberName ≥4 字）——多个命中即歧义不猜。
+     * 短名（<4 字）不做前缀放宽：开错页就是改错人。
+     */
+    private fun findMemberLabel(root: UiNode, memberName: String): UiNode? {
+        rules.findByText(root, memberName)?.let { return it }
+        if (memberName.length < 4) return null
+        val hits = rules.findAllTextContains(root, memberName).filter { it.text?.startsWith(memberName) == true }
+        return if (hits.size == 1) hits.single() else null
     }
 
     private fun clickOrReject(driver: UiDriver, node: UiNode, what: String): StepOutcome =
