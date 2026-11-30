@@ -326,16 +326,16 @@ BRANCH 2620 / 3193 = **82.1%**（原 2350 / 3193）。`core:protocol` 用例 351
 - **514 / 510 不纳入 v0.1.0**（依赖的注册表开关与管理台提交有组合冲突，产品层未解耦）。
 - **v0.1.0 不带 283**（§8.3）。
 
-### 8.5 候选发布件（全部构建自 HEAD `b64a774`，2026-11-30 午后）
+### 8.5 候选发布件（全部构建自 HEAD `26ab941`，2026-11-30 傍晚）
 
 | 件（`local-private/build/`） | sha256 | 说明 |
 |------------------------------|--------|------|
-| `release/worktool-open-server-b64a774-linux-amd64.tar.gz` | `e42f1f753235f03aecb5b6054a51ca725b3210006b528d3cd26cdbe19db54a87` | Linux 部署包：服务端（含 SR-11 嵌套 fileUrl 守卫、单标签域名拒绝）+ `wt-backup` + 管理台前端（含白名单单标签规则）+ 部署脚本 + `REVISION`。干净浅克隆 + 本地已构建的前端产物（`--skip-ui`：出包时 npm registry 网络不通，前端 dist 由同一 HEAD 的 `npm run build` 产出） |
-| `release/wtos-windows-amd64-b64a774.exe` | `c6cd3908c937d77afd21494592f7200f822e273c9a74efa6593f4d32786eca10` | Windows 单文件 |
-| `app-release-signed-b64a774.apk` | `ad4449293a4e1893766899c2f597b657b1ea3d935c59f86bdc2f71cb8f7fcce2` | 正式密钥签名，v2 + v3；零 lab 内容；dex 中采集档案提供者 0 处；含 11-29/30 全部执行端修复（226 判据、502/507 落定、225 校准） |
+| `release/worktool-open-server-26ab941-linux-amd64.tar.gz` | `46990777a210964ce3ec37e9eb4c6947e2cf611c5d6fc6d71377f28fddf7a882` | Linux 部署包：服务端（含 SR-11 嵌套 fileUrl 守卫、单标签域名拒绝）+ `wt-backup` + 管理台前端 + 部署脚本 + `REVISION`。干净浅克隆 + 同一 HEAD 的前端 dist（`--skip-ui`：出包时 npm registry 网络不稳） |
+| `release/wtos-windows-amd64-26ab941.exe` | `8a6235ef4fbf59dcdeb653b431c57067df5448c7b13d6bbb1b7ea796714ecc8f` | Windows 单文件 |
+| `app-release-signed-26ab941.apk` | `9f5e81927070c78f9f11f2b0202abee041066918fb78b7dcad36fb5377cd39b9` | 正式密钥签名，v2 + v3；零 lab 内容；dex 中采集档案提供者 0 处；含 11-29/30 全部执行端修复（226 判据、502/507 落定、225、204） |
 
-仍未注入版本号（未打标签）。本 HEAD 上的真跑：executor 1016 例 0 失败；Go admin/scheduler 包通过；admin-next 165 例；
-动作 E2E 94/94 为 b2dd27a 时点的结果（此后只改了 fileDomains 单标签规则，已有单测覆盖，E2E 未重跑）；真机见 R15-MATRIX 11-30。
+仍未注入版本号（未打标签）。本 HEAD 上的真跑：executor 1019 例 0 失败；Go admin/scheduler 包通过；admin-next 165 例；动作 E2E 94/94 为 b2dd27a
+时点的结果（此后服务端只改了 guard/admin 两处并有包内测试，E2E 未重跑）；真机见 R15-MATRIX 11-30。
 
 ## 9. 采集真机验收：进展、真因与待决（2026-11-26 晚，用户已授权）
 
