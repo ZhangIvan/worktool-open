@@ -4,8 +4,21 @@
 package cn.worktool.open.feature.executor.commands
 
 import cn.worktool.open.feature.executor.exec.ExecutorErrorCodes
+import cn.worktool.open.feature.executor.fake.fakeNode
+import cn.worktool.open.feature.executor.fake.VIEW_GROUP
+import cn.worktool.open.feature.executor.fake.TEXT_VIEW
+import cn.worktool.open.feature.executor.fake.FakeScreen
+import cn.worktool.open.feature.executor.fake.EDIT_TEXT
+import cn.worktool.open.core.accessibility.tree.UiNode
 import cn.worktool.open.feature.executor.runtime.ExecutionStatus
 import cn.worktool.open.feature.executor.exec.ExecutorRegistry
+import cn.worktool.open.feature.executor.fixture.MemberDetailFixture
+import cn.worktool.open.feature.executor.fake.FakePauseGate
+import cn.worktool.open.feature.executor.fake.FakeUiDriver
+import cn.worktool.open.feature.executor.fake.FakeClock
+import cn.worktool.open.feature.executor.fixture.HomeFixture
+import cn.worktool.open.feature.executor.fixture.GroupSettingsFixture
+import cn.worktool.open.feature.executor.fixture.ChatFixture
 import cn.worktool.open.feature.executor.fixture.MemberInfoWorld
 import cn.worktool.open.feature.executor.intent.CommandIntent
 import cn.worktool.open.feature.executor.risk.RiskLevel
@@ -53,6 +66,71 @@ class ModifyGroupMemberInfoExecutorTest {
         )
         assertEquals("备注已写入", "重点客户-王五", world.memberDetail.markInput?.textValue)
         assertEquals("标签已写入", "VIP,已交付", world.memberDetail.tagInput?.textValue)
+    }
+
+    @Test
+    fun `真机形态-详情页无输入框-点「设置备注和描述」行进二级页-保存后两步返回聊天页`() {
+        // 2026-11-30 真机树：ContactDetailBaseContentActivity 只有不可点文字「设置备注和描述」（可点的是外层 RelativeLayout），
+        // 二级页 ContactRemarkColleagueEditActivity = EditText d67（预填显示名）+ 右上「保存」。
+        val world = MemberInfoWorld(withMarkInput = false, withConfirm = false, membersInGroup = null)
+        val entryText = fakeNode(text = "设置备注和描述", cls = TEXT_VIEW, clickable = false)
+        val entryRow = fakeNode(cls = VIEW_GROUP, clickable = true) { add(entryText) }
+        world.memberDetail.screen.root.add(entryRow)
+        val markInput = fakeNode(resId = "com.tencent.wework:id/d67", text = "王五", cls = EDIT_TEXT, editable = true)
+        val save = fakeNode(resId = "com.tencent.wework:id/o70", text = "保存", cls = TEXT_VIEW, clickable = true)
+        val editor = FakeScreen("member-remark-editor", fakeNode(cls = VIEW_GROUP) { add(markInput); add(save) })
+        world.driver.onClick(world.memberDetail.screen, entryRow) { push(editor) }
+        world.driver.onClick(editor, save) { pop() }
+        val report = runner(world).execute(
+            CommandIntent.ModifyGroupMemberInfo(targetGroup = world.targetGroup, memberName = world.memberName, markName = "重点客户-王五", tagList = emptyList()),
+            registry,
+        )
+        assertEquals("step=${report.errorStepId}: ${report.errorReason}", ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(
+            listOf("open-conversation", "await-chat-ready", "open-group-settings", "open-member", "edit-member-mark", "confirm-member-edit", "back-to-chat"),
+            report.executedSteps.map { it.id },
+        )
+        assertEquals("备注已写入（替换预填的显示名）", "重点客户-王五", markInput.textValue)
+        assertTrue("点的是可点行而不是不可点文字", world.driver.actionLog.any { it.startsWith("click(") && it.contains("RelativeLayout") || it.startsWith("click(") && it.contains("ViewGroup") })
+        assertEquals("详情页 → 群设置 → 聊天页：两次返回", 2, world.driver.actionLog.count { it == "back" })
+        assertEquals(world.chat.screen.name, world.driver.current?.name)
+    }
+
+    @Test
+    fun `机器人成员-详情页既无输入框也无备注入口-如实失败不乱点`() {
+        val world = MemberInfoWorld(withMarkInput = false, withConfirm = false)
+        val before = world.driver.actionLog.size
+        val report = runner(world).execute(
+            CommandIntent.ModifyGroupMemberInfo(targetGroup = world.targetGroup, memberName = world.memberName, markName = "x", tagList = emptyList()),
+            registry,
+        )
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.STEP_TIMEOUT, report.errorCode)
+        assertEquals("edit-member-mark", report.errorStepId)
+        assertTrue(world.driver.actionLog.drop(before).none { it.startsWith("click(") && it.contains("设置备注") })
+    }
+
+    @Test
+    fun `成员格子受理却打开了别人的页-拒绝改写如实失败`() {
+        // 2026-11-30 真机实证：网格重排瞬间点到相邻格子。开错页就是改错人——必须看到该成员的名字才继续。
+        val home = HomeFixture(conversations = listOf("外部群测试群"))
+        val chat = ChatFixture(title = "外部群测试群")
+        val settings = GroupSettingsFixture(groupName = "外部群测试群", members = listOf("王五", "赵六"))
+        val other = MemberDetailFixture(memberName = "赵六", withMarkInput = true, withConfirm = true)
+        val driver = FakeUiDriver(FakeClock()).apply {
+            show(home.screen)
+            onClick(home.screen, home.conversationNodes.getValue("外部群测试群")) { push(chat.screen) }
+            onClick(chat.screen, chat.titleNode) { push(settings.screen) }
+            onClick(settings.screen, settings.memberNodes.getValue("王五")) { push(other.screen) } // 点王五却开了赵六的页
+        }
+        val report = CommandRunner(driver, FakePauseGate()).execute(
+            CommandIntent.ModifyGroupMemberInfo(targetGroup = "外部群测试群", memberName = "王五", markName = "x", tagList = emptyList()),
+            registry,
+        )
+        assertEquals("step=${report.errorStepId}: ${report.errorReason}", ExecutionStatus.FAILED, report.status)
+        assertEquals("open-member", report.errorStepId)
+        assertTrue("不得到达 edit 步", report.executedSteps.none { it.id == "edit-member-mark" })
+        assertEquals("别人的备注框不得被写", null, other.markInput?.textValue)
     }
 
     // ---- ② 节点缺失 ----

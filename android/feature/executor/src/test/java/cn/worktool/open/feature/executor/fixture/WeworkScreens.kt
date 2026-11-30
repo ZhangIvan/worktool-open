@@ -443,7 +443,7 @@ class MemberDetailFixture(
 ) {
     val markInput: FakeExecutorNode? =
         if (withMarkInput) {
-            fakeNode(resId = "com.tencent.wework:id/member_mark_input", cls = EDIT_TEXT, editable = true)
+            fakeNode(resId = "com.tencent.wework:id/d67", cls = EDIT_TEXT, editable = true)
         } else {
             null
         }
@@ -457,7 +457,7 @@ class MemberDetailFixture(
 
     val confirmNode: FakeExecutorNode? =
         if (withConfirm) {
-            fakeNode(resId = "com.tencent.wework:id/member_mark_confirm", cls = TEXT_VIEW, clickable = true)
+            fakeNode(resId = "com.tencent.wework:id/o70", text = "保存", cls = TEXT_VIEW, clickable = true)
         } else {
             null
         }

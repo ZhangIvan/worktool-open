@@ -67,24 +67,66 @@ class ModifyGroupMemberInfoExecutor(
         id = "open-member",
         description = "在群设置成员列表定位成员「$memberName」并进入其详情页",
     ) { driver ->
+        // 2026-11-30 真机实证：群设置页成员格子的标签是不可点 TextView——对它 ACTION_CLICK 返回 true 却可能不导航，
+        // 或在网格重排（上一次改备注后标签变化）的瞬间落到相邻格子（实测出现「找 嘻嘻哈哈 却打开了 ovan 的页」）。
+        // 改备注是写操作，开错页就是改错人：① 点最近可点祖先（格子本身）；② 进页后必须看到**该成员的名字**才继续。
         val member = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "成员「$memberName」") { root ->
             rules.findByText(root, memberName)
         } ?: return@PlanStep StepOutcome.Failure(
             ExecutorErrorCodes.NODE_NOT_FOUND,
-            "群设置成员列表未找到「$memberName」",
+            "群设置成员列表未找到「$memberName」（格子标签显示的是备注时请用备注名）",
         )
-        clickOrReject(driver, member, "成员「$memberName」")
+        var target = member
+        var hops = 0
+        while (!target.isClickable && hops < 6) { target = target.parent ?: break; hops += 1 }
+        val clicked = clickOrReject(driver, target, "成员「$memberName」")
+        if (clicked is StepOutcome.Failure) return@PlanStep clicked
+        // 受理≠导航、导航≠开对人：成员详情页（真人/机器人）都显示成员名；补点一次后仍看不到即如实失败，不进入改写。
+        fun onMemberPage(): Boolean = driver.currentRoot()?.let { root ->
+            rules.findByText(root, "查看全部群成员") == null && rules.findByText(root, memberName) != null
+        } == true
+        if (!onMemberPage()) {
+            driver.sleep(600)
+            if (!onMemberPage()) {
+                val again = clickOrReject(driver, target, "成员「$memberName」（补点）")
+                if (again is StepOutcome.Failure) return@PlanStep again
+                driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "成员「$memberName」详情页") { root ->
+                    if (rules.findByText(root, "查看全部群成员") == null) rules.findByText(root, memberName) else null
+                } ?: return@PlanStep StepOutcome.Failure(
+                    ExecutorErrorCodes.VERIFY_FAILED,
+                    "打开的成员页不是「$memberName」（拒绝在未经核对的页面上改备注）",
+                )
+            }
+        }
+        StepOutcome.Success
     }
 
     private fun editMarkStep(memberName: String, markName: String): PlanStep = PlanStep(
         id = "edit-member-mark",
         description = "将成员「$memberName」备注改为「$markName」",
     ) { driver ->
+        // 2026-11-30 真机（企微 5.0.13）：成员详情页（ContactDetailBaseContentActivity）上**没有**备注输入框，只有一行
+        // 「设置备注和描述」（不可点文字，可点的是外层 RelativeLayout）；点进去是二级页 ContactRemarkColleagueEditActivity：
+        // EditText d67（预填当前显示名）+ 右上「保存」。机器人成员（NewAiRobotDetailActivity）没有这一行 → 如实失败。
+        // 夹具/旧形态若详情页直接带输入框，照旧不点入口。
+        if (driver.currentRoot()?.let { rules.find(it, WeworkSelectorIds.MEMBER_MARK_INPUT) } == null) {
+            val entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "成员详情「设置备注和描述」入口") { root ->
+                rules.findByText(root, "设置备注和描述")
+            } ?: return@PlanStep StepOutcome.Failure(
+                ExecutorErrorCodes.STEP_TIMEOUT,
+                "成员详情页没有备注输入框，也没有「设置备注和描述」入口（机器人成员？）",
+            )
+            var target = entry
+            var hops = 0
+            while (!target.isClickable && hops < 6) { target = target.parent ?: break; hops += 1 }
+            val clicked = clickOrReject(driver, target, "「设置备注和描述」")
+            if (clicked is StepOutcome.Failure) return@PlanStep clicked
+        }
         val input = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "备注输入框") { root ->
             rules.find(root, WeworkSelectorIds.MEMBER_MARK_INPUT)
         } ?: return@PlanStep StepOutcome.Failure(
             ExecutorErrorCodes.STEP_TIMEOUT,
-            "成员详情备注输入框未出现（${timeouts.awaitNodeMs}ms）",
+            "备注输入框未出现（${timeouts.awaitNodeMs}ms）",
         )
         if (!driver.inputText(input, markName)) {
             return@PlanStep StepOutcome.Failure(
@@ -95,7 +137,7 @@ class ModifyGroupMemberInfoExecutor(
         StepOutcome.Success
     }
 
-    /** 标签设置（成员详情页标签输入框，P0 简化为一次整体写入）。 */
+    /** 标签设置：真机 5.0.13 的备注页只有「备注」「描述」两栏，没有标签输入 → 选择器保持占位、如实失败（2026-11-30 实证）。 */
     private fun setTagsStep(memberName: String, tags: List<String>): PlanStep = PlanStep(
         id = "set-member-tags",
         description = "为成员「$memberName」设置标签 ${tags.joinToString("、")}",
@@ -119,24 +161,31 @@ class ModifyGroupMemberInfoExecutor(
         id = "confirm-member-edit",
         description = "确认成员信息修改",
     ) { driver ->
-        val confirm = driver.currentRoot()
-            ?.let { rules.find(it, WeworkSelectorIds.MEMBER_MARK_CONFIRM) }
-            ?: return@PlanStep StepOutcome.Failure(
-                ExecutorErrorCodes.NODE_NOT_FOUND,
-                "成员详情「确定」按钮缺失",
-            )
-        clickOrReject(driver, confirm, "成员信息「确定」按钮")
+        // 真机：备注页右上角「保存」（TextView o70）；有界等待——点进二级页后输入框与按钮同帧出现，但保险起见
+        val confirm = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "备注页「保存」") { root ->
+            rules.find(root, WeworkSelectorIds.MEMBER_MARK_CONFIRM)
+        } ?: return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.NODE_NOT_FOUND,
+            "备注页「保存」按钮缺失",
+        )
+        var target = confirm
+        var hops = 0
+        while (!target.isClickable && hops < 6) { target = target.parent ?: break; hops += 1 }
+        clickOrReject(driver, target, "备注页「保存」")
     }
 
     private fun backToChatStep(): PlanStep = PlanStep(
         id = "back-to-chat",
         description = "返回群聊天页（变更完成）",
     ) { driver ->
-        if (!driver.goBack()) {
-            return@PlanStep StepOutcome.Failure(
-                ExecutorErrorCodes.ACTION_REJECTED,
-                "系统返回被拒绝（可能已在目标页）",
-            )
+        // 真机：保存后可能停在备注页 → 成员详情页 → 群设置页 → 聊天页（最多三次），看到聊天输入框即停（夹具一步即到）。
+        var backs = 0
+        while (backs < 3 && driver.currentRoot()?.let { rules.find(it, WeworkSelectorIds.CHAT_INPUT) } == null) {
+            if (!driver.goBack()) break
+            backs += 1
+        }
+        if (driver.currentRoot()?.let { rules.find(it, WeworkSelectorIds.CHAT_INPUT) } == null) {
+            return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "返回后未回到群聊页（已返回 $backs 次）")
         }
         StepOutcome.Success
     }

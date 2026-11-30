@@ -637,18 +637,17 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
             // 与 fixtures 假节点树对齐，真机校准后由外置规则配置覆盖）。
             WeworkSelectorIds.MEMBER_REMOVE_ENTRY to sel(text = "移出群聊", className = TEXT_VIEW),
             WeworkSelectorIds.MEMBER_REMOVE_CONFIRM to sel(text = "移出", className = TEXT_VIEW),
+            // 2026-11-30 真机校准：备注二级页 ContactRemarkColleagueEditActivity 的备注框是 EditText d67（预填显示名）
             WeworkSelectorIds.MEMBER_MARK_INPUT to sel(
-                resourceId = "com.tencent.wework:id/member_mark_input",
+                resourceId = "com.tencent.wework:id/d67",
                 className = EDIT_TEXT,
             ),
             WeworkSelectorIds.MEMBER_TAG_INPUT to sel(
                 resourceId = "com.tencent.wework:id/member_tag_input",
                 className = EDIT_TEXT,
             ),
-            WeworkSelectorIds.MEMBER_MARK_CONFIRM to sel(
-                resourceId = "com.tencent.wework:id/member_mark_confirm",
-                className = TEXT_VIEW,
-            ),
+            // 真机：备注页右上角「保存」（TextView o70）
+            WeworkSelectorIds.MEMBER_MARK_CONFIRM to sel(text = "保存", className = TEXT_VIEW),
             WeworkSelectorIds.CONTACTS_TAB to sel(
                 text = "通讯录",
                 className = TEXT_VIEW,
