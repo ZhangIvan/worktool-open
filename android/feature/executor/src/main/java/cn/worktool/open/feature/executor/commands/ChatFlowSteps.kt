@@ -249,12 +249,13 @@ internal object ChatFlowSteps {
         bubble: UiNode,
         menuSelector: String,
         menuLabel: String,
+        fallbackSelector: String? = null,
     ): StepOutcome {
         if (!driver.longClick(bubble)) {
             return StepOutcome.Failure(ExecutorErrorCodes.ACTION_REJECTED, "长按消息气泡被界面拒绝")
         }
         val menu = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "「$menuLabel」菜单项") {
-            rules.find(it, menuSelector)
+            rules.find(it, menuSelector) ?: fallbackSelector?.let { alt -> rules.find(it, alt) }
         } ?: return StepOutcome.Failure(
             ExecutorErrorCodes.STEP_TIMEOUT,
             "长按菜单「$menuLabel」未在 ${timeouts.awaitNodeMs}ms 内出现（消息状态不支持该操作？）",
@@ -358,6 +359,30 @@ internal object ChatFlowSteps {
     /** 捷径进页校验的短超时（真机进聊天页 a11y 树刷新通常 <1s；超时不是失败，转稳健路径）。 */
     private const val SHORTCUT_ENTER_TIMEOUT_MS = 2_000L
     private const val SHORTCUT_POLL_MS = 100L
+
+    /**
+     * 204 引用回复：被引用消息在可视区外时向「更早」翻页查找（消息列表 ListView j62 的 ACTION_SCROLL_BACKWARD）。
+     * 有界：最多 [maxScrolls] 次、每次之后有界等待气泡；列表容器缺失/滚动被拒即停。返回命中的气泡，找不到返回 null。
+     * 不向下（更新）翻：进页默认停在最新，被引用消息只会更早。
+     */
+    fun scrollBackToFindBubble(
+        driver: UiDriver,
+        rules: WeworkScreenRules,
+        sender: String?,
+        content: String,
+        timeouts: StepTimeouts,
+        maxScrolls: Int = 24,
+    ): UiNode? {
+        var scrolls = 0
+        while (scrolls < maxScrolls) {
+            if (Thread.currentThread().isInterrupted) return null
+            val list = driver.currentRoot()?.let { rules.find(it, WeworkSelectorIds.CHAT_MESSAGE_LIST) } ?: return null
+            if (!driver.scroll(list, ScrollDirection.BACKWARD)) return null // 已到顶或滚动被拒
+            scrolls += 1
+            awaitBubble(driver, rules, sender, content, timeouts, "翻页后的被引用消息气泡")?.let { return it }
+        }
+        return null
+    }
 
     /** 分页滚动容器（逐群/逐成员读取复用；滚动被拒=末页安全收敛口径）。 */
     fun scrollOnce(

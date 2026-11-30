@@ -5,11 +5,13 @@ package cn.worktool.open.feature.executor.commands
 
 import cn.worktool.open.feature.executor.exec.ExecutorRegistry
 import cn.worktool.open.feature.executor.fake.FakeClock
+import cn.worktool.open.feature.executor.fake.FakeExecutorNode
 import cn.worktool.open.feature.executor.fake.FakePauseGate
 import cn.worktool.open.feature.executor.fake.FakeUiDriver
 import cn.worktool.open.feature.executor.fake.RecordingBatchSink
 import cn.worktool.open.feature.executor.fixture.HomeFixture
 import cn.worktool.open.feature.executor.fixture.MessageMenuFixture
+import cn.worktool.open.feature.executor.exec.ExecutorErrorCodes
 import cn.worktool.open.feature.executor.fixture.RichChatFixture
 import cn.worktool.open.feature.executor.intent.CommandIntent
 import cn.worktool.open.feature.executor.risk.RiskLevel
@@ -37,10 +39,13 @@ class ReplyMessageExecutorTest {
     private fun world(
         conversations: List<String> = listOf("测试群A", "其他群"),
         bubbles: List<Pair<String, String>> = listOf("张三" to "你好"),
+        menuItems: Set<String> = setOf("引用", "转发", "撤回", "多选"),
+        replyLabel: String = "引用",
     ): Triple<FakeUiDriver, RichChatFixture, HomeFixture> {
         val home = HomeFixture(conversations = conversations)
         val chat = RichChatFixture(title = "测试群A", bubbles = bubbles)
-        val menu = MessageMenuFixture(items = setOf("回复"))
+        // 2026-11-30 真机（企微 5.0.13）：入向消息长按菜单项叫「引用」；旧版叫「回复」
+        val menu = MessageMenuFixture(items = menuItems)
         val driver = FakeUiDriver(clock).apply {
             show(home.screen)
             home.conversationNodes["测试群A"]?.let { node ->
@@ -49,7 +54,7 @@ class ReplyMessageExecutorTest {
             chat.bubbleNodes.forEach { bubble ->
                 onClick(chat.screen, bubble) { push(menu.screen) }
             }
-            menu.itemNodes["回复"]?.let { reply ->
+            menu.itemNodes[replyLabel]?.let { reply ->
                 onClick(menu.screen, reply) { pop() }
             }
             onClick(chat.screen, chat.sendNode) { chat.commitInputAsMessage() }
@@ -77,6 +82,42 @@ class ReplyMessageExecutorTest {
         assertEquals(1, outcomes.size)
         assertTrue(outcomes.single().succeeded)
         assertTrue(driver.actionLog.any { it.startsWith("longclick(") })
+    }
+
+    @Test
+    fun `旧版菜单项「回复」兜底命中-同样成功`() {
+        val (driver, _, _) = world(menuItems = setOf("回复", "转发"), replyLabel = "回复")
+        val report = CommandRunner(driver, FakePauseGate()).execute(intent(), registry)
+        assertEquals("step=${report.errorStepId}: ${report.errorReason}", ExecutionStatus.SUCCEEDED, report.status)
+    }
+
+    @Test
+    fun `被引用消息在可视区外-向更早翻页后命中并回复`() {
+        // 2026-11-30 真机：进页停在最新，被引用的 11-26 消息要翻 3 页；旧实现只看可视区 → 必失败
+        val (driver, chat, _) = world()
+        val bubble = chat.bubbleNodes.single()
+        var row: FakeExecutorNode = bubble
+        while (row.parent !== chat.messageList) row = row.parent as FakeExecutorNode
+        chat.messageList.children.remove(row) // 初始不可见（在可视区外）
+        driver.onScroll(chat.screen, chat.messageList) { chat.messageList.children.add(row) }
+        val report = CommandRunner(driver, FakePauseGate()).execute(intent(), registry)
+        assertEquals("step=${report.errorStepId}: ${report.errorReason}", ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals("恰好翻一页", 1, driver.actionLog.count { it.startsWith("scroll(") && it.endsWith("BACKWARD)") })
+    }
+
+    @Test
+    fun `翻到顶仍找不到被引用消息-如实失败且不发送`() {
+        val (driver, chat, _) = world()
+        val bubble = chat.bubbleNodes.single()
+        var row: FakeExecutorNode = bubble
+        while (row.parent !== chat.messageList) row = row.parent as FakeExecutorNode
+        chat.messageList.children.remove(row)
+        // 没有注册翻页效果：容器滚动被拒（到顶）→ 停止查找
+        val report = CommandRunner(driver, FakePauseGate()).execute(intent(), registry)
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
+        assertTrue("不得发送", driver.actionLog.none { it.startsWith("click(") && it.contains("发送") })
+        assertTrue("不得长按任何气泡", driver.actionLog.none { it.startsWith("longClick(") || it.startsWith("long_click(") })
     }
 
     @Test

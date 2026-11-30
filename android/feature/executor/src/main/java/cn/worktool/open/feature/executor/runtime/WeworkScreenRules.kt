@@ -146,6 +146,10 @@ object WeworkSelectorIds {
 
     /** 长按消息菜单「回复」项（204）。 */
     const val CHAT_MENU_REPLY = "wework.chat.menu.reply"
+    /** 旧版企微（5.7.x 校准）长按菜单项叫「回复」；5.0.13 真机叫「引用」——主选「引用」，兜底「回复」。 */
+    const val CHAT_MENU_REPLY_LEGACY = "wework.chat.menu.reply_legacy"
+    /** 聊天页消息列表（真机 ListView j62）：204 引用回复向「更早」翻页找被引用消息。 */
+    const val CHAT_MESSAGE_LIST = "wework.chat.message_list"
 
     /** 长按消息菜单「转发」项（205/227/228）。 */
     const val CHAT_MENU_RELAY = "wework.chat.menu.relay"
@@ -689,7 +693,13 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
                 className = TEXT_VIEW,
             ),
             WeworkSelectorIds.CHAT_PLUS_ENTRY to sel(text = "+"),
-            WeworkSelectorIds.CHAT_MENU_REPLY to sel(text = "回复", className = TEXT_VIEW),
+            // 2026-11-30 真机（企微 5.0.13）：入向消息长按菜单 = 复制/转发/引用/添加至/新建文档/多选/问大圆/置顶/翻译/准确/不准确/删除
+            WeworkSelectorIds.CHAT_MENU_REPLY to sel(text = "引用", className = TEXT_VIEW),
+            WeworkSelectorIds.CHAT_MENU_REPLY_LEGACY to sel(text = "回复", className = TEXT_VIEW),
+            WeworkSelectorIds.CHAT_MESSAGE_LIST to sel(
+                resourceId = "com.tencent.wework:id/j62",
+                className = "android.widget.ListView",
+            ),
             WeworkSelectorIds.CHAT_MENU_RELAY to sel(text = "转发", className = TEXT_VIEW),
             WeworkSelectorIds.CHAT_MENU_RECALL to sel(text = "撤回", className = TEXT_VIEW),
             WeworkSelectorIds.CHAT_MENU_MULTI_SELECT to sel(text = "多选", className = TEXT_VIEW),

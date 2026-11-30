@@ -61,7 +61,11 @@ class ReplyMessageExecutor(
         },
         flow.guardedStep("locate-quoted-$target", "按发送人「${intent.quotedSender}」+原文定位被引用消息") { driver ->
             // 进页后消息列表可能还没渲染：有界等待被引用消息出现（与 226 同口径）
-            val bubble = ChatFlowSteps.awaitBubble(driver, rules, intent.quotedSender, intent.quotedContent, timeouts, "被引用消息气泡")
+            var bubble = ChatFlowSteps.awaitBubble(driver, rules, intent.quotedSender, intent.quotedContent, timeouts, "被引用消息气泡")
+            // 可视区外（进页停在最新，被引用消息更早）：向「更早」有界翻页查找（2026-11-30 真机：引用 11-26 的消息需翻 3 页）
+            if (bubble == null) {
+                bubble = ChatFlowSteps.scrollBackToFindBubble(driver, rules, intent.quotedSender, intent.quotedContent, timeouts)
+            }
             if (bubble == null) {
                 flow.failTarget(
                     ExecutorErrorCodes.NODE_NOT_FOUND,
@@ -70,10 +74,15 @@ class ReplyMessageExecutor(
             }
             StepOutcome.Success
         },
-        flow.guardedStep("longpress-reply-$target", "长按目标消息并点击「回复」") { driver ->
+        flow.guardedStep("longpress-reply-$target", "长按目标消息并点击「引用」（旧版「回复」）") { driver ->
             val bubble = driver.locateQuoted(intent)
                 ?: return@guardedStep flow.failAsGuarded(ExecutorErrorCodes.NODE_NOT_FOUND, "被引用消息已不可见")
-            flow.record(ChatFlowSteps.longPressMenu(driver, rules, timeouts, bubble, WeworkSelectorIds.CHAT_MENU_REPLY, "回复"))
+            flow.record(
+                ChatFlowSteps.longPressMenu(
+                    driver, rules, timeouts, bubble, WeworkSelectorIds.CHAT_MENU_REPLY, "引用",
+                    fallbackSelector = WeworkSelectorIds.CHAT_MENU_REPLY_LEGACY,
+                ),
+            )
         },
         flow.guardedStep("send-reply-$target", "在引用输入态输入回复正文并发送") { driver ->
             flow.record(ChatFlowSteps.inputAndSend(driver, rules, intent.content))
