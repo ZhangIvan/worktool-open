@@ -6,6 +6,10 @@ package cn.worktool.open.feature.executor.fixture
 import cn.worktool.open.feature.executor.fake.FakeClock
 import cn.worktool.open.feature.executor.fake.FakeLocalFiles
 import cn.worktool.open.feature.executor.fake.FakePauseGate
+import cn.worktool.open.feature.executor.fake.FakeScreen
+import cn.worktool.open.feature.executor.fake.TEXT_VIEW
+import cn.worktool.open.feature.executor.fake.VIEW_GROUP
+import cn.worktool.open.feature.executor.fake.fakeNode
 import cn.worktool.open.feature.executor.fake.FakeUiDriver
 
 /**
@@ -209,6 +213,15 @@ class MemberInfoWorld(
         withConfirm = withConfirm,
     )
 
+    /** 保存后的成员详情页：显示新备注（成功判据=写入后验，真机保存后回到这里）。 */
+    val savedDetail: FakeScreen = FakeScreen(
+        name = "member-detail-saved",
+        root = fakeNode(cls = VIEW_GROUP) {
+            add(fakeNode(text = "重点客户-王五", cls = TEXT_VIEW))
+            add(fakeNode(text = memberName, cls = TEXT_VIEW))
+        },
+    )
+
     val driver = FakeUiDriver(clock).apply {
         show(home.screen)
         onClick(home.screen, home.conversationNodes.getValue(targetGroup)) { push(chat.screen) }
@@ -217,7 +230,7 @@ class MemberInfoWorld(
             onClick(settings.screen, memberNode) { push(memberDetail.screen) }
         }
         if (withConfirm) {
-            onClick(memberDetail.screen, memberDetail.confirmNode!!) { pop() }
+            onClick(memberDetail.screen, memberDetail.confirmNode!!) { pop(); push(savedDetail) }
         }
     }
 }

@@ -373,16 +373,22 @@ internal object ChatFlowSteps {
         timeouts: StepTimeouts,
         maxScrolls: Int = 24,
     ): UiNode? {
+        // 独立审计二轮（低）：每页等待用满 awaitNodeMs（5s）→ 最坏 2.5 分钟/目标。翻页用短等待（1s）+ 整体预算（30s）。
+        val pageTimeouts = timeouts.copy(awaitNodeMs = PAGE_AWAIT_MS)
+        val deadline = driver.nowMillis() + SCROLL_BUDGET_MS
         var scrolls = 0
-        while (scrolls < maxScrolls) {
-            if (Thread.currentThread().isInterrupted) return null
+        while (scrolls < maxScrolls && driver.nowMillis() < deadline) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException("scrollBackToFindBubble interrupted")
             val list = driver.currentRoot()?.let { rules.find(it, WeworkSelectorIds.CHAT_MESSAGE_LIST) } ?: return null
             if (!driver.scroll(list, ScrollDirection.BACKWARD)) return null // 已到顶或滚动被拒
             scrolls += 1
-            awaitBubble(driver, rules, sender, content, timeouts, "翻页后的被引用消息气泡")?.let { return it }
+            awaitBubble(driver, rules, sender, content, pageTimeouts, "翻页后的被引用消息气泡")?.let { return it }
         }
         return null
     }
+
+    private const val PAGE_AWAIT_MS = 1_000L
+    private const val SCROLL_BUDGET_MS = 30_000L
 
     /** 分页滚动容器（逐群/逐成员读取复用；滚动被拒=末页安全收敛口径）。 */
     fun scrollOnce(

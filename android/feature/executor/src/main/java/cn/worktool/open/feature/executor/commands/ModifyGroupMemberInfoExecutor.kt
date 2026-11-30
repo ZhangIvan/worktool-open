@@ -45,6 +45,7 @@ class ModifyGroupMemberInfoExecutor(
                 add(setTagsStep(intent.memberName, intent.tagList))
             }
             add(confirmMemberEditStep())
+            if (intent.markName != null) add(verifyMarkSavedStep(intent.markName))
             add(backToChatStep())
         }
         return ExecutionPlan(
@@ -174,9 +175,24 @@ class ModifyGroupMemberInfoExecutor(
         clickOrReject(driver, target, "备注页「保存」")
     }
 
+    /** 写入后验（独立审计二轮，中）：「保存」点击受理≠写入。真机保存后回到成员详情页，备注行 = 新备注才算成功。 */
+    private fun verifyMarkSavedStep(markName: String): PlanStep = PlanStep(
+        id = "verify-mark-saved",
+        description = "校验成员详情页已显示新备注",
+    ) { driver ->
+        val shown = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "详情页新备注") { root ->
+            val onSettings = rules.findByText(root, "查看全部群成员") != null
+            if (onSettings) null else findMemberLabel(root, markName)
+        } ?: return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.VERIFY_FAILED,
+            "保存后成员详情页未见新备注「$markName」（保存未被界面受理？）",
+        )
+        StepOutcome.Success
+    }
+
     private fun backToChatStep(): PlanStep = PlanStep(
         id = "back-to-chat",
-        description = "返回群聊天页（变更完成）",
+        description = "返回群聊天页（尽力：成功判据是备注已写入，归位失败不改判）",
     ) { driver ->
         // 真机（2026-11-30）：写入后输入法弹着（第一次 BACK 只关键盘）→ 保存后回到成员详情页 → 群设置页 → 聊天页。
         // 全局返回是异步的：不等落定就连按会冲过头（真机 4 次返回停在群设置页）。每次返回后等页面落定再判，最多四次。
@@ -188,9 +204,7 @@ class ModifyGroupMemberInfoExecutor(
             backs += 1
             driver.sleep(HOME_SETTLE_MS)
         }
-        if (!onChat()) {
-            return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "返回后未回到群聊页（已返回 $backs 次）")
-        }
+        // 归位是善后不是成功判据（独立审计二轮，中）：此前返回失败会让「备注已写入」的指令回执 failed。
         StepOutcome.Success
     }
 
@@ -204,7 +218,11 @@ class ModifyGroupMemberInfoExecutor(
      * 短名（<4 字）不做前缀放宽：开错页就是改错人。
      */
     private fun findMemberLabel(root: UiNode, memberName: String): UiNode? {
-        rules.findByText(root, memberName)?.let { return it }
+        // 独立审计（2026-11-30 二轮，高）：精确路径此前取先序第一个——两人标签截断后同名、或两人本就同名时，
+        // 会开到第一个并在详情页核对（同一放宽规则）写穿。精确也要求**唯一**；前缀同理。多命中即歧义，不猜。
+        val exact = rules.findAllByText(root, memberName)
+        if (exact.size == 1) return exact.single()
+        if (exact.size > 1) return null
         if (memberName.length < 4) return null
         val hits = rules.findAllTextContains(root, memberName).filter { it.text?.startsWith(memberName) == true }
         return if (hits.size == 1) hits.single() else null

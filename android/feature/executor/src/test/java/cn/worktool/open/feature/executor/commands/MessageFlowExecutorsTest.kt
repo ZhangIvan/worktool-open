@@ -19,6 +19,7 @@ import cn.worktool.open.feature.executor.runtime.CommandRunner
 import cn.worktool.open.feature.executor.runtime.ExecutionStatus
 import cn.worktool.open.feature.executor.runtime.StepTimeouts
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -112,12 +113,42 @@ class ReplyMessageExecutorTest {
         var row: FakeExecutorNode = bubble
         while (row.parent !== chat.messageList) row = row.parent as FakeExecutorNode
         chat.messageList.children.remove(row)
-        // 没有注册翻页效果：容器滚动被拒（到顶）→ 停止查找
+        // 容器滚动被拒（到顶）：只滚一次即停（审计二轮：此前靠 24 次上限收敛，注释与事实不符）
+        driver.onScrollResult(chat.screen, chat.messageList) { false }
         val report = CommandRunner(driver, FakePauseGate()).execute(intent(), registry)
         assertEquals(ExecutionStatus.FAILED, report.status)
         assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
+        assertEquals("滚动被拒即停：恰好一次", 1, driver.actionLog.count { it.startsWith("scroll(") })
         assertTrue("不得发送", driver.actionLog.none { it.startsWith("click(") && it.contains("发送") })
         assertTrue("不得长按任何气泡", driver.actionLog.none { it.startsWith("longClick(") || it.startsWith("long_click(") })
+    }
+
+    @Test
+    fun `翻页后消息晚一拍渲染-短等待内命中`() {
+        // 真机：滚动动画后列表才渲染；翻页等待是 1s 级的短等待，不是 5s
+        val (driver, chat, _) = world()
+        val bubble = chat.bubbleNodes.single()
+        var row: FakeExecutorNode = bubble
+        while (row.parent !== chat.messageList) row = row.parent as FakeExecutorNode
+        chat.messageList.children.remove(row)
+        var polls = 0
+        driver.onScrollResult(chat.screen, chat.messageList) { polls += 1; if (polls >= 2) chat.messageList.children.add(row); true }
+        val report = CommandRunner(driver, FakePauseGate()).execute(intent(), registry)
+        assertEquals("step=${report.errorStepId}: ${report.errorReason}", ExecutionStatus.SUCCEEDED, report.status)
+    }
+
+    @Test
+    fun `翻页查找被中断-报中断而不是未找到`() {
+        val (driver, chat, _) = world()
+        val bubble = chat.bubbleNodes.single()
+        var row: FakeExecutorNode = bubble
+        while (row.parent !== chat.messageList) row = row.parent as FakeExecutorNode
+        chat.messageList.children.remove(row)
+        driver.onAfterAction = { if (driver.actionLog.last().startsWith("scroll(")) Thread.currentThread().interrupt() }
+        val report = CommandRunner(driver, FakePauseGate()).execute(intent(), registry)
+        Thread.interrupted().let { } // 清标志，避免污染后续用例
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertNotEquals("中断不得伪装成未找到", ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
     }
 
     @Test

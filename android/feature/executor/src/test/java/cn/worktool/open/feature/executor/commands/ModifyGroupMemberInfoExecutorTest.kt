@@ -60,7 +60,7 @@ class ModifyGroupMemberInfoExecutorTest {
             listOf(
                 "open-conversation", "await-chat-ready", "open-group-settings",
                 "open-member", "edit-member-mark", "set-member-tags",
-                "confirm-member-edit", "back-to-chat",
+                "confirm-member-edit", "verify-mark-saved", "back-to-chat",
             ),
             report.executedSteps.map { it.id },
         )
@@ -79,20 +79,21 @@ class ModifyGroupMemberInfoExecutorTest {
         val markInput = fakeNode(resId = "com.tencent.wework:id/d67", text = "王五", cls = EDIT_TEXT, editable = true)
         val save = fakeNode(resId = "com.tencent.wework:id/o70", text = "保存", cls = TEXT_VIEW, clickable = true)
         val editor = FakeScreen("member-remark-editor", fakeNode(cls = VIEW_GROUP) { add(markInput); add(save) })
+        val saved = FakeScreen("member-detail-saved", fakeNode(cls = VIEW_GROUP) { add(fakeNode(text = "重点客户-王五", cls = TEXT_VIEW)); add(fakeNode(text = "王五", cls = TEXT_VIEW)) })
         world.driver.onClick(world.memberDetail.screen, entryRow) { push(editor) }
-        world.driver.onClick(editor, save) { pop() }
+        world.driver.onClick(editor, save) { pop(); push(saved) }
         val report = runner(world).execute(
             CommandIntent.ModifyGroupMemberInfo(targetGroup = world.targetGroup, memberName = world.memberName, markName = "重点客户-王五", tagList = emptyList()),
             registry,
         )
         assertEquals("step=${report.errorStepId}: ${report.errorReason}", ExecutionStatus.SUCCEEDED, report.status)
         assertEquals(
-            listOf("open-conversation", "await-chat-ready", "open-group-settings", "open-member", "edit-member-mark", "confirm-member-edit", "back-to-chat"),
+            listOf("open-conversation", "await-chat-ready", "open-group-settings", "open-member", "edit-member-mark", "confirm-member-edit", "verify-mark-saved", "back-to-chat"),
             report.executedSteps.map { it.id },
         )
         assertEquals("备注已写入（替换预填的显示名）", "重点客户-王五", markInput.textValue)
         assertTrue("点的是可点行而不是不可点文字", world.driver.actionLog.any { it.startsWith("click(") && it.contains("RelativeLayout") || it.startsWith("click(") && it.contains("ViewGroup") })
-        assertEquals("详情页 → 群设置 → 聊天页：两次返回", 2, world.driver.actionLog.count { it == "back" })
+        assertEquals("savedDetail → 成员详情 → 群设置 → 聊天页：三次返回", 3, world.driver.actionLog.count { it == "back" })
         assertEquals(world.chat.screen.name, world.driver.current?.name)
     }
 
@@ -139,8 +140,8 @@ class ModifyGroupMemberInfoExecutorTest {
         val world = MemberInfoWorld(membersInGroup = listOf("重点客户-王五-非常长的备注文本", "赵六"))
         val truncated = "[WT-E2E] 225 复验 1130"
         val gridLabel = world.settings.memberNodes.getValue("重点客户-王五-非常长的备注文本")
-        // 夹具里格子标签就是成员名；改成截断形态（名字节点文本被替换为前缀）
-        gridLabel.textValue = truncated
+        // 真机形态：网格标签被无障碍树截断、详情页显示完整备注——调用方传的是截断标签的前缀
+        gridLabel.textValue = "$truncated-153349"
         val remarkLine = fakeNode(text = "$truncated-153349", cls = TEXT_VIEW)
         world.memberDetail.screen.root.add(remarkLine)
         world.driver.onClick(world.settings.screen, gridLabel) { push(world.memberDetail.screen) }
@@ -162,6 +163,117 @@ class ModifyGroupMemberInfoExecutorTest {
         assertEquals(ExecutionStatus.FAILED, report.status)
         assertEquals("open-member", report.errorStepId)
         assertTrue("歧义时不得点击任何格子", world.driver.actionLog.none { it.startsWith("click(") && (it.contains("重点客户-王五-A") || it.contains("重点客户-王五-B")) })
+    }
+
+    @Test
+    fun `两个成员标签同名-精确命中不唯一-不猜不点`() {
+        // 审计二轮（高）：截断后同名 / 本就同名 → 此前取先序第一个并写穿
+        val home = HomeFixture(conversations = listOf("外部群测试群"))
+        val chat = ChatFixture(title = "外部群测试群")
+        val settings = GroupSettingsFixture(groupName = "外部群测试群", members = listOf("赵六"))
+        val twinA = fakeNode(text = "王五", cls = TEXT_VIEW, clickable = true)
+        val twinB = fakeNode(text = "王五", cls = TEXT_VIEW, clickable = true)
+        settings.screen.root.add(twinA) // GroupSettingsFixture.members 会按名去重，同名格子手工加
+        settings.screen.root.add(twinB)
+        val driver = FakeUiDriver(FakeClock()).apply {
+            show(home.screen)
+            onClick(home.screen, home.conversationNodes.getValue("外部群测试群")) { push(chat.screen) }
+            onClick(chat.screen, chat.titleNode) { push(settings.screen) }
+        }
+        val report = CommandRunner(driver, FakePauseGate()).execute(
+            CommandIntent.ModifyGroupMemberInfo(targetGroup = "外部群测试群", memberName = "王五", markName = "x", tagList = emptyList()),
+            registry,
+        )
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals("open-member", report.errorStepId)
+        assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
+        assertTrue("同名不得点击任何格子", driver.actionLog.none { it.startsWith("click(") && it.contains("王五") })
+    }
+
+    @Test
+    fun `成员格子受理但不导航-补点一次后进页`() {
+        val home = HomeFixture(conversations = listOf("外部群测试群"))
+        val chat = ChatFixture(title = "外部群测试群")
+        val settings = GroupSettingsFixture(groupName = "外部群测试群", members = listOf("王五", "赵六"))
+        val detail = MemberDetailFixture(memberName = "王五")
+        val saved = FakeScreen("member-detail-saved", fakeNode(cls = VIEW_GROUP) { add(fakeNode(text = "重点客户-王五", cls = TEXT_VIEW)); add(fakeNode(text = "王五", cls = TEXT_VIEW)) })
+        var n = 0
+        val driver = FakeUiDriver(FakeClock()).apply {
+            show(home.screen)
+            onClick(home.screen, home.conversationNodes.getValue("外部群测试群")) { push(chat.screen) }
+            onClick(chat.screen, chat.titleNode) { push(settings.screen) }
+            onClick(settings.screen, settings.memberNodes.getValue("王五")) { if (n++ == 0) Unit else push(detail.screen) } // 第 1 次受理不动
+            onClick(detail.screen, detail.confirmNode!!) { pop(); push(saved) }
+        }
+        val world = MemberInfoWorld()
+        val report = CommandRunner(driver, world.gate).execute(
+            CommandIntent.ModifyGroupMemberInfo(targetGroup = world.targetGroup, memberName = world.memberName, markName = "重点客户-王五", tagList = emptyList()),
+            registry,
+        )
+        assertEquals("step=${report.errorStepId}: ${report.errorReason}", ExecutionStatus.SUCCEEDED, report.status)
+        assertTrue("补点后到达 edit", report.executedSteps.any { it.id == "edit-member-mark" })
+        assertEquals("格子共点两次（初次 + 补点）", 2, driver.actionLog.count { it.startsWith("click(") && it.contains("王五") })
+    }
+
+    @Test
+    fun `成员格子受理但始终不导航-补点后仍不是本人页-拒绝改写零写入`() {
+        val home = HomeFixture(conversations = listOf("外部群测试群"))
+        val chat = ChatFixture(title = "外部群测试群")
+        val settings = GroupSettingsFixture(groupName = "外部群测试群", members = listOf("王五", "赵六"))
+        val driver = FakeUiDriver(FakeClock()).apply {
+            show(home.screen)
+            onClick(home.screen, home.conversationNodes.getValue("外部群测试群")) { push(chat.screen) }
+            onClick(chat.screen, chat.titleNode) { push(settings.screen) }
+            // 点格子：受理但什么都不发生（停在群设置页——页面上有「查看全部群成员」和同名标签）
+        }
+        val report = CommandRunner(driver, FakePauseGate()).execute(
+            CommandIntent.ModifyGroupMemberInfo(targetGroup = "外部群测试群", memberName = "王五", markName = "x", tagList = emptyList()),
+            registry,
+        )
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals("open-member", report.errorStepId)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
+        assertTrue("不得到达 edit", report.executedSteps.none { it.id == "edit-member-mark" })
+        assertEquals("格子恰好点两次（初次 + 补点），不多点", 2, driver.actionLog.count { it.startsWith("click(") && it.contains("王五") })
+    }
+
+    @Test
+    fun `保存受理但详情页未显示新备注-如实 VERIFY_FAILED`() {
+        // 审计二轮（中）：成功判据是写入后验，不是「保存」点击受理
+        val home = HomeFixture(conversations = listOf("外部群测试群"))
+        val chat = ChatFixture(title = "外部群测试群")
+        val settings = GroupSettingsFixture(groupName = "外部群测试群", members = listOf("王五", "赵六"))
+        val detail = MemberDetailFixture(memberName = "王五")
+        val driver = FakeUiDriver(FakeClock()).apply {
+            show(home.screen)
+            onClick(home.screen, home.conversationNodes.getValue("外部群测试群")) { push(chat.screen) }
+            onClick(chat.screen, chat.titleNode) { push(settings.screen) }
+            onClick(settings.screen, settings.memberNodes.getValue("王五")) { push(detail.screen) }
+            onClick(detail.screen, detail.confirmNode!!) { pop() } // 受理、回到群设置页，但没有新备注
+        }
+        val world = MemberInfoWorld()
+        val report = CommandRunner(driver, world.gate).execute(
+            CommandIntent.ModifyGroupMemberInfo(targetGroup = "外部群测试群", memberName = "王五", markName = "重点客户-王五", tagList = emptyList()),
+            registry,
+        )
+        assertEquals("step=${report.errorStepId}: ${report.errorReason}", ExecutionStatus.FAILED, report.status)
+        assertEquals("verify-mark-saved", report.errorStepId)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
+    }
+
+    @Test
+    fun `备注已写入但回不到群聊页-仍算成功`() {
+        // 审计二轮（中）：归位失败不改判
+        val world = MemberInfoWorld()
+        val other = FakeScreen("somewhere-else", fakeNode(cls = VIEW_GROUP) { add(fakeNode(text = "别的页面", cls = TEXT_VIEW)) })
+        world.driver.onClick(world.memberDetail.screen, world.memberDetail.confirmNode!!) { pop(); push(world.savedDetail); push(other); push(other) }
+        val report = runner(world).execute(
+            CommandIntent.ModifyGroupMemberInfo(targetGroup = world.targetGroup, memberName = world.memberName, markName = "重点客户-王五", tagList = emptyList()),
+            registry,
+        )
+        assertEquals("step=${report.errorStepId}: ${report.errorReason}", ExecutionStatus.SUCCEEDED, report.status)
+        assertTrue(report.executedSteps.any { it.id == "verify-mark-saved" })
+        assertTrue("按满有界返回次数后停手", world.driver.actionLog.count { it == "back" } <= 4)
     }
 
     // ---- ② 节点缺失 ----
@@ -204,7 +316,7 @@ class ModifyGroupMemberInfoExecutorTest {
         assertEquals("console", report.pausedBySource)
         assertEquals(0, world.driver.actionLog.size)
         assertEquals(0, report.executedSteps.size)
-        assertEquals(8, report.skippedStepIds.size)
+        assertEquals("verify-mark-saved 加入后 9 步", 9, report.skippedStepIds.size)
     }
 
     // ---- ⑤ 干跑（FR-54） ----

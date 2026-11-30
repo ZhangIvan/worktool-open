@@ -302,11 +302,15 @@ class GroupSettingsFixture(
         memberNodes.values.forEach { add(it) }
     }
 
+    /** 真机树：成员网格下方的「查看全部群成员」行（225 用它区分「成员详情页」与「群设置页」）。 */
+    val viewAllMembers: FakeExecutorNode = fakeNode(text = "查看全部群成员", cls = TEXT_VIEW)
+
     val screen: FakeScreen = FakeScreen(
         name = "group-settings",
         root = fakeNode(cls = VIEW_GROUP) {
             add(titleNode)
             add(memberStrip)
+            add(viewAllMembers)
             announcementEntry?.let {
                 add(
                     fakeNode(cls = VIEW_GROUP) {
