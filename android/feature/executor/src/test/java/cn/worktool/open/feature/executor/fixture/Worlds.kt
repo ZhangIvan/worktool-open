@@ -3,7 +3,9 @@
  */
 package cn.worktool.open.feature.executor.fixture
 
+import cn.worktool.open.feature.executor.fake.EDIT_TEXT
 import cn.worktool.open.feature.executor.fake.FakeClock
+import cn.worktool.open.feature.executor.fake.FakeExecutorNode
 import cn.worktool.open.feature.executor.fake.FakeLocalFiles
 import cn.worktool.open.feature.executor.fake.FakePauseGate
 import cn.worktool.open.feature.executor.fake.FakeScreen
@@ -53,41 +55,110 @@ class SendTextWorld(
 }
 
 /** 206 INIT_GROUP 世界。 */
+/**
+ * 206 建群世界（2026-11-30 真机形态）：首页「+」→ 菜单「发起群聊」→ 选人页顶层（企业通讯录/智能机器人 两个入口 +
+ * 底栏「完成(n)」）→ 子列表（成员行 = 不可点文字 + 可点行）→ 勾选计数 → 「完成(n)」直接建群「群聊(n+1)」→
+ * 群设置「群聊名称」行 → 编辑页（EditText fuz + 「确定」）改群名。
+ */
 class InitGroupWorld(
     val groupName: String = "客户交付群",
-    members: List<String> = listOf("张三", "李四"),
+    contacts: List<String> = listOf("张三", "李四"),
+    bots: List<String> = emptyList(),
     missingMembers: Set<String> = emptySet(),
-    withAnnouncementField: Boolean = false,
     withPlusButton: Boolean = true,
     /** false = 「+」点击后菜单不出现（choose-init-group 超时场景）。 */
     menuOpens: Boolean = true,
-    withConfirm: Boolean = true,
+    /** false = 勾选成员后底栏计数不更新（勾选未受理场景）。 */
+    private val selectionCounted: Boolean = true,
+    /** false = 群名编辑页「确定」受理但不回写（verify-group-renamed 场景）。 */
+    renameEffective: Boolean = true,
 ) {
     val clock = FakeClock()
     val gate = FakePauseGate()
-    val home = HomeFixture(
-        conversations = listOf("工作群"),
-        withPlusButton = withPlusButton,
-    )
+    val home = HomeFixture(conversations = listOf("工作群"), withPlusButton = withPlusButton)
     private val createMenu = CreateMenuFixture()
-    val dialog = CreateGroupDialogFixture(
-        selectableMembers = members - missingMembers,
-        withAnnouncementField = withAnnouncementField,
-        withConfirm = withConfirm,
+    private val contactsInList = contacts - missingMembers
+    private val botsInList = bots - missingMembers
+    val memberCount = contactsInList.size + botsInList.size
+    val defaultName: String = "群聊(${memberCount + 1})"
+
+    val selected = mutableListOf<String>()
+    val doneButton: FakeExecutorNode = fakeNode(text = "完成(0)", cls = TEXT_VIEW, clickable = true)
+    val contactsEntry: FakeExecutorNode = fakeNode(text = "企业通讯录", cls = TEXT_VIEW, clickable = false)
+    val botsEntry: FakeExecutorNode = fakeNode(text = "智能机器人", cls = TEXT_VIEW, clickable = false)
+    val contactsRow: FakeExecutorNode = fakeNode(cls = VIEW_GROUP, clickable = true) { add(contactsEntry) }
+    val botsRow: FakeExecutorNode = fakeNode(cls = VIEW_GROUP, clickable = true) { add(botsEntry) }
+    val pickerTop: FakeScreen = FakeScreen(
+        "picker-top",
+        fakeNode(cls = VIEW_GROUP) {
+            add(fakeNode(text = "发起群聊", resId = "com.tencent.wework:id/o6j", cls = TEXT_VIEW))
+            add(contactsRow)
+            add(botsRow)
+            add(doneButton)
+        },
     )
-    val chatAfterCreate = ChatFixture(title = groupName)
+
+    private fun memberRow(name: String): FakeExecutorNode = fakeNode(cls = VIEW_GROUP, clickable = true) {
+        add(fakeNode(text = name, cls = TEXT_VIEW, clickable = false))
+    }
+    val contactRows: Map<String, FakeExecutorNode> = contactsInList.associateWith { memberRow(it) }
+    val botRows: Map<String, FakeExecutorNode> = botsInList.associateWith { memberRow(it) }
+    // 真机：底栏「完成(n)」在顶层与各子列表页都存在（同一个节点对象出现在多棵树里，只为遍历）
+    val contactsList: FakeScreen = FakeScreen(
+        "picker-contacts",
+        fakeNode(cls = VIEW_GROUP) {
+            add(fakeNode(text = "选择联系人", resId = "com.tencent.wework:id/o6j", cls = TEXT_VIEW))
+            contactRows.values.forEach { add(it) }
+            add(doneButton)
+        },
+    )
+    // 真机：机器人子页标题仍是「发起群聊」+ 分区头「企业创建的」，不再出现「智能机器人」入口文字
+    val botsList: FakeScreen = FakeScreen(
+        "picker-bots",
+        fakeNode(cls = VIEW_GROUP) {
+            add(fakeNode(text = "发起群聊", resId = "com.tencent.wework:id/o6j", cls = TEXT_VIEW))
+            add(fakeNode(text = "企业创建的", cls = TEXT_VIEW))
+            botRows.values.forEach { add(it) }
+            add(doneButton)
+        },
+    )
+
+    val chatAfterCreate = ChatFixture(title = defaultName)
+    val nameValue: FakeExecutorNode = fakeNode(text = "未命名", cls = TEXT_VIEW)
+    val nameRow: FakeExecutorNode = fakeNode(cls = VIEW_GROUP, clickable = true) {
+        add(fakeNode(text = "群聊名称", cls = TEXT_VIEW, clickable = false))
+        add(nameValue)
+    }
+    val settings = GroupSettingsFixture(groupName = defaultName, members = contactsInList + botsInList).also { it.screen.root.add(nameRow) }
+    val nameInput: FakeExecutorNode = fakeNode(resId = "com.tencent.wework:id/fuz", cls = EDIT_TEXT, editable = true)
+    val nameConfirm: FakeExecutorNode = fakeNode(text = "确定", cls = TEXT_VIEW, clickable = true)
+    val renamePage: FakeScreen = FakeScreen("group-name-edit", fakeNode(cls = VIEW_GROUP) { add(nameInput); add(nameConfirm) })
+
+    private fun select(name: String) {
+        selected += name
+        if (selectionCounted) doneButton.textValue = "完成(${selected.size})"
+    }
 
     val driver = FakeUiDriver(clock).apply {
         show(home.screen)
         if (menuOpens) {
-            home.plusButton?.let { plus ->
-                onClick(home.screen, plus) { push(createMenu.screen) }
+            home.plusButton?.let { plus -> onClick(home.screen, plus) { push(createMenu.screen) } }
+            onClick(createMenu.screen, createMenu.initGroupItem) { push(pickerTop) }
+            onClick(pickerTop, contactsRow) { push(contactsList) }
+            onClick(pickerTop, botsRow) { push(botsList) }
+            onClick(pickerTop, doneButton) { show(chatAfterCreate.screen) }
+            onClick(chatAfterCreate.screen, chatAfterCreate.titleNode) { push(settings.screen) }
+            onClick(settings.screen, nameRow) { push(renamePage) }
+            onClick(renamePage, nameConfirm) {
+                if (renameEffective) {
+                    nameValue.textValue = nameInput.textValue
+                    chatAfterCreate.titleNode.textValue = nameInput.textValue
+                }
+                pop()
             }
-            onClick(createMenu.screen, createMenu.initGroupItem) { push(dialog.screen) }
         }
-        if (withConfirm) {
-            onClick(dialog.screen, dialog.confirmNode!!) { show(chatAfterCreate.screen) }
-        }
+        contactRows.forEach { (name, row) -> onClick(contactsList, row) { select(name) } }
+        botRows.forEach { (name, row) -> onClick(botsList, row) { select(name) } }
     }
 }
 

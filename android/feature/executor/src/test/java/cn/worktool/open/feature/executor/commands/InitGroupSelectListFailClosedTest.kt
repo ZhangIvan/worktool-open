@@ -52,10 +52,24 @@ class InitGroupSelectListFailClosedTest {
     fun `206非空名单不受影响-正常计划`() {
         val registry = ExecutorRegistry.of(InitGroupExecutor(timeouts = cn.worktool.open.feature.executor.runtime.StepTimeouts()))
         val plan = registry.executorFor(206)!!
-            .buildPlan(CommandIntent.InitGroup(groupName = "交付群", members = listOf("成员甲")))
+            .buildPlan(CommandIntent.InitGroup(groupName = "交付群", members = listOf("成员甲", "成员乙")))
         assertTrue(
             "非空名单计划含逐成员选择步（既有语义不变）",
             plan.steps.any { it.id.startsWith("select-member:") },
         )
+    }
+
+    @Test
+    fun `206只有一人-首步拒收（真机：1 人=开单聊不建群）`() {
+        // 2026-11-30 真机实证：发起群聊只选 1 人点「完成」直接开单聊，不建群——端侧 fail-closed。
+        val registry = ExecutorRegistry.of(InitGroupExecutor(timeouts = cn.worktool.open.feature.executor.runtime.StepTimeouts()))
+        val report = CommandRunner(driver, gate).execute(
+            CommandIntent.InitGroup(groupName = "交付群", members = listOf("成员甲")),
+            registry,
+        )
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.PAYLOAD_INVALID, report.errorCode)
+        assertEquals("require-enough-members", report.errorStepId)
+        assertTrue(driver.actionLog.isEmpty())
     }
 }

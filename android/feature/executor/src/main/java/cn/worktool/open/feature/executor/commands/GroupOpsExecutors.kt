@@ -45,52 +45,66 @@ class DismissGroupExecutor(
                 CommonSteps.openConversation(rules, intent.groupName),
                 CommonSteps.awaitChatReady(rules, timeouts),
                 CommonSteps.openGroupSettings(rules, timeouts),
+                openManageStep(),
                 openDismissStep(),
                 confirmDismissStep(),
-                verifyDismissedStep(intent),
+                verifyDismissedStep(),
             ),
+            afterRun = { driver -> CommonSteps.returnHomeQuietly(driver, rules) },
         )
+
+    /** 2026-11-30 真机：解散入口在群设置页「群管理」行 → 二级页 GroupManagerActivity（非群主只见「仅群主或群管理员可管理」）。 */
+    private fun openManageStep(): PlanStep = PlanStep(
+        id = "open-manage",
+        description = "在群设置页点击「群管理」行",
+    ) { driver ->
+        val entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "「群管理」行") { root ->
+            rules.find(root, WeworkSelectorIds.SETTINGS_GROUP_MANAGE_ENTRY)
+        } ?: return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.NODE_NOT_FOUND,
+            "群设置页没有「群管理」行（非群主身份族？）",
+        )
+        val clicked = CommonSteps.clickViaAncestor(driver, entry, "「群管理」行")
+        if (clicked is StepOutcome.Failure) return@PlanStep clicked
+        driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "群管理页「解散群聊」入口") { root ->
+            rules.find(root, WeworkSelectorIds.SETTINGS_DISMISS_ENTRY)
+        }?.let { StepOutcome.Success } ?: StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "群管理页未出现「解散群聊」（仅群主可解散）")
+    }
 
     private fun openDismissStep(): PlanStep = PlanStep(
         id = "open-dismiss",
-        description = "在群设置页点击「解散群聊」入口",
+        description = "在群管理页点击「解散群聊」",
     ) { driver ->
-        val entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "「解散群聊」入口") { root ->
-            rules.find(root, WeworkSelectorIds.SETTINGS_DISMISS_ENTRY)
-        } ?: return@PlanStep StepOutcome.Failure(
-            ExecutorErrorCodes.NODE_NOT_FOUND,
-            "「解散群聊」入口未出现（非群主身份族？）",
-        )
-        CommonSteps.clickOrReject(driver, entry, "「解散群聊」入口")
+        val entry = driver.currentRoot()?.let { rules.find(it, WeworkSelectorIds.SETTINGS_DISMISS_ENTRY) }
+            ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "「解散群聊」入口不可见")
+        val clicked = CommonSteps.clickViaAncestor(driver, entry, "「解散群聊」入口")
+        if (clicked is StepOutcome.Failure) return@PlanStep clicked
+        driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "解散确认弹窗") { root ->
+            rules.find(root, WeworkSelectorIds.DIALOG_DISMISS_TEXT)
+        }?.let { StepOutcome.Success } ?: StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "点「解散群聊」后未出现确认弹窗（界面拒绝解散入口）")
     }
 
     private fun confirmDismissStep(): PlanStep = PlanStep(
         id = "confirm-dismiss",
-        description = "在「解散后不可恢复」确认弹窗点击「确定」（不可逆操作）",
+        description = "在「解散群聊后，所有群成员都会被移出群聊」弹窗点击「解散」（不可逆）",
     ) { driver ->
-        val confirm = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "解散确认弹窗") { root ->
-            rules.find(root, WeworkSelectorIds.DIALOG_CONFIRM)
-        } ?: return@PlanStep StepOutcome.Failure(
-            ExecutorErrorCodes.NODE_NOT_FOUND,
-            "解散确认弹窗未出现（界面拒绝解散入口）",
-        )
-        CommonSteps.clickOrReject(driver, confirm, "解散确认「确定」")
+        val confirm = driver.currentRoot()?.let { rules.find(it, WeworkSelectorIds.DIALOG_DISMISS_CONFIRM) }
+            ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "解散确认弹窗缺「解散」按钮")
+        CommonSteps.clickViaAncestor(driver, confirm, "解散确认「解散」")
     }
 
-    private fun verifyDismissedStep(intent: CommandIntent.DismissGroup): PlanStep = PlanStep(
+    /** 真机后验（2026-11-30）：解散后回到聊天页，标题变「群聊」，列表出现「你已解散群聊，所有群成员被移出了群聊」。 */
+    private fun verifyDismissedStep(): PlanStep = PlanStep(
         id = "verify-dismissed",
-        description = "返回会话列表校验群「${intent.groupName}」已消失",
+        description = "校验聊天页出现「你已解散群聊」提示",
     ) { driver ->
-        if (!driver.goBack()) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "返回列表失败，不能确认群操作结果")
-        val root = driver.currentRoot() ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "列表不可读，不能确认群操作结果")
-        val lists = rules.findAll(root, WeworkSelectorIds.CONVERSATION_LIST_CONTAINER)
-        if (lists.size != 1) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "会话列表范围不明确，不能确认群操作结果")
-        val stillThere = rules.findByText(lists.single(), intent.groupName)
-        if (stillThere != null) {
-            StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "解散后会话列表仍可见「${intent.groupName}」")
-        } else {
-            StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "目标未显示不等于操作完成；缺少绑定目标的已校准后验")
-        }
+        driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "解散提示") { root ->
+            rules.find(root, WeworkSelectorIds.DISMISSED_NOTICE)
+        } ?: return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.VERIFY_FAILED,
+            "点「解散」后未见「你已解散群聊」提示（解散未生效？）",
+        )
+        StepOutcome.Success
     }
 }
 

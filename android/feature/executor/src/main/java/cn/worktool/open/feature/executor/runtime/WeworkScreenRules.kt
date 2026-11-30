@@ -65,6 +65,15 @@ object WeworkSelectorIds {
 
     /** 建群弹窗：完成/创建按钮。 */
     const val GROUP_CREATE_CONFIRM = "wework.group.create_confirm"
+    /** 群名编辑页「确定」（2026-11-30 真机：GroupNameEditActivity，TextView o78）。 */
+    const val GROUP_NAME_CONFIRM = "wework.group.name_confirm"
+    /** 群设置页「群管理」行 → 二级页 GroupManagerActivity 里有「解散群聊」（2026-11-30 真机）。 */
+    const val SETTINGS_GROUP_MANAGE_ENTRY = "wework.group.settings.manage_entry"
+    /** 解散确认弹窗：正文「解散群聊后，所有群成员都会被移出群聊」+ 按钮「解散」（不是「确定」）。 */
+    const val DIALOG_DISMISS_TEXT = "wework.dialog.dismiss_text"
+    const val DIALOG_DISMISS_CONFIRM = "wework.dialog.dismiss_confirm"
+    /** 解散后验：聊天页提示「你已解散群聊，所有群成员被移出了群聊」。 */
+    const val DISMISSED_NOTICE = "wework.chat.dismissed_notice"
 
     /** 群设置：群公告入口。 */
     const val SETTINGS_ANNOUNCEMENT_ENTRY = "wework.group.settings.announcement_entry"
@@ -609,9 +618,21 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
                 text = "发起群聊",
                 className = TEXT_VIEW,
             ),
+            // 2026-11-30 真机：群名编辑页 EditText fuz
             WeworkSelectorIds.GROUP_NAME_INPUT to sel(
-                resourceId = "com.tencent.wework:id/group_name_input",
+                resourceId = "com.tencent.wework:id/fuz",
                 className = EDIT_TEXT,
+            ),
+            WeworkSelectorIds.GROUP_NAME_CONFIRM to sel(text = "确定", className = TEXT_VIEW),
+            WeworkSelectorIds.SETTINGS_GROUP_MANAGE_ENTRY to sel(text = "群管理", className = TEXT_VIEW),
+            WeworkSelectorIds.DIALOG_DISMISS_TEXT to SelectorDef(
+                id = WeworkSelectorIds.DIALOG_DISMISS_TEXT,
+                match = MatchSpec(textContains = "解散群聊后", className = TEXT_VIEW),
+            ),
+            WeworkSelectorIds.DIALOG_DISMISS_CONFIRM to sel(text = "解散", className = TEXT_VIEW),
+            WeworkSelectorIds.DISMISSED_NOTICE to SelectorDef(
+                id = WeworkSelectorIds.DISMISSED_NOTICE,
+                match = MatchSpec(textContains = "你已解散群聊", className = TEXT_VIEW),
             ),
             WeworkSelectorIds.GROUP_CREATE_CONFIRM to sel(
                 resourceId = "com.tencent.wework:id/group_create_confirm",

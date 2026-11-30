@@ -88,33 +88,106 @@ class GroupOpsExecutorsTest {
         }
     }
 
-    // ---- 219 ----
+    // ---- 219（2026-11-30 真机形态：群设置「群管理」行 → 二级页「解散群聊」→ 弹窗「解散」→ 聊天页「你已解散群聊」） ----
 
-    @Test
-    fun `219目标消失但Back被拒绝不能宣称完成`() {
-        val driver = settingsWorld(dismissEntry = true)
-        val registry = ExecutorRegistry.of(DismissGroupExecutor(timeouts = timeouts))
-        val report = CommandRunner(driver, gate).execute(CommandIntent.DismissGroup("测试群01"), registry)
-
-        assertEquals(ExecutionStatus.FAILED, report.status)
-        assertEquals(RiskLevel.L2, report.riskLevel)
-        assertEquals("verify-dismissed", report.executedSteps.last().id)
+    /** 真机形态的解散世界：非群主 = 群管理页只有「仅群主或群管理员可管理」。 */
+    private fun dismissWorld(
+        groupExists: Boolean = true,
+        isOwner: Boolean = true,
+        confirmDialog: Boolean = true,
+        dismissEffective: Boolean = true,
+    ): FakeUiDriver {
+        val conversations = if (groupExists) listOf("测试群01", "其他群") else listOf("其他群")
+        val home = HomeFixture(conversations = conversations)
+        val chat = ChatFixture(title = "测试群01")
+        val settings = GroupSettingsFixture(groupName = "测试群01", members = listOf("张三", "李四"))
+        val manageRow = cn.worktool.open.feature.executor.fake.fakeNode(cls = cn.worktool.open.feature.executor.fake.VIEW_GROUP, clickable = true) {
+            add(cn.worktool.open.feature.executor.fake.fakeNode(text = "群管理", cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW))
+        }
+        settings.screen.root.add(manageRow)
+        val dismissEntry = cn.worktool.open.feature.executor.fake.fakeNode(text = "解散群聊", cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW, clickable = true)
+        val manage = FakeScreen(
+            "group-manage",
+            cn.worktool.open.feature.executor.fake.fakeNode(cls = cn.worktool.open.feature.executor.fake.VIEW_GROUP) {
+                if (!isOwner) add(cn.worktool.open.feature.executor.fake.fakeNode(text = "仅群主或群管理员可管理", cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW))
+                if (isOwner) add(dismissEntry)
+            },
+        )
+        val dialog = if (confirmDialog) {
+            FakeScreen(
+                "dismiss-confirm",
+                cn.worktool.open.feature.executor.fake.fakeNode(cls = cn.worktool.open.feature.executor.fake.VIEW_GROUP) {
+                    add(cn.worktool.open.feature.executor.fake.fakeNode(text = "解散群聊后，所有群成员都会被移出群聊", cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW))
+                    add(cn.worktool.open.feature.executor.fake.fakeNode(text = "取消", cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW, clickable = true))
+                    add(cn.worktool.open.feature.executor.fake.fakeNode(text = "解散", cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW, clickable = true))
+                },
+            )
+        } else null
+        val notice = cn.worktool.open.feature.executor.fake.fakeNode(text = "你已解散群聊，所有群成员被移出了群聊", cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW)
+        return FakeUiDriver(clock).apply {
+            show(home.screen)
+            if (groupExists) {
+                onClick(home.screen, home.conversationNodes.getValue("测试群01")) { push(chat.screen) }
+                onClick(chat.screen, chat.titleNode) { push(settings.screen) }
+            }
+            onClick(settings.screen, manageRow) { push(manage) }
+            if (isOwner) {
+                onClick(manage, dismissEntry) { dialog?.let { push(it) } }
+            }
+            dialog?.root?.children?.lastOrNull()?.let { confirm ->
+                onClick(dialog, confirm) {
+                    if (dismissEffective) {
+                        chat.titleNode.textValue = "群聊"
+                        chat.screen.root.add(notice)
+                    }
+                    pop(); pop(); pop() // 对话框 → 群管理 → 群设置 → 聊天页
+                }
+            }
+        }
     }
 
     @Test
-    fun `219负例-解散入口缺失（非群主）`() {
-        val driver = settingsWorld(dismissEntry = false)
+    fun `219成功-群管理页解散后聊天页出现已解散提示`() {
+        val driver = dismissWorld()
         val registry = ExecutorRegistry.of(DismissGroupExecutor(timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(CommandIntent.DismissGroup("测试群01"), registry)
+        assertEquals("step=${report.errorStepId}: ${report.errorReason}", ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(RiskLevel.L2, report.riskLevel)
+        assertEquals(listOf("open-conversation", "await-chat-ready", "open-group-settings", "open-manage", "open-dismiss", "confirm-dismiss", "verify-dismissed"), report.executedSteps.map { it.id })
+    }
 
+    @Test
+    fun `219点了解散但界面未生效-如实失败不宣称完成`() {
+        val driver = dismissWorld(dismissEffective = false)
+        val registry = ExecutorRegistry.of(DismissGroupExecutor(timeouts = timeouts))
+        val report = CommandRunner(driver, gate).execute(CommandIntent.DismissGroup("测试群01"), registry)
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
+        assertEquals("verify-dismissed", report.errorStepId)
+    }
+
+    @Test
+    fun `219负例-非群主群管理页无解散入口`() {
+        val driver = dismissWorld(isOwner = false)
+        val registry = ExecutorRegistry.of(DismissGroupExecutor(timeouts = timeouts))
+        val report = CommandRunner(driver, gate).execute(CommandIntent.DismissGroup("测试群01"), registry)
         assertEquals(ExecutionStatus.FAILED, report.status)
         assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
+        assertEquals("open-manage", report.errorStepId)
+    }
+
+    @Test
+    fun `219负例-解散入口受理但无确认弹窗`() {
+        val driver = dismissWorld(confirmDialog = false)
+        val registry = ExecutorRegistry.of(DismissGroupExecutor(timeouts = timeouts))
+        val report = CommandRunner(driver, gate).execute(CommandIntent.DismissGroup("测试群01"), registry)
+        assertEquals(ExecutionStatus.FAILED, report.status)
         assertEquals("open-dismiss", report.errorStepId)
     }
 
     @Test
     fun `219暂停拦截-L2零副作用`() {
-        val driver = settingsWorld(dismissEntry = true)
+        val driver = dismissWorld()
         val registry = ExecutorRegistry.of(DismissGroupExecutor(timeouts = timeouts))
         gate.paused = true
         val report = CommandRunner(driver, gate).execute(CommandIntent.DismissGroup("测试群01"), registry)
@@ -125,7 +198,7 @@ class GroupOpsExecutorsTest {
 
     @Test
     fun `219干跑-零动作`() {
-        val driver = settingsWorld(dismissEntry = true)
+        val driver = dismissWorld()
         val registry = ExecutorRegistry.of(DismissGroupExecutor(timeouts = timeouts))
         val dry = CommandRunner(driver, gate).dryRun(CommandIntent.DismissGroup("测试群01"), registry)
         assertEquals(RiskLevel.L2, dry.riskLevel)

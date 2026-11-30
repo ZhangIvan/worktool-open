@@ -451,4 +451,18 @@ internal object CommonSteps {
         } else {
             StepOutcome.Failure(ExecutorErrorCodes.ACTION_REJECTED, "点击$what 被界面拒绝")
         }
+
+    /**
+     * 点最近可点祖先（2026-11-30 真机实证：企微的菜单项/成员行/设置行多为不可点文字，可点的是外层容器；
+     * 对文字节点 ACTION_CLICK 可能返回 true 却不导航，或在网格重排瞬间落到相邻格子）。最多上溯 6 层；本身就可点则直接点。
+     */
+    fun clickViaAncestor(driver: UiDriver, node: UiNode, what: String, maxHops: Int = 6): StepOutcome {
+        var target = node
+        var hops = 0
+        while (!target.isClickable && hops < maxHops) {
+            target = target.parent ?: break
+            hops += 1
+        }
+        return clickOrReject(driver, target, what)
+    }
 }
