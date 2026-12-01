@@ -24,6 +24,7 @@ import argparse
 import datetime
 import json
 import os
+import re
 import ssl
 import subprocess
 import sys
@@ -181,17 +182,26 @@ def check_safety(step, args):
         raise SystemExit(f"拒绝：{name}（{typ}）在硬拒清单里（不可逆/会碰到测试群以外的人）——不放行")
     if typ in WRITE and not args.allow_writes:
         raise SystemExit(f"拒绝：{name}（{typ}）是写类型，需要 --allow-writes")
-    for k, v in step.get("params", {}).items():
+    params = step.get("params", {})
+    # 嵌套一层 friend.*（220/213 的目标在 friend 对象里，审计 12-01：此前不在任何名单 → 零闸放行）
+    for fk, fv in (params.get("friend") or {}).items() if isinstance(params.get("friend"), dict) else []:
+        params = dict(params)
+        params["friend." + fk] = fv
+    for k, v in params.items():
         key = k.split(".")[-1]
         if key in PEOPLE_MUTATING:
             raise SystemExit(f"拒绝：{name} 带 {key}（拉人/踢人，直接作用到具体的人且不可逆）——验收脚本不放行")
-        if key not in ROOM_KEYS and key not in NAME_KEYS:
+        is_phone = key == "phone" or k.endswith(".phone")
+        if not is_phone and key not in ROOM_KEYS and key not in NAME_KEYS:
             continue
         vals = v if isinstance(v, list) else [v]
         for x in vals:
             if not isinstance(x, str):
                 continue
-            if key in NAME_KEYS:
+            if key == "phone" or k.endswith(".phone"):
+                if x not in args.allow_phone:
+                    raise SystemExit(f"拒绝：{name} 的手机号 {x!r} 不在 --allow-phone 里")
+            elif key in NAME_KEYS:
                 if x not in args.allow_name:
                     raise SystemExit(f"拒绝：{name} 的人名 {x!r} 不在 --allow-name 里")
             elif x not in args.allow_room:
@@ -205,6 +215,7 @@ def main():
     ap.add_argument("--allow-writes", action="store_true")
     ap.add_argument("--allow-room", action="append", default=[])
     ap.add_argument("--allow-name", action="append", default=[])
+    ap.add_argument("--allow-phone", action="append", default=[], help="放行的手机号（213 用；须逐个显式给出）")
     ap.add_argument("--adb", default=os.environ.get("WT_ADB", "adb"))
     ap.add_argument("--poll-max", type=int, default=330)
     ap.add_argument("--dry-run", action="store_true", help="只做安全检查与计划展开，不下发")
@@ -269,6 +280,11 @@ def main():
         else:
             res = cli.poll(cid, args.poll_max)
         ok = expect == "any" or (res["terminal"] == expect.get("terminal") and (expect.get("ec") in (None, "any") or res["ec"] == expect.get("ec")))
+        # 设备主界面「干跑」开关若开着：所有指令回 succeeded/0 但零 UI——不是达预期（审计 12-01）
+        if ok and res["terminal"] == "succeeded" and re.search(r'"(device)?[dD]ryRun":\s*true', json.dumps(res.get("doc") or {}, ensure_ascii=False)):
+            ok = False
+            row_dry = "（设备处于干跑态！回执 succeeded 但零 UI，按不达预期记）"
+            log("  ⚠ " + row_dry)
         all_ok = all_ok and ok
         if cid:
             json.dump(res.get("doc") or {}, open(os.path.join(out, "receipts", f"{cid}.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
