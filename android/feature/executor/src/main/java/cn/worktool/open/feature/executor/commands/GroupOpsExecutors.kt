@@ -4,6 +4,7 @@
 package cn.worktool.open.feature.executor.commands
 
 import cn.worktool.open.core.accessibility.tree.ScrollDirection
+import cn.worktool.open.core.accessibility.tree.UiNode
 import cn.worktool.open.core.protocol.MessageTypes
 import cn.worktool.open.feature.executor.exec.ExecutorErrorCodes
 import cn.worktool.open.feature.executor.exec.ExecutionPlan
@@ -128,7 +129,7 @@ class DismissGroupExecutor(
 }
 
 /**
- * 指令 244 EXIT_GROUP 退出群聊（docs/10 B3，L1；**异常不重试**语义在回执/调度面）：
+ * 指令 244 EXIT_GROUP 退出群聊（docs/10 B3，L2；**异常不重试**语义在回执/调度面）：
  * 进群 → 群设置 →「退出群聊」→（群主身份被拦截 → ILLEGAL_OPERATION 不退出）→
  * 确认弹窗「退出」→ 校验退出成功。
  */
@@ -150,10 +151,16 @@ class ExitGroupExecutor(
             steps = listOf(
                 CommonSteps.openConversation(rules, intent.groupName),
                 CommonSteps.awaitChatReady(rules, timeouts),
+                PlanStep(id = "check-exit-target", description = "确认当前群及退出提示基线") { driver ->
+                    val root = driver.currentRoot()
+                    if (root != null && isTargetChat(root, intent.groupName) && exitNotices(root).isEmpty()) {
+                        StepOutcome.Success
+                    } else StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "群标题不唯一、不符或操作前已有退出提示")
+                },
                 CommonSteps.openGroupSettings(rules, timeouts),
                 openExitStep(),
                 confirmExitStep(intent.groupName),
-                verifyExitedStep(),
+                verifyExitedStep(intent.groupName),
             ),
             afterRun = { driver -> CommonSteps.returnHomeQuietly(driver, rules) },
         )
@@ -203,7 +210,7 @@ class ExitGroupExecutor(
             return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "退群确认弹层已不在（未确认退出）")
         }
         val confirm = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "指定群的退群确认") { current ->
-            val message = rules.find(current, WeworkSelectorIds.DIALOG_EXIT_SHEET_TEXT)?.text.orEmpty()
+            val message = rules.findAll(current, WeworkSelectorIds.DIALOG_EXIT_SHEET_TEXT).singleOrNull()?.text
             if (message == "即将退出群聊“$groupName”") {
                 rules.findAll(current, WeworkSelectorIds.DIALOG_EXIT_CONFIRM).singleOrNull()
             } else null
@@ -211,16 +218,35 @@ class ExitGroupExecutor(
         CommonSteps.clickOrReject(driver, confirm, "退群「退出」")
     }
 
+    private fun isTargetChat(root: UiNode, groupName: String): Boolean {
+        val title = rules.findAll(root, WeworkSelectorIds.CHAT_TITLE).singleOrNull()?.text?.trim() ?: return false
+        if (title == groupName) return true
+        if (!title.startsWith(groupName)) return false
+        return MEMBER_COUNT.matches(title.removePrefix(groupName).trimStart())
+    }
+
+    private fun exitNotices(root: UiNode): List<UiNode> {
+        val messageBody = rules.def(WeworkSelectorIds.CHAT_MESSAGE_TEXT).match
+        return rules.findAll(root, WeworkSelectorIds.EXITED_NOTICE).filter {
+            !messageBody.matches(it) && it.text?.trim() in SELF_EXIT_NOTICES
+        }
+    }
+
     /** 真机后验：退出后聊天页出现含「已退出」的提示（与解散的「你已解散群聊」同形）。 */
-    private fun verifyExitedStep(): PlanStep = PlanStep(
+    private fun verifyExitedStep(groupName: String): PlanStep = PlanStep(
         id = "verify-exited",
         description = "校验聊天页出现「已退出」提示",
     ) { driver ->
         driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "退群提示") { root ->
-            rules.find(root, WeworkSelectorIds.EXITED_NOTICE)
+            if (isTargetChat(root, groupName)) exitNotices(root).singleOrNull() else null
         } ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "点「退出」后未见「已退出」提示（退出未生效？）")
         StepOutcome.Success
     }
+    private companion object {
+        val MEMBER_COUNT = Regex("""(?:\([0-9]+\)|（[0-9]+）)""")
+        val SELF_EXIT_NOTICES = setOf("你已退出群聊", "已退出群聊", "已退出")
+    }
+
 }
 class ShowGroupInfoExecutor(
     private val structured: StructuredResultSink,

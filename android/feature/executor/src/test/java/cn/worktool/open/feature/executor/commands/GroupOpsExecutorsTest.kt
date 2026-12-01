@@ -247,10 +247,19 @@ class GroupOpsExecutorsTest {
         exitEffective: Boolean = true,
         belowFold: Boolean = false,
         sheetGroupName: String = "测试群01",
+        extraSheetPrompt: Boolean = false,
+        oldChatBubble: Boolean = false,
+        chat: ChatFixture = ChatFixture(title = "测试群01"),
+        returnedChat: ChatFixture = chat,
+        exitNotice: String = "你已退出群聊",
     ): FakeUiDriver {
         val conversations = if (groupExists) listOf("测试群01", "其他群") else listOf("其他群")
         val home = HomeFixture(conversations = conversations)
-        val chat = ChatFixture(title = "测试群01")
+        if (oldChatBubble) chat.screen.root.add(
+            cn.worktool.open.feature.executor.fake.fakeNode(
+                text = "你已退出群聊", resId = "com.tencent.wework:id/ith", cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW,
+            ),
+        )
         val settings = GroupSettingsFixture(groupName = "测试群01", members = listOf("张三", "李四"))
         val exitRow = cn.worktool.open.feature.executor.fake.fakeNode(text = "退出群聊", cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW, clickable = true)
         val memberPage = cn.worktool.open.feature.executor.fake.fakeNode(
@@ -262,11 +271,14 @@ class GroupOpsExecutorsTest {
             "exit-sheet",
             cn.worktool.open.feature.executor.fake.fakeNode(cls = cn.worktool.open.feature.executor.fake.VIEW_GROUP) {
                 add(cn.worktool.open.feature.executor.fake.fakeNode(text = if (ownerBlock) "当前身份为群主，请转让群主后退出" else "即将退出群聊“$sheetGroupName”", cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW))
+                if (extraSheetPrompt) add(cn.worktool.open.feature.executor.fake.fakeNode(
+                    text = "即将退出群聊“其他群”", cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW,
+                ))
                 add(cn.worktool.open.feature.executor.fake.fakeNode(text = "取消", cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW, clickable = true))
                 if (!ownerBlock) add(cn.worktool.open.feature.executor.fake.fakeNode(text = "退出", cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW, clickable = true))
             },
         ) else null
-        val notice = cn.worktool.open.feature.executor.fake.fakeNode(text = "你已退出群聊", cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW)
+        val notice = cn.worktool.open.feature.executor.fake.fakeNode(text = exitNotice, cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW)
         return FakeUiDriver(clock).apply {
             show(home.screen)
             if (groupExists) {
@@ -277,7 +289,11 @@ class GroupOpsExecutorsTest {
             if (exitEntry) onClick(settings.screen, exitRow) { sheetScreen?.let { push(it) } }
             sheetScreen?.root?.children?.lastOrNull()?.let { confirm ->
                 // 真机：退出后弹层关闭并回到聊天页（弹层叠在群设置页上，所以要退两层）
-                onClick(sheetScreen, confirm) { if (exitEffective) chat.screen.root.add(notice); pop(); pop() }
+                onClick(sheetScreen, confirm) {
+                    pop(); pop()
+                    if (returnedChat !== chat) show(returnedChat.screen)
+                    if (exitEffective) returnedChat.screen.root.add(notice)
+                }
             }
         }
     }
@@ -289,7 +305,7 @@ class GroupOpsExecutorsTest {
         val report = CommandRunner(driver, gate).execute(CommandIntent.ExitGroup("测试群01"), registry)
         assertEquals("step=${report.errorStepId}: ${report.errorReason}", ExecutionStatus.SUCCEEDED, report.status)
         assertEquals(RiskLevel.L2, report.riskLevel)
-        assertEquals(listOf("open-conversation", "await-chat-ready", "open-group-settings", "open-exit", "confirm-exit", "verify-exited"), report.executedSteps.map { it.id })
+        assertEquals(listOf("open-conversation", "await-chat-ready", "check-exit-target", "open-group-settings", "open-exit", "confirm-exit", "verify-exited"), report.executedSteps.map { it.id })
     }
 
     @Test
@@ -299,6 +315,58 @@ class GroupOpsExecutorsTest {
         val report = CommandRunner(driver, gate).execute(CommandIntent.ExitGroup("测试群01"), registry)
         assertEquals(ExecutionStatus.SUCCEEDED, report.status)
         assertEquals(1, driver.actionLog.count { it.startsWith("scroll(") && "id/l_8" in it })
+    }
+
+    @Test
+    fun `244普通聊天气泡不能证明已退群`() {
+        val driver = exitWorld(exitEffective = false, oldChatBubble = true)
+        val report = CommandRunner(driver, gate).execute(CommandIntent.ExitGroup("测试群01"),
+            ExecutorRegistry.of(ExitGroupExecutor(timeouts = timeouts)))
+        assertEquals("verify-exited", report.errorStepId)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
+    }
+
+    @Test
+    fun `244同屏两个确认正文时不点退出`() {
+        val driver = exitWorld(extraSheetPrompt = true)
+        val report = CommandRunner(driver, gate).execute(CommandIntent.ExitGroup("测试群01"),
+            ExecutorRegistry.of(ExitGroupExecutor(timeouts = timeouts)))
+        assertEquals("confirm-exit", report.errorStepId)
+        assertTrue(driver.actionLog.none { it.startsWith("click(") && "text=\"退出\"" in it })
+    }
+
+    @Test
+    fun `244操作前已有系统提示时不点击退出`() {
+        val chat = ChatFixture(title = "测试群01")
+        chat.screen.root.add(cn.worktool.open.feature.executor.fake.fakeNode(
+            text = "你已退出群聊", cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW,
+        ))
+        val driver = exitWorld(chat = chat)
+        val report = CommandRunner(driver, gate).execute(CommandIntent.ExitGroup("测试群01"),
+            ExecutorRegistry.of(ExitGroupExecutor(timeouts = timeouts)))
+        assertEquals("check-exit-target", report.errorStepId)
+        assertTrue(driver.actionLog.none { it.startsWith("click(") && "text=\"退出\"" in it })
+    }
+
+    @Test
+    fun `244其他群提示或他人退出均不能证明本次退出`() {
+        for (driver in listOf(exitWorld(returnedChat = ChatFixture(title = "测试群010")),
+                exitWorld(exitNotice = "张三已退出群聊"))) {
+            val report = CommandRunner(driver, gate).execute(CommandIntent.ExitGroup("测试群01"),
+                ExecutorRegistry.of(ExitGroupExecutor(timeouts = timeouts)))
+            assertEquals("verify-exited", report.errorStepId)
+        }
+    }
+
+    @Test
+    fun `244群标题允许人数后缀并且退出只点一次`() {
+        for (title in listOf("测试群01 (2)", "测试群01（2）")) {
+            val driver = exitWorld(chat = ChatFixture(title = title))
+            val report = CommandRunner(driver, gate).execute(CommandIntent.ExitGroup("测试群01"),
+                ExecutorRegistry.of(ExitGroupExecutor(timeouts = timeouts)))
+            assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+            assertEquals(1, driver.actionLog.count { it.startsWith("click(") && "text=\"退出\"" in it })
+        }
     }
 
     @Test
