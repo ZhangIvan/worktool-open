@@ -143,7 +143,7 @@ class RelayExecutorsTest {
     )
 
     /** 227/228 世界：源群 2 条消息；多选面板 + 模式按钮 + 转发面板。 */
-    private fun relayBatchWorld(): FakeUiDriver {
+    private fun relayBatchWorld(pagesBeforeTarget: Int = 0): FakeUiDriver {
         val home = HomeFixture(conversations = listOf("源群A", "其他群"))
         val chat = RichChatFixture(
             title = "源群A",
@@ -152,9 +152,14 @@ class RelayExecutorsTest {
         val menu = MessageMenuFixture(items = setOf("多选"))
         val multi = MultiSelectFixture(messages = listOf("第一条", "第二条"))
         val picker = ForwardPickerFixture(receivers = listOf("仑哥"))
+        val pages = List(pagesBeforeTarget) { RichChatFixture("源群A", listOf("张三" to "其他消息")) } + chat
         return FakeUiDriver(clock).apply {
             show(home.screen)
-            onClick(home.screen, home.conversationNodes.getValue("源群A")) { push(chat.screen) }
+            onClick(home.screen, home.conversationNodes.getValue("源群A")) { push(pages.first().screen) }
+            pages.zipWithNext().forEach { (page, older) ->
+                onScroll(page.screen, page.messageList) { push(older.screen) }
+            }
+            onScrollResult(chat.screen, chat.messageList) { false }
             chat.bubbleNodes.forEach { bubble -> onClick(chat.screen, bubble) { push(menu.screen) } }
             menu.itemNodes["多选"]?.let { item -> onClick(menu.screen, item) { push(multi.screen) } }
             multi.messageNodes.values.forEach { m -> onClick(multi.screen, m) { /* 勾选 */ } }
@@ -188,16 +193,32 @@ class RelayExecutorsTest {
 
     @Test
     fun `228校准闸-合并转发同样止于点接收人之前（模式按钮分流已到达）`() {
-        val driver = relayBatchWorld()
+        val driver = relayBatchWorld(pagesBeforeTarget = 3)
         val registry = dormantSendActionsRegistry(RelayMergeMessageExecutor(sink, timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(
             CommandIntent.RelayMergeMessage(listOf("源群A"), relayMessages, listOf("仑哥")),
             registry,
         )
         assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(3, driver.actionLog.count { it.startsWith("scroll(") && "BACKWARD" in it })
+        assertTrue(report.errorReason.orEmpty().contains("转发面板点接收人是否即发未取证"))
         assertTrue(report.executedSteps.any { it.id.startsWith("mode-") && it.id.contains("合并") })
         assertTrue(driver.actionLog.none { it.contains("仑哥") && it.startsWith("click(") })
         assertTrue(!sink.batches.single().second.single().succeeded)
+    }
+
+    @Test
+    fun `227翻到最早页仍找不到首条则停止`() {
+        val driver = relayBatchWorld(pagesBeforeTarget = 1)
+        val registry = dormantSendActionsRegistry(RelayMultiMessageExecutor(sink, timeouts = timeouts))
+        val intent = CommandIntent.RelayMultiMessage(
+            listOf("源群A"), listOf(CommandIntent.RelayItem("未出现", 1)), listOf("仑哥"),
+        )
+        val report = CommandRunner(driver, gate).execute(intent, registry)
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertTrue(report.errorReason.orEmpty().contains("首条待转发消息未找到"))
+        assertEquals(2, driver.actionLog.count { it.startsWith("scroll(") && "BACKWARD" in it })
+        assertTrue(driver.actionLog.none { it.startsWith("longclick(") || "仑哥" in it })
     }
 
     @Test

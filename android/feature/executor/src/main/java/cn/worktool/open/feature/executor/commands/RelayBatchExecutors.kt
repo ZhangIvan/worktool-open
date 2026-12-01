@@ -101,8 +101,9 @@ abstract class RelayBatchExecutor(
                 val firstMsg = first ?: return@guardedStep flow.failAsGuarded(
                     ExecutorErrorCodes.PAYLOAD_INVALID, "messageList 为空",
                 )
-                val bubble = driver.currentRoot()
-                    ?.let { ChatFlowSteps.locateBubble(it, rules, null, firstMsg.originalContent) }
+                val content = firstMsg.originalContent
+                val bubble = ChatFlowSteps.awaitBubble(driver, rules, null, content, timeouts, "首条待转发消息")
+                    ?: ChatFlowSteps.scrollBackToFindBubble(driver, rules, null, content, timeouts)
                     ?: return@guardedStep flow.failAsGuarded(ExecutorErrorCodes.NODE_NOT_FOUND, "首条待转发消息未找到")
                 flow.record(
                     ChatFlowSteps.longPressMenu(driver, rules, timeouts, bubble, WeworkSelectorIds.CHAT_MENU_MULTI_SELECT, "多选"),

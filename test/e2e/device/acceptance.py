@@ -67,7 +67,8 @@ class Client:
 
     def api(self, path, method="GET", body=None, tok=None, tries=4):
         last = None
-        for k in range(tries):
+        attempts = tries if method == "GET" else 1
+        for k in range(attempts):
             req = urllib.request.Request(
                 self.base + path, method=method,
                 headers={"Authorization": "Bearer " + (tok or self.admin), "Content-Type": "application/json"},
@@ -79,17 +80,19 @@ class Client:
             except urllib.error.HTTPError as e:
                 if e.code in (502, 503, 504, 429):  # 瞬时（主机过载/管线持久状态未确认/限速）：退避后重试
                     last = e
-                    time.sleep(6 * (k + 1))
+                    if k + 1 < attempts:
+                        time.sleep(6 * (k + 1))
                     continue
-                body = ""
+                detail = ""
                 try:
-                    body = e.read().decode("utf-8", "replace")
+                    detail = e.read().decode("utf-8", "replace")
                 except Exception:
                     pass
-                return {"__http": e.code, "__body": body[:400]}
+                return {"__http": e.code, "__body": detail[:400]}
             except OSError as e:  # 主机过载/握手超时：有界重试
                 last = e
-                time.sleep(5 * (k + 1))
+                if k + 1 < attempts:
+                    time.sleep(5 * (k + 1))
         if isinstance(last, urllib.error.HTTPError):
             body = ""
             try:
@@ -109,18 +112,16 @@ class Client:
     def submit(self, dev, typ, params, approve, reason):
         body = {"target": dev, "type": typ, "params": dict(params, type=typ)}
         r = self.api("/api/v1/admin/commands", "POST", body)
-        # FR-53 全局熔断：open 持续 60s，之后 half-open 放行试探提交（连续成功即闭合）。前面失败多了会触发——
-        # 这是服务端的保护，不是本条指令的问题：等一个冷却周期再试，最多 3 次。
-        for _ in range(3):
-            if not (isinstance(r, dict) and r.get("__http") == 503 and "CIRCUIT_OPEN" in str(r.get("__body"))):
-                break
-            log("  全局熔断 open，等 65s 后重试")
-            time.sleep(65)
-            r = self.api("/api/v1/admin/commands", "POST", body)
         if isinstance(r, dict) and r.get("state") == "awaiting_approval" and approve and self.approver:
             aid = r.get("approvalId")
-            self.api(f"/api/v1/admin/approvals/{aid}/decision", "POST",
-                     {"decision": "approve", "approver": "wt-acceptance", "reason": reason}, tok=self.approver)
+            if not aid:
+                return r
+            decision = self.api(f"/api/v1/admin/approvals/{aid}/decision", "POST",
+                                {"decision": "approve", "approver": "wt-acceptance", "reason": reason}, tok=self.approver)
+            if isinstance(decision, dict) and "__http" in decision:
+                return decision
+            if not isinstance(decision, dict) or decision.get("approvalId") != aid or decision.get("status") != "approved":
+                return {"__http": 0, "__body": "审批响应未确认同一 approvalId 已通过；停止并核对审批记录"}
             log(f"  审批 {str(aid)[:8]} 已决议，带 approvalId 重交")
             body["approvalId"] = aid
             r = self.api("/api/v1/admin/commands", "POST", body)
@@ -131,16 +132,13 @@ class Client:
         while waited < limit:
             time.sleep(delay)
             waited += delay
-            try:
-                d = self.api(f"/api/v1/admin/commands/{cid}")
-                nf404 = 0
-            except urllib.error.HTTPError as e:
-                if e.code == 404:
-                    nf404 += 1
-                    if nf404 >= 2:
-                        return {"terminal": "vanished", "ec": None, "state": "gone", "doc": {}}
-                    continue
-                raise
+            d = self.api(f"/api/v1/admin/commands/{cid}")
+            if d.get("__http") == 404:
+                nf404 += 1
+                if nf404 >= 2:
+                    return {"terminal": "vanished", "ec": None, "state": "gone", "doc": {}}
+                continue
+            nf404 = 0
             c = d.get("command") or {}
             st = c.get("state", "")
             if st in TERMINAL:
@@ -230,12 +228,8 @@ def main():
     ap.add_argument("--to", dest="step_to", type=int, default=0, help="跑到第几步（含）；0 = 到最后")
     args = ap.parse_args()
 
-    base = os.environ.get("WT_BASE")
-    admin = os.environ.get("WT_AT")
-    if not base or not admin:
-        raise SystemExit("需要环境变量 WT_BASE 与 WT_AT（管理令牌只从环境读入，不写进仓库/证据）")
-    cli = Client(base, admin, os.environ.get("WT_APT"))
-    plan = json.load(open(args.plan, encoding="utf-8"))
+    with open(args.plan, encoding="utf-8") as source:
+        plan = json.load(source)
     steps = plan["steps"]
     total = len(steps)
     steps = steps[args.step_from - 1:(args.step_to if args.step_to else total)]
@@ -245,13 +239,18 @@ def main():
         check_safety(s, args)
     stamp = datetime.datetime.now().strftime("%m%d-%H%M%S")
     out = os.path.abspath(args.out)
-    os.makedirs(os.path.join(out, "receipts"), exist_ok=True)
     print(f"计划 {os.path.basename(args.plan)}：第 {args.step_from}~{args.step_from + len(steps) - 1}/{total} 步，<T>={stamp}")
     if args.dry_run:
         for s in steps:
             print("  ", s["type"], json.dumps(render(s.get("params", {}), stamp), ensure_ascii=False)[:140], "→", s.get("expect", {"terminal": "succeeded", "ec": 0}))
         return 0
 
+    base = os.environ.get("WT_BASE")
+    admin = os.environ.get("WT_AT")
+    if not base or not admin:
+        raise SystemExit("需要环境变量 WT_BASE 与 WT_AT（管理令牌只从环境读入，不写进仓库/证据）")
+    cli = Client(base, admin, os.environ.get("WT_APT"))
+    os.makedirs(os.path.join(out, "receipts"), exist_ok=True)
     dev = os.environ.get("WT_DEV")
     if not dev:
         d = cli.api("/api/v1/admin/devices")
@@ -277,7 +276,7 @@ def main():
         r = cli.submit(dev, int(s["type"]), params, bool(s.get("approve")), f"acceptance: {os.path.basename(args.plan)} / {name}")
         cid = (r or {}).get("commandId") or (r or {}).get("id") if isinstance(r, dict) else None
         if not cid:
-            # 下发失败如实记录（状态码 + 响应体），不中断整批；重试已在 Client.api 内做过有界退避
+            # 缺少可轮询的指令 ID 时，无法据此判断服务端是否已接收。
             res = {"terminal": "submit_failed", "ec": None,
                    "state": f"http {(r or {}).get('__http')}" if isinstance(r, dict) and "__http" in r else ((r or {}).get("state") if isinstance(r, dict) else str(r)[:80]),
                    "reason": ((r or {}).get("__body") or (r or {}).get("message") or (r or {}).get("error") or "") if isinstance(r, dict) else str(r),
@@ -292,6 +291,11 @@ def main():
             ok = False
             row_dry = "（设备处于干跑态！回执 succeeded 但零 UI，按不达预期记）"
             log("  ⚠ " + row_dry)
+        stop = res["ec"] == 101003 or res["terminal"] in (
+            "submit_failed", "execution_unknown", "poll_timeout", "vanished", "awaiting_approval",
+        )
+        if stop:
+            ok = False
         all_ok = all_ok and ok
         if cid:
             json.dump(res.get("doc") or {}, open(os.path.join(out, "receipts", f"{cid}.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
@@ -300,11 +304,12 @@ def main():
                "at": datetime.datetime.now().isoformat(timespec="seconds")}
         rows.append(row)
         log(f"  → {res['terminal']} ec={res['ec']} {('✓' if ok else '✗ 期望 ' + json.dumps(expect))} {row['reason'][:80]}")
-        adb(args.adb, s.get("post", []))
+        if not stop:
+            adb(args.adb, s.get("post", []))
         json.dump({"plan": os.path.basename(args.plan), "device": dev, "base": base, "stamp": stamp, "rows": rows, "allOk": all_ok},
                   open(os.path.join(out, "results.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-        if res["ec"] == 101003:
-            log("设备被接管暂停（101003），收班")
+        if stop:
+            log("停止本批，保留当前现场与回执；恢复前核对服务端执行状态和设备控制权")
             break
         time.sleep(5)
     with open(os.path.join(out, "summary.md"), "w", encoding="utf-8") as f:

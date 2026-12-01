@@ -198,6 +198,7 @@ R15-BACK-EXIT 据此关闭；R15-201-DRAWER 仍开（201 的到家标记仍可�
 - **候选件未重出**：HEAD `6881187` 的执行端改动（220/227/228 闸、244 重写）只在 lab 包 `app-lab-acceptance-capture.apk`
   （725d1adf…，真机跑过的就是它）里；release 构建连续 4 次被宿主负载（load 3~4，`lintVitalAnalyzeRelease`/R8 跑不完 10 分钟）截断，
   `local-private/build/` 三件仍是 503d9e4 的——待宿主空闲时重出。
+- **晚间补录**：p244b 没有回执；p244c 使用 p244b.json 完成一次重写后复验，failed/201001，滚动 0 次。累计达标仍为 25 型。[后续执行计划](R16-HANDOVER-GOAL-20261201.md)
 
 ### 2026-11-26 挂起项处置（按建议执行，不再挂起）
 
