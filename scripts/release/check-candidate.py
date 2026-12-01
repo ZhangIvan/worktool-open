@@ -66,7 +66,12 @@ def verify(folder, revision, build_tools):
                 "admin UI missing")
 
     info = subprocess.check_output(["go", "version", "-m", str(folder / exe)], text=True)
-    require("GOOS=windows" in info and "GOARCH=amd64" in info and rev in info, "Windows build metadata mismatch")
+    settings = dict(re.findall(r"^\s*build\s+([\w.]+)=(.*)$", info, re.M))
+    require(settings.get("GOOS") == "windows" and settings.get("GOARCH") == "amd64",
+            "Windows build target mismatch")
+    # The release linker injects admin.BuildRevision even when Go omits its optional VCS stamp.
+    require(settings.get("vcs.revision", rev) == rev and
+            rev.encode("ascii") + b"\0" in (folder / exe).read_bytes(), "Windows build revision mismatch")
     suffix = ".bat" if sys.platform == "win32" else ""
     signature = subprocess.check_output([str(build_tools / ("apksigner" + suffix)), "verify", "--verbose",
                                          "--print-certs", str(folder / apk)], text=True)

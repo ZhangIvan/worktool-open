@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # lab-acceptance-env.sh -- 一条命令搭/拆「真机指令验收环境」：.53 临时服务端（候选件二进制）+ 测试机 lab 验收包配对。
 #
+#   bash test/e2e/device/lab-acceptance-env.sh preflight  # 仅读取签名、设备 APK 摘要和恢复配置是否就绪
 #   bash test/e2e/device/lab-acceptance-env.sh up      # 搭建；结束后把要 source 的环境变量写进 $WT_ENV_FILE
 #   bash test/e2e/device/lab-acceptance-env.sh status  # 设备/服务端状态
 #   bash test/e2e/device/lab-acceptance-env.sh down    # 拆除：按「监听端口 + 属主」杀服务端、删前缀目录；设备回基线包并配对回主实例
@@ -13,19 +14,71 @@
 # 选填：
 #   WT_BIN(候选件目录里最新的 worktool-open-server)  WT_PREFIX(~/wt-capacc-ivans)  WT_PORT(18465)  WT_HOST(192.168.5.53)
 #   RETENTION=1（503 需要 -enable-query-retention）  WT_FILE_DOMAIN（写进 allowed_file_domains；224/210/211 的 fileUrl 前提）
-#   WT_MAIN_TOKEN / WT_MAIN_TOKEN_FILE（down 时给主实例签配对码用的管理令牌）
+#   WT_APKSIGNER（可选，默认 apksigner）；up/down 需要 WT_MAIN_TOKEN 或 WT_MAIN_TOKEN_FILE 以便恢复配对
 #   WT_ENV_FILE(/dev/shm/wt-acceptance.env)  令牌只写进这个文件（600），绝不回显。注意 /dev/shm 不跨 bash 调用保留。
 set -euo pipefail
 PORT="${WT_PORT:-18465}"; HOST="${WT_HOST:-192.168.5.53}"
 ENV_FILE="${WT_ENV_FILE:-/dev/shm/wt-acceptance.env}"
 CERT=/srv/worktool-open/server/certs
 LABPKG=cn.worktool.open.lab; SVC="$LABPKG/cn.worktool.open.core.accessibility.WorkToolAccessibilityService"
-RHOME=$($WT_SSH 'echo $HOME' | tr -d "\r")   # 远端家目录：本地 $HOME 是沙箱的，不能直接用
+fail() { echo "FATAL: $*" >&2; exit 2; }
+
+installed_hash() {
+  local path digest
+  path=$($WT_ADB shell pm path "$LABPKG" | tr -d '\r')
+  [[ "$path" =~ ^package:(/data/app/[a-zA-Z0-9_./~=+-]+/base\.apk)$ ]] || return 1
+  digest=$($WT_ADB shell sha256sum "${BASH_REMATCH[1]}" | cut -d' ' -f1 | tr -d '\r')
+  [[ "$digest" =~ ^[[:xdigit:]]{64}$ ]] || return 1
+  printf '%s' "$digest"
+}
+
+signer() {
+  local cert
+  cert=$("${WT_APKSIGNER:-apksigner}" verify --print-certs "$1" | sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: ([a-f0-9]{64})\r?$/\1/p') || return 1
+  [[ "$cert" =~ ^[a-f0-9]{64}$ ]] || return 1
+  printf '%s' "$cert"
+}
+
+restore_inputs() {
+  [[ -f "${WT_BASELINE:-}" && -r "$WT_BASELINE" && -s "$WT_BASELINE" ]] || fail "缺少可读的基线 APK"
+  if [[ -z "${WT_MAIN_TOKEN:-}" ]]; then
+    [[ -f "${WT_MAIN_TOKEN_FILE:-}" && -r "$WT_MAIN_TOKEN_FILE" && -s "$WT_MAIN_TOKEN_FILE" ]] || fail "缺少主实例恢复凭据"
+  fi
+}
+
+case "${1:-}" in
+preflight|up|down|status) ;;
+*) fail "usage: $0 preflight|up|status|down" ;;
+esac
+: "${WT_ADB:?WT_ADB}"
+case "$1" in
+preflight|up)
+  [[ -s "${WT_APK:-}" && -s "${WT_BASELINE:-}" ]] || fail "需要候选 lab 和基线 APK"
+  base_hash=$(sha256sum "$WT_BASELINE" | cut -d' ' -f1)
+  current_hash=$(installed_hash) || fail "无法读取设备基线 APK 摘要"
+  [[ "$current_hash" == "$base_hash" ]] || fail "设备与恢复 APK 的 SHA-256 不一致"
+  baseline_cert=$(signer "$WT_BASELINE") || fail "无法验证基线证书"
+  candidate_cert=$(signer "$WT_APK") || fail "无法验证候选证书"
+  [[ "$candidate_cert" == "$baseline_cert" ]] || fail "候选 lab 与设备基线签名不一致"
+  restore_inputs
+  if [[ "$1" == preflight ]]; then echo "lab preflight passed"; exit 0; fi
+  ;;
+down) restore_inputs ;;
+esac
+: "${WT_SSH:?WT_SSH}"
+RHOME=$($WT_SSH 'echo $HOME' | tr -d "\r")
 PREFIX="${WT_PREFIX:-$RHOME/wt-capacc-ivans}"
-: "${WT_SSH:?WT_SSH}"; : "${WT_ADB:?WT_ADB}"
+# The remote shell receives these values in command strings. Limit mutable state to a single task directory.
+if [[ ! "$RHOME" =~ ^/home/[a-zA-Z0-9_-]+$ || ! "$PORT" =~ ^[0-9]{1,5}$ ]] || (( 10#$PORT < 1 || 10#$PORT > 65535 || 10#$PORT == 8463 )); then
+  fail "主目录或验收端口无效"
+fi
+if [[ ! "$PREFIX" =~ ^(/dev/shm|/home/[a-zA-Z0-9_-]+)/wt-capacc-[a-zA-Z0-9._-]+$ ]] ||
+   [[ "${PREFIX%/*}" != "$RHOME" && "${PREFIX%/*}" != /dev/shm ]]; then fail "验收前缀不在专用范围内"; fi
 TOK="$PREFIX/b/admin.tok"; APT="$PREFIX/b/approver.tok"
-BIN="${WT_BIN:-$(ls -1 "$(dirname "$0")/../../../local-private/build/release"/worktool-open-server-*-linux-amd64/worktool-open-server 2>/dev/null | sort | tail -1)}"
-[ -x "$BIN" ] || { echo "FATAL: 候选二进制不存在：$BIN（设 WT_BIN）" >&2; exit 2; }
+if [[ "$1" == up ]]; then
+  BIN="${WT_BIN:-$(ls -1 "$(dirname "$0")/../../../local-private/build/release"/worktool-open-server-*-linux-amd64/worktool-open-server 2>/dev/null | sort | tail -1)}"
+  [[ -x "$BIN" ]] || fail "候选二进制不存在（设 WT_BIN）"
+fi
 FLAGS=""; [ "${RETENTION:-0}" = "1" ] && FLAGS="-enable-query-retention"
 
 pair_device() {  # $1 = base url  $2 = pairing code
@@ -41,6 +94,7 @@ pair_device() {  # $1 = base url  $2 = pairing code
     [ "$n" -ge 1 ] && break; sleep 2
   done
   sleep 3; echo "device tcp ${1##*:}=$n"
+  [[ "$n" =~ ^[1-9][0-9]*$ ]] || fail "未确认设备到指定实例的连接"
 }
 issue_code() {  # $1 = token  $2 = base url → prints pairing code
   $WT_SSH "curl -sk -m 10 -X POST -H \"Authorization: Bearer $1\" -H 'Content-Type: application/json' $2/api/v1/admin/pairing-codes" \
@@ -49,15 +103,27 @@ try: print(json.load(sys.stdin).get("pairingCode",""))
 except Exception: print("")' | tr -d '\r\n'
 }
 
+prefix_guard() {
+  cat <<EOF
+set -eu
+PFX="$PREFIX"
+[ "\$(realpath -e -- "\$PFX")" = "\$PFX" ] && [ -O "\$PFX" ] &&
+  [ ! -L "\$PFX/.worktool-acceptance" ] &&
+  [ "\$(cat "\$PFX/.worktool-acceptance")" = '$PREFIX:$PORT' ] || { echo '验收前缀归属无法确认' >&2; exit 2; }
+EOF
+}
+
 case "${1:-}" in
 up)
-  # 先建目录并清掉本前缀上一轮的实例（按「监听端口 + 属主」匹配；别人的进程不碰），否则二进制会 Text file busy
+  # Existing ports or directories may belong to another task, even under the same Unix account.
   $WT_SSH "bash -s" <<EOF
-set -e; mkdir -p "$PREFIX/b"
-ME=\$(id -un)
-for pid in \$(ss -ltnp 2>/dev/null | grep -E ":$PORT\b" | grep -oE "pid=[0-9]+" | cut -d= -f2 | sort -u); do
-  [ "\$(ps -o user= -p "\$pid" | tr -d ' ')" = "\$ME" ] && kill "\$pid" 2>/dev/null && echo "stopped old \$pid" || true
-done; sleep 1
+set -eu
+listeners=\$(ss -H -ltn 'sport = :$PORT')
+[ -z "\$listeners" ] || { echo '验收端口已占用' >&2; exit 2; }
+umask 077
+mkdir -m 700 -- "$PREFIX" || { echo '验收前缀已占用' >&2; exit 2; }
+printf '%s\n' '$PREFIX:$PORT' > "$PREFIX/.worktool-acceptance"
+mkdir -- "$PREFIX/b"
 EOF
   $WT_SSH "cat > $PREFIX/b/wtos" < "$BIN"
   # 起服务端 + 签两枚令牌（远端执行；本地变量展开，远端变量转义）
@@ -85,7 +151,8 @@ EOF
   $WT_ADB install -r "${WT_APK:?WT_APK}" >/dev/null; sleep 2
   pair_device "https://$HOST:$PORT" "$CODE"
   DEV=$($WT_SSH "curl -sk -m 10 -H \"Authorization: Bearer \$(cat $TOK)\" https://127.0.0.1:$PORT/api/v1/admin/devices" | python3 -c 'import sys,json
-d=json.load(sys.stdin); print(next((x["deviceId"] for x in d.get("devices",[]) if x.get("online")), ""))' | tr -d '\r')
+d=json.load(sys.stdin); ids=[x["deviceId"] for x in d.get("devices",[]) if x.get("online")]; print(ids[0] if len(ids)==1 else "")' | tr -d '\r')
+  [[ -n "$DEV" ]] || fail "验收设备未上线"
   ( umask 077
     printf 'export WT_BASE=https://%s:%s\nexport WT_DEV=%s\n' "$HOST" "$PORT" "$DEV"
     echo "export WT_AT='$($WT_SSH "cat $TOK" | tr -d '\r\n')'"
@@ -98,23 +165,36 @@ status)
   ;;
 down)
   $WT_SSH 'bash -s' <<EOF
-ME="\$(id -un)"; PFX="$PREFIX"
-for pid in \$(ss -ltnp 2>/dev/null | grep -E ":$PORT\b" | grep -oE "pid=[0-9]+" | cut -d= -f2 | sort -u); do
-  owner=\$(ps -o user= -p "\$pid" | tr -d " "); args=\$(ps -o args= -p "\$pid" | cut -c1-40)
-  if [ "\$owner" = "\$ME" ] && echo "\$args" | grep -qE "wtos"; then kill "\$pid" && echo "  killed \$pid [\$args]"; else echo "  NOT touched \$pid owner=\$owner"; fi
-done; sleep 2
-rm -rf "\$PFX"
-echo "prefix=\$([ -e "\$PFX" ] && echo EXISTS || echo none) ports=\$(ss -ltn 2>/dev/null | grep -cE ':(1846[3-8])\b') main8463=\$(ss -ltn 2>/dev/null | grep -cE ':8463\b')"
+$(prefix_guard)
 EOF
-  if [ -n "${WT_BASELINE:-}" ]; then
-    $WT_ADB install -r "$WT_BASELINE" >/dev/null; sleep 2
-    MTOK="${WT_MAIN_TOKEN:-}"; [ -z "$MTOK" ] && [ -n "${WT_MAIN_TOKEN_FILE:-}" ] && MTOK="$(tr -d '\r\n' < "$WT_MAIN_TOKEN_FILE" || true)"
-    if [ -n "$MTOK" ]; then
-      CODE=$(issue_code "$MTOK" "https://$HOST:8463")
-      [ -n "$CODE" ] && pair_device "https://$HOST:8463" "$CODE" || echo "WARN: 主实例配对码签发失败，设备仍指向 $PORT"
-    fi
-    echo "device restored: lab-apk=$($WT_ADB shell "su -c 'sha256sum \$(pm path $LABPKG | cut -d: -f2)'" 2>/dev/null | tr -d '\r' | cut -c1-8) tcp-main=$($WT_ADB shell "su -c 'ss -tn state established 2>/dev/null | grep -c \"$HOST\\]:8463\"'" | tr -d '\r')"
-  fi
+  $WT_ADB install -r "$WT_BASELINE" >/dev/null; sleep 2
+  MTOK="${WT_MAIN_TOKEN:-}"
+  if [[ -z "$MTOK" ]]; then MTOK="$(tr -d '\r\n' < "$WT_MAIN_TOKEN_FILE")"; fi
+  [[ -n "$MTOK" ]] || fail "主实例恢复凭据为空"
+  CODE=$(issue_code "$MTOK" "https://$HOST:8463")
+  [[ -n "$CODE" ]] || fail "主实例配对码签发失败"
+  pair_device "https://$HOST:8463" "$CODE"
+  expected=$(sha256sum "$WT_BASELINE" | cut -d' ' -f1)
+  actual=$(installed_hash) || fail "恢复后无法读取设备 APK 摘要"
+  [[ "$actual" == "$expected" && "$n" =~ ^[1-9][0-9]*$ ]] || fail "恢复后 APK 摘要或主实例连接未确认"
+  echo "device restored: lab-apk=$actual tcp-main=$n"
+  $WT_SSH 'bash -s' <<EOF
+$(prefix_guard)
+listeners=\$(ss -H -ltnp 'sport = :$PORT')
+if [ -n "\$listeners" ]; then
+  pid=\$(printf '%s\n' "\$listeners" | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u)
+  [[ "\$pid" =~ ^[0-9]+$ ]] && [ "\$(readlink "/proc/\$pid/exe")" = "\$PFX/b/wtos" ] &&
+    [ "\$(readlink "/proc/\$pid/cwd")" = "\$PFX/b" ] || { echo '监听进程归属无法确认' >&2; exit 2; }
+  kill "\$pid"
+  for i in {1..20}; do [ ! -d "/proc/\$pid" ] && break; sleep 0.25; done
+  [ ! -d "/proc/\$pid" ] || { echo '验收进程尚未退出' >&2; exit 2; }
+fi
+listeners=\$(ss -H -ltn 'sport = :$PORT')
+[ -z "\$listeners" ] || exit 2
+rm -rf -- "\$PFX"
+[ ! -e "\$PFX" ] || exit 2
+echo "验收前缀已移除，验收端口已释放"
+EOF
   rm -f "$ENV_FILE"
   ;;
 *) echo "usage: $0 up|status|down" >&2; exit 2;;
