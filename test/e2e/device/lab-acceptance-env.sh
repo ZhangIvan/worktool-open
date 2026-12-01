@@ -14,12 +14,23 @@
 # 选填：
 #   WT_BIN(候选件目录里最新的 worktool-open-server)  WT_PREFIX(~/wt-capacc-ivans)  WT_PORT(18465)  WT_HOST(192.168.5.53)
 #   RETENTION=1（503 需要 -enable-query-retention）  WT_FILE_DOMAIN（写进 allowed_file_domains；224/210/211 的 fileUrl 前提）
+#   WT_EXPECTED_DEVICE（默认 .53 的 RIG78 身份）；WT_PYTHON（可选，本地 Python 3）
 #   WT_APKSIGNER（可选，默认 apksigner）；up/down 需要 WT_MAIN_TOKEN 或 WT_MAIN_TOKEN_FILE 以便恢复配对
 #   WT_ENV_FILE(/dev/shm/wt-acceptance.env)  令牌只写进这个文件（600），绝不回显。注意 /dev/shm 不跨 bash 调用保留。
 set -euo pipefail
 PORT="${WT_PORT:-18465}"; HOST="${WT_HOST:-192.168.5.53}"
 ENV_FILE="${WT_ENV_FILE:-/dev/shm/wt-acceptance.env}"
 CERT=/srv/worktool-open/server/certs
+EXPECTED_DEVICE="${WT_EXPECTED_DEVICE:-}"
+if [[ -z "$EXPECTED_DEVICE" && "$HOST" == 192.168.5.53 ]]; then EXPECTED_DEVICE=lab-40b9b02443801ecd; fi
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) LOCAL_PYTHON="${WT_PYTHON:-python}"; MAIN_HELPER=$(cygpath -am "$(dirname "${BASH_SOURCE[0]}")/lab_main_pairing.py") ;;
+  *) LOCAL_PYTHON="${WT_PYTHON:-python3}"; MAIN_HELPER="$(dirname "${BASH_SOURCE[0]}")/lab_main_pairing.py" ;;
+esac
+main_api() {
+  [[ "$EXPECTED_DEVICE" =~ ^[a-zA-Z0-9._-]{1,128}$ ]] || fail "需要指定有效 WT_EXPECTED_DEVICE"
+  "$LOCAL_PYTHON" -IB "$MAIN_HELPER" "$HOST" "$EXPECTED_DEVICE" "$@"
+}
 LABPKG=cn.worktool.open.lab; SVC="$LABPKG/cn.worktool.open.core.accessibility.WorkToolAccessibilityService"
 fail() { echo "FATAL: $*" >&2; exit 2; }
 
@@ -51,6 +62,10 @@ preflight|up|down|status) ;;
 *) fail "usage: $0 preflight|up|status|down" ;;
 esac
 : "${WT_ADB:?WT_ADB}"
+if [[ "$1" != status && "$EXPECTED_DEVICE" == lab-40b9b02443801ecd ]]; then
+  serial=$($WT_ADB shell getprop ro.serialno | tr -d '\r')
+  [[ "$serial" == abe422c6 ]] || fail "ADB 物理设备与 RIG78 不符"
+fi
 case "$1" in
 preflight|up)
   [[ -s "${WT_APK:-}" && -s "${WT_BASELINE:-}" ]] || fail "需要候选 lab 和基线 APK"
@@ -61,6 +76,8 @@ preflight|up)
   candidate_cert=$(signer "$WT_APK") || fail "无法验证候选证书"
   [[ "$candidate_cert" == "$baseline_cert" ]] || fail "候选 lab 与设备基线签名不一致"
   restore_inputs
+  main_state=$(main_api online) || fail "主实例认证或指定设备在线核验失败"
+  [[ "$main_state" =~ ^[0-9]+:[a-f0-9]{64}$ ]] || fail "主实例会话状态格式错误"
   if [[ "$1" == preflight ]]; then echo "lab preflight passed"; exit 0; fi
   ;;
 down) restore_inputs ;;
@@ -98,7 +115,7 @@ pair_device() {  # $1 = base url  $2 = pairing code
 }
 issue_code() {  # $1 = token  $2 = base url → prints pairing code
   $WT_SSH "curl -sk -m 10 -X POST -H \"Authorization: Bearer $1\" -H 'Content-Type: application/json' $2/api/v1/admin/pairing-codes" \
-    | python3 -c 'import sys,json
+    | "$LOCAL_PYTHON" -c 'import sys,json
 try: print(json.load(sys.stdin).get("pairingCode",""))
 except Exception: print("")' | tr -d '\r\n'
 }
@@ -123,6 +140,7 @@ listeners=\$(ss -H -ltn 'sport = :$PORT')
 umask 077
 mkdir -m 700 -- "$PREFIX" || { echo '验收前缀已占用' >&2; exit 2; }
 printf '%s\n' '$PREFIX:$PORT' > "$PREFIX/.worktool-acceptance"
+printf '%s %s\n' '$EXPECTED_DEVICE' '$main_state' > "$PREFIX/.main-before"
 mkdir -- "$PREFIX/b"
 EOF
   $WT_SSH "cat > $PREFIX/b/wtos" < "$BIN"
@@ -150,9 +168,9 @@ EOF
   [ -n "$CODE" ] || { echo "FATAL: 配对码签发失败" >&2; exit 1; }
   $WT_ADB install -r "${WT_APK:?WT_APK}" >/dev/null; sleep 2
   pair_device "https://$HOST:$PORT" "$CODE"
-  DEV=$($WT_SSH "curl -sk -m 10 -H \"Authorization: Bearer \$(cat $TOK)\" https://127.0.0.1:$PORT/api/v1/admin/devices" | python3 -c 'import sys,json
+  DEV=$($WT_SSH "curl -sk -m 10 -H \"Authorization: Bearer \$(cat $TOK)\" https://127.0.0.1:$PORT/api/v1/admin/devices" | "$LOCAL_PYTHON" -c 'import sys,json
 d=json.load(sys.stdin); ids=[x["deviceId"] for x in d.get("devices",[]) if x.get("online")]; print(ids[0] if len(ids)==1 else "")' | tr -d '\r')
-  [[ -n "$DEV" ]] || fail "验收设备未上线"
+  [[ "$DEV" == "$EXPECTED_DEVICE" ]] || fail "验收实例在线设备与预期不一致"
   ( umask 077
     printf 'export WT_BASE=https://%s:%s\nexport WT_DEV=%s\n' "$HOST" "$PORT" "$DEV"
     echo "export WT_AT='$($WT_SSH "cat $TOK" | tr -d '\r\n')'"
@@ -164,20 +182,45 @@ status)
   echo "device: lab-apk=$($WT_ADB shell "su -c 'sha256sum \$(pm path $LABPKG | cut -d: -f2)'" 2>/dev/null | tr -d '\r' | cut -c1-8) tcp:$PORT=$($WT_ADB shell "su -c 'ss -tn state established 2>/dev/null | grep -c \"$HOST\\]:$PORT\"'" | tr -d '\r') focus=$($WT_ADB shell dumpsys window 2>/dev/null | tr -d '\r' | grep -E 'mCurrentFocus' | head -1 | grep -oE '[a-z.]+/[a-zA-Z0-9._$]+')"
   ;;
 down)
-  $WT_SSH 'bash -s' <<EOF
+  saved=$($WT_SSH 'bash -s' <<EOF
 $(prefix_guard)
+[ -f "\$PFX/.main-before" ] && [ ! -L "\$PFX/.main-before" ] || exit 2
+cat "\$PFX/.main-before"
 EOF
-  $WT_ADB install -r "$WT_BASELINE" >/dev/null; sleep 2
-  MTOK="${WT_MAIN_TOKEN:-}"
-  if [[ -z "$MTOK" ]]; then MTOK="$(tr -d '\r\n' < "$WT_MAIN_TOKEN_FILE")"; fi
-  [[ -n "$MTOK" ]] || fail "主实例恢复凭据为空"
-  CODE=$(issue_code "$MTOK" "https://$HOST:8463")
-  [[ -n "$CODE" ]] || fail "主实例配对码签发失败"
-  pair_device "https://$HOST:8463" "$CODE"
+  ) || fail "验收前缀归属无法确认或缺少切换前主实例快照"
+  before=$(main_api registered) || fail "主实例认证或登记设备核验失败"
+  [[ "$before" =~ ^[0-9]+:[a-f0-9]{64}$ ]] || fail "主实例状态格式错误"
+  read -r original_device original_state <<< "$saved"
+  [[ "$original_device" == "$EXPECTED_DEVICE" && "$original_state" =~ ^[0-9]+:[a-f0-9]{64}$ &&
+     "${original_state#*:}" == "${before#*:}" ]] || fail "与切换前主实例设备或机器人绑定不一致"
+  # Persist only a session timestamp and binding digest. An ambiguous POST must never be repeated.
+  mode=$($WT_SSH 'bash -s' <<EOF
+$(prefix_guard)
+umask 077
+record="\$PFX/.restore-started"
+if (set -C; printf '%s\n' '$before' > "\$record") 2>/dev/null; then
+  echo start
+else
+  [ -f "\$record" ] && [ ! -L "\$record" ] || exit 2
+  printf 'verify:%s\n' "\$(cat "\$record")"
+fi
+EOF
+  ) || fail "无法核对本轮恢复记录"
+  if [[ "$mode" == start ]]; then
+    $WT_ADB install -r "$WT_BASELINE" >/dev/null; sleep 2
+    CODE=$(main_api issue) || fail "主实例配对码签发结果待对账"
+    pair_device "https://$HOST:8463" "$CODE"
+  elif [[ "$mode" =~ ^verify:([0-9]+:[a-f0-9]{64})$ ]]; then
+    before="${BASH_REMATCH[1]}"
+    echo "检测到本轮已尝试恢复，仅核验设备和主实例状态"
+  else
+    fail "恢复记录无效，保留前缀供核查"
+  fi
   expected=$(sha256sum "$WT_BASELINE" | cut -d' ' -f1)
   actual=$(installed_hash) || fail "恢复后无法读取设备 APK 摘要"
-  [[ "$actual" == "$expected" && "$n" =~ ^[1-9][0-9]*$ ]] || fail "恢复后 APK 摘要或主实例连接未确认"
-  echo "device restored: lab-apk=$actual tcp-main=$n"
+  [[ "$actual" == "$expected" ]] || fail "恢复后 APK 摘要未确认"
+  main_api online --after "$before" >/dev/null || fail "主实例尚未确认该设备的新会话和原机器人绑定"
+  echo "device restored: lab-apk=$actual main-device=$EXPECTED_DEVICE"
   $WT_SSH 'bash -s' <<EOF
 $(prefix_guard)
 listeners=\$(ss -H -ltnp 'sport = :$PORT')
