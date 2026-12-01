@@ -185,14 +185,32 @@ class AddFriendByGroupExecutor(
             paramsSummary = "group=${intent.groupName}, member=${intent.memberName}, " +
                 "markName=${intent.markName != null}, tags=${intent.tagList.size}, " +
                 "leavingMsg.length=${intent.leavingMsg?.length ?: 0}",
+            // 注：afterRun 只在 SUCCEEDED 执行，闸恒败时不跑——设备会停在资料页，验收计划把 220 排最后一发并显式归位。
             steps = listOf(
                 CommonSteps.openConversation(rules, intent.groupName),
                 CommonSteps.awaitChatReady(rules, timeouts),
                 CommonSteps.openGroupSettings(rules, timeouts),
                 openMemberDetailStep(intent),
+                requireAddFormEvidenceStep(),
                 clickAddFriendStep(intent),
             ),
         )
+
+    /**
+     * 校准闸（2026-12-01，所有者配合清单 B 批）：真机 5.0.13 点资料页「添加好友」是**开表单**还是**直接发申请**
+     * 未取证（审计三轮）。开表单前 fail-closed：导航到资料页为止都是只读，点「添加好友」这一步不执行。
+     * 校准时只需删掉这一步（并给 clickAddFriendStep 补「表单出现」后验）。
+     */
+    private fun requireAddFormEvidenceStep(): cn.worktool.open.feature.executor.exec.PlanStep =
+        cn.worktool.open.feature.executor.exec.PlanStep(
+            id = "require-add-form-evidence",
+            description = "未执行：点「添加好友」后的表单形态未校准（可能直接发出申请）",
+        ) { _ ->
+            StepOutcome.Failure(
+                ExecutorErrorCodes.VERIFY_FAILED,
+                "未执行：点「添加好友」是开表单还是直接发申请未取证，拒绝在未校准前点击（R16 B 批）",
+            )
+        }
 
     private fun openMemberDetailStep(intent: CommandIntent.AddFriendByGroup): cn.worktool.open.feature.executor.exec.PlanStep =
         cn.worktool.open.feature.executor.exec.PlanStep(

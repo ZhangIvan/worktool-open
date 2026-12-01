@@ -127,6 +127,14 @@ abstract class RelayBatchExecutor(
                     )
                 flow.record(CommonSteps.clickOrReject(driver, mode, "「$modeLabel」"))
             },
+            // 校准闸（2026-12-01 审计四轮，高）：转发面板上**点接收人是否即发**未取证（R16 手册自认），而占位 confirm
+            // 的失败发生在点接收人之后——回执无法区分「即发」与「未发」。校准前 fail-closed：只取证到转发面板页，不点接收人。
+            flow.guardedStep("require-relay-picker-evidence-$target", "未执行：转发面板点接收人是否即发未校准") { _ ->
+                flow.failAsGuarded(
+                    ExecutorErrorCodes.VERIFY_FAILED,
+                    "未执行：转发面板点接收人是否即发未取证，拒绝在未校准前点击接收人（R16 B 批）",
+                )
+            },
             flow.guardedStep("pick-$target", "在转发面板选择接收人「$receiver」") { driver ->
                 val item = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "接收人「$receiver」") { root ->
                     rules.findByText(root, receiver)

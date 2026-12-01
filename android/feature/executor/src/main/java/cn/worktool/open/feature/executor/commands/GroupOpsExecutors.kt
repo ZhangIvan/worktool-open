@@ -153,69 +153,69 @@ class ExitGroupExecutor(
                 CommonSteps.openGroupSettings(rules, timeouts),
                 openExitStep(),
                 confirmExitStep(),
-                verifyExitedStep(intent),
+                verifyExitedStep(),
             ),
+            afterRun = { driver -> CommonSteps.returnHomeQuietly(driver, rules) },
         )
 
+    /** 真机（2026-12-01，非群主）：「退出群聊」在群设置页最底部（须向下滚），点后弹底部弹层。 */
     private fun openExitStep(): PlanStep = PlanStep(
         id = "open-exit",
-        description = "在群设置页点击「退出群聊」入口",
+        description = "在群设置页找到「退出群聊」行（首屏之下则有界向下滚动）并点击",
     ) { driver ->
-        val entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "「退出群聊」入口") { root ->
+        var entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "「退出群聊」行") { root ->
             rules.find(root, WeworkSelectorIds.SETTINGS_EXIT_ENTRY)
-        } ?: return@PlanStep StepOutcome.Failure(
+        }
+        var scrolls = 0
+        while (entry == null && scrolls < MAX_MANAGE_SCROLLS) {
+            val pager = driver.currentRoot()?.let { rules.find(it, WeworkSelectorIds.SETTINGS_PAGER) } ?: break
+            if (!driver.scroll(pager, ScrollDirection.FORWARD)) break
+            scrolls += 1
+            driver.sleep(600)
+            entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "滚动后的「退出群聊」行") { root ->
+                rules.find(root, WeworkSelectorIds.SETTINGS_EXIT_ENTRY)
+            }
+        }
+        entry ?: return@PlanStep StepOutcome.Failure(
             ExecutorErrorCodes.NODE_NOT_FOUND,
-            "「退出群聊」入口未出现（目标不是群聊？）",
+            "群设置页滚动 $scrolls 次后仍无「退出群聊」行（目标不是群聊，或当前身份为群主）",
         )
-        CommonSteps.clickOrReject(driver, entry, "「退出群聊」入口")
+        val clicked = CommonSteps.clickViaAncestor(driver, entry, "「退出群聊」行")
+        if (clicked is StepOutcome.Failure) return@PlanStep clicked
+        driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "退群确认弹层") { root ->
+            rules.find(root, WeworkSelectorIds.DIALOG_EXIT_SHEET_TEXT) ?: rules.findTextContains(root, "群主")
+        }?.let { StepOutcome.Success } ?: StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "点「退出群聊」后未出现「即将退出群聊」弹层")
     }
 
+    /** 真机弹层：正文「即将退出群聊“…”」+ 可选「清空聊天记录」勾选 + 按钮 取消/「退出」。不勾清空。 */
     private fun confirmExitStep(): PlanStep = PlanStep(
         id = "confirm-exit",
-        description = "识别退出拦截（群主身份）或确认弹窗并点击「退出」",
+        description = "在「即将退出群聊」弹层点击「退出」（不可逆）",
     ) { driver ->
-        // 群主拦截：页面提示「当前身份为群主 / 请转让群主后退出」→ 拦截退出
-        val ownerBlock = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "退出确认态") { root ->
-            rules.findTextContains(root, "群主") ?: rules.find(root, WeworkSelectorIds.DIALOG_CONFIRM)
-        } ?: return@PlanStep StepOutcome.Failure(
-            ExecutorErrorCodes.NODE_NOT_FOUND,
-            "未找到退群确认框，未确认退出",
-        )
-        val blocked = ownerBlock.text?.let { it.contains("群主") } == true
-        if (blocked) {
-            return@PlanStep StepOutcome.Failure(
-                ExecutorErrorCodes.ILLEGAL_OPERATION,
-                "当前身份为群主，请转让群主后退出（拦截退出）",
-            )
+        val root = driver.currentRoot() ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "页面不可读（未确认退出）")
+        val sheet = rules.find(root, WeworkSelectorIds.DIALOG_EXIT_SHEET_TEXT)
+            ?: rules.findTextContains(root, "群主") // 群主拦截文案「当前身份为群主…」（真机群主根本看不到「退出群聊」，此分支为防御）
+            ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "退群确认弹层已不在（未确认退出）")
+        if (sheet.text?.let { it.contains("群主") } == true) {
+            return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.ILLEGAL_OPERATION, "当前身份为群主，请转让群主后退出（拦截退出）")
         }
-        CommonSteps.clickOrReject(driver, ownerBlock, "退群确认「确定」")
+        val confirm = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "退群「退出」按钮") { root ->
+            rules.find(root, WeworkSelectorIds.DIALOG_EXIT_CONFIRM)
+        } ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "退群弹层缺「退出」按钮（未确认退出）")
+        CommonSteps.clickOrReject(driver, confirm, "退群「退出」")
     }
 
-    private fun verifyExitedStep(intent: CommandIntent.ExitGroup): PlanStep = PlanStep(
+    /** 真机后验：退出后聊天页出现含「已退出」的提示（与解散的「你已解散群聊」同形）。 */
+    private fun verifyExitedStep(): PlanStep = PlanStep(
         id = "verify-exited",
-        description = "返回会话列表校验已退出并清空「${intent.groupName}」",
+        description = "校验聊天页出现「已退出」提示",
     ) { driver ->
-        if (!driver.goBack()) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "返回列表失败，不能确认群操作结果")
-        val root = driver.currentRoot() ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "列表不可读，不能确认群操作结果")
-        val lists = rules.findAll(root, WeworkSelectorIds.CONVERSATION_LIST_CONTAINER)
-        if (lists.size != 1) return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "会话列表范围不明确，不能确认群操作结果")
-        val stillThere = rules.findByText(lists.single(), intent.groupName)
-        if (stillThere != null) {
-            StepOutcome.Failure(
-                ExecutorErrorCodes.VERIFY_FAILED,
-                "已提交退出但会话仍可见（请核实群状态）",
-            )
-        } else {
-            StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "目标未显示不等于操作完成；缺少绑定目标的已校准后验")
-        }
+        driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "退群提示") { root ->
+            rules.find(root, WeworkSelectorIds.EXITED_NOTICE)
+        } ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "点「退出」后未见「已退出」提示（退出未生效？）")
+        StepOutcome.Success
     }
 }
-
-/**
- * 指令 214 SHOW_GROUP_INFO 展示/读取群信息（docs/10 B3，L1）：
- * 进群 → 群设置读取群名/群主/公告/成员列表 → 结构化推送（501 形态）。
- * 「已退出群」标记 → GROUP_EXITED 失败（对照 515 同态=成功）。
- */
 class ShowGroupInfoExecutor(
     private val structured: StructuredResultSink,
     private val rules: WeworkScreenRules = WeworkScreenRules(),

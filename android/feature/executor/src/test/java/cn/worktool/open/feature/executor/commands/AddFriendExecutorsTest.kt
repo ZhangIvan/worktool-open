@@ -153,14 +153,18 @@ class AddFriendExecutorsTest {
     )
 
     @Test
-    fun `220成功-群内定位成员并发送添加`() {
+    fun `220校准闸-导航到资料页为止-点添加好友之前 fail-closed`() {
+        // 2026-12-01 R16 B 批：点「添加好友」是开表单还是直接发申请未取证——校准前不点
         val (driver, _, _) = groupWorld()
         val registry = ExecutorRegistry.of(AddFriendByGroupExecutor(timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(groupIntent, registry)
 
-        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(ExecutionStatus.FAILED, report.status)
         assertEquals(RiskLevel.L1, report.riskLevel)
-        assertEquals("click-add-friend", report.executedSteps.last().id)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
+        assertEquals("require-add-form-evidence", report.errorStepId)
+        assertEquals("open-member-detail 已执行（只读导航）", true, report.executedSteps.any { it.id == "open-member-detail" })
+        assertTrue("不得点击「添加好友」", driver.actionLog.none { it.contains("添加好友") })
     }
 
     @Test

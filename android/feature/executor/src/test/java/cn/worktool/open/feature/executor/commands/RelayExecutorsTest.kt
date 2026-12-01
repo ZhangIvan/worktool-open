@@ -167,7 +167,8 @@ class RelayExecutorsTest {
     }
 
     @Test
-    fun `227成功-多选逐条转发`() {
+    fun `227校准闸-进多选点模式按钮后-点接收人之前 fail-closed`() {
+        // 2026-12-01 审计四轮：转发面板点接收人是否即发未取证——校准前不点接收人
         val driver = relayBatchWorld()
         val registry = dormantSendActionsRegistry(RelayMultiMessageExecutor(sink, timeouts = timeouts))
         val intent = CommandIntent.RelayMultiMessage(
@@ -177,24 +178,26 @@ class RelayExecutorsTest {
         )
         val report = CommandRunner(driver, gate).execute(intent, registry)
 
-        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(ExecutionStatus.FAILED, report.status)
         assertEquals(RiskLevel.L1, report.riskLevel)
-        assertTrue(sink.batches.single().second.single().succeeded)
+        assertTrue("止于闸", report.errorReason.orEmpty().contains("转发面板点接收人是否即发未取证"))
+        assertTrue("模式按钮已点（面板页已到达）", report.executedSteps.any { it.id.startsWith("mode-") })
+        assertTrue("不得点接收人", driver.actionLog.none { it.contains("仑哥") && it.startsWith("click(") })
+        assertTrue(!sink.batches.single().second.single().succeeded)
     }
 
     @Test
-    fun `228成功-多选合并转发（模式按钮分流）`() {
+    fun `228校准闸-合并转发同样止于点接收人之前（模式按钮分流已到达）`() {
         val driver = relayBatchWorld()
         val registry = dormantSendActionsRegistry(RelayMergeMessageExecutor(sink, timeouts = timeouts))
-        val intent = CommandIntent.RelayMergeMessage(
-            sourceRooms = listOf("源群A"),
-            messages = relayMessages,
-            receivers = listOf("仑哥"),
+        val report = CommandRunner(driver, gate).execute(
+            CommandIntent.RelayMergeMessage(listOf("源群A"), relayMessages, listOf("仑哥")),
+            registry,
         )
-        val report = CommandRunner(driver, gate).execute(intent, registry)
-
-        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
-        assertTrue(sink.batches.single().second.single().succeeded)
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertTrue(report.executedSteps.any { it.id.startsWith("mode-") && it.id.contains("合并") })
+        assertTrue(driver.actionLog.none { it.contains("仑哥") && it.startsWith("click(") })
+        assertTrue(!sink.batches.single().second.single().succeeded)
     }
 
     @Test

@@ -76,6 +76,11 @@ object WeworkSelectorIds {
     const val DIALOG_DISMISS_CONFIRM = "wework.dialog.dismiss_confirm"
     /** 解散后验：聊天页提示「你已解散群聊，所有群成员被移出了群聊」。 */
     const val DISMISSED_NOTICE = "wework.chat.dismissed_notice"
+    /** 退群（2026-12-01 真机，非群主）：设置页滚到底「退出群聊」行 → 底部弹层「即将退出群聊“…”」+ 按钮「退出」（不是「确定」）。 */
+    const val DIALOG_EXIT_SHEET_TEXT = "wework.dialog.exit_sheet_text"
+    const val DIALOG_EXIT_CONFIRM = "wework.dialog.exit_confirm"
+    /** 退群后验：聊天页提示含「已退出」。 */
+    const val EXITED_NOTICE = "wework.chat.exited_notice"
 
     /** 群设置：群公告入口。 */
     const val SETTINGS_ANNOUNCEMENT_ENTRY = "wework.group.settings.announcement_entry"
@@ -754,6 +759,15 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
             ),
             WeworkSelectorIds.SETTINGS_DISMISS_ENTRY to sel(text = "解散群聊", className = TEXT_VIEW),
             WeworkSelectorIds.SETTINGS_EXIT_ENTRY to sel(text = "退出群聊", className = TEXT_VIEW),
+            WeworkSelectorIds.DIALOG_EXIT_SHEET_TEXT to SelectorDef(
+                id = WeworkSelectorIds.DIALOG_EXIT_SHEET_TEXT,
+                match = MatchSpec(textContains = "即将退出群聊", className = TEXT_VIEW),
+            ),
+            WeworkSelectorIds.DIALOG_EXIT_CONFIRM to sel(text = "退出", className = TEXT_VIEW),
+            WeworkSelectorIds.EXITED_NOTICE to SelectorDef(
+                id = WeworkSelectorIds.EXITED_NOTICE,
+                match = MatchSpec(textContains = "已退出", className = TEXT_VIEW),
+            ),
             WeworkSelectorIds.DIALOG_CONFIRM to sel(text = "确定", className = TEXT_VIEW),
             WeworkSelectorIds.DIALOG_DELETE_CONFIRM to sel(text = "删除", className = TEXT_VIEW),
             WeworkSelectorIds.SETTINGS_GROUP_QRCODE_ENTRY to sel(text = "群二维码", className = TEXT_VIEW),
