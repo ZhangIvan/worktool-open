@@ -245,17 +245,23 @@ class GroupOpsExecutorsTest {
         sheet: Boolean = true,
         ownerBlock: Boolean = false,
         exitEffective: Boolean = true,
+        belowFold: Boolean = false,
+        sheetGroupName: String = "测试群01",
     ): FakeUiDriver {
         val conversations = if (groupExists) listOf("测试群01", "其他群") else listOf("其他群")
         val home = HomeFixture(conversations = conversations)
         val chat = ChatFixture(title = "测试群01")
         val settings = GroupSettingsFixture(groupName = "测试群01", members = listOf("张三", "李四"))
         val exitRow = cn.worktool.open.feature.executor.fake.fakeNode(text = "退出群聊", cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW, clickable = true)
-        if (exitEntry) settings.screen.root.add(exitRow)
+        val memberPage = cn.worktool.open.feature.executor.fake.fakeNode(
+            resId = "com.tencent.wework:id/l_8", cls = "androidx.recyclerview.widget.RecyclerView", scrollable = true,
+        )
+        if (belowFold) settings.screen.root.add(memberPage)
+        if (exitEntry && !belowFold) settings.screen.root.add(exitRow)
         val sheetScreen = if (sheet) FakeScreen(
             "exit-sheet",
             cn.worktool.open.feature.executor.fake.fakeNode(cls = cn.worktool.open.feature.executor.fake.VIEW_GROUP) {
-                add(cn.worktool.open.feature.executor.fake.fakeNode(text = if (ownerBlock) "当前身份为群主，请转让群主后退出" else "即将退出群聊“测试群01”", cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW))
+                add(cn.worktool.open.feature.executor.fake.fakeNode(text = if (ownerBlock) "当前身份为群主，请转让群主后退出" else "即将退出群聊“$sheetGroupName”", cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW))
                 add(cn.worktool.open.feature.executor.fake.fakeNode(text = "取消", cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW, clickable = true))
                 if (!ownerBlock) add(cn.worktool.open.feature.executor.fake.fakeNode(text = "退出", cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW, clickable = true))
             },
@@ -267,6 +273,7 @@ class GroupOpsExecutorsTest {
                 onClick(home.screen, home.conversationNodes.getValue("测试群01")) { push(chat.screen) }
                 onClick(chat.screen, chat.titleNode) { push(settings.screen) }
             }
+            if (belowFold && exitEntry) onScroll(settings.screen, memberPage) { memberPage.add(exitRow) }
             if (exitEntry) onClick(settings.screen, exitRow) { sheetScreen?.let { push(it) } }
             sheetScreen?.root?.children?.lastOrNull()?.let { confirm ->
                 // 真机：退出后弹层关闭并回到聊天页（弹层叠在群设置页上，所以要退两层）
@@ -283,6 +290,25 @@ class GroupOpsExecutorsTest {
         assertEquals("step=${report.errorStepId}: ${report.errorReason}", ExecutionStatus.SUCCEEDED, report.status)
         assertEquals(RiskLevel.L2, report.riskLevel)
         assertEquals(listOf("open-conversation", "await-chat-ready", "open-group-settings", "open-exit", "confirm-exit", "verify-exited"), report.executedSteps.map { it.id })
+    }
+
+    @Test
+    fun `244双人群滚动到退出入口`() {
+        val driver = exitWorld(belowFold = true)
+        val registry = ExecutorRegistry.of(ExitGroupExecutor(timeouts = timeouts))
+        val report = CommandRunner(driver, gate).execute(CommandIntent.ExitGroup("测试群01"), registry)
+        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(1, driver.actionLog.count { it.startsWith("scroll(") && "id/l_8" in it })
+    }
+
+    @Test
+    fun `244确认框属于其他群时停止`() {
+        val driver = exitWorld(sheetGroupName = "测试群010")
+        val registry = ExecutorRegistry.of(ExitGroupExecutor(timeouts = timeouts))
+        val report = CommandRunner(driver, gate).execute(CommandIntent.ExitGroup("测试群01"), registry)
+        assertEquals("confirm-exit", report.errorStepId)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
+        assertTrue(driver.actionLog.none { it.startsWith("click(") && "text=\"退出\"" in it })
     }
 
     @Test

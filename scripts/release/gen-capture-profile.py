@@ -941,7 +941,7 @@ def selftest() -> int:
         s2 = generate(EXAMPLE_PATH, out2, REPO_ROOT, now, DEFAULT_MAX_VALIDITY_DAYS)
         review_name = review_file_name(s1["profileId"])
         expected = sorted([f"{KOTLIN_DIR}/{KOTLIN_FILE}", f"{MATERIAL_DIR}/{DESCRIPTOR_FILE}", f"{MATERIAL_DIR}/{review_name}", SUMMARY_FILE])
-        files1 = sorted(str(p.relative_to(out1)).replace(os.sep, "/") for p in out1.rglob("*") if p.is_file())
+        files1 = sorted(p.relative_to(out1).as_posix() for p in out1.rglob("*") if p.is_file())
         ok(files1 == expected, f"输出文件集合 {files1}")
         ok(s1 == s2, "两次生成的摘要一致")
         for rel in expected:
@@ -979,7 +979,7 @@ def selftest() -> int:
         except ProfileError as e:
             ok("--out 目录非空" in str(e), "非空 --out 被拒绝")
         generate(EXAMPLE_PATH, out1, REPO_ROOT, now, DEFAULT_MAX_VALIDITY_DAYS, force=True)
-        ok(sorted(str(p.relative_to(out1)) for p in out1.rglob("*") if p.is_file()) == sorted(expected), "--force 覆盖后文件集合不变")
+        ok(sorted(p.relative_to(out1).as_posix() for p in out1.rglob("*") if p.is_file()) == expected, "--force 覆盖后文件集合不变")
 
     def expect_reject(name: str, candidate: Dict[str, Any], clock: int, needle: str) -> None:
         nonlocal negatives

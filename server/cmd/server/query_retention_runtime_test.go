@@ -25,10 +25,10 @@ func TestRuntimeRetentionRealStartupAndAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer db.Close()
 	now := time.Now().UTC()
 	id := "local-runtime-device"
 	err = db.RegisterDevicePair(ctx, sqlite.Device{DeviceID: id, Status: "active", TokenVersion: 1, TokenHash: "local-test-hash", Ed25519PublicKey: "local-test-key", DeviceX25519Public: "local-test-x", PairedAt: now}, sqlite.Session{SessionID: "local-test-session", DeviceID: id, CreatedAt: now})
-	db.Close()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,6 +54,9 @@ func TestRuntimeRetentionRealStartupAndAdmission(t *testing.T) {
 		case err := <-done:
 			if err != nil {
 				t.Error(err)
+			}
+			if strings.Contains(logs.String(), "SYNTHETIC_") {
+				t.Error("synthetic bootstrap ran")
 			}
 		case <-time.After(8 * time.Second):
 			t.Error("shutdown timeout")
@@ -90,16 +93,8 @@ func TestRuntimeRetentionRealStartupAndAdmission(t *testing.T) {
 	if !ok || command == "" {
 		t.Fatal("missing commandId", result)
 	}
-	db, err = sqlite.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
 	rows, err := db.QueryDump(context.Background(), `SELECT target,type,mode FROM query_retention_enrollment_v1 WHERE command_id=?`, command)
 	if err != nil || len(rows) != 1 || rows[0][0] != id || rows[0][1] != "503" || rows[0][2] != "B" {
 		t.Fatalf("actual submission not enrolled: %v %v", rows, err)
-	}
-	if strings.Contains(logs.String(), "SYNTHETIC_") {
-		t.Fatal("synthetic bootstrap ran")
 	}
 }

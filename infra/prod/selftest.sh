@@ -37,7 +37,13 @@ rm -rf "$WORK/bundle" && mkdir -p "$WORK/bundle/kit"
 cp "$BUNDLE/worktool-open-server" "$BUNDLE/wt-backup" "$WORK/bundle/"
 cp -R "$BUNDLE/admin-ui" "$WORK/bundle/admin-ui"
 cp "$KIT_DIR"/* "$WORK/bundle/kit/"
-(cd "$WORK/bundle" && sha256sum worktool-open-server wt-backup >SHA256SUMS)
+if [ -f "$BUNDLE/SHA256SUMS" ]; then
+  cp "$BUNDLE/SHA256SUMS" "$WORK/bundle/"
+  (cd "$WORK/bundle" && sha256sum -c SHA256SUMS)
+else
+  (cd "$WORK/bundle" && sha256sum worktool-open-server wt-backup >SHA256SUMS)
+fi
+if [ -f "$BUNDLE/REVISION" ]; then cp "$BUNDLE/REVISION" "$WORK/bundle/"; fi
 
 export WT_PREFIX="$WORK/prefix" WT_PORT="$PORT" WT_TOKENS_FILE="$WORK/tokens.txt"
 export WT_BACKUP_DIR="$WT_PREFIX/var/lib/worktool-open/backups"

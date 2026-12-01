@@ -52,21 +52,18 @@ func TestReliableFlagDefaultOffZeroAssembly(t *testing.T) {
 	if err := run(context.Background(), []string{"-db", path, "-issue-admin-token"}, nil, io.Discard, io.Discard, nil); err != nil {
 		t.Fatal(err)
 	}
-	ctxBoot, cancelBoot := context.WithCancel(ctx)
-	_, waitShutdown, _ := bootOnce(t, ctxBoot, []string{"-db", path, "-listen=127.0.0.1:0", "-enable-query-retention"})
 	db, err := sqlite.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer db.Close()
+	ctxBoot, cancelBoot := context.WithCancel(ctx)
+	_, waitShutdown, _ := bootOnce(t, ctxBoot, []string{"-db", path, "-listen=127.0.0.1:0", "-enable-query-retention"})
+	defer func() { cancelBoot(); waitShutdown() }()
 	rows, err := db.QueryDump(context.Background(), `SELECT count(*) FROM sqlite_master WHERE name LIKE 'reliable_%'`)
 	if err != nil || len(rows) != 1 || rows[0][0] != "0" {
 		t.Fatalf("flag 空不得打开 reliable 命名空间: %v %v", rows, err)
 	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	cancelBoot()
-	waitShutdown()
 }
 
 func TestReliableFlagRejectsBootWithoutAuthenticatedRealm(t *testing.T) {
@@ -109,26 +106,17 @@ func TestReliableFlagBootsWithAuthenticatedRealm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
+	defer db.Close()
 	// realm 精确相等 ⇒ 装配成功（reliable 命名空间在场 = 打开了 inbox），worker 随 ctx 退出。
 	ctxBoot, cancelBoot := context.WithCancel(ctx)
 	_, waitShutdown, _ := bootOnce(t, ctxBoot, []string{"-db", path, "-listen=127.0.0.1:0",
 		"-enable-query-retention", "-enable-reliable=" + identity.Realm})
-	check, err := sqlite.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows, err := check.QueryDump(context.Background(), `SELECT count(*) FROM sqlite_master WHERE name='reliable_inbox_v1'`)
+	rows, err := db.QueryDump(context.Background(), `SELECT count(*) FROM sqlite_master WHERE name='reliable_inbox_v1'`)
+	cancelBoot()
+	waitShutdown()
 	if err != nil || len(rows) != 1 || rows[0][0] != "1" {
 		t.Fatalf("生产装配未打开 inbox: %v %v", rows, err)
 	}
-	if err := check.Close(); err != nil {
-		t.Fatal(err)
-	}
-	cancelBoot()
-	waitShutdown()
 	// 错误 realm（同库）⇒ 拒启。
 	wrong := strings.Repeat("cd", 32)
 	if wrong == identity.Realm {

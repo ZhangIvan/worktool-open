@@ -71,6 +71,7 @@ object WeworkSelectorIds {
     const val SETTINGS_GROUP_MANAGE_ENTRY = "wework.group.settings.manage_entry"
     /** 群设置页主体 ViewPager pnv（2026-11-30 真机：「群管理」行偶发在首屏之下，需向下滚一次）。 */
     const val SETTINGS_PAGER = "wework.group.settings.pager"
+    const val SETTINGS_MEMBER_LIST_PAGE = "wework.group.settings.member_list_page"
     /** 解散确认弹窗：正文「解散群聊后，所有群成员都会被移出群聊」+ 按钮「解散」（不是「确定」）。 */
     const val DIALOG_DISMISS_TEXT = "wework.dialog.dismiss_text"
     const val DIALOG_DISMISS_CONFIRM = "wework.dialog.dismiss_confirm"
@@ -635,6 +636,10 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
             WeworkSelectorIds.SETTINGS_PAGER to sel(
                 resourceId = "com.tencent.wework:id/pnv",
                 className = "android.view.View",
+            ),
+            WeworkSelectorIds.SETTINGS_MEMBER_LIST_PAGE to sel(
+                resourceId = "com.tencent.wework:id/l_8",
+                className = "androidx.recyclerview.widget.RecyclerView",
             ),
             WeworkSelectorIds.DIALOG_DISMISS_TEXT to SelectorDef(
                 id = WeworkSelectorIds.DIALOG_DISMISS_TEXT,
