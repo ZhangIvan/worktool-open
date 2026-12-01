@@ -46,6 +46,12 @@ class FakeUiDriver(
     private val atomic = AtomicOperations(gestures = null, clipboard = null)
 
     private val screens = LinkedHashMap<String, FakeScreen>()
+
+    /** 按名取已 show/push/登记 过的屏（用例需要直接改某屏的树时用）。 */
+    fun screenNamed(name: String): FakeScreen? = screens[name]
+
+    /** 提前登记一个尚未导航到的屏，供用例经 [screenNamed] 改树。 */
+    fun register(screen: FakeScreen) { screens[screen.name] = screen }
     private val backStack = ArrayDeque<String>()
 
     private data class Registered(val screen: String, val node: FakeExecutorNode, val effect: FakeUiDriver.() -> Unit)

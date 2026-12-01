@@ -372,8 +372,25 @@ internal object CommonSteps {
                 "点击群设置入口被界面拒绝",
             )
         }
+        // 审计（2026-12-01）：此前点完就返回，下一步在过渡态找行/容器——219 的滚动兜底因此一次也没滚过。
+        // 等「群设置页」锚点出现（任一已知行/标题；夹具至少有「群公告」行）。真机 12-01 实证：紧接建群后
+        // 「更多」受理却不导航（约一半）→ 补点一次再等。
+        var settings = driver.awaitNode(timeouts.awaitNodeMs / 2, timeouts.pollMs, "群设置页") { root -> onGroupSettingsPage(root, rules) }
+        if (settings == null && driver.currentRoot()?.let { rules.find(it, WeworkSelectorIds.CHAT_MORE_ENTRY) } != null) {
+            driver.currentRoot()?.let { rules.find(it, WeworkSelectorIds.CHAT_MORE_ENTRY) }?.let { again -> driver.click(again) }
+            settings = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "补点后的群设置页") { root -> onGroupSettingsPage(root, rules) }
+        }
+        settings ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "点「更多」（含补点一次）后未见群设置页")
         StepOutcome.Success
     }
+
+    /** 群设置页锚点：任一已知行（群聊名称/群公告/群二维码/群管理）或「聊天信息」标题。 */
+    fun onGroupSettingsPage(root: UiNode, rules: WeworkScreenRules): UiNode? =
+        rules.find(root, WeworkSelectorIds.SETTINGS_GROUP_NAME_TITLE)
+            ?: rules.find(root, WeworkSelectorIds.SETTINGS_ANNOUNCEMENT_ENTRY)
+            ?: rules.find(root, WeworkSelectorIds.SETTINGS_GROUP_QRCODE_ENTRY)
+            ?: rules.find(root, WeworkSelectorIds.SETTINGS_GROUP_MANAGE_ENTRY)
+            ?: rules.findTextContains(root, "聊天信息")
 
     /** 返回上一级界面（driver.goBack 真机=系统返回）。 */
     fun goBack(stepId: String = "go-back", what: String = "返回上一级"): PlanStep = PlanStep(

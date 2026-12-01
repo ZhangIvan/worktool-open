@@ -6,6 +6,9 @@ package cn.worktool.open.feature.executor.commands
 import cn.worktool.open.feature.executor.exec.ExecutorErrorCodes
 import cn.worktool.open.feature.executor.runtime.ExecutionStatus
 import cn.worktool.open.feature.executor.exec.ExecutorRegistry
+import cn.worktool.open.feature.executor.fake.TEXT_VIEW
+import cn.worktool.open.feature.executor.fake.VIEW_GROUP
+import cn.worktool.open.feature.executor.fake.fakeNode
 import cn.worktool.open.feature.executor.fixture.InitGroupWorld
 import cn.worktool.open.feature.executor.intent.CommandIntent
 import cn.worktool.open.feature.executor.risk.RiskLevel
@@ -107,6 +110,32 @@ class InitGroupExecutorTest {
         assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
         assertEquals("select-member:张三", report.errorStepId)
         assertTrue("未进入新群聊天页", world.driver.current !== world.chatAfterCreate.screen)
+    }
+
+    @Test
+    fun `选人页两人同名-歧义不猜-零勾选`() {
+        // 审计 12-01（高）：与 225 同类——同名取先序第一个会把另一个人拉进群，且「完成(n)」计数照样通过
+        val world = InitGroupWorld()
+        val twin = fakeNode(cls = VIEW_GROUP, clickable = true) { add(fakeNode(text = "李四", cls = TEXT_VIEW, clickable = false)) }
+        world.contactsList.root.add(twin) // 企业通讯录里再放一个「李四」
+        var twinClicked = 0
+        world.driver.onClick(world.contactsList, twin) { twinClicked += 1 }
+        val report = runner(world).execute(intent(world), registry)
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
+        assertEquals("select-member:李四", report.errorStepId)
+        assertEquals("同名两行都不得点", 0, twinClicked + world.driver.actionLog.count { it.startsWith("click(") && it.contains("李四") })
+        assertEquals("未建群", 0, world.driver.actionLog.count { it.startsWith("click(") && it.contains("完成(") })
+    }
+
+    @Test
+    fun `名单有重复-首步拒收零动作`() {
+        val world = InitGroupWorld()
+        val report = runner(world).execute(intent(world, listOf("张三", "张三")), registry)
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.PAYLOAD_INVALID, report.errorCode)
+        assertEquals("require-unique-members", report.errorStepId)
+        assertEquals(0, world.driver.actionLog.size)
     }
 
     // ---- ③ 超时 ----

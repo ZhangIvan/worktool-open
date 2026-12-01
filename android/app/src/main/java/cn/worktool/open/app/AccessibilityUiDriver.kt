@@ -154,7 +154,7 @@ class AccessibilityUiDriver(
         }
     }
 
-    override fun nowMillis(): Long = System.currentTimeMillis()
+    override fun nowMillis(): Long = android.os.SystemClock.elapsedRealtime() // 单调时钟（接口约定；204 翻页预算依赖）
 }
 
 /** 框架常量隔离（AccessibilityService.GLOBAL_ACTION_BACK；防直接依赖 android 类阻塞 JVM 测试引用本文件符号表）。 */

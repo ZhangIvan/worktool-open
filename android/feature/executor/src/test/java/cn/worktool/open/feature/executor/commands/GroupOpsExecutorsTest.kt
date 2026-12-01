@@ -126,6 +126,7 @@ class GroupOpsExecutorsTest {
         val notice = cn.worktool.open.feature.executor.fake.fakeNode(text = "你已解散群聊，所有群成员被移出了群聊", cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW)
         return FakeUiDriver(clock).apply {
             show(home.screen)
+            register(settings.screen) // 供用例改设置页的树（滚动兜底场景）
             if (groupExists) {
                 onClick(home.screen, home.conversationNodes.getValue("测试群01")) { push(chat.screen) }
                 onClick(chat.screen, chat.titleNode) { push(settings.screen) }
@@ -154,6 +155,37 @@ class GroupOpsExecutorsTest {
         assertEquals("step=${report.errorStepId}: ${report.errorReason}", ExecutionStatus.SUCCEEDED, report.status)
         assertEquals(RiskLevel.L2, report.riskLevel)
         assertEquals(listOf("open-conversation", "await-chat-ready", "open-group-settings", "open-manage", "open-dismiss", "confirm-dismiss", "verify-dismissed"), report.executedSteps.map { it.id })
+    }
+
+    @Test
+    fun `219群管理行在首屏之下-有界向下滚动后命中`() {
+        // 真机 11-30/12-01：紧接建群的解散约一半首发失败——「群管理」行需要向下滚才可见
+        val driver = dismissWorld()
+        // 把「群管理」行从设置页根上摘下，第 2 次滚动后才出现；设置页主体是可滚动的 pnv
+        val settings = driver.screenNamed("group-settings")!!
+        val manageRow = settings.root.children.first { it.textValue == null && it.children.any { c -> c.textValue == "群管理" } }
+        settings.root.children.remove(manageRow)
+        val pager = cn.worktool.open.feature.executor.fake.fakeNode(cls = "android.view.View", resId = "com.tencent.wework:id/pnv", scrollable = true)
+        settings.root.add(pager)
+        var scrolls = 0
+        driver.onScrollResult(settings, pager) { scrolls += 1; if (scrolls >= 2) settings.root.add(manageRow); true }
+        val registry = ExecutorRegistry.of(DismissGroupExecutor(timeouts = timeouts))
+        val report = CommandRunner(driver, gate).execute(CommandIntent.DismissGroup("测试群01"), registry)
+        assertEquals("step=${report.errorStepId}: ${report.errorReason}", ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(2, scrolls)
+    }
+
+    @Test
+    fun `219群设置页无主体容器-如实报原因不伪装成非群主`() {
+        val driver = dismissWorld()
+        val settings = driver.screenNamed("group-settings")!!
+        val manageRow = settings.root.children.first { it.textValue == null && it.children.any { c -> c.textValue == "群管理" } }
+        settings.root.children.remove(manageRow)
+        val registry = ExecutorRegistry.of(DismissGroupExecutor(timeouts = timeouts))
+        val report = CommandRunner(driver, gate).execute(CommandIntent.DismissGroup("测试群01"), registry)
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals("open-manage", report.errorStepId)
+        assertTrue(report.errorReason, report.errorReason.orEmpty().contains("主体容器"))
     }
 
     @Test

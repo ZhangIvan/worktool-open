@@ -27,6 +27,8 @@ import kotlinx.serialization.json.put
  * FR-53 独立 approver 由服务端治理，端侧执行前复检）：
  * 进群 → 群设置 →「解散群聊」→ 确认弹窗 → 校验群会话消失。
  */
+const val MAX_MANAGE_SCROLLS = 3
+
 class DismissGroupExecutor(
     private val rules: WeworkScreenRules = WeworkScreenRules(),
     private val timeouts: StepTimeouts = StepTimeouts(),
@@ -57,24 +59,29 @@ class DismissGroupExecutor(
     /** 2026-11-30 真机：解散入口在群设置页「群管理」行 → 二级页 GroupManagerActivity（非群主只见「仅群主或群管理员可管理」）。 */
     private fun openManageStep(): PlanStep = PlanStep(
         id = "open-manage",
-        description = "在群设置页点击「群管理」行",
+        description = "在群设置页点击「群管理」行（首屏之下则有界向下滚动再找）",
     ) { driver ->
         var entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "「群管理」行") { root ->
             rules.find(root, WeworkSelectorIds.SETTINGS_GROUP_MANAGE_ENTRY)
         }
-        if (entry == null) {
-            // 真机 22:36 实证：建群后紧接着解散，「群管理」行在首屏之下——主体 ViewPager 向下滚一次再找（有界：只滚一次）
+        var scrolls = 0
+        var pagerMissing = false
+        // 真机 11-30/12-01 实证：紧接建群的解散约一半首发在此失败——「群管理」行在首屏之下。
+        // 有界：最多 3 次向下滚（主体 ViewPager pnv），每次落定后再找；滚动被拒（到底）即停。
+        while (entry == null && scrolls < MAX_MANAGE_SCROLLS) {
             val pager = driver.currentRoot()?.let { rules.find(it, WeworkSelectorIds.SETTINGS_PAGER) }
-            if (pager != null && driver.scroll(pager, ScrollDirection.FORWARD)) {
-                driver.sleep(500)
-                entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "滚动后的「群管理」行") { root ->
-                    rules.find(root, WeworkSelectorIds.SETTINGS_GROUP_MANAGE_ENTRY)
-                }
+            if (pager == null) { pagerMissing = true; break }
+            if (!driver.scroll(pager, ScrollDirection.FORWARD)) break
+            scrolls += 1
+            driver.sleep(600)
+            entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "滚动后的「群管理」行") { root ->
+                rules.find(root, WeworkSelectorIds.SETTINGS_GROUP_MANAGE_ENTRY)
             }
         }
         entry ?: return@PlanStep StepOutcome.Failure(
             ExecutorErrorCodes.NODE_NOT_FOUND,
-            "群设置页没有「群管理」行（非群主身份族？）",
+            if (pagerMissing) "群设置页未出现主体容器（pnv），无法向下找「群管理」行"
+            else "群设置页滚动 $scrolls 次后仍无「群管理」行（非群主身份族？）",
         )
         val clicked = CommonSteps.clickViaAncestor(driver, entry, "「群管理」行")
         if (clicked is StepOutcome.Failure) return@PlanStep clicked

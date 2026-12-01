@@ -50,6 +50,15 @@ class InitGroupExecutor(
                 steps = listOf(requireSelectListStep()),
             )
         }
+        if (intent.members.toSet().size != intent.members.size) {
+            return ExecutionPlan(
+                commandType = commandType,
+                riskLevel = riskLevel(intent),
+                target = intent.groupName,
+                paramsSummary = "members=${intent.members.size}（拒收：名单有重复）",
+                steps = listOf(requireUniqueMembersStep()),
+            )
+        }
         if (intent.members.size < MIN_GROUP_MEMBERS) {
             return ExecutionPlan(
                 commandType = commandType,
@@ -93,6 +102,13 @@ class InitGroupExecutor(
             "selectList 为空：206 建群=拉人建群（FR-09），拉人名单必填" +
                 "（catalog/prevalidate/upstream api-23520350 同口径；D-4 端侧 fail-closed）——空名单请用 207 或补名单",
         )
+    }
+
+    private fun requireUniqueMembersStep(): PlanStep = PlanStep(
+        id = "require-unique-members",
+        description = "校验拉人名单无重复",
+    ) { _ ->
+        StepOutcome.Failure(ExecutorErrorCodes.PAYLOAD_INVALID, "selectList 含重复成员：拉人建群按名定位，重复会导致重复勾选/误判")
     }
 
     private fun requireEnoughMembersStep(size: Int): PlanStep = PlanStep(
@@ -154,8 +170,11 @@ class InitGroupExecutor(
         for (entry in listOf(PICKER_ENTRY_CONTACTS, PICKER_ENTRY_BOTS)) {
             val opened = openSubList(driver, entry)
             if (opened is StepOutcome.Failure) return@PlanStep opened
+            // 审计（2026-12-01，高）：与 225 同类——两人同名时取先序第一个会把另一个人拉进群，且「完成(n)」计数照样通过。
+            // 子列表里精确命中要求恰一；同名歧义不猜。
             row = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "成员「$member」行") { root ->
-                rules.findByText(root, member)
+                val hits = rules.findAllByText(root, member)
+                if (hits.size == 1) hits.single() else null
             }
             if (row != null) break
             // 本子列表没有：回顶层（选择保留）再试下一个入口
@@ -164,7 +183,7 @@ class InitGroupExecutor(
         }
         val target = row ?: return@PlanStep StepOutcome.Failure(
             ExecutorErrorCodes.NODE_NOT_FOUND,
-            "选人页「企业通讯录」与「智能机器人」均未找到「$member」",
+            "选人页「企业通讯录」与「智能机器人」均未唯一找到「$member」（不存在或同名歧义不猜）",
         )
         val clicked = CommonSteps.clickViaAncestor(driver, target, "成员「$member」行")
         if (clicked is StepOutcome.Failure) return@PlanStep clicked
