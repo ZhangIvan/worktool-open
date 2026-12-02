@@ -27,6 +27,8 @@ case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) LOCAL_PYTHON="${WT_PYTHON:-python}"; MAIN_HELPER=$(cygpath -am "$(dirname "${BASH_SOURCE[0]}")/lab_main_pairing.py") ;;
   *) LOCAL_PYTHON="${WT_PYTHON:-python3}"; MAIN_HELPER="$(dirname "${BASH_SOURCE[0]}")/lab_main_pairing.py" ;;
 esac
+# 仓库 lab CA：写进 env 文件让 acceptance.py 以它为信任锚做严格校验（主机名仍按 WT_BASE 校验），不再关闭 TLS 校验。
+LAB_CA="$(cd "$(dirname "$MAIN_HELPER")/../../../android/app/src/labDebug/res/raw" 2>/dev/null && pwd -P)/ca_lab.crt"
 main_api() {
   [[ "$EXPECTED_DEVICE" =~ ^[a-zA-Z0-9._-]{1,128}$ ]] || fail "需要指定有效 WT_EXPECTED_DEVICE"
   "$LOCAL_PYTHON" -IB "$MAIN_HELPER" "$HOST" "$EXPECTED_DEVICE" "$@"
@@ -171,8 +173,16 @@ EOF
   DEV=$($WT_SSH "curl -sk -m 10 -H \"Authorization: Bearer \$(cat $TOK)\" https://127.0.0.1:$PORT/api/v1/admin/devices" | "$LOCAL_PYTHON" -c 'import sys,json
 d=json.load(sys.stdin); ids=[x["deviceId"] for x in d.get("devices",[]) if x.get("online")]; print(ids[0] if len(ids)==1 else "")' | tr -d '\r')
   [[ "$DEV" == "$EXPECTED_DEVICE" ]] || fail "验收实例在线设备与预期不一致"
+  [[ -s "$LAB_CA" ]] || fail "仓库 lab CA 缺失：$LAB_CA（acceptance.py 需要 WT_CA 做严格 TLS 校验）"
+  # adb 传输序列也显式写进 env：acceptance.py 的 pre/post 钩子据此 -s，服务端目标设备与 ADB 目标设备都留痕。
+  # 恰好一条 "device" 才自动取；同一手机 USB+网络两条传输时无法唯一确定，必须显式 WT_ADB_SERIAL（别把两条连接计成两台设备）。
+  ADB_SERIAL="${WT_ADB_SERIAL:-}"
+  if [[ -z "$ADB_SERIAL" ]]; then
+    ADB_SERIAL=$($WT_ADB devices | tr -d '\r' | awk 'NF==2 && $2=="device"{print $1}')
+    [[ "$ADB_SERIAL" =~ ^[A-Za-z0-9._:-]{1,128}$ ]] || fail "adb 传输序列不唯一或缺失（${ADB_SERIAL:-无}），请显式 WT_ADB_SERIAL"
+  fi
   ( umask 077
-    printf 'export WT_BASE=https://%s:%s\nexport WT_DEV=%s\n' "$HOST" "$PORT" "$DEV"
+    printf 'export WT_BASE=https://%s:%s\nexport WT_DEV=%s\nexport WT_CA=%q\nexport WT_ADB_SERIAL=%q\n' "$HOST" "$PORT" "$DEV" "$LAB_CA" "$ADB_SERIAL"
     echo "export WT_AT='$($WT_SSH "cat $TOK" | tr -d '\r\n')'"
     echo "export WT_APT='$($WT_SSH "cat $APT" | tr -d '\r\n')'" ) > "$ENV_FILE"
   echo "env → $ENV_FILE: $(grep -c export "$ENV_FILE") exports; $(grep WT_DEV= "$ENV_FILE")"

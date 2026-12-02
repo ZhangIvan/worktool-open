@@ -2,8 +2,14 @@
 """acceptance.py -- 真机指令自测验收：按计划经管理台接口逐条下发指令，轮询到终态，读回回执错误码，对照预期，落证据。
 
 一条命令复跑（取代以前每次手点的取证）：
-    WT_BASE=https://<server> WT_AT=<admin token> [WT_APT=<approver token>] [WT_DEV=<deviceId>] \\
+    WT_BASE=https://<server> WT_AT=<admin token> [WT_APT=<approver token>] WT_DEV=<deviceId> \\
     python3 test/e2e/device/acceptance.py test/e2e/device/plans/<plan>.json --out <evidence dir> [选项]
+
+联网路径（2026-12-02 交接修正：此前默认关闭 TLS 校验、且可自动选唯一在线设备）：
+  - 默认严格校验：系统 CA + 主机名。服务端用 lab CA 签发时用 `--ca`（不带值 = 仓库 lab CA，与 lab_main_pairing.py 同一文件）或 WT_CA=<PEM 路径>。
+  - WT_BASE 不是 https 必须显式 `--insecure`；`--insecure` 与 `--ca` 互斥，并写进 results.json/summary.md（tls.verify=false）——出证据而不是出事故。
+  - 含 WRITE 类型的计划必须显式给目标设备（--device 或 WT_DEV），不再自动选「唯一在线设备」；只读计划仍可自动选，但 results.json 记 deviceSource=auto。
+  - WRITE 步骤带 pre/post 设备钩子时必须显式 --adb-serial（或 WT_ADB_SERIAL），钩子一律 `-s <serial>`；服务端目标设备与 ADB 目标设备都显式、都留痕。
 
 计划 JSON：{"steps":[{"name":…, "type":N, "params":{…}, "expect":{"terminal":"succeeded","ec":0}|"any",
                      "approve":true|false, "pre":[[adb 参数…],…], "post":[[adb 参数…],…]}]}
@@ -31,10 +37,10 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
-CTX = ssl.create_default_context()
-CTX.check_hostname = False
-CTX.verify_mode = ssl.CERT_NONE
+# 仓库 lab CA（与 lab_main_pairing.py 同一约定）：`--ca` 不带值时用它做信任锚；主机名仍按 WT_BASE 校验。
+LAB_CA = Path(__file__).resolve().parents[3] / "android/app/src/labDebug/res/raw/ca_lab.crt"
 TERMINAL = ("succeeded", "failed", "rejected", "cancelled", "expired")
 
 # 绝不放行：不可逆（解散/删除/退群/清缓存/清队列）、会碰到测试群以外真人（加好友/待办/打卡/切换企业/批量）、
@@ -61,9 +67,34 @@ def log(msg):
     print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
+def check_tls_options(ca=None, insecure=False):
+    """联网前就能做的校验（dry-run 也跑）：--insecure 与 --ca 互斥；--ca 必须是存在的文件。"""
+    if insecure and ca:
+        raise SystemExit("--insecure 与 --ca 互斥：要么校验，要么明确不校验")
+    if ca and not Path(ca).is_file():
+        raise SystemExit(f"--ca/WT_CA 指向的文件不存在：{ca}")
+
+
+def build_tls(ca=None, insecure=False):
+    """返回 (SSLContext, 记录字典)。默认 CERT_REQUIRED + 主机名校验（系统 CA）；给 ca 则只信该文件；insecure 是显式退出。"""
+    check_tls_options(ca, insecure)
+    if insecure:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        log("⚠ TLS 校验已关闭（--insecure）：凭据可被中间人截获；本次结果按 tls.verify=false 记录")
+        return ctx, {"verify": False, "ca": None}
+    if ca:
+        path = Path(ca)
+        ctx = ssl.create_default_context(cafile=str(path))
+        return ctx, {"verify": True, "ca": str(path)}
+    return ssl.create_default_context(), {"verify": True, "ca": "system"}
+
+
 class Client:
-    def __init__(self, base, admin, approver=None):
+    def __init__(self, base, admin, approver=None, tls=None):
         self.base, self.admin, self.approver = base.rstrip("/"), admin, approver
+        self.tls = tls if tls is not None else build_tls()[0]
 
     def api(self, path, method="GET", body=None, tok=None, tries=4):
         last = None
@@ -74,7 +105,7 @@ class Client:
                 headers={"Authorization": "Bearer " + (tok or self.admin), "Content-Type": "application/json"},
                 data=json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None)
             try:
-                with urllib.request.urlopen(req, timeout=30, context=CTX) as r:
+                with urllib.request.urlopen(req, timeout=30, context=self.tls) as r:
                     raw = r.read()
                 return json.loads(raw) if raw else {}
             except urllib.error.HTTPError as e:
@@ -169,12 +200,14 @@ def render(obj, stamp):
     return obj
 
 
-def adb(adb_cmd, actions):
+def adb(adb_cmd, actions, serial=None):
+    # 显式序列时每条钩子都 -s：避免多设备时钩子落到另一台机器（与服务端目标设备脱节）。
+    prefix = [adb_cmd] + (["-s", serial] if serial else [])
     for act in actions:
         if isinstance(act, str) and act.startswith("sleep:"):
             time.sleep(float(act.split(":", 1)[1]))
             continue
-        subprocess.run([adb_cmd] + [str(a) for a in act], capture_output=True, timeout=60)
+        subprocess.run(prefix + [str(a) for a in act], capture_output=True, timeout=60)
 
 
 def check_safety(step, args):
@@ -222,6 +255,11 @@ def main():
     ap.add_argument("--allow-name", action="append", default=[])
     ap.add_argument("--allow-phone", action="append", default=[], help="放行的手机号（213 用；须逐个显式给出）")
     ap.add_argument("--adb", default=os.environ.get("WT_ADB", "adb"))
+    ap.add_argument("--device", default=os.environ.get("WT_DEV"), help="目标设备 ID（含 WRITE 类型的计划必填；不再自动选设备）")
+    ap.add_argument("--adb-serial", default=os.environ.get("WT_ADB_SERIAL"), help="pre/post 钩子的 adb -s 序列（WRITE 步骤带钩子时必填）")
+    ap.add_argument("--ca", nargs="?", const=str(LAB_CA), default=os.environ.get("WT_CA"),
+                    help="TLS 信任锚 PEM；不带值 = 仓库 lab CA。默认系统 CA + 主机名校验")
+    ap.add_argument("--insecure", action="store_true", help="关闭 TLS 校验（显式退出；非 https 的 WT_BASE 必须带此项；结果记 tls.verify=false）")
     ap.add_argument("--poll-max", type=int, default=330)
     ap.add_argument("--dry-run", action="store_true", help="只做安全检查与计划展开，不下发")
     ap.add_argument("--from", dest="step_from", type=int, default=1, help="从第几步开始（1 起；单次调用有时限时分段跑）")
@@ -237,9 +275,22 @@ def main():
         raise SystemExit(f"--from/--to 选不到任何步骤（计划共 {total} 步）")
     for s in steps:
         check_safety(s, args)
+    # 目标设备与 ADB 序列必须在联网前显式给定：写类型不再「自动选唯一在线设备」；带设备钩子的写步骤必须钉住 adb 序列。
+    writes = [s for s in steps if int(s["type"]) in WRITE]
+    dev, dev_source = args.device, "explicit"
+    if not dev:
+        if writes:
+            raise SystemExit(f"拒绝：计划含写类型（{', '.join(str(s['type']) for s in writes)}），必须用 --device 或 WT_DEV 显式指定目标设备")
+        dev_source = "auto"
+    serial = args.adb_serial
+    hooked = [s for s in writes if s.get("pre") or s.get("post")]
+    if hooked and not serial:
+        raise SystemExit(f"拒绝：写类型步骤 {', '.join(str(s['type']) for s in hooked)} 带 pre/post 设备钩子，必须用 --adb-serial 或 WT_ADB_SERIAL 显式指定 adb 序列")
+    check_tls_options(args.ca, args.insecure)
     stamp = datetime.datetime.now().strftime("%m%d-%H%M%S")
     out = os.path.abspath(args.out)
     print(f"计划 {os.path.basename(args.plan)}：第 {args.step_from}~{args.step_from + len(steps) - 1}/{total} 步，<T>={stamp}")
+    print(f"目标设备 {'--device/WT_DEV=' + dev if dev else '自动（只读计划）'} · adb 钩子序列 {serial or '（未指定）'}")
     if args.dry_run:
         for s in steps:
             print("  ", s["type"], json.dumps(render(s.get("params", {}), stamp), ensure_ascii=False)[:140], "→", s.get("expect", {"terminal": "succeeded", "ec": 0}))
@@ -249,14 +300,16 @@ def main():
     admin = os.environ.get("WT_AT")
     if not base or not admin:
         raise SystemExit("需要环境变量 WT_BASE 与 WT_AT（管理令牌只从环境读入，不写进仓库/证据）")
-    cli = Client(base, admin, os.environ.get("WT_APT"))
+    if not base.lower().startswith("https://") and not args.insecure:
+        raise SystemExit(f"拒绝：WT_BASE 不是 https（{base}），凭据会明文传输；确要如此必须显式 --insecure")
+    tls, tls_record = build_tls(args.ca, args.insecure)
+    cli = Client(base, admin, os.environ.get("WT_APT"), tls=tls)
     os.makedirs(os.path.join(out, "receipts"), exist_ok=True)
-    dev = os.environ.get("WT_DEV")
     if not dev:
         d = cli.api("/api/v1/admin/devices")
         on = [x for x in (d.get("devices") or []) if x.get("online") and str(x.get("deviceId", "")).startswith(("lab-", "wt-"))]
         if len(on) != 1:
-            raise SystemExit(f"无法唯一确定在线设备（{len(on)} 台在线），请用 WT_DEV 指定")
+            raise SystemExit(f"无法唯一确定在线设备（{len(on)} 台在线），请用 --device 指定")
         dev = on[0]["deviceId"]
     x = cli.device(dev) or {}
     if not x.get("online"):
@@ -271,7 +324,7 @@ def main():
         name = s.get("name") or f"{s['type']}"
         expect = s.get("expect") or {"terminal": "succeeded", "ec": 0}
         params = render(s.get("params", {}), stamp)
-        adb(args.adb, s.get("pre", []))
+        adb(args.adb, s.get("pre", []), serial)
         log(f"[{i}/{total}] {name} type={s['type']} {json.dumps(params, ensure_ascii=False)[:120]}")
         r = cli.submit(dev, int(s["type"]), params, bool(s.get("approve")), f"acceptance: {os.path.basename(args.plan)} / {name}")
         cid = (r or {}).get("commandId") or (r or {}).get("id") if isinstance(r, dict) else None
@@ -305,15 +358,18 @@ def main():
         rows.append(row)
         log(f"  → {res['terminal']} ec={res['ec']} {('✓' if ok else '✗ 期望 ' + json.dumps(expect))} {row['reason'][:80]}")
         if not stop:
-            adb(args.adb, s.get("post", []))
-        json.dump({"plan": os.path.basename(args.plan), "device": dev, "base": base, "stamp": stamp, "rows": rows, "allOk": all_ok},
+            adb(args.adb, s.get("post", []), serial)
+        json.dump({"plan": os.path.basename(args.plan), "device": dev, "deviceSource": dev_source, "adbSerial": serial,
+                   "base": base, "tls": tls_record, "stamp": stamp, "rows": rows, "allOk": all_ok},
                   open(os.path.join(out, "results.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
         if stop:
             log("停止本批，保留当前现场与回执；恢复前核对服务端执行状态和设备控制权")
             break
         time.sleep(5)
     with open(os.path.join(out, "summary.md"), "w", encoding="utf-8") as f:
-        f.write(f"# 真机指令验收 {os.path.basename(args.plan)}\n\n设备 `{dev}` · 服务端 `{base}` · <T>={stamp} · 全部达预期：{'是' if all_ok else '否'}\n\n")
+        f.write(f"# 真机指令验收 {os.path.basename(args.plan)}\n\n设备 `{dev}`（{'显式' if dev_source == 'explicit' else '自动选择'}） · 服务端 `{base}` · "
+                f"TLS 校验 {'开（' + str(tls_record['ca']) + '）' if tls_record['verify'] else '**关（--insecure）**'} · "
+                f"adb 钩子序列 `{serial or '-'}` · <T>={stamp} · 全部达预期：{'是' if all_ok else '否'}\n\n")
         f.write("| # | 步骤 | type | 终态 | ec | 达预期 | 原因/备注 |\n|---|---|---|---|---|---|---|\n")
         for r in rows:
             f.write(f"| {r['i']} | {r['name']} | {r['type']} | {r['terminal']} | {r['ec']} | {'✓' if r['ok'] else '✗'} | {r['reason'].replace('|', '/')} |\n")
