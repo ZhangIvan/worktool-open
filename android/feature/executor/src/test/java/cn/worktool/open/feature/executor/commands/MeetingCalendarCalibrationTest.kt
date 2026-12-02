@@ -302,9 +302,77 @@ class MeetingCalendarCalibrationTest {
         assertEquals(ExecutionStatus.FAILED, report.status)
         assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
         assertTrue(report.errorReason.orEmpty().contains("11月5日"))
+        assertTrue(report.errorReason.orEmpty().contains("翻月上限"))
         assertEquals(0, clicks)
-        assertEquals(1, scrolls)
+        assertEquals(4, scrolls) // 标题始终是 12 月：向后翻到上限即止，不再无限滚
         assertTrue(sink.results.isEmpty())
+    }
+
+    @Test
+    fun `511跨月-目标月在下个月-网格向前翻到标题变成目标月后再定位`() {
+        // 真机 2026-12-03：点标题/横滑都不切月，网格纵向滑过折叠行才滚到下一个月，标题随之变「2027年1月」
+        val december = CalendarPageFixture(month = 12, day = 3, screenName = "calendar")
+        val january = CalendarPageFixture(month = 1, day = 5, year = 2027, screenName = "calendar-jan",
+            visibleDescs = listOf("1月") + (2..30).map(Int::toString), headerText = "1月5日", weekday = "周二")
+        val emptyDay = CalendarMeetingFixture(emptyList(), month = 1, day = 5, emptyHint = true)
+        var scrolls = 0
+        val driver = world(december, onWorkbench = { w, cal -> onClick(w.screen, w.calendarEntryGroup!!) { push(cal) } }) { page ->
+            onScroll(page.screen, page.monthGrid) { scrolls++; show(january.screen) }
+            onClick(january.screen, january.cell("5")!!) { push(emptyDay.screen) }
+        }
+        val (report, _) = run(driver, "2027-01-05")
+        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(1, scrolls)
+    }
+
+    @Test
+    fun `511跨月-目标日作为前月尾巴显示在下个月网格顶部-直接取用不翻页`() {
+        // 真机 2026-12-03：1 月网格顶部一行是 12 月 27–31，再是「1月」标记；请求 12月30日 应点标记之前的那格
+        val januaryTop = CalendarPageFixture(month = 1, day = 5, year = 2027, screenName = "calendar-jan-top",
+            visibleDescs = listOf("27", "28", "29", "30", "31", "1月", "2") + (3..23).map(Int::toString), headerText = "2026年12月30日", weekday = "周三")
+        val emptyDay = CalendarMeetingFixture(emptyList(), month = 12, day = 30, emptyHint = true)
+        var scrolls = 0
+        val driver = world(januaryTop, onWorkbench = { w, cal -> onClick(w.screen, w.calendarEntryGroup!!) { push(cal) } }) { page ->
+            onScroll(page.screen, page.monthGrid) { scrolls++ }
+            onClick(januaryTop.screen, januaryTop.cell("30")!!) { push(emptyDay.screen) }
+        }
+        val (report, _) = run(driver, "2026-12-30")
+        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(0, scrolls)
+    }
+
+    @Test
+    fun `511跨月-目标日作为次月开头挂在显示月末尾-标记之后直接取用`() {
+        // 1 月网格末尾：「2月」标记 + 2 月 2、3…；请求 2月2日 取标记之后那格（真机 2026-12-03 点到的是 2 月 2 日）
+        val januaryBottom = CalendarPageFixture(month = 1, day = 2, year = 2027, screenName = "calendar-jan-bottom",
+            visibleDescs = listOf("10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "2月", "2", "3", "4"),
+            headerText = "2027年2月2日", weekday = "周二")
+        val emptyDay = CalendarMeetingFixture(emptyList(), month = 2, day = 2, emptyHint = true)
+        var scrolls = 0
+        val driver = world(januaryBottom, onWorkbench = { w, cal -> onClick(w.screen, w.calendarEntryGroup!!) { push(cal) } }) { page ->
+            onScroll(page.screen, page.monthGrid) { scrolls++ }
+            onClick(januaryBottom.screen, januaryBottom.cell("2")!!) { push(emptyDay.screen) }
+        }
+        val (report, _) = run(driver, "2027-02-02")
+        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(0, scrolls)
+    }
+
+    @Test
+    fun `511跨月-目标月在显示月之前-网格向后翻`() {
+        val january = CalendarPageFixture(month = 1, day = 5, year = 2027, screenName = "calendar-jan",
+            visibleDescs = listOf("1月") + (2..30).map(Int::toString))
+        val december = CalendarPageFixture(month = 12, day = 30, screenName = "calendar", visibleDescs = listOf("29", "30", "12月") + (2..31).map(Int::toString),
+            headerText = "12月30日", weekday = "周三")
+        val emptyDay = CalendarMeetingFixture(emptyList(), month = 12, day = 30, emptyHint = true)
+        var scrolls = 0
+        val driver = world(january, onWorkbench = { w, cal -> onClick(w.screen, w.calendarEntryGroup!!) { push(cal) } }) { page ->
+            onScroll(page.screen, page.monthGrid) { scrolls++; show(december.screen) }
+            onClick(december.screen, december.nthCell("30", 1)!!) { push(emptyDay.screen) }
+        }
+        val (report, _) = run(driver, "2026-12-30")
+        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(1, scrolls)
     }
 
     @Test

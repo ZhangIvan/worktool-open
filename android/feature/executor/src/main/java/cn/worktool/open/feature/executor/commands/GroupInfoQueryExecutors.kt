@@ -307,13 +307,13 @@ class GetMeetingInfoExecutor(
         id = "click-date-cell",
         description = "在月网格定位 $date 日期格并点击；以选中日期头部「M月D日」核对落点",
     ) { driver ->
-        val (month, day) = monthDayOf(date) ?: return@PlanStep StepOutcome.Failure(
+        val (year, month, day) = yearMonthDayOf(date) ?: return@PlanStep StepOutcome.Failure(
             ExecutorErrorCodes.NODE_NOT_FOUND, "日期不是 yyyy-MM-dd：$date",
         )
         val label = "${month}月${day}日"
-        val cell = locateDayCell(driver, month, day) ?: return@PlanStep StepOutcome.Failure(
+        val cell = locateDayCell(driver, year, month, day) ?: return@PlanStep StepOutcome.Failure(
             ExecutorErrorCodes.NODE_NOT_FOUND,
-            "日历未显示 $label 日期格（目标月份未显示或跨月切换未校准；限今天或未来 28 天内）",
+            "日历网格里找不到 $label 日期格（翻月上限 $MAX_MONTH_SCROLLS 次内未显示目标月，或同月内不唯一）",
         )
         val clicked = CommonSteps.clickOrReject(driver, cell, "「$label」日期格")
         if (clicked !is StepOutcome.Success) return@PlanStep clicked
@@ -337,31 +337,63 @@ class GetMeetingInfoExecutor(
     }
 
     /**
-     * 月网格定位（2026-12-02 真机形态）：格子 content-desc=日号，每月 1 号格是「M月」。
-     * 同一网格里有前月尾巴（"29"、"30"）与次月开头，同名日号可能两格：目标月自己的格一定在
-     * 「M月」格之后、次月「M+1月」格之前。起点/终点两个月份标记都看不见=目标月没显示（先滚一屏
-     * 再看，仍无则不点任何格子）；目标在折叠区（第五行）时同样滚一屏再找一次。仍不唯一/不存在返回 null。
+     * 月网格定位（2026-12-02/03 真机形态）：格子 content-desc=日号，每月 1 号格是「M月」；网格是**无限月滚动**——
+     * 纵向滑过折叠行即滚到下/上一个月（标题 o64「yyyy年M月」随之变化；点标题/横滑都不切月）。
+     * 规则：① 标题解析出当前显示月；② 目标月 ≠ 显示月 → 目标月在后 FORWARD、在前 BACKWARD，每滚一次重读标题
+     * （上限 [MAX_MONTH_SCROLLS]）；③ 同月内：目标月自己的格在「M月」格（若可见）之后、次月「M+1月」格（若可见）之前；
+     * 「M月」格不可见时网格里就没有前月格（它们与 1 号同一行，整行同进退），按日号取唯一即可；④ 同月仍找不到 →
+     * 小日期（≤15）往前翻、大日期往后翻一屏再找一次；仍不唯一/不存在返回 null（不点任何格子）。
      */
-    private fun locateDayCell(driver: UiDriver, month: Int, day: Int): UiNode? {
+    private fun locateDayCell(driver: UiDriver, year: Int, month: Int, day: Int): UiNode? {
         val want = if (day == 1) "${month}月" else day.toString()
         val nextMark = "${month % 12 + 1}月"
-        repeat(2) { attempt ->
-            val grid = driver.currentRoot()?.let { rules.find(it, WeworkSelectorIds.CALENDAR_MONTH_GRID) }
-                ?: return null
+        var sameMonthRetries = 0
+        var monthScrolls = 0
+        while (true) {
+            val root = driver.currentRoot() ?: return null
+            val grid = rules.find(root, WeworkSelectorIds.CALENDAR_MONTH_GRID) ?: return null
+            val shown = displayedMonth(root) ?: return null
             val cells = (0 until grid.childCount).mapNotNull { grid.childAt(it) }.filter { it.isClickable }
-            val start = cells.indexOfFirst { it.contentDescription == "${month}月" }
+            val delta = (year - shown.first) * 12 + (month - shown.second)
+            if (delta !in -1..1) {
+                val forward = delta > 0
+                if (monthScrolls++ >= MAX_MONTH_SCROLLS ||
+                    !driver.scroll(grid, if (forward) ScrollDirection.FORWARD else ScrollDirection.BACKWARD)) return null
+                continue
+            }
+            val start = cells.indexOfFirst { it.contentDescription == "${month}月" } // 目标月 1 号格（可见才算）
+            val shownMark = cells.indexOfFirst { it.contentDescription == "${shown.second}月" } // 显示月 1 号格
             val end = cells.indexOfFirst { it.contentDescription == nextMark }
             var candidates = cells.withIndex().filter { it.value.contentDescription == want }
-            if (start >= 0) candidates = candidates.filter { it.index >= start }
-            if (end >= 0) candidates = candidates.filter { it.index < end }
-            if (start < 0 && end < 0) candidates = emptyList() // 看不到任何目标月边界：不能确认格子的月份
-            candidates.singleOrNull()?.let { return it.value }
-            if (attempt == 0 && candidates.isEmpty() && driver.scroll(grid, ScrollDirection.FORWARD)) {
-                return@repeat
+            when (delta) {
+                0 -> {
+                    if (start >= 0) candidates = candidates.filter { it.index >= start }
+                    if (end >= 0) candidates = candidates.filter { it.index < end }
+                }
+                // 目标月是显示月的下一个月：目标日若已作为尾巴显示在「M月」标记之后（2026-12-03 真机：2 月初的格子
+                // 挂在 1 月网格末尾），直接取；标记不可见则翻到下个月再找
+                1 -> if (start >= 0) candidates = candidates.filter { it.index >= start } else candidates = emptyList()
+                // 目标月是显示月的上一个月：目标日作为前月尾巴显示在显示月「M'月」标记之前（1 月网格顶部的 12 月 27–31），
+                // 直接取；标记不可见则不能确认格子的月份 → 翻回上个月
+                -1 -> if (shownMark >= 0) candidates = candidates.filter { it.index < shownMark } else candidates = emptyList()
             }
-            return null
+            if (delta == 0 || start >= 0 || shownMark >= 0) candidates.singleOrNull()?.let { return it.value }
+            if (delta != 0) {
+                if (monthScrolls++ >= MAX_MONTH_SCROLLS ||
+                    !driver.scroll(grid, if (delta > 0) ScrollDirection.FORWARD else ScrollDirection.BACKWARD)) return null
+                continue
+            }
+            // 同月但目标格不在可见区：小日期多半在上方折叠行，大日期在下方；只补翻一屏。翻页是整月翻的——
+            // 大日期翻 FORWARD 会落到下个月网格，其顶部恰好显示本月底那几天（走 delta=-1 分支取用）。
+            if (sameMonthRetries++ > 0) return null
+            if (!driver.scroll(grid, if (day <= 15) ScrollDirection.BACKWARD else ScrollDirection.FORWARD)) return null
         }
-        return null
+    }
+
+    /** 标题「2027年1月」→ (2027, 1)；不是日历页返回 null。 */
+    private fun displayedMonth(root: UiNode): Pair<Int, Int>? {
+        val m = YEAR_MONTH.matchEntire(rules.find(root, WeworkSelectorIds.CALENDAR_PAGE_TITLE)?.text ?: return null) ?: return null
+        return m.groupValues[1].toInt() to m.groupValues[2].toInt()
     }
 
     private fun onCalendarPage(root: UiNode): Boolean =
@@ -605,19 +637,23 @@ class GetMeetingInfoExecutor(
         val EMPTY_DAY_HINT = Regex("^预定会议(?:\\.{3}|…)?$")
 
         /** 日历页标题「2026年12月」。 */
-        val YEAR_MONTH = Regex("^\\s*\\d{4}\\s*年\\s*\\d{1,2}\\s*月\\s*$")
+        val YEAR_MONTH = Regex("^\\s*(\\d{4})\\s*年\\s*(\\d{1,2})\\s*月\\s*$")
 
         /** 选中日期头部里的日期「12月2日」。 */
         val DAY_HEADER = Regex("\\d{1,2}\\s*月\\s*\\d{1,2}\\s*日")
 
-        /** yyyy-MM-dd → (月, 日)；格式不符返回 null。 */
-        fun monthDayOf(date: String): Pair<Int, Int>? {
+        /** 翻月上限：目标月与显示月最多相差约两个月（限今天或未来 28 天内），每次滚动一个月页。 */
+        const val MAX_MONTH_SCROLLS = 4
+
+        /** yyyy-MM-dd → (年, 月, 日)；格式不符返回 null。 */
+        fun yearMonthDayOf(date: String): Triple<Int, Int, Int>? {
             val parts = date.split('-')
             if (parts.size != 3) return null
+            val year = parts[0].toIntOrNull() ?: return null
             val month = parts[1].toIntOrNull() ?: return null
             val day = parts[2].toIntOrNull() ?: return null
-            if (month !in 1..12 || day !in 1..31) return null
-            return month to day
+            if (year !in 2000..2100 || month !in 1..12 || day !in 1..31) return null
+            return Triple(year, month, day)
         }
     }
 }
