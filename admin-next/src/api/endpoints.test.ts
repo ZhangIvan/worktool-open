@@ -3,9 +3,12 @@
 // 就是这个归约缺失导致的。api() 在模块边界打桩,零网络。
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('./client', () => ({
+import { ApiError } from './client'
+
+vi.mock('./client', async (importOriginal) => ({
+  // 只替换 api;ApiError 等真实导出保留(409 透传用例需要真实 ApiError 实例)
+  ...(await importOriginal<typeof import('./client')>()),
   api: vi.fn(),
-  apiText: vi.fn(),
 }))
 
 import { api } from './client'
@@ -398,29 +401,16 @@ describe('批次建批 / 草稿行编辑删行 / 定时任务创建对账端点(
       bearer: undefined,
     })
 
-    const fetchMock = vi.fn().mockResolvedValueOnce(
-      new Response(JSON.stringify({ batchId: 'b-1', childKey: 'r1', state: 'unsubmitted' }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      }),
-    )
-    vi.stubGlobal('fetch', fetchMock)
-    try {
-      const res = await updateBatchRow('b-1', 'r1', rowBody, '0123456789abcdef', 'adm-tok')
-      expect(res).toMatchObject({ state: 'unsubmitted' })
-      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
-      expect(url).toBe('/api/v1/admin/batches/b-1/rows/r1')
-      expect(init.method).toBe('PUT')
-      expect(init.body).toBe(JSON.stringify(rowBody))
-      expect(init.headers).toMatchObject({
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        'If-Match': '0123456789abcdef',
-        Authorization: 'Bearer adm-tok',
-      })
-    } finally {
-      vi.unstubAllGlobals()
-    }
+    // 有 draftRevision:经 api() 携 If-Match 头(审计 L1 后与普通 api 同一通道:401 触发登出、抛 ApiError 实例)
+    apiMock.mockResolvedValueOnce({ batchId: 'b-1', childKey: 'r1', state: 'unsubmitted' })
+    const res = await updateBatchRow('b-1', 'r1', rowBody, '0123456789abcdef', 'adm-tok')
+    expect(res).toMatchObject({ state: 'unsubmitted' })
+    expect(apiMock).toHaveBeenLastCalledWith('/api/v1/admin/batches/b-1/rows/r1', {
+      method: 'PUT',
+      body: rowBody,
+      bearer: 'adm-tok',
+      headers: { 'If-Match': '0123456789abcdef' },
+    })
   })
 
   it('updateBatchRow:服务端返回 409 REVISION_CONFLICT 时抛出带 status/code/body 的错误', async () => {
@@ -430,27 +420,16 @@ describe('批次建批 / 草稿行编辑删行 / 定时任务创建对账端点(
       batchId: 'b-1',
       draftRevision: 'fedcba9876543210',
     }
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValueOnce(
-        new Response(JSON.stringify(conflictBody), {
-          status: 409,
-          headers: { 'Content-Type': 'application/json' },
-        }),
-      ),
-    )
-    try {
-      await expect(
-        updateBatchRow('b-1', 'r1', { target: 'dev-1', type: 513, params: {} }, '0123456789abcdef', 'adm-tok'),
-      ).rejects.toMatchObject({
-        status: 409,
-        code: 'REVISION_CONFLICT',
-        message: '批次草稿已被其他操作变更',
-        body: conflictBody,
-      })
-    } finally {
-      vi.unstubAllGlobals()
-    }
+    // api() 已把 409 解析成 ApiError(status/code/message/body);updateBatchRow 原样透传给界面(不吞、不改写)
+    apiMock.mockRejectedValueOnce(new ApiError(409, 'REVISION_CONFLICT', conflictBody.message, conflictBody))
+    await expect(
+      updateBatchRow('b-1', 'r1', { target: 'dev-1', type: 513, params: {} }, '0123456789abcdef', 'adm-tok'),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'REVISION_CONFLICT',
+      message: '批次草稿已被其他操作变更',
+      body: conflictBody,
+    })
   })
 
   it('deleteBatchRow:无 draftRevision 走 api DELETE;有 draftRevision 携 If-Match 且无 Content-Type', async () => {
@@ -462,27 +441,15 @@ describe('批次建批 / 草稿行编辑删行 / 定时任务创建对账端点(
       bearer: undefined,
     })
 
-    const fetchMock = vi.fn().mockResolvedValueOnce(
-      new Response(JSON.stringify({ batchId: 'b-1', childKey: 'r1', state: 'deleted', rowCount: 0, draftRevision: 'aaaa000011112222' }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      }),
-    )
-    vi.stubGlobal('fetch', fetchMock)
-    try {
-      const res = await deleteBatchRow('b-1', 'r1', '0123456789abcdef', 'adm-tok')
-      expect(res).toMatchObject({ state: 'deleted', rowCount: 0 })
-      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
-      expect(url).toBe('/api/v1/admin/batches/b-1/rows/r1')
-      expect(init.method).toBe('DELETE')
-      expect(init.body).toBeUndefined()
-      const h = init.headers as Record<string, string>
-      expect(h['If-Match']).toBe('0123456789abcdef')
-      expect(h['Authorization']).toBe('Bearer adm-tok')
-      expect(h['Content-Type']).toBeUndefined()
-    } finally {
-      vi.unstubAllGlobals()
-    }
+    apiMock.mockResolvedValueOnce({ batchId: 'b-1', childKey: 'r1', state: 'deleted', rowCount: 0 })
+    const res = await deleteBatchRow('b-1', 'r1', '0123456789abcdef', 'adm-tok')
+    expect(res).toMatchObject({ state: 'deleted', rowCount: 0 })
+    expect(apiMock).toHaveBeenLastCalledWith('/api/v1/admin/batches/b-1/rows/r1', {
+      method: 'DELETE',
+      body: undefined,
+      bearer: 'adm-tok',
+      headers: { 'If-Match': '0123456789abcdef' },
+    })
   })
 
   it('getCronCreation:支持 ?capabilities=1 与 ?idempotencyKey= 两种查询', async () => {

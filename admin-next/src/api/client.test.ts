@@ -242,3 +242,24 @@ describe('超时与网络错误', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 })
+
+describe('opts.headers:额外请求头并入默认头(乐观锁 If-Match 用)', () => {
+  it('If-Match 与 Accept/Authorization/Content-Type 同在,且能覆盖同名默认头', async () => {
+    const f = mockFetch('{"ok":true}', { status: 200 })
+    configureAuth(() => 'tok', () => {})
+    await api('/batches/b/rows/r', { method: 'PUT', body: { a: 1 }, headers: { 'If-Match': 'rev-1', Accept: 'text/plain' } })
+    const h = (f.mock.calls[0] as unknown as [string, RequestInit])[1].headers as Record<string, string>
+    expect(h['If-Match']).toBe('rev-1')
+    expect(h['Authorization']).toBe('Bearer tok')
+    expect(h['Content-Type']).toBe('application/json')
+    expect(h['Accept']).toBe('text/plain')
+  })
+  it('DELETE 无 body 时不带 Content-Type,仅 If-Match', async () => {
+    const f = mockFetch('', { status: 200 })
+    configureAuth(() => 'tok', () => {})
+    await api('/batches/b/rows/r', { method: 'DELETE', headers: { 'If-Match': 'rev-2' } })
+    const h = (f.mock.calls[0] as unknown as [string, RequestInit])[1].headers as Record<string, string>
+    expect(h['If-Match']).toBe('rev-2')
+    expect(h['Content-Type']).toBeUndefined()
+  })
+})

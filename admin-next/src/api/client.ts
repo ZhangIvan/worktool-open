@@ -33,6 +33,8 @@ export interface RequestOptions {
   bearer?: string
   timeoutMs?: number
   query?: Record<string, unknown>
+  /** 额外请求头(如乐观锁 If-Match);覆盖同名默认头。 */
+  headers?: Record<string, string>
 }
 
 function buildUrl(path: string, query?: RequestOptions['query']): string {
@@ -50,6 +52,7 @@ async function sendText(path: string, opts: RequestOptions = {}): Promise<string
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (token) headers['Authorization'] = `Bearer ${token}`
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json'
+  if (opts.headers) Object.assign(headers, opts.headers)
 
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 15000)

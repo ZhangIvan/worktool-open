@@ -191,13 +191,16 @@ export default function Settings() {
   )
   const [wlInput, setWlInput] = useState('')
   const [wlActionError, setWlActionError] = useState<string | null>(null)
-  const wlRecipients = effectiveTarget ? (wl.data?.recipients ?? []) : []
+  // 审计 M3:只采用与当前选中设备匹配的响应,切换设备期间不展示上一设备的接收人(避免误删)
+  const wlRecipients = effectiveTarget && wl.data?.target === effectiveTarget ? (wl.data.recipients ?? []) : []
   const wlRows = useMemo(() => wlRecipients.map((recipient) => ({ recipient })), [wlRecipients])
 
   // 查询留存策略(D2):乐观锁 expectedVersion,409 冲突提示刷新而不静默覆盖。
   const qrDisabled =
     qr.error instanceof ApiError && (qr.error.status === 503 || qr.error.code === 'QUERY_RETENTION_DISABLED')
   const [qrModeDraft, setQrModeDraft] = useState<'A' | 'B' | null>(null)
+  // 审计 L3:乐观锁基线 = 用户选择模式时的版本快照,不随后续 30s 轮询漂移(否则会带新版本静默覆盖他人修改)
+  const [qrBaseVersion, setQrBaseVersion] = useState<number | null>(null)
   const [qrConflict, setQrConflict] = useState<string | null>(null)
   const [qrServerError, setQrServerError] = useState<string | null>(null)
   const qrMode: 'A' | 'B' = qrModeDraft ?? (qr.data?.mode === 'B' ? 'B' : 'A')
@@ -336,9 +339,10 @@ export default function Settings() {
     setQrServerError(null)
     setBusy(true)
     try {
-      await putQueryRetentionSettings({ mode: qrMode, expectedVersion: qr.data.version })
+      await putQueryRetentionSettings({ mode: qrMode, expectedVersion: qrBaseVersion ?? qr.data.version })
       toast.say(`查询留存模式已更新为 ${qrMode}`)
       setQrModeDraft(null)
+      setQrBaseVersion(null)
       await qr.refresh()
     } catch (e) {
       if (e instanceof ApiError && (e.status === 409 || e.code === 'CONFIG_CHANGED' || e.code === 'CONFIG_NOT_APPLIED')) {
@@ -359,6 +363,7 @@ export default function Settings() {
     setQrConflict(null)
     setQrServerError(null)
     setQrModeDraft(null)
+    setQrBaseVersion(null)
     await qr.refresh()
   }
 
@@ -797,6 +802,7 @@ export default function Settings() {
                   disabled={busy}
                   onChange={(e) => {
                     setQrModeDraft(e.target.value === 'B' ? 'B' : 'A')
+                    setQrBaseVersion(qr.data?.version ?? null)
                     setQrServerError(null)
                   }}
                   data-testid="query-retention-mode"

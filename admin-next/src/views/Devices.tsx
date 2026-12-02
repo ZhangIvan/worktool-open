@@ -37,11 +37,11 @@ export function validateRobotId(raw: string): string | null {
   return null
 }
 
-/** 校验设备运行时段起止分钟(0..1439 整数,且 startMinute < endMinute)。 */
+/** 校验设备运行时段起止分钟(0..1439 整数;start>end = 跨零点窗,服务端同口径;start==end 无意义拒绝)。 */
 export function validateRuntimeWindow(
   startRaw: string,
   endRaw: string,
-): { ok: true; startMinute: number; endMinute: number } | { ok: false; error: string } {
+): { ok: true; startMinute: number; endMinute: number; crossMidnight: boolean } | { ok: false; error: string } {
   const sTrim = startRaw.trim()
   const eTrim = endRaw.trim()
   if (!/^\d+$/.test(sTrim) || !/^\d+$/.test(eTrim)) {
@@ -59,10 +59,10 @@ export function validateRuntimeWindow(
   ) {
     return { ok: false, error: '开始/结束分钟须在 0..1439 范围内' }
   }
-  if (startMinute >= endMinute) {
-    return { ok: false, error: '开始分钟须小于结束分钟(startMinute < endMinute)' }
+  if (startMinute === endMinute) {
+    return { ok: false, error: '开始与结束分钟不能相同(跨零点窗以 start>end 表达)' }
   }
-  return { ok: true, startMinute, endMinute }
+  return { ok: true, startMinute, endMinute, crossMidnight: startMinute > endMinute }
 }
 
 /** 当日分钟数(0..1439) → HH:MM 展示文本。 */
@@ -890,6 +890,8 @@ function DeviceRuntimeWindowPanel({ device }: { device: Device }) {
           />
           <span className="field-hint">
             对应时间:{/^\d+$/.test(endStr.trim()) ? formatMinuteOfDay(Number(endStr.trim())) : '—'}
+            {/* 审计 M2:服务端允许 start>end(跨零点窗),界面同口径并标明 */}
+            {Number(startStr) > Number(endStr) && /^\d+$/.test(startStr.trim()) && /^\d+$/.test(endStr.trim()) ? '(跨零点)' : ''}
           </span>
         </div>
       </div>

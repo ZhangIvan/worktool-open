@@ -89,11 +89,11 @@ describe('Devices 纯函数校验与提取', () => {
     expect(validateRobotId('approver')).toMatch(/保留名/)
   })
 
-  it('validateRuntimeWindow:0..1439 整数且 startMinute < endMinute', () => {
-    expect(validateRuntimeWindow('0', '1439')).toEqual({ ok: true, startMinute: 0, endMinute: 1439 })
-    expect(validateRuntimeWindow('540', '1080')).toEqual({ ok: true, startMinute: 540, endMinute: 1080 })
+  it('validateRuntimeWindow:0..1439 整数;start>end=跨零点窗放行;start==end 拒绝', () => {
+    expect(validateRuntimeWindow('0', '1439')).toEqual({ ok: true, startMinute: 0, endMinute: 1439, crossMidnight: false })
+    expect(validateRuntimeWindow('540', '1080')).toEqual({ ok: true, startMinute: 540, endMinute: 1080, crossMidnight: false })
+    expect(validateRuntimeWindow('1320', '360')).toEqual({ ok: true, startMinute: 1320, endMinute: 360, crossMidnight: true })
     expect(validateRuntimeWindow('600', '600').ok).toBe(false)
-    expect(validateRuntimeWindow('900', '600').ok).toBe(false)
     expect(validateRuntimeWindow('-1', '600').ok).toBe(false)
     expect(validateRuntimeWindow('0', '1440').ok).toBe(false)
     expect(validateRuntimeWindow('10.5', '600').ok).toBe(false)
@@ -407,10 +407,10 @@ describe('设备抽屉「运行时段」:读回 / 校验 / 保存后读回 / 下
     expect(errRes.textContent).toContain('NOTHING_TO_RECONCILE')
     expect(errRes.textContent).toContain('desired=0')
 
-    // 非法范围 start >= end → 标错并禁用保存
+    // start == end → 标错并禁用保存(start > end 是服务端允许的跨零点窗,审计 M2)
     fireEvent.change(within(panel).getByTestId('rw-start'), { target: { value: '1000' } })
-    fireEvent.change(within(panel).getByTestId('rw-end'), { target: { value: '900' } })
-    expect(within(panel).getByTestId('rw-validation-error').textContent).toContain('startMinute < endMinute')
+    fireEvent.change(within(panel).getByTestId('rw-end'), { target: { value: '1000' } })
+    expect(within(panel).getByTestId('rw-validation-error').textContent).toContain('不能相同')
     expect((within(panel).getByTestId('rw-save') as HTMLButtonElement).disabled).toBe(true)
 
     // 填合法值保存

@@ -161,6 +161,8 @@ export const createCronJob = (body: {
   cronExpr: string
   timezone?: string
   approvalId?: string
+  /** 幂等键(cc1.<serverTimeMs>.<32hex>):创建异常时按它对账,勿换键重发。 */
+  idempotencyKey?: string
 }) => api<Loose>(`${B}/cron-jobs`, { method: 'POST', body })
 /** 预览只收 ?expr=&limit=(服务端不认 cronExpr/timezone 参数)。 */
 export const previewCronJob = (q: { expr: string; limit?: number }) =>
@@ -406,78 +408,14 @@ export interface UpdateBatchRowBody {
   dryRun?: boolean
 }
 
-/** 仅用于携 If-Match 乐观锁头的批次行写入(不改 client.ts,与 sendText 同错误契约)。 */
-async function sendWithIfMatch<T>(
-  path: string,
-  opts: { method: 'PUT' | 'DELETE'; body?: unknown; ifMatch?: string; bearer?: string },
-): Promise<T> {
-  if (!opts.ifMatch) {
-    return api<T>(path, { method: opts.method, body: opts.body, bearer: opts.bearer })
-  }
-  const token =
-    opts.bearer ?? (typeof localStorage !== 'undefined' ? localStorage.getItem('wt-next.adminToken') : null)
-  const headers: Record<string, string> = { Accept: 'application/json', 'If-Match': opts.ifMatch }
-  if (token) headers['Authorization'] = `Bearer ${token}`
-  if (opts.body !== undefined) headers['Content-Type'] = 'application/json'
-
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), 15000)
-  let res: Response
-  try {
-    res = await fetch(path, {
-      method: opts.method,
-      headers,
-      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-      signal: ctrl.signal,
-    })
-  } catch (err) {
-    const e = Object.assign(
-      new Error(
-        err instanceof DOMException && err.name === 'AbortError' ? '请求超时(15s)' : `网络错误:${String(err)}`,
-      ),
-      {
-        name: 'ApiError',
-        status: 0,
-        code: err instanceof DOMException && err.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK',
-      },
-    )
-    throw e
-  } finally {
-    clearTimeout(timer)
-  }
-
-  if (res.status === 401) {
-    throw Object.assign(new Error('令牌无效或已过期'), { name: 'ApiError', status: 401, code: 'UNAUTHORIZED' })
-  }
-  const text = await res.text()
-  if (!res.ok) {
-    let parsed: unknown = undefined
-    if (text) {
-      try {
-        parsed = JSON.parse(text)
-      } catch {
-        parsed = text
-      }
-    }
-    const obj = (parsed ?? {}) as Record<string, unknown>
-    const code = typeof obj.error === 'string' ? obj.error : `HTTP_${res.status}`
-    const msg =
-      typeof obj.message === 'string' && obj.message
-        ? obj.message
-        : typeof obj.detail === 'string' && obj.detail
-          ? obj.detail
-          : typeof parsed === 'string' && parsed
-            ? parsed
-            : `HTTP ${res.status}`
-    throw Object.assign(new Error(msg), { name: 'ApiError', status: res.status, code, body: parsed })
-  }
-  if (!text) return undefined as T
-  try {
-    return JSON.parse(text) as T
-  } catch {
-    return text as unknown as T
-  }
-}
+/** 携 If-Match 乐观锁头的批次行写入:经 api() 走同一条错误/401 通道(审计 L1:此前复制了 fetch 逻辑,401 不触发登出)。 */
+const sendWithIfMatch = <T>(path: string, opts: { method: 'PUT' | 'DELETE'; body?: unknown; ifMatch?: string; bearer?: string }): Promise<T> =>
+  api<T>(path, {
+    method: opts.method,
+    body: opts.body,
+    bearer: opts.bearer,
+    headers: opts.ifMatch ? { 'If-Match': opts.ifMatch } : undefined,
+  })
 
 /** POST /batches:建批(rows 1..100 行草稿,note ≤128 字符;重复 childKey 409)。 */
 export const createBatch = (body: CreateBatchBody) =>

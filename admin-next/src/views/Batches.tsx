@@ -191,11 +191,17 @@ function makeDraftRow(seq: number, type: number): DraftRowForm {
   }
 }
 
+/** 行参数编辑框初值：有 params 用 params；否则用 payload（对象或原始 JSON 串）。 */
 function rowInitialParamsText(row: BatchDetailRow): string {
   if (isPlainObject(row.params)) return JSON.stringify(row.params, null, 2)
   if (isPlainObject(row.payload)) return JSON.stringify(row.payload, null, 2)
   if (typeof row.payload === 'string' && row.payload.trim()) return row.payload
   return '{}'
+}
+
+/** 行参数走哪个字段：原行有 params 对象 → params；否则 → payload（服务端两字段独立，改写会改变行形态）。 */
+function rowParamsField(row: BatchDetailRow): 'params' | 'payload' {
+  return isPlainObject(row.params) ? 'params' : 'payload'
 }
 
 function BatchDetailDrawer(props: {
@@ -214,6 +220,8 @@ function BatchDetailDrawer(props: {
 
   // 行编辑态
   const [editingKey, setEditingKey] = useState<string | null>(null)
+  const [editBaseRevision, setEditBaseRevision] = useState<string | null>(null)
+  const [editField, setEditField] = useState<'params' | 'payload'>('params')
   const [editTarget, setEditTarget] = useState('')
   const [editType, setEditType] = useState<number>(DEFAULT_ROW_TYPES[0])
   const [editParamsText, setEditParamsText] = useState('{}')
@@ -251,6 +259,9 @@ function BatchDetailDrawer(props: {
   }, [fetchDetail])
 
   const openEdit = (row: BatchDetailRow) => {
+    // 乐观锁基线 = 打开编辑时的草稿指纹（不是「最新 detail」）：刷新后若服务端指纹已变，保存按冲突处理（审计 M1）
+    setEditBaseRevision(detail?.draftRevision ?? null)
+    setEditField(rowParamsField(row))
     setEditingKey(row.childKey)
     setEditTarget(row.target ?? '')
     setEditType(Number(row.type) || DEFAULT_ROW_TYPES[0])
@@ -262,6 +273,7 @@ function BatchDetailDrawer(props: {
   }
 
   const cancelEdit = () => {
+    setEditBaseRevision(null)
     setEditingKey(null)
     setEditErr(null)
     setConflict(null)
@@ -281,8 +293,14 @@ function BatchDetailDrawer(props: {
       setEditErr('参数不是合法 JSON')
       return
     }
-    if (!isPlainObject(params)) {
+    if (!isPlainObject(params) && editField === 'params') {
       setEditErr('参数必须是 JSON 对象')
+      return
+    }
+    if (editBaseRevision && detail.draftRevision && editBaseRevision !== detail.draftRevision) {
+      // 抽屉刷新过且服务端指纹已前进：本地编辑基于旧基线，直接按冲突处理，不发请求（审计 M1）
+      setConflict({ message: '草稿已被他人修改（本地编辑基于旧版本），请刷新后重试', serverRevision: detail.draftRevision, action: 'edit', childKey: editingKey })
+      toast.say('批次草稿已被他人修改，请刷新后重试', 'fault')
       return
     }
     setEditErr(null)
@@ -291,13 +309,15 @@ function BatchDetailDrawer(props: {
       const body: UpdateBatchRowBody = {
         target,
         type: editType,
-        params,
         dryRun: editDryRun,
       }
+      if (editField === 'params') body.params = params as Record<string, unknown>
+      else body.payload = params as Record<string, unknown>
       if (editApprovalId.trim()) body.approvalId = editApprovalId.trim()
-      await updateBatchRow(batchId, editingKey, body, detail.draftRevision, auth.adminToken ?? undefined)
+      await updateBatchRow(batchId, editingKey, body, editBaseRevision ?? detail.draftRevision, auth.adminToken ?? undefined)
       toast.say(`草稿行 ${editingKey} 已更新`)
       setEditingKey(null)
+      setEditBaseRevision(null)
       setConflict(null)
       await fetchDetail()
       await onMutated()
@@ -329,7 +349,7 @@ function BatchDetailDrawer(props: {
     try {
       await deleteBatchRow(batchId, row.childKey, detail.draftRevision, auth.adminToken ?? undefined)
       toast.say(`草稿行 ${row.childKey} 已删除`)
-      if (editingKey === row.childKey) setEditingKey(null)
+      if (editingKey === row.childKey) { setEditingKey(null); setEditBaseRevision(null) }
       setConflict(null)
       await fetchDetail()
       await onMutated()

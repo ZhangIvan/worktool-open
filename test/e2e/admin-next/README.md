@@ -137,3 +137,18 @@ captureMode、budgetSpent=false）、`policyState=ready`、审计 `message_obser
 captureMode。变异抽查（每处必红）：服务端去掉授权审计 → 仅 G5 红；服务端 `policyState` 永不 ready → G4/G6 红；
 前端去掉授权后的观测重读 → G6a 红（重读晚 4.3s = 下一个 8s 轮询）；服务端 `enforceEncryption` 不再生效 → 仅 N3/N4 红；
 前端把「开启」接成关 → N2/N3/N4 红。
+
+## 契约缺口车道 E2E（2026-12-03，同一容器工具链）
+
+`infra/53-toolchain/admin-container.sh e2e <name>` 在 .53 的 playwright 镜像里跑同一套 `run-admin-actions-e2e.sh`，
+用环境变量 `WT_E2E_SCRIPT` 选择脚本；每条车道一份脚本、一份结果文件，互不覆盖：
+
+| 脚本 | 覆盖 | 结果文件 |
+|---|---|---|
+| `admin-actions-e2e.mjs` | 主链路回归（设备/队列/回调/定时/设置/采集/文件域名） | `e2e-admin-actions.json` |
+| `admin-actions-e2e-settings.mjs` | 白名单、事件回调开关、熔断参数、查询留存（含 `-enable-query-retention` 第二实例与 409 冲突）、三域 reconcile | `e2e-admin-actions-settings.json` |
+| `admin-actions-e2e-devices.mjs` | 机器人注册表（默认旗标 409 如实态；开启态见 RB 段）、运行时段保存/读回/601 下发/幂等重放 | `e2e-admin-actions-devices.json` |
+| `admin-actions-e2e-commands.mjs` | 实时风险级、单值/多项留存读回（默认旗标 503 如实态）、观测正文入口 | `e2e-admin-actions-commands.json` |
+| `admin-actions-e2e-batches.mjs` | 建批→详情→行编辑/删除（真实 409 乐观锁）、cron 编辑/对账 | `e2e-admin-actions-batches.json` |
+
+一条命令全跑：`for s in "" settings devices commands batches; do WT_E2E_SCRIPT=admin-actions-e2e${s:+-$s}.mjs bash infra/53-toolchain/admin-container.sh e2e ${s:-regress}; done`。

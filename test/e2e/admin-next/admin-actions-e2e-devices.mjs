@@ -206,9 +206,9 @@ try {
     nothingText.replace(/\n/g, ' | ').slice(0, 180),
   );
 
-  // W2: validation (start >= end and > 1439)
+  // W2: validation (start == end and > 1439; start > end is a cross-midnight window the server accepts)
   await rwPanel.locator('[data-testid="rw-start"]').fill('900');
-  await rwPanel.locator('[data-testid="rw-end"]').fill('600');
+  await rwPanel.locator('[data-testid="rw-end"]').fill('900');
   const errOrder = await rwPanel.locator('[data-testid="rw-validation-error"]').innerText();
   const disOrder = await rwPanel.locator('[data-testid="rw-save"]').isDisabled();
   await rwPanel.locator('[data-testid="rw-start"]').fill('480');
@@ -216,14 +216,23 @@ try {
   const errRange = await rwPanel.locator('[data-testid="rw-validation-error"]').innerText();
   const disRange = await rwPanel.locator('[data-testid="rw-save"]').isDisabled();
   check(
-    'W2 起止分钟校验(start>=end 与超 1439):界面标红提示并禁用「保存运行时段」,服务端零写入',
-    /startMinute < endMinute/.test(errOrder) &&
+    'W2 起止分钟校验(start==end 与超 1439):界面标红提示并禁用「保存运行时段」,服务端零写入',
+    /不能相同/.test(errOrder) &&
       disOrder &&
       /0\.\.1439/.test(errRange) &&
       disRange &&
       (await serverDeviceConfig()) === null,
     `order=${errOrder} | range=${errRange}`,
   );
+
+  // W2b: cross-midnight window (start > end) is accepted by the server; UI labels it and saves (audit M2)
+  await rwPanel.locator('[data-testid="rw-start"]').fill('1320');
+  await rwPanel.locator('[data-testid="rw-end"]').fill('360');
+  const crossLabel = await rwPanel.innerText();
+  const crossEnabled = !(await rwPanel.locator('[data-testid="rw-save"]').isDisabled());
+  check('W2b 跨零点窗(22:00→06:00)不再被前端误禁:界面标「跨零点」且可保存', /跨零点/.test(crossLabel) && crossEnabled, crossLabel.replace(/\n/g, ' | ').slice(0, 160));
+  await rwPanel.locator('[data-testid="rw-start"]').fill('540');
+  await rwPanel.locator('[data-testid="rw-end"]').fill('1080');
 
   // W3: save valid runtime window -> server read-back via GET /settings
   await rwPanel.locator('[data-testid="rw-enabled"]').check();
@@ -364,7 +373,7 @@ try {
   fs.mkdirSync(OUT, { recursive: true });
   const pass = results.filter((r) => r.ok).length;
   fs.writeFileSync(
-    path.join(OUT, 'e2e-admin-actions.json'),
+    path.join(OUT, 'e2e-admin-actions-devices.json'),
     JSON.stringify(
       {
         base: BASE,
@@ -381,6 +390,6 @@ try {
       1,
     ),
   );
-  log(`\n${pass}/${results.length} passed → ${path.join(OUT, 'e2e-admin-actions.json')}`);
+  log(`\n${pass}/${results.length} passed → ${path.join(OUT, 'e2e-admin-actions-devices.json')}`);
   await browser.close();
 }
