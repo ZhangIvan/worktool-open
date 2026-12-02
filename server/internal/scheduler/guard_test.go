@@ -448,6 +448,10 @@ func TestL1WhitelistCanonicalFields(t *testing.T) {
 		{"206 selectList 拉人字段", 206, `{"type":206,"groupName":"客户群","selectList":["张三"]}`},
 		{"213 friend.phone 嵌套字段", 213, `{"type":213,"friend":{"phone":"13800000000"}}`},
 		{"234 friend.name 嵌套字段", 234, `{"type":234,"friend":{"name":"张三"}}`},
+		// 2026-12-03：nameList（205/227/228/229/230 接收人名单）此前不在提取集 → 白名单旁路
+		{"205 nameList 接收人", 205, `{"type":205,"titleList":["来源会话"],"nameList":["张三"],"originalContent":"x"}`},
+		{"227 nameList 批量转发", 227, `{"type":227,"titleList":["来源会话"],"messageList":[{"originalContent":"x","textType":1}],"nameList":["张三"]}`},
+		{"229 nameList 批量发送", 229, `{"type":229,"weworkMessageList":[{"textType":1,"receivedContent":"x"}],"nameList":["张三","李四"]}`},
 	}
 	for _, c := range cases {
 		_, err := f.svc.Submit(ctx, SubmitRequest{
@@ -461,6 +465,33 @@ func TestL1WhitelistCanonicalFields(t *testing.T) {
 
 // TestL1WhitelistRemoveMembers W3R4 集成者补丁：207 踢人名单 removeMembers 同受 L1 白名单
 // 约束并进白名单审计——被踢者不在白名单即拒；全在白名单放行；形态不可识别 fail-closed。
+// TestL1WhitelistNameList（2026-12-03，R16 手册登记的缺口）：205/227/228/229/230 的接收人名单
+// nameList 与 removeMembers 同语义——全在白名单放行，含白名单外人以 RECIPIENT_NOT_WHITELISTED 拒。
+func TestL1WhitelistNameList(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	for _, r := range []string{"白名单群", "张三"} {
+		if err := f.svc.AddWhitelist(ctx, testTarget, r, "admin-1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.svc.Submit(ctx, SubmitRequest{
+		Actor: "op-1", Target: testTarget, CommandType: 227,
+		Payload: `{"type":227,"titleList":["白名单群"],"messageList":[{"originalContent":"x","textType":1}],"nameList":["张三"]}`,
+	}); err != nil {
+		t.Fatalf("nameList 全在白名单应放行: %v", err)
+	}
+	_, err := f.svc.Submit(ctx, SubmitRequest{
+		Actor: "op-1", Target: testTarget, CommandType: 227,
+		Payload: `{"type":227,"titleList":["白名单群"],"messageList":[{"originalContent":"x","textType":1}],"nameList":["张三","李四"]}`,
+	})
+	if err == nil {
+		t.Fatal("nameList 含白名单外人应被拒绝")
+	} else if code := guardCode(t, err); code != ErrCodeNotWhitelisted {
+		t.Fatalf("期望 RECIPIENT_NOT_WHITELISTED，实际 %s", code)
+	}
+}
+
 func TestL1WhitelistRemoveMembers(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()

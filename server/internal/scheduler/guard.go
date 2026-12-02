@@ -364,6 +364,9 @@ func payloadRecipients(payload string) (recipients []string, present, recognized
 		// W3R4 集成者补丁（W6-R4 跨面不对称）：207 踢人名单 removeMembers 同受 L1 白名单
 		// 约束并进白名单审计（与 addMembers 同语义：被操作者即接收人面）。
 		probe["removeMembers"],
+		// 2026-12-03（R16 手册第 4 条登记的缺口）：205/227/228/229/230 的接收人名单 nameList
+		// 同为收件人语义——此前不在提取集，转发/批量发送到白名单外的人不被 L1 白名单判定。
+		probe["nameList"],
 	}
 	out := []string{}
 	present, recognized = false, true
