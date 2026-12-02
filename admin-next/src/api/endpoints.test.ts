@@ -40,6 +40,13 @@ import {
   getObservationBody,
   getRisk,
   putFileDomains,
+  createBatch,
+  deleteBatchRow,
+  getCommandDetail,
+  getCronCreation,
+  getFileDomains,
+  putFileDomains,
+  updateBatchRow,
 } from './endpoints'
 
 const apiMock = vi.mocked(api)
@@ -369,5 +376,119 @@ describe('指令查询留存 / 观测正文 / 实时风险端点:必填 ?target=
     apiMock.mockResolvedValueOnce({ type: 219, riskClass: 'L2' })
     await expect(getRisk('219')).resolves.toEqual({ type: 219, riskClass: 'L2' })
     expect(apiMock).toHaveBeenCalledWith('/api/v1/admin/risk/219')
+describe('批次建批 / 草稿行编辑删行 / 定时任务创建对账端点(契约 = batches_admin.go & cron_creation.go)', () => {
+  it('createBatch:POST /batches,体为 {note, rows}', async () => {
+    apiMock.mockResolvedValueOnce({ batchId: 'b-1', status: 'open', rowCount: 1 })
+    const body = { note: '演练批次', rows: [{ childKey: 'r1', target: 'dev-1', type: 513, params: {} }] }
+    await expect(createBatch(body)).resolves.toMatchObject({ batchId: 'b-1', status: 'open' })
+    expect(apiMock).toHaveBeenCalledWith('/api/v1/admin/batches', { method: 'POST', body })
+  })
+
+  it('updateBatchRow:无 draftRevision 时走 api PUT;有 draftRevision 时携 If-Match 与 Bearer', async () => {
+    apiMock.mockResolvedValueOnce({ batchId: 'b-1', childKey: 'r1', state: 'unsubmitted' })
+    const rowBody = { target: 'dev-1', type: 513, params: { a: 1 }, dryRun: true }
+    await updateBatchRow('b-1', 'r1', rowBody)
+    expect(apiMock).toHaveBeenCalledWith('/api/v1/admin/batches/b-1/rows/r1', {
+      method: 'PUT',
+      body: rowBody,
+      bearer: undefined,
+    })
+
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({ batchId: 'b-1', childKey: 'r1', state: 'unsubmitted' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const res = await updateBatchRow('b-1', 'r1', rowBody, '0123456789abcdef', 'adm-tok')
+      expect(res).toMatchObject({ state: 'unsubmitted' })
+      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+      expect(url).toBe('/api/v1/admin/batches/b-1/rows/r1')
+      expect(init.method).toBe('PUT')
+      expect(init.body).toBe(JSON.stringify(rowBody))
+      expect(init.headers).toMatchObject({
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'If-Match': '0123456789abcdef',
+        Authorization: 'Bearer adm-tok',
+      })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('updateBatchRow:服务端返回 409 REVISION_CONFLICT 时抛出带 status/code/body 的错误', async () => {
+    const conflictBody = {
+      error: 'REVISION_CONFLICT',
+      message: '批次草稿已被其他操作变更',
+      batchId: 'b-1',
+      draftRevision: 'fedcba9876543210',
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify(conflictBody), {
+          status: 409,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      ),
+    )
+    try {
+      await expect(
+        updateBatchRow('b-1', 'r1', { target: 'dev-1', type: 513, params: {} }, '0123456789abcdef', 'adm-tok'),
+      ).rejects.toMatchObject({
+        status: 409,
+        code: 'REVISION_CONFLICT',
+        message: '批次草稿已被其他操作变更',
+        body: conflictBody,
+      })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('deleteBatchRow:无 draftRevision 走 api DELETE;有 draftRevision 携 If-Match 且无 Content-Type', async () => {
+    apiMock.mockResolvedValueOnce({ batchId: 'b-1', childKey: 'r1', state: 'deleted' })
+    await deleteBatchRow('b-1', 'r1')
+    expect(apiMock).toHaveBeenCalledWith('/api/v1/admin/batches/b-1/rows/r1', {
+      method: 'DELETE',
+      body: undefined,
+      bearer: undefined,
+    })
+
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({ batchId: 'b-1', childKey: 'r1', state: 'deleted', rowCount: 0, draftRevision: 'aaaa000011112222' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const res = await deleteBatchRow('b-1', 'r1', '0123456789abcdef', 'adm-tok')
+      expect(res).toMatchObject({ state: 'deleted', rowCount: 0 })
+      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+      expect(url).toBe('/api/v1/admin/batches/b-1/rows/r1')
+      expect(init.method).toBe('DELETE')
+      expect(init.body).toBeUndefined()
+      const h = init.headers as Record<string, string>
+      expect(h['If-Match']).toBe('0123456789abcdef')
+      expect(h['Authorization']).toBe('Bearer adm-tok')
+      expect(h['Content-Type']).toBeUndefined()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('getCronCreation:支持 ?capabilities=1 与 ?idempotencyKey= 两种查询', async () => {
+    apiMock.mockResolvedValueOnce({ protocolVersion: 1, serverTimeMs: 1764720000000, windowMs: 86400000 })
+    await expect(getCronCreation({ capabilities: 1 })).resolves.toMatchObject({ protocolVersion: 1, windowMs: 86400000 })
+    expect(apiMock).toHaveBeenCalledWith('/api/v1/admin/cron-jobs/creation', { query: { capabilities: 1 } })
+
+    const key = 'cc1.1764720000000.' + 'a'.repeat(32)
+    apiMock.mockResolvedValueOnce({ creation: { idempotencyKey: key, jobId: 'j-1' }, current: { state: 'enabled' } })
+    await expect(getCronCreation({ idempotencyKey: key })).resolves.toMatchObject({ current: { state: 'enabled' } })
+    expect(apiMock).toHaveBeenLastCalledWith('/api/v1/admin/cron-jobs/creation', { query: { idempotencyKey: key } })
   })
 })
