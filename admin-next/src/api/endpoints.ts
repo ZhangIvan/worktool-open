@@ -274,3 +274,55 @@ export const putRobotBinding = (robotId: string, body: Loose) =>
   api<Loose>(`${B}/robots/${robotId}/binding`, { method: 'POST', body })
 export const deleteRobotBinding = (robotId: string) =>
   api<Loose>(`${B}/robots/${robotId}/binding`, { method: 'DELETE' })
+
+/** POST /robots:登记机器人(robot_registry_candidate.go handleRobotRegistry;需服务端 -enable-robot-registry)。 */
+export const registerRobot = (robotId: string) =>
+  api<{ robotId: string; deviceId?: string; createdMs?: number } & Loose>(`${B}/robots`, {
+    method: 'POST',
+    body: { robotId },
+  })
+
+// —— 机器人 OpenAPI 令牌(admin.go handleOpenAPITokens)——
+export interface RobotOpenAPITokenRow {
+  hashPrefix: string
+  tenant: string
+  status: string
+  createdMs: number
+  lastUsedMs?: number
+}
+
+export interface IssuedRobotOpenAPIToken {
+  token: string
+  robotId: string
+  tenant?: string
+  scope?: string
+  createdMs?: number
+  expiresMs?: number
+  note?: string
+}
+
+export const getRobotOpenAPITokens = (robotId: string) =>
+  api<{ robotId: string; tokens: RobotOpenAPITokenRow[]; count: number } & Loose>(
+    `${B}/robots/${encodeURIComponent(robotId)}/openapi-tokens`,
+  )
+
+export const issueRobotOpenAPIToken = (
+  robotId: string,
+  body?: { tenant?: string; scope?: 'robot' | 'readonly'; expiresInMs?: number },
+) =>
+  api<IssuedRobotOpenAPIToken & Loose>(`${B}/robots/${encodeURIComponent(robotId)}/openapi-tokens`, {
+    method: 'POST',
+    body: body && Object.keys(body).length > 0 ? body : undefined,
+  })
+
+export const revokeRobotOpenAPITokens = (robotId: string) =>
+  api<{ robotId: string; revoked: number } & Loose>(
+    `${B}/robots/${encodeURIComponent(robotId)}/openapi-tokens`,
+    { method: 'DELETE' },
+  )
+
+// —— 设备域运行时段收敛(config_state_admin.go handleConfigReconcile → 601 下发)——
+export const reconcileDeviceRuntimeWindow = (deviceId: string) =>
+  api<Loose>(`${B}/settings/device.${encodeURIComponent(deviceId)}.runtime_window/reconcile`, {
+    method: 'POST',
+  })
