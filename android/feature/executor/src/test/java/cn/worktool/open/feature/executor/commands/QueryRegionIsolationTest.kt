@@ -137,14 +137,14 @@ class QueryRegionIsolationTest {
     private fun meetingRun(missing:Boolean=false, decoy:Boolean=false):Pair<ExecutionReport,RecordingStructuredSink> {
         val home=HomeFixture(listOf("synthetic"));val wb=WorkbenchFixture(withCalendar=true)
         home.screen.root.children.last().add(wb.workbenchTab)
-        val day=fakeNode(text="5日",clickable=true);val calendar=FakeScreen("calendar",root(day))
+        val calendar=CalendarPageFixture(month=11,day=2,screenName="calendar")
         val meetings=CalendarMeetingFixture(emptyList())
         if(missing) meetings.listContainer.detachFromParent()
-        if(decoy) meetings.screen.root.add(fakeNode(text="outside",resId="com.tencent.wework:id/meeting_item_name",clickable=true))
+        if(decoy) meetings.screen.root.add(fakeNode(text="outside",resId="com.tencent.wework:id/mme",clickable=true))
         val driver=FakeUiDriver().apply {
             show(home.screen);onClick(home.screen,wb.workbenchTab) {push(wb.screen)}
-            onClick(wb.screen,wb.calendarEntry!!) {push(calendar)}
-            onClick(calendar,day) {push(meetings.screen)}
+            onClick(wb.screen,wb.calendarEntryGroup!!) {push(calendar.screen)}
+            onClick(calendar.screen,calendar.cell("5")!!) {push(meetings.screen)}
         }
         val sink=RecordingStructuredSink()
         val report=CommandRunner(driver,FakePauseGate()).execute(CommandIntent.GetMeetingInfo("2026-11-05"),ExecutorRegistry.of(GetMeetingInfoExecutor(sink,timeouts=timeouts)))

@@ -209,15 +209,20 @@ class GetGroupNameInfoExecutor(
 
 /**
  * 指令 511 GET_MEETING_INFO 会议信息查询（docs/10 B3，L0；objectName=yyyy-MM-dd
- * 今天或未来 28 天内）：工作台 → 日历 → 定位日期格 → **分页滚动采集当日会议列表**
- * （[PaginatedListReader]，507/508 同形态：读无新增=末页收敛）→ **逐会进详情读取**
- * 预定时间/实际时间/组织人（按页面文本返回，不归一化）→ 推送 meetingInfoList；
- * **指定日期无会议不推送**（任务回执仍成功）。
+ * 今天或未来 28 天内）：工作台 → 「日程」入口 → 日历页 → 月网格定位日期格并点击 →
+ * 以选中日期头部「M月D日」核对落点 → **分页滚动采集当日列表**（[PaginatedListReader]，
+ * 507/508 同形态：读无新增=末页收敛）→ **逐会进详情读取**预定时间/实际时间/组织人
+ * （按页面文本返回，不归一化）→ 推送 meetingInfoList；**指定日期无会议不推送**（任务回执仍成功）。
  *
- * 会议详情族选择器为占位（**NOT_CALIBRATED，2026-11-04**，见 WeworkSelectorIds
- * 各常量注释）：详情页锚点（预定时间）真机读不到 = 如实 NODE_NOT_FOUND 失败并留痕，
- * **不虚构详情读取成功**（v1.6 前占位实现把三字段推空串冒充已读，已废弃）。
- * 锚点就绪但某字段缺失（如未开始会议无「实际时间」）→ 如实空串。
+ * 2026-12-02 真机校准（Redmi K30 / 企微 5.0.13(84802)，证据
+ * local-private/evidence/2026-12-02/511-calendar/）：工作台入口标签「日程」（经最近可点祖先）；
+ * 日期格=GridView l_8 内 RelativeLayout，content-desc=日号、每月 1 号为「M月」，网格可滚动。
+ * **空态**：列表区两页各只有一行「预定会议...」提示行，点它会打开 CalendarCreateActivity
+ * （新建表单，可写）——按文本识别为无会议、绝不点击。点击日期格后若选中日期头部不是
+ * 「M月D日」（真机曾落到 AiAssistantSceneMessageListActivity），日历页已不在则 BACK 一次并如实失败。
+ * 会议行与详情页三字段选择器仍 **NOT_CALIBRATED**：真实会议日上详情锚点读不到 = 先退出详情页、
+ * 再如实 NODE_NOT_FOUND，**不虚构详情读取成功**。锚点就绪但某字段缺失（如未开始会议无
+ * 「实际时间」）→ 如实空串。
  */
 class GetMeetingInfoExecutor(
     private val structured: StructuredResultSink,
@@ -230,22 +235,21 @@ class GetMeetingInfoExecutor(
     override fun riskLevel(intent: CommandIntent): RiskLevel = RiskLevel.L0
 
     override fun buildTypedPlan(intent: CommandIntent.GetMeetingInfo): ExecutionPlan {
-        val dayCell = intent.date.takeLast(2).trimStart('0') + "日"
         val reader = PaginatedListReader(
             rules = rules,
             containerSelector = WeworkSelectorIds.CALENDAR_MEETING_LIST_CONTAINER,
             itemSelector = WeworkSelectorIds.MEETING_LIST_ITEM,
-            what = "当日会议列表",
+            what = "当日日程列表",
         )
         return ExecutionPlan(
             commandType = commandType,
             riskLevel = riskLevel(intent),
             target = intent.targetDescription,
-            paramsSummary = "date=${intent.date}, cell=$dayCell",
+            paramsSummary = "date=${intent.date}",
             steps = listOf(
                 openWorkbenchStep(),
                 openCalendarStep(),
-                clickDateCellStep(dayCell),
+                clickDateCellStep(intent.date),
                 awaitMeetingListStep(),
             ) + reader.pageSteps(MAX_PAGES, "collect-meetings") + listOf(
                 readMeetingDetailsStep(intent, reader),
@@ -264,24 +268,93 @@ class GetMeetingInfoExecutor(
 
     private fun openCalendarStep(): PlanStep = PlanStep(
         id = "open-calendar",
-        description = "进入「日历」页",
+        description = "点工作台「日程」入口（经最近可点祖先）并确认日历页标题出现",
     ) { driver ->
-        val entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "「日历」入口") { root ->
+        val entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "「日程」入口") { root ->
             rules.find(root, WeworkSelectorIds.CALENDAR_ENTRY)
-        } ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "未找到日历入口")
-        CommonSteps.clickOrReject(driver, entry, "「日历」入口")
+        } ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "未找到日程入口（工作台「日程」）")
+        val clicked = CommonSteps.clickViaAncestor(driver, entry, "「日程」入口")
+        if (clicked !is StepOutcome.Success) return@PlanStep clicked
+        driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "日历页标题") { root ->
+            if (onCalendarPage(root)) root else null
+        } ?: return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.NODE_NOT_FOUND,
+            "点击日程入口后日历页未出现（标题「yyyy年M月」缺失）",
+        )
+        StepOutcome.Success
     }
 
-    private fun clickDateCellStep(dayCell: String): PlanStep = PlanStep(
+    private fun clickDateCellStep(date: String): PlanStep = PlanStep(
         id = "click-date-cell",
-        description = "在日历定位「$dayCell」日期格并点击",
+        description = "在月网格定位 $date 日期格并点击；以选中日期头部「M月D日」核对落点",
     ) { driver ->
-        val cell = driver.currentRoot()?.let { rules.findByText(it, dayCell) }
-            ?: return@PlanStep StepOutcome.Failure(
-                ExecutorErrorCodes.NODE_NOT_FOUND,
-                "未找到$dayCell 日期（超出今天或未来 28 天窗口？）",
+        val (month, day) = monthDayOf(date) ?: return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.NODE_NOT_FOUND, "日期不是 yyyy-MM-dd：$date",
+        )
+        val label = "${month}月${day}日"
+        val cell = locateDayCell(driver, month, day) ?: return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.NODE_NOT_FOUND,
+            "日历未显示 $label 日期格（目标月份未显示或跨月切换未校准；限今天或未来 28 天内）",
+        )
+        val clicked = CommonSteps.clickOrReject(driver, cell, "「$label」日期格")
+        if (clicked !is StepOutcome.Success) return@PlanStep clicked
+        val landed = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "选中日期头部 $label") { root ->
+            if (onCalendarPage(root) && dayHeaderText(root)?.contains(label) == true) root else null
+        }
+        if (landed == null) {
+            // 真机实证：点日期格可能被别的页面截走（AI 助手页）；不在日历页就退一步，不留陌生页面
+            if (driver.currentRoot()?.let { onCalendarPage(it) } != true) driver.goBack()
+            return@PlanStep StepOutcome.Failure(
+                ExecutorErrorCodes.VERIFY_FAILED,
+                "点击「$label」日期格后未停留在日历页或选中日期头部不符；不读列表",
             )
-        CommonSteps.clickOrReject(driver, cell, "「$dayCell」日期格")
+        }
+        StepOutcome.Success
+    }
+
+    /**
+     * 月网格定位（2026-12-02 真机形态）：格子 content-desc=日号，每月 1 号格是「M月」。
+     * 同一网格里有前月尾巴（"29"、"30"）与次月开头，同名日号可能两格：目标月自己的格一定在
+     * 「M月」格之后、次月「M+1月」格之前。起点/终点两个月份标记都看不见=目标月没显示（先滚一屏
+     * 再看，仍无则不点任何格子）；目标在折叠区（第五行）时同样滚一屏再找一次。仍不唯一/不存在返回 null。
+     */
+    private fun locateDayCell(driver: UiDriver, month: Int, day: Int): UiNode? {
+        val want = if (day == 1) "${month}月" else day.toString()
+        val nextMark = "${month % 12 + 1}月"
+        repeat(2) { attempt ->
+            val grid = driver.currentRoot()?.let { rules.find(it, WeworkSelectorIds.CALENDAR_MONTH_GRID) }
+                ?: return null
+            val cells = (0 until grid.childCount).mapNotNull { grid.childAt(it) }.filter { it.isClickable }
+            val start = cells.indexOfFirst { it.contentDescription == "${month}月" }
+            val end = cells.indexOfFirst { it.contentDescription == nextMark }
+            var candidates = cells.withIndex().filter { it.value.contentDescription == want }
+            if (start >= 0) candidates = candidates.filter { it.index >= start }
+            if (end >= 0) candidates = candidates.filter { it.index < end }
+            if (start < 0 && end < 0) candidates = emptyList() // 看不到任何目标月边界：不能确认格子的月份
+            candidates.singleOrNull()?.let { return it.value }
+            if (attempt == 0 && candidates.isEmpty() && driver.scroll(grid, ScrollDirection.FORWARD)) {
+                return@repeat
+            }
+            return null
+        }
+        return null
+    }
+
+    private fun onCalendarPage(root: UiNode): Boolean =
+        rules.find(root, WeworkSelectorIds.CALENDAR_PAGE_TITLE)?.text?.let { YEAR_MONTH.matches(it) } == true
+
+    /** 选中日期头部文本（drx 内第一个形如「M月D日」的文本；缺失返回 null）。 */
+    private fun dayHeaderText(root: UiNode): String? {
+        val header = rules.find(root, WeworkSelectorIds.CALENDAR_DAY_HEADER) ?: return null
+        return firstTextMatching(header) { DAY_HEADER.matches(it) }
+    }
+
+    private fun firstTextMatching(node: UiNode, pred: (String) -> Boolean): String? {
+        node.text?.trim()?.takeIf(pred)?.let { return it }
+        for (index in 0 until node.childCount) {
+            node.childAt(index)?.let { child -> firstTextMatching(child, pred)?.let { return it } }
+        }
+        return null
     }
 
     /**
@@ -322,7 +395,9 @@ class GetMeetingInfoExecutor(
         id = "read-meeting-details",
         description = "逐会进详情读取预定/实际时间与组织人并推送（跨页重找+返回签名校验；无会议不推送）",
     ) { driver ->
-        val meetings = reader.collected.toList()
+        // 2026-12-02 真机：空态列表只有「预定会议...」提示行——它是新建入口（点开是
+        // CalendarCreateActivity 可写表单）。识别为无会议：不推送、绝不点击；出现任何非提示行才走详情路径。
+        val meetings = reader.collected.filterNot { EMPTY_DAY_HINT.matches(it) }.toList()
         if (meetings.isEmpty()) {
             return@PlanStep StepOutcome.Success // 指定日期无会议安排，无需回调
         }
@@ -350,10 +425,16 @@ class GetMeetingInfoExecutor(
             }
             val detailRoot = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "会议详情页") { root ->
                 if (rules.find(root, WeworkSelectorIds.MEETING_DETAIL_SCHEDULED_TIME) != null) root else null
-            } ?: return@PlanStep StepOutcome.Failure(
-                ExecutorErrorCodes.NODE_NOT_FOUND,
-                "会议详情页未出现（详情族选择器 NOT_CALIBRATED 占位或界面不匹配）",
-            )
+            }
+            if (detailRoot == null) {
+                // 点击已发生而锚点读不到（详情族选择器 NOT_CALIBRATED 占位或界面不匹配）：
+                // 先退出可能进入的详情页，再如实失败——不把设备留在陌生页面。
+                driver.goBack()
+                return@PlanStep StepOutcome.Failure(
+                    ExecutorErrorCodes.NODE_NOT_FOUND,
+                    "会议详情页未出现（详情族选择器 NOT_CALIBRATED 占位或界面不匹配）；已退回一步",
+                )
+            }
             rows += buildJsonObject {
                 put("meetingName", name)
                 put(
@@ -444,5 +525,24 @@ class GetMeetingInfoExecutor(
     private companion object {
         /** 翻页护栏（单日会议量小；507/508 全量=50，此处 10 足够）。 */
         const val MAX_PAGES = 10
+
+        /** 空态提示行（2026-12-02 真机原文「预定会议...」，ASCII 三个点）。 */
+        val EMPTY_DAY_HINT = Regex("^预定会议(?:\\.{3}|…)?$")
+
+        /** 日历页标题「2026年12月」。 */
+        val YEAR_MONTH = Regex("^\\s*\\d{4}\\s*年\\s*\\d{1,2}\\s*月\\s*$")
+
+        /** 选中日期头部里的日期「12月2日」。 */
+        val DAY_HEADER = Regex("\\d{1,2}\\s*月\\s*\\d{1,2}\\s*日")
+
+        /** yyyy-MM-dd → (月, 日)；格式不符返回 null。 */
+        fun monthDayOf(date: String): Pair<Int, Int>? {
+            val parts = date.split('-')
+            if (parts.size != 3) return null
+            val month = parts[1].toIntOrNull() ?: return null
+            val day = parts[2].toIntOrNull() ?: return null
+            if (month !in 1..12 || day !in 1..31) return null
+            return month to day
+        }
     }
 }

@@ -141,13 +141,13 @@ class QueryWindowExecutionTest {
             511 -> {
                 val workbench = WorkbenchFixture(withCalendar = true)
                 home.screen.root.children.last().add(workbench.workbenchTab)
-                val calendar = FakeScreen("calendar", fakeNode(cls = VIEW_GROUP) { add(fakeNode(text = "5日", clickable = true)) })
+                val calendar = CalendarPageFixture(month = 11, day = 2, screenName = "calendar")
                 val meetingName = if (meetingFailure == null) "synthetic-meeting" else "PRIVATE-MEETING-SENTINEL"
                 val meetings = CalendarMeetingFixture(meetings = listOf(meetingName))
                 val detail = MeetingDetailFixture(scheduledTime = "2026-11-05 14:00", actualTime = "", organizer = "synthetic-org", withScheduled = meetingFailure != "detail")
                 d.onClick(home.screen, workbench.workbenchTab) { push(workbench.screen) }
-                d.onClick(workbench.screen, workbench.calendarEntry!!) { push(calendar) }
-                d.onClick(calendar, calendar.root.children.first()) { push(meetings.screen) }
+                d.onClick(workbench.screen, workbench.calendarEntryGroup!!) { push(calendar.screen) }
+                d.onClick(calendar.screen, calendar.cell("5")!!) { push(meetings.screen) }
                 d.onScrollResult(meetings.screen, meetings.listContainer) {
                     val moved = meetings.appendNextMeetingPage()
                     if (meetingFailure == "missing") meetings.listContainer.children.clear()

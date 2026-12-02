@@ -276,20 +276,45 @@ object WeworkSelectorIds {
     const val CLOCK_ACTION_BUTTON = "wework.clock.action_button"
 
     /**
-     * 工作台「日历」入口（511）。
-     * **形态差异实测（2026-11-05，session21/uitree-workbench-real.xml）**：当前测试
-     * 企业（未认证）工作台**无「日历」入口**——内部管理区仅有 打卡/审批/汇报/会议室，
-     * 客户联系区与智能办公区亦无日历。此形态下 511 首步即如实 NODE_NOT_FOUND
-     * （fail-closed 设计预期，不虚构）；「打卡」入口（222 用 CLOCK_ENTRY）已实证存在。
+     * 工作台「日程」入口（511）。
+     * **2026-12-02 真机校准（Redmi K30 / 企微 5.0.13(84802)，证据
+     * local-private/evidence/2026-12-02/511-calendar/{facts,calendar-structure}.json）**：
+     * 工作台日程入口标签是「日程」（TextView mid1Txt，本身不可点，可点祖先=外层
+     * ViewGroup）；整个工作台**没有「日历」文本**——此前占位 text="日历" 恒不命中，
+     * 是 pA 批 511 回执 201001「未找到日历入口」的根因。2026-11-05 的
+     * 「未认证企业无日历入口」观察据此更正。
      */
     const val CALENDAR_ENTRY = "wework.workbench.calendar_entry"
 
-    /** 日历会议条目名称文本（511）。 */
+    /** 日历页标题「yyyy年M月」（511 页面身份锚点，2026-12-02 真机：TextView o64）。 */
+    const val CALENDAR_PAGE_TITLE = "wework.calendar.page_title"
+
+    /**
+     * 日历月网格（511 日期格定位，2026-12-02 真机：GridView l_8）。子节点=日期格
+     * RelativeLayout（可点），content-desc=日号（"2"）；**每月 1 号那格 desc 为「12月」**，
+     * 前月尾巴格（"29"、"30"）也在网格里——定位须以「M月」格为起点按序数取，不能按 desc 全局找。
+     * 网格可滚动（第五行折叠），27 日以后需先滚一屏。
+     */
+    const val CALENDAR_MONTH_GRID = "wework.calendar.month_grid"
+
+    /**
+     * 网格下方的选中日期头部容器（511 落点校验，2026-12-02 真机：RelativeLayout drx；
+     * 内含 TextView mme「12月2日 周三 (今天)」）。点击日期格后必须核对该文本含「M月D日」，
+     * 否则视为没落在日历页（真机实证：点「12」格曾被企微拉起 AiAssistantSceneMessageListActivity）。
+     */
+    const val CALENDAR_DAY_HEADER = "wework.calendar.day_header"
+
+    /**
+     * 日历当日列表条目名称文本（511）。2026-12-02 真机：TextView mme（窄列，长标题被截断为
+     * 「预定会议...」形态的提示行也用它）。**空态提示行文本恰为「预定会议...」，点击它打开
+     * CalendarCreateActivity（新建表单，可写）**——执行器按文本识别为空态、绝不点击。
+     */
     const val MEETING_LIST_ITEM = "wework.calendar.meeting_item"
 
     /**
-     * 日历会议列表滚动容器（511 分页读取）。
-     * **NOT_CALIBRATED（2026-11-04）**：resourceId 为占位，未经 D1 真机 dump 校准。
+     * 日历当日列表区域（511 分页读取）。2026-12-02 真机：ViewPager lwz
+     * （androidx.viewpager.widget.ViewPager，其内两个 RecyclerView 页同边界；空态两页都是提示行）。
+     * 会议行/详情页的真实形态仍 **NOT_CALIBRATED**（需受控会议日样本）。
      */
     const val CALENDAR_MEETING_LIST_CONTAINER = "wework.calendar.meeting_list_container"
 
@@ -844,15 +869,29 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
                 resourceId = "com.tencent.wework:id/clock_action_button",
                 className = TEXT_VIEW,
             ),
-            WeworkSelectorIds.CALENDAR_ENTRY to sel(text = "日历", className = TEXT_VIEW),
-            WeworkSelectorIds.MEETING_LIST_ITEM to sel(
-                resourceId = "com.tencent.wework:id/meeting_item_name",
+            // 2026-12-02 真机校准（Redmi K30 / 企微 5.0.13(84802)，证据
+            // local-private/evidence/2026-12-02/511-calendar/）：工作台入口标签「日程」；
+            // 日历页标题 o64；月网格 GridView l_8；选中日期头部 drx；当日列表 ViewPager lwz；条目文本 mme。
+            WeworkSelectorIds.CALENDAR_ENTRY to sel(text = "日程", className = TEXT_VIEW),
+            WeworkSelectorIds.CALENDAR_PAGE_TITLE to sel(
+                resourceId = "com.tencent.wework:id/o64",
                 className = TEXT_VIEW,
             ),
-            // 511 会议详情族（占位默认；真机校准后由外置规则配置覆盖，R1 同口径）
+            WeworkSelectorIds.CALENDAR_MONTH_GRID to sel(
+                resourceId = "com.tencent.wework:id/l_8",
+                className = "android.widget.GridView",
+            ),
+            WeworkSelectorIds.CALENDAR_DAY_HEADER to sel(
+                resourceId = "com.tencent.wework:id/drx",
+                className = "android.widget.RelativeLayout",
+            ),
+            WeworkSelectorIds.MEETING_LIST_ITEM to sel(
+                resourceId = "com.tencent.wework:id/mme",
+                className = TEXT_VIEW,
+            ),
             WeworkSelectorIds.CALENDAR_MEETING_LIST_CONTAINER to sel(
-                resourceId = "com.tencent.wework:id/meeting_list_container",
-                className = VIEW_GROUP_PLACEHOLDER,
+                resourceId = "com.tencent.wework:id/lwz",
+                className = "androidx.viewpager.widget.ViewPager",
             ),
             WeworkSelectorIds.MEETING_DETAIL_SCHEDULED_TIME to sel(
                 resourceId = "com.tencent.wework:id/meeting_detail_scheduled_time",

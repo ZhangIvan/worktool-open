@@ -12,6 +12,7 @@ import cn.worktool.open.feature.executor.fake.RecordingStructuredSink
 import cn.worktool.open.feature.executor.fake.VIEW_GROUP
 import cn.worktool.open.feature.executor.fake.TEXT_VIEW
 import cn.worktool.open.feature.executor.fake.fakeNode
+import cn.worktool.open.feature.executor.fixture.CalendarPageFixture
 import cn.worktool.open.feature.executor.fixture.HomeFixture
 import cn.worktool.open.feature.executor.fixture.MeetingDetailFixture
 import cn.worktool.open.feature.executor.fixture.WorkbenchFixture
@@ -52,25 +53,25 @@ class GroupInfoPagingRecoveryTest {
         private var vanished = false
 
         val container: FakeExecutorNode = fakeNode(
-            cls = VIEW_GROUP,
-            resId = "com.tencent.wework:id/meeting_list_container",
+            cls = "androidx.viewpager.widget.ViewPager",
+            resId = "com.tencent.wework:id/lwz",
             scrollable = true,
         )
 
-        private val listScreen = FakeScreen("calendar-meeting", fakeNode(cls = VIEW_GROUP) { add(container) })
+        /** 选中 11月5日 后的页面：真机骨架（标题 o64 + 网格 l_8 + 头部 drx/mme「11月5日」）+ 当日列表区。 */
+        private val listScreen = CalendarPageFixture(month = 11, day = 5, list = container, screenName = "calendar-meeting").screen
 
         init {
             val home = HomeFixture(conversations = listOf("synthetic-home"))
             val workbench = WorkbenchFixture(withCalendar = true)
             home.screen.root.children.last().add(workbench.workbenchTab)
-            val day = fakeNode(text = "5\u65e5", clickable = true)
-            val calendar = FakeScreen("calendar", fakeNode(cls = VIEW_GROUP) { add(day) })
+            val calendar = CalendarPageFixture(month = 11, day = 2, screenName = "calendar")
             val nodes = pageData.flatten().associateWith { meetingNode(it) }
             fake.apply {
                 show(home.screen)
                 onClick(home.screen, workbench.workbenchTab) { push(workbench.screen) }
-                onClick(workbench.screen, workbench.calendarEntry!!) { push(calendar) }
-                onClick(calendar, day) { push(listScreen) }
+                onClick(workbench.screen, workbench.calendarEntryGroup!!) { push(calendar.screen) }
+                onClick(calendar.screen, calendar.cell("5")!!) { push(listScreen) }
                 nodes.forEach { (name, node) -> onClick(listScreen, node) { push(detailScreen(name)) } }
                 onScrollResult(listScreen, container) {
                     val backward = actionLog.last().contains("BACKWARD")
@@ -92,7 +93,7 @@ class GroupInfoPagingRecoveryTest {
         }
 
         private fun meetingNode(name: String) = fakeNode(
-            text = name, resId = "com.tencent.wework:id/meeting_item_name",
+            text = name, resId = "com.tencent.wework:id/mme",
             cls = TEXT_VIEW, clickable = true,
         )
 

@@ -49,16 +49,15 @@ class QueryDetailScopeFixTest {
         } else {
             val workbench = WorkbenchFixture(withCalendar = true)
             home.screen.root.children.last().add(workbench.workbenchTab)
-            val day = fakeNode(text = "5\u65e5", clickable = true)
-            val calendar = FakeScreen("calendar", fakeNode(cls = VIEW_GROUP) { add(day) })
+            val calendar = CalendarPageFixture(month = 11, day = 2, screenName = "calendar")
             val meetings = CalendarMeetingFixture(listOf("same-name"))
             list = meetings.screen; container = meetings.listContainer
             d.onClick(home.screen, workbench.workbenchTab) { push(workbench.screen) }
-            d.onClick(workbench.screen, workbench.calendarEntry!!) { push(calendar) }
-            d.onClick(calendar, day) { push(list) }
+            d.onClick(workbench.screen, workbench.calendarEntryGroup!!) { push(calendar.screen) }
+            d.onClick(calendar.screen, calendar.cell("5")!!) { push(list) }
             intent = CommandIntent.GetMeetingInfo("2026-11-05")
         }
-        val itemId = if (type == 508) "group_list_item_name" else "meeting_item_name"
+        val itemId = if (type == 508) "group_list_item_name" else "mme"
         fun item(name: String) = fakeNode(text = name, resId = "com.tencent.wework:id/$itemId", cls = TEXT_VIEW, clickable = true)
         fun detail(owner: String, key: String): FakeScreen = if (type == 508) {
             val f = GroupDetailFixture(groupName = if(key == "detail-second") "second-name" else "same-name", owner = owner, announcement = "synthetic", members = listOf("synthetic-member"))
@@ -100,7 +99,7 @@ class QueryDetailScopeFixTest {
                 true
             } else {
                 if (mode == "missing-container") container.detachFromParent()
-                if (mode == "multiple-containers") list.root.add(fakeNode(resId = container.viewIdResourceName, cls = VIEW_GROUP))
+                if (mode == "multiple-containers") list.root.add(fakeNode(resId = container.viewIdResourceName, cls = container.className ?: VIEW_GROUP))
                 if (mode == "missing-item") first.detachFromParent()
                 false
             }

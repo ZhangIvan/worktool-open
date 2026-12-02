@@ -12,6 +12,7 @@ import cn.worktool.open.feature.executor.fake.RecordingStructuredSink
 import cn.worktool.open.feature.executor.fake.TEXT_VIEW
 import cn.worktool.open.feature.executor.fake.fakeNode
 import cn.worktool.open.feature.executor.fixture.CalendarMeetingFixture
+import cn.worktool.open.feature.executor.fixture.CalendarPageFixture
 import cn.worktool.open.feature.executor.fixture.ChatFixture
 import cn.worktool.open.feature.executor.fake.FakeScreen
 import cn.worktool.open.feature.executor.fixture.GroupDetailFixture
@@ -310,24 +311,20 @@ class GroupInfoQueryExecutorsTest {
         val home = HomeFixture(conversations = listOf("工作群"))
         val workbench = WorkbenchFixture(withCalendar = true)
         home.screen.root.children.last().add(workbench.workbenchTab)
-        // 日历页：日期格 + 会议列表
-        val calendarScreen = FakeScreen(
-            name = "calendar",
-            root = fakeNode(cls = cn.worktool.open.feature.executor.fake.VIEW_GROUP) {
-                add(fakeNode(text = "5日", cls = TEXT_VIEW, clickable = true))
-            },
-        )
+        // 日历页（入口落点，2026-12-02 真机骨架）：标题 + 月网格；头部还是别的日子
+        val calendarPage = CalendarPageFixture(month = 11, day = 2, screenName = "calendar")
+        // 点「5」格后：同一骨架 + 「11月5日」头部 + 当日列表区
         val meetingPage = CalendarMeetingFixture(
             meetings = meetings,
             pages = (listOf(meetings) + nextPages).takeIf { nextPages.isNotEmpty() },
+            month = 11,
+            day = 5,
         )
         val driver = FakeUiDriver(clock).apply {
             show(home.screen)
             onClick(home.screen, workbench.workbenchTab) { push(workbench.screen) }
-            workbench.calendarEntry?.let { onClick(workbench.screen, it) { push(calendarScreen) } }
-            calendarScreen.root.children.first { it.textValue == "5日" }.let { cell ->
-                onClick(calendarScreen, cell) { push(meetingPage.screen) }
-            }
+            onClick(workbench.screen, workbench.calendarEntryGroup!!) { push(calendarPage.screen) }
+            onClick(calendarPage.screen, calendarPage.cell("5")!!) { push(meetingPage.screen) }
             onScrollResult(meetingPage.screen, meetingPage.listContainer) { meetingPage.appendNextMeetingPage() }
             (listOf(meetings) + nextPages).flatten().forEach { name ->
                 meetingPage.meetingNodes[name]?.let { node ->

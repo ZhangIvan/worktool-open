@@ -531,7 +531,7 @@ class StorageCleanFixture(withClean: Boolean = true, withConfirm: Boolean = true
     )
 }
 
-/** 工作台页（222/511/239 入口）：打卡/日历/客户群入口。 */
+/** 工作台页（222/511/239 入口）：打卡/日程/客户群入口。 */
 class WorkbenchFixture(
     withClock: Boolean = true,
     withCalendar: Boolean = false,
@@ -539,8 +539,19 @@ class WorkbenchFixture(
 ) {
     val clockEntry: FakeExecutorNode? =
         if (withClock) fakeNode(text = "打卡", cls = TEXT_VIEW, clickable = true) else null
+
+    /**
+     * 「日程」入口标签（2026-12-02 真机：TextView mid1Txt 本身不可点，可点的是外层 ViewGroup——
+     * 整个工作台没有「日历」文本）。跳转注册在 [calendarEntryGroup] 上。
+     */
     val calendarEntry: FakeExecutorNode? =
-        if (withCalendar) fakeNode(text = "日历", cls = TEXT_VIEW, clickable = true) else null
+        if (withCalendar) fakeNode(text = "日程", resId = "com.tencent.wework:id/mid1Txt", cls = TEXT_VIEW) else null
+
+    /** 「日程」入口的可点容器（511 经最近可点祖先点击）。 */
+    val calendarEntryGroup: FakeExecutorNode? = calendarEntry?.let { entry ->
+        fakeNode(cls = VIEW_GROUP, clickable = true) { add(entry) }
+    }
+
     val customerGroupEntry: FakeExecutorNode? =
         if (withCustomerGroup) fakeNode(text = "客户群", cls = TEXT_VIEW, clickable = true) else null
 
@@ -550,7 +561,7 @@ class WorkbenchFixture(
         name = "workbench",
         root = fakeNode(cls = VIEW_GROUP) {
             clockEntry?.let { add(it) }
-            calendarEntry?.let { add(it) }
+            calendarEntryGroup?.let { add(it) }
             customerGroupEntry?.let { add(it) }
         },
     )
@@ -593,9 +604,70 @@ class ClockPageFixture(
 }
 
 /**
- * 日历会议页（511）：日期格（测试侧拼装）+ 会议列表（分页懒加载容器，滚动经
- * [appendNextMeetingPage] 追加下一页）。详情页导航闭包由测试 driver 装配侧注册
- * （onClick 需 FakeUiDriver；详情屏用 [MeetingDetailFixture]）。
+ * 日历页骨架（511，2026-12-02 真机形态，证据 local-private/evidence/2026-12-02/511-calendar/）：
+ * 标题 o64「yyyy年M月」+ 月网格 GridView l_8（日期格=RelativeLayout，可点，content-desc=日号，
+ * 每月 1 号那格是「M月」；可带折叠区格子）+ 选中日期头部 drx>mme「M月D日 周X」+ 可选的当日列表区。
+ */
+class CalendarPageFixture(
+    val month: Int,
+    val day: Int,
+    year: Int = 2026,
+    /** 可见格子的 content-desc（缺省：前月尾巴 29/30 + 「M月」+ 2..26，与真机 12 月首屏同形）。 */
+    visibleDescs: List<String> = listOf("29", "30", "${month}月") + (2..26).map(Int::toString),
+    /** 折叠区格子（网格 FORWARD 滚动后由测试经 [revealHiddenCells] 追加）。 */
+    hiddenDescs: List<String> = emptyList(),
+    /** 当日列表区（[CalendarMeetingFixture.listContainer] 或空态）；null=没有列表区。 */
+    list: FakeExecutorNode? = null,
+    headerText: String? = "${month}月${day}日",
+    screenName: String = "calendar",
+) {
+    val monthTitle: FakeExecutorNode =
+        fakeNode(text = "${year}年${month}月", resId = "com.tencent.wework:id/o64", cls = TEXT_VIEW)
+
+    val visibleCells: List<FakeExecutorNode> =
+        visibleDescs.map { fakeNode(cls = RELATIVE_LAYOUT, contentDesc = it, clickable = true) }
+
+    val hiddenCells: List<FakeExecutorNode> =
+        hiddenDescs.map { fakeNode(cls = RELATIVE_LAYOUT, contentDesc = it, clickable = true) }
+
+    val monthGrid: FakeExecutorNode = fakeNode(
+        cls = "android.widget.GridView",
+        resId = "com.tencent.wework:id/l_8",
+        scrollable = true,
+    ) {
+        visibleCells.forEach { add(it) }
+    }
+
+    val dayHeader: FakeExecutorNode = fakeNode(cls = RELATIVE_LAYOUT, resId = "com.tencent.wework:id/drx") {
+        add(fakeNode(text = headerText, resId = "com.tencent.wework:id/mme", cls = TEXT_VIEW))
+    }
+
+    val root: FakeExecutorNode = fakeNode(cls = VIEW_GROUP) {
+        add(monthTitle)
+        add(monthGrid)
+        add(dayHeader)
+        list?.let { add(it) }
+    }
+
+    val screen: FakeScreen = FakeScreen(screenName, root)
+
+    /** 折叠区滚出（测试在 onScroll 效果里调用）。 */
+    fun revealHiddenCells() {
+        hiddenCells.forEach { monthGrid.add(it) }
+    }
+
+    fun cell(desc: String): FakeExecutorNode? =
+        (visibleCells + hiddenCells).firstOrNull { it.contentDescription == desc }
+
+    companion object {
+        private const val RELATIVE_LAYOUT = "android.widget.RelativeLayout"
+    }
+}
+
+/**
+ * 日历当日会议列表页（511）：[CalendarPageFixture] 骨架 + 当日列表 ViewPager lwz（分页懒加载容器，
+ * 滚动经 [appendNextMeetingPage] 追加下一页；条目文本 mme）。详情页导航闭包由测试 driver 装配侧注册
+ * （onClick 需 FakeUiDriver；详情屏用 [MeetingDetailFixture]）。空态见 [emptyStateRow]。
  */
 class CalendarMeetingFixture(
     /** 首屏会议条目（兼容旧单页形态）。 */
@@ -603,6 +675,8 @@ class CalendarMeetingFixture(
     withList: Boolean = true,
     /** 滚动分页数据（null=单页；首屏=第 1 页）。 */
     pages: List<List<String>>? = null,
+    month: Int = 11,
+    day: Int = 5,
 ) {
     private val pageData: List<List<String>> = if (withList) {
         pages ?: listOf(meetings)
@@ -614,17 +688,20 @@ class CalendarMeetingFixture(
 
     /** 会议名 → 条目节点（可点击=详情导航生效锚点；511 逐会进详情）。 */
     val meetingNodes: Map<String, FakeExecutorNode> = pageData.flatten().associateWith {
-        fakeNode(text = it, resId = "com.tencent.wework:id/meeting_item_name", cls = TEXT_VIEW, clickable = true)
+        fakeNode(text = it, resId = "com.tencent.wework:id/mme", cls = TEXT_VIEW, clickable = true)
     }
 
-    /** 会议列表滚动容器（CALENDAR_MEETING_LIST_CONTAINER 选择器锚点）。 */
+    /** 会议列表滚动容器（CALENDAR_MEETING_LIST_CONTAINER 选择器锚点；真机=ViewPager lwz）。 */
     val listContainer: FakeExecutorNode = fakeNode(
-        cls = VIEW_GROUP,
-        resId = "com.tencent.wework:id/meeting_list_container",
+        cls = "androidx.viewpager.widget.ViewPager",
+        resId = "com.tencent.wework:id/lwz",
         scrollable = true,
     ) {
         pageData.firstOrNull()?.forEach { name -> add(meetingNodes.getValue(name)) }
     }
+
+    /** 页面骨架：标题 + 网格 + 「M月D日」头部 + 列表区。 */
+    val page: CalendarPageFixture = CalendarPageFixture(month = month, day = day, list = listContainer, screenName = "calendar-meeting")
 
     /** 滚动追加下一页会议（页耗尽返回 false → 分页读取判「无新增」收敛）。 */
     fun appendNextMeetingPage(): Boolean {
@@ -637,12 +714,17 @@ class CalendarMeetingFixture(
     /** 当前容器内全部会议名（断言用）。 */
     fun meetingNames(): List<String?> = listContainer.children.map { it.textValue }
 
-    val screen: FakeScreen = FakeScreen(
-        name = "calendar-meeting",
-        root = fakeNode(cls = VIEW_GROUP) {
-            add(listContainer)
-        },
-    )
+    val screen: FakeScreen get() = page.screen
+
+    companion object {
+        /**
+         * 空态提示行（2026-12-02 真机：列表区两页各一行「预定会议...」，文本节点 mme 不可点、
+         * 外层行 RelativeLayout 可点——点开是 CalendarCreateActivity 新建表单）。测试用它证明执行器绝不点击。
+         */
+        fun emptyStateRow(): FakeExecutorNode = fakeNode(cls = "android.widget.RelativeLayout", clickable = true) {
+            add(fakeNode(text = "预定会议...", resId = "com.tencent.wework:id/mme", cls = TEXT_VIEW))
+        }
+    }
 }
 
 /**
