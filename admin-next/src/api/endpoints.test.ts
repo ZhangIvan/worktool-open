@@ -20,6 +20,18 @@ import {
   putQueryRetentionSettings,
   reconcileConfigDomain,
   whitelistOp,
+  deleteRobotBinding,
+  getCommandDetail,
+  getFileDomains,
+  getRobotOpenAPITokens,
+  getRobots,
+  issueRobotOpenAPIToken,
+  putDeviceRuntimeWindow,
+  putFileDomains,
+  putRobotBinding,
+  reconcileDeviceRuntimeWindow,
+  registerRobot,
+  revokeRobotOpenAPITokens,
 } from './endpoints'
 
 const apiMock = vi.mocked(api)
@@ -245,5 +257,68 @@ describe('设置面端点契约(whitelist / event-callbacks / breaker / query-re
       expect(r.runtimeStatus).toBe('applied')
       expect(apiMock).toHaveBeenLastCalledWith(`/api/v1/admin/settings/${domain}/reconcile`, { method: 'POST' })
     }
+  })
+describe('设备面/机器人注册表/机器人令牌/运行时段收敛:请求形状', () => {
+  it('getRobots / registerRobot / putRobotBinding / deleteRobotBinding', async () => {
+    apiMock.mockResolvedValueOnce({ enabled: true, robots: [], count: 0 })
+    await getRobots()
+    expect(apiMock).toHaveBeenLastCalledWith('/api/v1/admin/robots')
+
+    apiMock.mockResolvedValueOnce({ robotId: 'bot-1', createdMs: 1 })
+    await registerRobot('bot-1')
+    expect(apiMock).toHaveBeenLastCalledWith('/api/v1/admin/robots', {
+      method: 'POST',
+      body: { robotId: 'bot-1' },
+    })
+
+    apiMock.mockResolvedValueOnce({ robotId: 'bot-1', deviceId: 'dev-1', changed: true })
+    await putRobotBinding('bot-1', { deviceId: 'dev-1' })
+    expect(apiMock).toHaveBeenLastCalledWith('/api/v1/admin/robots/bot-1/binding', {
+      method: 'POST',
+      body: { deviceId: 'dev-1' },
+    })
+
+    apiMock.mockResolvedValueOnce({ robotId: 'bot-1', deviceId: '', changed: true })
+    await deleteRobotBinding('bot-1')
+    expect(apiMock).toHaveBeenLastCalledWith('/api/v1/admin/robots/bot-1/binding', { method: 'DELETE' })
+  })
+
+  it('getRobotOpenAPITokens / issueRobotOpenAPIToken / revokeRobotOpenAPITokens', async () => {
+    apiMock.mockResolvedValueOnce({ robotId: 'bot-1', tokens: [], count: 0 })
+    await getRobotOpenAPITokens('bot-1')
+    expect(apiMock).toHaveBeenLastCalledWith('/api/v1/admin/robots/bot-1/openapi-tokens')
+
+    apiMock.mockResolvedValueOnce({ token: 'tok-sample-1', robotId: 'bot-1', tenant: 'default', scope: 'robot' })
+    await issueRobotOpenAPIToken('bot-1')
+    expect(apiMock).toHaveBeenLastCalledWith('/api/v1/admin/robots/bot-1/openapi-tokens', {
+      method: 'POST',
+      body: undefined,
+    })
+
+    apiMock.mockResolvedValueOnce({ token: 'tok-sample-2', robotId: 'bot-1', tenant: 't1', scope: 'robot' })
+    await issueRobotOpenAPIToken('bot-1', { tenant: 't1' })
+    expect(apiMock).toHaveBeenLastCalledWith('/api/v1/admin/robots/bot-1/openapi-tokens', {
+      method: 'POST',
+      body: { tenant: 't1' },
+    })
+
+    apiMock.mockResolvedValueOnce({ robotId: 'bot-1', revoked: 2 })
+    await revokeRobotOpenAPITokens('bot-1')
+    expect(apiMock).toHaveBeenLastCalledWith('/api/v1/admin/robots/bot-1/openapi-tokens', { method: 'DELETE' })
+  })
+
+  it('putDeviceRuntimeWindow / reconcileDeviceRuntimeWindow', async () => {
+    apiMock.mockResolvedValueOnce({ applied: true })
+    await putDeviceRuntimeWindow('dev-1', { enabled: true, startMinute: 480, endMinute: 1080 })
+    expect(apiMock).toHaveBeenLastCalledWith('/api/v1/admin/settings/device/dev-1/runtime-window', {
+      method: 'PUT',
+      body: { enabled: true, startMinute: 480, endMinute: 1080 },
+    })
+
+    apiMock.mockResolvedValueOnce({ domain: 'device.dev-1.runtime_window', dispatched: true, commandType: 601 })
+    await reconcileDeviceRuntimeWindow('dev-1')
+    expect(apiMock).toHaveBeenLastCalledWith('/api/v1/admin/settings/device.dev-1.runtime_window/reconcile', {
+      method: 'POST',
+    })
   })
 })
