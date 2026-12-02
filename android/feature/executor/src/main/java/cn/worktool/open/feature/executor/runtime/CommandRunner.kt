@@ -175,11 +175,19 @@ class CommandRunner(
         // 2026-11-29/30 真机：502/507（底部「通讯录」Tab 切换）同样在切换动画期被守卫拒（201099：502 三发两败、507 两连拒，
         // 证据 local-private/evidence/2026-11-29/device-acceptance/probe-rest*）——与 503/506 一并 opt-in。
         // 独立审计更正：此前「502 不开、真机可过」的说法不成立——阻塞点只是测试把睡眠计数写死，不是协议不变量。
+        // 2026-12-02 真机（产品变体并装、回环 TLS）：511 点工作台「日程」进入 CalendarActivity 是整页 Activity 切换，
+        // 守卫在切换动画期双读观测抛 WINDOW_CONTEXT_CHANGED 黏性毒化整发（201099，证据
+        // local-private/evidence/2026-12-02/511-calendar/product-e2e/run5）——同样 opt-in 导航沉降。
         if (plan.commandType == cn.worktool.open.core.protocol.MessageTypes.GET_MY_INFO ||
             plan.commandType == cn.worktool.open.core.protocol.MessageTypes.GET_CORP_LIST ||
             plan.commandType == cn.worktool.open.core.protocol.MessageTypes.GET_FRIEND_INFO ||
-            plan.commandType == cn.worktool.open.core.protocol.MessageTypes.GET_ALL_FRIEND_INFO) {
+            plan.commandType == cn.worktool.open.core.protocol.MessageTypes.GET_ALL_FRIEND_INFO ||
+            plan.commandType == cn.worktool.open.feature.executor.intent.ExtendedCommandTypes.GET_MEETING_INFO) {
             queryDriver?.prepareProfileNavigation()
+        }
+        if (plan.commandType == cn.worktool.open.feature.executor.intent.ExtendedCommandTypes.GET_MEETING_INFO) {
+            // 2026-12-02 真机：日期格点击后头部/当日列表刷新超过默认 750ms，守卫双读夹在刷新中间即黏性拒整发——按执行放宽落定。
+            queryDriver?.prepareNavigationSettle(QueryWindowGuard.CALENDAR_NAVIGATION_SETTLE_MS)
         }
         if (intent.commandType == cn.worktool.open.core.protocol.MessageTypes.GET_ALL_GROUP_INFO) {
             queryDriver?.prepareMinimumActionSpacing()

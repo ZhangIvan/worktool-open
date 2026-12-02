@@ -269,6 +269,13 @@ object WeworkSelectorIds {
     /** 主界面底部「工作台」Tab（222/511 入口）。 */
     const val WORKBENCH_TAB = "wework.nav.workbench_tab"
 
+    /**
+     * 工作台页的纵向懒加载列表（222/511 入口查找前可滚动）。2026-12-02 真机（RIG78 / 企微 5.0.13）：
+     * RecyclerView l_8 [0,227][1080,2201]；顶部「AI 开放能力升级」横幅出现时「日程」入口被挤到折叠区，
+     * 懒加载列表里折叠区条目**不在无障碍树中**——必须先有界滚动再找入口。
+     */
+    const val WORKBENCH_LIST = "wework.nav.workbench_list"
+
     /** 工作台「打卡」入口（222）。 */
     const val CLOCK_ENTRY = "wework.workbench.clock_entry"
 
@@ -864,6 +871,10 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
             WeworkSelectorIds.ADD_FRIEND_ENTRY to sel(text = "添加朋友", className = TEXT_VIEW),
             WeworkSelectorIds.ADD_FRIEND_SEND_BUTTON to sel(text = "发送", className = TEXT_VIEW),
             WeworkSelectorIds.WORKBENCH_TAB to sel(text = "工作台", className = TEXT_VIEW),
+            WeworkSelectorIds.WORKBENCH_LIST to sel(
+                resourceId = "com.tencent.wework:id/l_8",
+                className = "androidx.recyclerview.widget.RecyclerView",
+            ),
             WeworkSelectorIds.CLOCK_ENTRY to sel(text = "打卡", className = TEXT_VIEW),
             WeworkSelectorIds.CLOCK_ACTION_BUTTON to sel(
                 resourceId = "com.tencent.wework:id/clock_action_button",

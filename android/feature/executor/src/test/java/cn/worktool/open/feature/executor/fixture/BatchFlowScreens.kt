@@ -557,13 +557,20 @@ class WorkbenchFixture(
 
     val workbenchTab: FakeExecutorNode = fakeNode(text = "工作台", cls = TEXT_VIEW, clickable = true)
 
+    /** 工作台纵向懒加载列表（真机 RecyclerView l_8 [0,227][1080,2201]；入口挂在它里面，折叠区条目不在树上）。 */
+    val workbenchList: FakeExecutorNode = fakeNode(
+        cls = "androidx.recyclerview.widget.RecyclerView",
+        resId = "com.tencent.wework:id/l_8",
+        scrollable = true,
+    ) {
+        clockEntry?.let { add(it) }
+        calendarEntryGroup?.let { add(it) }
+        customerGroupEntry?.let { add(it) }
+    }
+
     val screen: FakeScreen = FakeScreen(
         name = "workbench",
-        root = fakeNode(cls = VIEW_GROUP) {
-            clockEntry?.let { add(it) }
-            calendarEntryGroup?.let { add(it) }
-            customerGroupEntry?.let { add(it) }
-        },
+        root = fakeNode(cls = VIEW_GROUP) { add(workbenchList) },
     )
 }
 
@@ -618,7 +625,9 @@ class CalendarPageFixture(
     hiddenDescs: List<String> = emptyList(),
     /** 当日列表区（[CalendarMeetingFixture.listContainer] 或空态）；null=没有列表区。 */
     list: FakeExecutorNode? = null,
-    headerText: String? = "${month}月${day}日",
+    headerText: String = "${month}月${day}日",
+    weekday: String = "周四",
+    isToday: Boolean = false,
     screenName: String = "calendar",
 ) {
     val monthTitle: FakeExecutorNode =
@@ -639,7 +648,8 @@ class CalendarPageFixture(
     }
 
     val dayHeader: FakeExecutorNode = fakeNode(cls = RELATIVE_LAYOUT, resId = "com.tencent.wework:id/drx") {
-        add(fakeNode(text = headerText, resId = "com.tencent.wework:id/mme", cls = TEXT_VIEW))
+        // 真机头部格式：「12月4日 周五」/「12月2日 周三 (今天)」——日期后带星期（当天再加「(今天)」）
+        add(fakeNode(text = headerText + " " + weekday + if (isToday) " (今天)" else "", resId = "com.tencent.wework:id/mme", cls = TEXT_VIEW))
     }
 
     val root: FakeExecutorNode = fakeNode(cls = VIEW_GROUP) {

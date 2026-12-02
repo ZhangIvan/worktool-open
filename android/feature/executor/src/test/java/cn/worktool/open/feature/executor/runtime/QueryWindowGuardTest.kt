@@ -309,6 +309,26 @@ class QueryWindowGuardTest {
         assertEquals(listOf(QueryWindowGuard.NAVIGATION_SETTLE_MS), waits); assertEquals(1, original.actions)
     }
 
+    @Test fun calendarRunnerSettlesLongerAfterNavigationAndStillSeesTheSettledPage() {
+        // 2026-12-02 真机：511 点日期格后头部/列表刷新长于默认 750ms；按执行放宽落定，其他查询不变。
+        val w = World(); val original = w.root; val waits = mutableListOf<Long>()
+        original.effect = { w.trusted = false; true }
+        w.onSleep = { ms -> waits += ms; w.window = 2; w.root = Node("settled"); w.trusted = true }
+        val report = run(511, FactoryDriver(w)) { d ->
+            assertTrue(d.click(d.currentRoot()!!))
+            assertEquals("settled", d.currentRoot()!!.text)
+            StepOutcome.Success
+        }
+        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(listOf(QueryWindowGuard.CALENDAR_NAVIGATION_SETTLE_MS), waits); assertEquals(1, original.actions)
+        // 默认落定仍是 750：503 不受影响
+        val other = World(); val otherWaits = mutableListOf<Long>()
+        other.root.effect = { other.trusted = false; true }
+        other.onSleep = { otherWaits += it; other.window = 2; other.root = Node("settled"); other.trusted = true }
+        assertEquals(ExecutionStatus.SUCCEEDED, run(503, FactoryDriver(other)) { it.click(it.currentRoot()!!); StepOutcome.Success }.status)
+        assertEquals(listOf(QueryWindowGuard.NAVIGATION_SETTLE_MS), otherWaits)
+    }
+
     @Test fun profileBackWaitsOnceAndOtherQueriesKeepImmediateChecks() {
         val w = World(); val waits = mutableListOf<Long>()
         w.backEffect = { w.trusted = false; true }

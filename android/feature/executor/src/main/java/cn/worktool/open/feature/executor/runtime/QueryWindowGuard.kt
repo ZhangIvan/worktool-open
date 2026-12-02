@@ -71,8 +71,23 @@ class QueryWindowGuard(
     private fun settleNavigation() {
         if (!profileNavigation) return
         if (Thread.currentThread().isInterrupted) reject(QueryWindowRejection.NAVIGATION_INTERRUPTED)
-        safely(QueryWindowRejection.NAVIGATION_WAIT_FAILED) { timing.sleep(NAVIGATION_SETTLE_MS) }
+        safely(QueryWindowRejection.NAVIGATION_WAIT_FAILED) { timing.sleep(navigationSettleMs ?: NAVIGATION_SETTLE_MS) }
         if (Thread.currentThread().isInterrupted) reject(QueryWindowRejection.NAVIGATION_INTERRUPTED)
+    }
+
+    private var navigationSettleMs: Long? = null
+
+    /**
+     * 按执行覆盖导航落定时长（同时开启 [prepareProfileNavigation] 的落定语义）。2026-12-02 真机（产品变体）：
+     * 511 点日期格后头部与当日列表在默认 750ms 之后仍在刷新，双读观测夹在刷新中间即抛 WINDOW_CONTEXT_CHANGED
+     * 黏性毒化整发（12-03/12-05 四发皆拒，当天格无刷新则过）；502/503 的 750ms 配速契约不动。须在首次观测前设置。
+     */
+    internal fun prepareNavigationSettle(ms: Long): QueryWindowGuard {
+        check(!closed && !rejected && stageWindow == null && lastRoot == null)
+        require(ms > 0) { "navigation settle must be positive" }
+        profileNavigation = true
+        navigationSettleMs = ms
+        return this
     }
 
     fun close() { closed = true }
@@ -226,5 +241,8 @@ class QueryWindowGuard(
     companion object {
         /** 导航后的落定等待（窗口切换动画期观测会以 WINDOW_* 拒绝整发）。502 的动作配速是 800+抖动，本值避开 800。 */
         const val NAVIGATION_SETTLE_MS = 750L
+
+        /** 511 专用导航落定（日期格点击后头部/列表刷新长于默认；见 [prepareNavigationSettle]）。 */
+        const val CALENDAR_NAVIGATION_SETTLE_MS = 3_000L
     }
 }

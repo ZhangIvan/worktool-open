@@ -40,18 +40,23 @@ class MeetingCalendarCalibrationTest {
 
     private val timeouts = StepTimeouts(awaitNodeMs = 300, pollMs = 100)
 
-    /** 首页 → 工作台（「日程」入口）→ [calendarPage]；[onCell] 注册日期格点击后的页面。 */
+    /** 首页 → 工作台（「日程」入口）→ [calendarPage]；[onCell]（尾随 lambda）注册日期格点击后的页面；[onWorkbench] 可自定义工作台侧。 */
     private fun world(
         calendarPage: CalendarPageFixture,
+        workbench: WorkbenchFixture = WorkbenchFixture(withCalendar = true),
+        onWorkbench: (FakeUiDriver.(WorkbenchFixture, FakeScreen) -> Unit)? = null,
         onCell: FakeUiDriver.(CalendarPageFixture) -> Unit = {},
     ): FakeUiDriver {
         val home = HomeFixture(conversations = listOf("synthetic-home"))
-        val workbench = WorkbenchFixture(withCalendar = true)
         home.screen.root.children.last().add(workbench.workbenchTab)
         return FakeUiDriver(FakeClock()).apply {
             show(home.screen)
             onClick(home.screen, workbench.workbenchTab) { push(workbench.screen) }
-            onClick(workbench.screen, workbench.calendarEntryGroup!!) { push(calendarPage.screen) }
+            if (onWorkbench != null) {
+                onWorkbench(this, workbench, calendarPage.screen)
+            } else {
+                onClick(workbench.screen, workbench.calendarEntryGroup!!) { push(calendarPage.screen) }
+            }
             onCell(calendarPage)
         }
     }
@@ -80,6 +85,42 @@ class MeetingCalendarCalibrationTest {
         assertEquals("calendar-meeting", driver.current?.name)
         assertTrue("应点可点容器 RelativeLayout", driver.actionLog.any { it.startsWith("click(android.widget.RelativeLayout") })
         assertFalse("不可点的「日程」标签本身不应被点", driver.actionLog.any { it.contains("mid1Txt") })
+    }
+
+    @Test
+    fun `511入口-日程被横幅挤到折叠区-有界滚动工作台列表后找到并进入`() {
+        // 真机 2026-12-02 晚：工作台顶部出现「AI 开放能力升级」横幅，「日程」掉到折叠区；懒加载列表里折叠区条目不在树上
+        val emptyDay = CalendarMeetingFixture(emptyList(), month = 11, day = 5)
+        val wb = WorkbenchFixture(withCalendar = true)
+        val group = wb.calendarEntryGroup!!
+        group.detachFromParent()
+        var scrolls = 0
+        val driver = world(CalendarPageFixture(month = 11, day = 2, screenName = "calendar"), workbench = wb, onWorkbench = { w, cal ->
+            onClick(w.screen, group) { push(cal) }
+            onScroll(w.screen, w.workbenchList) { scrolls++; if (scrolls == 2) w.workbenchList.add(group) } // 第二屏才滚出来
+        }) { page -> onClick(page.screen, page.cell("5")!!) { push(emptyDay.screen) } }
+        val (report, _) = run(driver, "2026-11-05")
+        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(2, scrolls)
+    }
+
+    @Test
+    fun `511入口-滚动三次仍无日程入口-NODE_NOT_FOUND不点任何东西`() {
+        val wb = WorkbenchFixture(withCalendar = true)
+        wb.calendarEntryGroup!!.detachFromParent()
+        var scrolls = 0
+        var clicks = 0
+        val driver = world(CalendarPageFixture(month = 11, day = 2, screenName = "calendar"), workbench = wb, onWorkbench = { w, _ ->
+            onScroll(w.screen, w.workbenchList) { scrolls++ }
+            onClick(w.screen, w.clockEntry!!) { clicks++ }
+        })
+        val (report, sink) = run(driver, "2026-11-05")
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
+        assertTrue(report.errorReason.orEmpty().contains("3 次有界滚动"))
+        assertEquals(3, scrolls)
+        assertEquals(0, clicks)
+        assertTrue(sink.results.isEmpty())
     }
 
     @Test

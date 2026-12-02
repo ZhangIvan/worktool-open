@@ -268,11 +268,10 @@ class GetMeetingInfoExecutor(
 
     private fun openCalendarStep(): PlanStep = PlanStep(
         id = "open-calendar",
-        description = "点工作台「日程」入口（经最近可点祖先）并确认日历页标题出现",
+        description = "在工作台列表找到「日程」入口（折叠区则有界滚动 ≤$MAX_ENTRY_SCROLLS 次），经最近可点祖先点击并确认日历页标题",
     ) { driver ->
-        val entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "「日程」入口") { root ->
-            rules.find(root, WeworkSelectorIds.CALENDAR_ENTRY)
-        } ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "未找到日程入口（工作台「日程」）")
+        val entry = awaitCalendarEntry(driver)
+            ?: return@PlanStep StepOutcome.Failure(ExecutorErrorCodes.NODE_NOT_FOUND, "未找到日程入口（工作台「日程」，含 $MAX_ENTRY_SCROLLS 次有界滚动）")
         val clicked = CommonSteps.clickViaAncestor(driver, entry, "「日程」入口")
         if (clicked !is StepOutcome.Success) return@PlanStep clicked
         driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "日历页标题") { root ->
@@ -282,6 +281,25 @@ class GetMeetingInfoExecutor(
             "点击日程入口后日历页未出现（标题「yyyy年M月」缺失）",
         )
         StepOutcome.Success
+    }
+
+    /**
+     * 工作台是懒加载 RecyclerView（2026-12-02 真机：顶部横幅把「日程」挤到折叠区时，条目不在无障碍树里）：
+     * 先在当前屏找入口，找不到就把唯一可滚动的工作台列表向前滚一屏再找，最多 [MAX_ENTRY_SCROLLS] 次；
+     * 列表不唯一/滚动被拒/用尽则返回 null（调用方如实失败）。
+     */
+    private fun awaitCalendarEntry(driver: UiDriver): UiNode? {
+        repeat(MAX_ENTRY_SCROLLS + 1) { attempt ->
+            driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "「日程」入口") { root ->
+                rules.find(root, WeworkSelectorIds.CALENDAR_ENTRY)
+            }?.let { return it }
+            if (attempt == MAX_ENTRY_SCROLLS) return null
+            val list = driver.currentRoot()?.let { root ->
+                rules.findAll(root, WeworkSelectorIds.WORKBENCH_LIST).filter { it.isScrollable }.singleOrNull()
+            } ?: return null
+            if (!driver.scroll(list, ScrollDirection.FORWARD)) return null
+        }
+        return null
     }
 
     private fun clickDateCellStep(date: String): PlanStep = PlanStep(
@@ -298,7 +316,12 @@ class GetMeetingInfoExecutor(
         )
         val clicked = CommonSteps.clickOrReject(driver, cell, "「$label」日期格")
         if (clicked !is StepOutcome.Success) return@PlanStep clicked
-        val landed = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "选中日期头部 $label") { root ->
+        // 2026-12-02 真机：日期格点击后头部/当日列表刷新会撞上查询守卫的双读观测（WINDOW_CONTEXT_CHANGED 黏性毒化整发）；
+        // 守卫侧已对 511 放宽导航落定（QueryWindowGuard.CALENDAR_NAVIGATION_SETTLE_MS），这里再留一小段缓冲。
+        driver.sleep(POST_TAP_SETTLE_MS)
+        // 2026-12-02 真机：查询窗口守卫下每次属性读取都是一次重新观测，整树 find 一遍要数秒；点格子后首次观测
+        // 常仍是旧头部，默认 5s 上限等不到第二次观测——落点校验单独给更宽的有界上限（Fake 时钟下测试不受影响）。
+        val landed = driver.awaitNode(maxOf(timeouts.awaitNodeMs, LANDING_AWAIT_MS), timeouts.pollMs, "选中日期头部 $label") { root ->
             if (onCalendarPage(root) && dayHeaderText(root)?.contains(label) == true) root else null
         }
         if (landed == null) {
@@ -346,7 +369,7 @@ class GetMeetingInfoExecutor(
     /** 选中日期头部文本（drx 内第一个形如「M月D日」的文本；缺失返回 null）。 */
     private fun dayHeaderText(root: UiNode): String? {
         val header = rules.find(root, WeworkSelectorIds.CALENDAR_DAY_HEADER) ?: return null
-        return firstTextMatching(header) { DAY_HEADER.matches(it) }
+        return firstTextMatching(header) { DAY_HEADER.containsMatchIn(it) } // 真机「12月4日 周五 (今天)」：部分匹配
     }
 
     private fun firstTextMatching(node: UiNode, pred: (String) -> Boolean): String? {
@@ -525,6 +548,15 @@ class GetMeetingInfoExecutor(
     private companion object {
         /** 翻页护栏（单日会议量小；507/508 全量=50，此处 10 足够）。 */
         const val MAX_PAGES = 10
+
+        /** 工作台列表找「日程」入口的有界滚动次数（真机横幅把入口挤下一屏；≤3 与 219 群管理行同口径）。 */
+        const val MAX_ENTRY_SCROLLS = 3
+
+        /** 点击日期格后落点校验的最长等待（守卫下整树观测慢，2026-12-02 真机 5s 不够；仍有界）。 */
+        const val LANDING_AWAIT_MS = 20_000L
+
+        /** 点击日期格后的额外缓冲（守卫导航落定之外；见 clickDateCellStep 注释）。 */
+        const val POST_TAP_SETTLE_MS = 2_000L
 
         /** 空态提示行（2026-12-02 真机原文「预定会议...」，ASCII 三个点）。 */
         val EMPTY_DAY_HINT = Regex("^预定会议(?:\\.{3}|…)?$")
