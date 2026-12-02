@@ -256,9 +256,23 @@ export const resetBreaker = () => api<Loose>(`${B}/breaker/reset`, { method: 'PO
 export const putBreakerSettings = (body: Loose) =>
   api<Loose>(`${B}/settings/breaker`, { method: 'PUT', body })
 export const getRisk = (type: string) => api<Loose>(`${B}/risk/${type}`)
-export const getWhitelist = () => api<Loose>(`${B}/whitelist`)
-export const whitelistOp = (method: 'POST' | 'DELETE', body?: Loose) =>
-  api<Loose>(`${B}/whitelist`, { method, body })
+/** GET /whitelist?target=:target 必填(console.go handleWhitelist,缺省 400 INVALID_TARGET)。 */
+export const getWhitelist = (target: string) =>
+  api<{ target?: string; recipients?: string[] | null; count?: number } & Loose>(`${B}/whitelist`, { query: { target } })
+/** POST /whitelist 体为 {target, recipient, addedBy?};DELETE /whitelist 读 query ?target=&recipient=。 */
+export const whitelistOp = (
+  method: 'POST' | 'DELETE',
+  params: { target: string; recipient: string; addedBy?: string },
+) =>
+  method === 'DELETE'
+    ? api<{ target?: string; recipient?: string; removed?: boolean } & Loose>(`${B}/whitelist`, {
+        method: 'DELETE',
+        query: { target: params.target, recipient: params.recipient },
+      })
+    : api<{ target?: string; recipient?: string } & Loose>(`${B}/whitelist`, {
+        method: 'POST',
+        body: params,
+      })
 export const getTokens = () => api<{ tokens?: TokenRow[]; count?: number } & Loose>(`${B}/tokens`)
 /**
  * POST /tokens/{tokenHashPrefix}/rotate:前缀须为 8..64 位小写 hex(与列表的 hashPrefix8 同口径);
@@ -274,3 +288,39 @@ export const putRobotBinding = (robotId: string, body: Loose) =>
   api<Loose>(`${B}/robots/${robotId}/binding`, { method: 'POST', body })
 export const deleteRobotBinding = (robotId: string) =>
   api<Loose>(`${B}/robots/${robotId}/binding`, { method: 'DELETE' })
+
+// —— 查询留存策略(D2;query_retention.go handleQueryRetentionSettings)——
+export interface QueryRetentionConfig {
+  mode: 'A' | 'B'
+  version: number
+  enabled: boolean
+  query514Enabled?: boolean
+  query508Enabled?: boolean
+  query239Enabled?: boolean
+  [k: string]: unknown
+}
+export interface PutQueryRetentionBody {
+  mode: 'A' | 'B'
+  expectedVersion: number
+}
+/** GET /settings/query-retention:未启用 D2 查询留存时服务端返回 503 QUERY_RETENTION_DISABLED。 */
+export const getQueryRetentionSettings = () =>
+  api<QueryRetentionConfig>(`${B}/settings/query-retention`)
+/** PUT /settings/query-retention:体恰为 {mode:'A'|'B', expectedVersion:>=1}(DisallowUnknownFields);
+ *  版本冲突时服务端返回 409 CONFIG_CHANGED / CONFIG_NOT_APPLIED。 */
+export const putQueryRetentionSettings = (body: PutQueryRetentionBody) =>
+  api<QueryRetentionConfig>(`${B}/settings/query-retention`, { method: 'PUT', body })
+
+// —— 配置三态收敛(T3.10;config_state_admin.go handleConfigReconcile)——
+export type LocalConfigDomain = 'guard' | 'encryption' | 'event_callbacks'
+export interface ConfigReconcileResult {
+  domain: string
+  reconciled?: boolean
+  replay?: boolean
+  versions?: { desired?: number; persisted?: number; runtime?: number }
+  runtimeStatus?: string
+  [k: string]: unknown
+}
+/** POST /settings/{domain}/reconcile:本地域为 guard|encryption|event_callbacks;失败 409 CONFIG_RECONCILE_FAILED。 */
+export const reconcileConfigDomain = (domain: LocalConfigDomain) =>
+  api<ConfigReconcileResult>(`${B}/settings/${encodeURIComponent(domain)}/reconcile`, { method: 'POST' })

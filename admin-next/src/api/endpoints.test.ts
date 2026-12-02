@@ -9,7 +9,18 @@ vi.mock('./client', () => ({
 }))
 
 import { api } from './client'
-import { getCommandDetail, getFileDomains, putFileDomains } from './endpoints'
+import {
+  getCommandDetail,
+  getFileDomains,
+  getQueryRetentionSettings,
+  getWhitelist,
+  putBreakerSettings,
+  putEventCallbackSettings,
+  putFileDomains,
+  putQueryRetentionSettings,
+  reconcileConfigDomain,
+  whitelistOp,
+} from './endpoints'
 
 const apiMock = vi.mocked(api)
 
@@ -162,5 +173,77 @@ describe('getCommandDetail:errorCode / lastError 由 results 推导', () => {
   it('results 含 null 行不崩', async () => {
     apiMock.mockResolvedValue({ command: { commandId: 'c' }, results: [null, { kind: 'exec_result', payload: { errorCode: 3 } }] })
     expect((await getCommandDetail('c')).errorCode).toBe(3)
+  })
+})
+
+describe('设置面端点契约(whitelist / event-callbacks / breaker / query-retention / reconcile)', () => {
+  it('getWhitelist:GET /whitelist 必填 query ?target=(修复此前漏传 target 的 Bug)', async () => {
+    apiMock.mockResolvedValueOnce({ target: 'dev-1', recipients: ['测试群'], count: 1 })
+    await expect(getWhitelist('dev-1')).resolves.toMatchObject({ target: 'dev-1', recipients: ['测试群'], count: 1 })
+    expect(apiMock).toHaveBeenCalledWith('/api/v1/admin/whitelist', { query: { target: 'dev-1' } })
+  })
+
+  it('whitelistOp POST:使用 JSON body {target, recipient, addedBy?}', async () => {
+    apiMock.mockResolvedValueOnce({ target: 'dev-1', recipient: '张三' })
+    await whitelistOp('POST', { target: 'dev-1', recipient: '张三' })
+    expect(apiMock).toHaveBeenCalledWith('/api/v1/admin/whitelist', {
+      method: 'POST',
+      body: { target: 'dev-1', recipient: '张三' },
+    })
+  })
+
+  it('whitelistOp DELETE:使用 query ?target=&recipient= 而非 body(修复此前误传 body 的 Bug)', async () => {
+    apiMock.mockResolvedValueOnce({ target: 'dev-1', recipient: '张三', removed: true })
+    await whitelistOp('DELETE', { target: 'dev-1', recipient: '张三' })
+    expect(apiMock).toHaveBeenCalledWith('/api/v1/admin/whitelist', {
+      method: 'DELETE',
+      query: { target: 'dev-1', recipient: '张三' },
+    })
+    const opts = apiMock.mock.calls[0]?.[1] as Record<string, unknown>
+    expect(opts).not.toHaveProperty('body')
+  })
+
+  it('putEventCallbackSettings:PUT /settings/event-callbacks 载荷含 pushEventCallback/pushImage', async () => {
+    apiMock.mockResolvedValueOnce({ pushEventCallback: false, pushImage: true, source: 'persisted' })
+    await putEventCallbackSettings({ pushEventCallback: false, pushImage: true })
+    expect(apiMock).toHaveBeenCalledWith('/api/v1/admin/settings/event-callbacks', {
+      method: 'PUT',
+      body: { pushEventCallback: false, pushImage: true },
+    })
+  })
+
+  it('putBreakerSettings:PUT /settings/breaker 载荷五字段齐全', async () => {
+    const body = { windowSeconds: 120, minSamples: 20, threshold: 0.4, cooldownSeconds: 60, closeSamples: 5 }
+    apiMock.mockResolvedValueOnce({ applied: true, breaker: body })
+    await putBreakerSettings(body)
+    expect(apiMock).toHaveBeenCalledWith('/api/v1/admin/settings/breaker', { method: 'PUT', body })
+  })
+
+  it('getQueryRetentionSettings / putQueryRetentionSettings:GET 与带 expectedVersion 的 PUT', async () => {
+    apiMock.mockResolvedValueOnce({ mode: 'A', version: 2, enabled: true })
+    await expect(getQueryRetentionSettings()).resolves.toMatchObject({ mode: 'A', version: 2, enabled: true })
+    expect(apiMock).toHaveBeenCalledWith('/api/v1/admin/settings/query-retention')
+
+    apiMock.mockResolvedValueOnce({ mode: 'B', version: 3, enabled: true })
+    await expect(putQueryRetentionSettings({ mode: 'B', expectedVersion: 2 })).resolves.toMatchObject({ mode: 'B', version: 3 })
+    expect(apiMock).toHaveBeenLastCalledWith('/api/v1/admin/settings/query-retention', {
+      method: 'PUT',
+      body: { mode: 'B', expectedVersion: 2 },
+    })
+  })
+
+  it('reconcileConfigDomain:POST /settings/{domain}/reconcile 覆盖 guard/encryption/event_callbacks 三域', async () => {
+    for (const domain of ['guard', 'encryption', 'event_callbacks'] as const) {
+      apiMock.mockResolvedValueOnce({
+        domain,
+        reconciled: true,
+        replay: false,
+        versions: { desired: 1, persisted: 1, runtime: 1 },
+        runtimeStatus: 'applied',
+      })
+      const r = await reconcileConfigDomain(domain)
+      expect(r.runtimeStatus).toBe('applied')
+      expect(apiMock).toHaveBeenLastCalledWith(`/api/v1/admin/settings/${domain}/reconcile`, { method: 'POST' })
+    }
   })
 })
