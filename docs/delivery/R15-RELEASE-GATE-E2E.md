@@ -357,6 +357,31 @@ BRANCH 2620 / 3193 = **82.1%**（原 2350 / 3193）。`core:protocol` 用例 351
 
 **发布决定：内部候选通过构建与隔离验收，生产发布暂缓。** 真机签名相容性、可恢复配对、受控样本与在场条件按后续 Goal 逐项登记。版本号用于内部识别，外部标签、推送和生产部署尚未执行。[后续 Goal 与准入条件](R16-HANDOVER-GOAL-20261201.md)
 
+### 8.7 内部候选重出（2026-12-03，构建自 `ff2fc20`）
+
+**候选三件按 `ff2fc205c977854ee08f1c301038aa94f5d321f5` 在 .53 容器工具链重出并通过 `scripts/release/check-candidate.py`**（`Verified candidate ff2fc20…`）。与 8.6 的 `5b4fb5b` 相比，本候选首次带入：244 退群修复（`77bf675`）、511 日程全路径校准（`d8574e2`/`39b8a47`/`5b759b0`）、管理台 22 个契约缺口端点（四条车道 + 独立审计全修）、shell 入口执行位修复（`ff2fc20`）。工具链按所有者裁定全部在 .53 容器内（`infra/53-toolchain/`）：Go 用 `golang:1.23` 镜像、Node 用 `node:22-bookworm`、Android 用 `eclipse-temurin:17-jdk` + 前缀内 SDK；签名材料**未离开本机**（Gradle 在容器里出未签名 release 包，apksigner 在沙箱用 `secrets/worktool-open.jks` 签，口令只从文件读入）。
+
+交付目录 `C:/Users/ivans/AI-Workspace/worktool-open/deliverables/2026-12-03-internal-candidate/ff2fc20/`（副本在 `local-private/build/`）：
+
+| 文件 | SHA-256 |
+|---|---|
+| app-release-signed-ff2fc20.apk | `f1847a088059c99e2b014e22963e4263e8e1ab3c0c0dc019d538565b8d562bb8` |
+| worktool-open-server-ff2fc20-linux-amd64.tar.gz | `a82de7167a2349290abe49bae91913b439d460d904aa26e07942060db13fad33` |
+| wtos-windows-amd64-ff2fc20.exe | `0ded3d518f0fb9103264d0913341d98fefb1749b3f0bddb9245d3b277b3eb21f` |
+
+| 门 | 运行结果（全部 `.53` 容器真跑） |
+|---|---|
+| 出包 | `scripts/release/build-release.sh --skip-ui`（管理台 dist 由同修订 `npm ci && npm run build` 产出）：Linux 包 + Windows 单文件 + REVISION/SHA256SUMS，`--skip-ui` 之外的步骤未跳过。 |
+| 部署包自测 | `infra/prod/selftest.sh --bundle`：**全部通过**（38 项 ok；首轮在干净克隆上红——见下「本轮抓到的发布缺陷」）。 |
+| 三件联合校验 | `check-candidate.py`：Linux 包 REVISION = 源码修订、kit 与 `git ls-tree` 逐字节一致、二进制带执行位、admin-ui 在包内；Windows `GOOS/GOARCH` 与链接器注入修订；APK 签名证书 = `docs/ops/CERT-FINGERPRINT.txt`、v2+v3、`cn.worktool.open` / sdk 26 / target 34 / 非 debuggable、无 lab CA 与 lab 组件。 |
+| Android 单测 | 与 `5b759b0` 同源（`git diff 5b759b0..ff2fc20 -- android` 为空）：executor 1069/0、产品变体 835/0（15 跳过）、core accessibility 159/0，均 `--rerun`。 |
+| 服务端 | `git diff 5b4fb5b..ff2fc20 -- server` 为空：8.6 的 Go 模块校验/vet/全量 race 结论适用。 |
+| 管理台 | typecheck + typecheck:test + 单测 227/227（16 文件）+ build；动作 E2E 五套：主回归 94/94、settings 27/27、devices 27/27、commands 16/16、batches 23/23。 |
+
+**本轮抓到的发布缺陷（已修 `ff2fc20`）**：仓库把全部 shell 入口记录为 100644（Windows 挂载丢执行位）。上一版候选包之所以能用，是构建机本地侥幸保留了 +x；在干净克隆（CI、.53 容器）里出出来的部署包 `kit/check.sh` 不可执行，`install.sh` 在 `"$KIT_DIR/check.sh"` 处 Permission denied、自测 6 项红。已把 infra/scripts/test 下 28 个带 shebang 的脚本在索引里改回 100755。
+
+**发布决定：内部候选通过；生产发布仍待 D6/D7（旗标默认值、主机/域名/标签/推送）。** 遗留：候选包里 kit 的 `selftest` 项未覆盖 systemd 实启与 ACME（需真实主机）；`admin-e2e.mjs` 37 例主链路依赖真机未在本候选重跑；服务端 227/228 白名单 `nameList` 小缺口与目录状态同步未进本候选（改服务端后需重出两件）。
+
 ## 9. 采集真机验收：进展、真因与待决（2026-11-26 晚，用户已授权）
 
 目标：让「收到消息 → 端侧经授权通道上报 → 服务端落库」这条核心通路第一次在真机上被验收（§8.3 的第一优先级）。
