@@ -21,13 +21,10 @@ import {
   reconcileConfigDomain,
   whitelistOp,
   deleteRobotBinding,
-  getCommandDetail,
-  getFileDomains,
   getRobotOpenAPITokens,
   getRobots,
   issueRobotOpenAPIToken,
   putDeviceRuntimeWindow,
-  putFileDomains,
   putRobotBinding,
   reconcileDeviceRuntimeWindow,
   registerRobot,
@@ -36,16 +33,11 @@ import {
   getCommandQueryItems,
   getCommandQueryResult,
   getCommandQueryResultBody,
-  getFileDomains,
   getObservationBody,
   getRisk,
-  putFileDomains,
   createBatch,
   deleteBatchRow,
-  getCommandDetail,
   getCronCreation,
-  getFileDomains,
-  putFileDomains,
   updateBatchRow,
 } from './endpoints'
 
@@ -203,6 +195,7 @@ describe('getCommandDetail:errorCode / lastError 由 results 推导', () => {
   })
 })
 
+
 describe('设置面端点契约(whitelist / event-callbacks / breaker / query-retention / reconcile)', () => {
   it('getWhitelist:GET /whitelist 必填 query ?target=(修复此前漏传 target 的 Bug)', async () => {
     apiMock.mockResolvedValueOnce({ target: 'dev-1', recipients: ['测试群'], count: 1 })
@@ -273,6 +266,9 @@ describe('设置面端点契约(whitelist / event-callbacks / breaker / query-re
       expect(apiMock).toHaveBeenLastCalledWith(`/api/v1/admin/settings/${domain}/reconcile`, { method: 'POST' })
     }
   })
+})
+
+
 describe('设备面/机器人注册表/机器人令牌/运行时段收敛:请求形状', () => {
   it('getRobots / registerRobot / putRobotBinding / deleteRobotBinding', async () => {
     apiMock.mockResolvedValueOnce({ enabled: true, robots: [], count: 0 })
@@ -335,6 +331,10 @@ describe('设备面/机器人注册表/机器人令牌/运行时段收敛:请求
     expect(apiMock).toHaveBeenLastCalledWith('/api/v1/admin/settings/device.dev-1.runtime_window/reconcile', {
       method: 'POST',
     })
+  })
+})
+
+
 describe('指令查询留存 / 观测正文 / 实时风险端点:必填 ?target= 与路径契约', () => {
   it('getCommandQueryResult 必传 ?target=(契约 = query_retention.go)', async () => {
     apiMock.mockResolvedValueOnce({ commandId: 'c-503', target: 'dev-1', dataState: 'confirmed' })
@@ -376,6 +376,10 @@ describe('指令查询留存 / 观测正文 / 实时风险端点:必填 ?target=
     apiMock.mockResolvedValueOnce({ type: 219, riskClass: 'L2' })
     await expect(getRisk('219')).resolves.toEqual({ type: 219, riskClass: 'L2' })
     expect(apiMock).toHaveBeenCalledWith('/api/v1/admin/risk/219')
+  })
+})
+
+
 describe('批次建批 / 草稿行编辑删行 / 定时任务创建对账端点(契约 = batches_admin.go & cron_creation.go)', () => {
   it('createBatch:POST /batches,体为 {note, rows}', async () => {
     apiMock.mockResolvedValueOnce({ batchId: 'b-1', status: 'open', rowCount: 1 })

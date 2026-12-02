@@ -14,6 +14,8 @@
 # 产物：前缀/src/admin-next/dist（构建）、前缀/e2e/<run>/（证据：evidence-e2e-admin-actions.json、server.log）
 # 注意：/dev/shm 是内存盘（共享），npm 缓存/构建产物都在前缀里，用完 --cleanup；不拉新镜像（镜像主机已有）。
 set -euo pipefail
+# /sessions 盘常年满且被所有会话共享：临时文件一律走 /tmp（根盘）而不是继承的 TMPDIR
+export TMPDIR=/tmp
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HOST="${WT_SSH_HOST:-friend@192.168.5.53}"
 KEY="${WT_SSH_KEY:-$REPO/local-private/keys/ssh/wt_53}"
