@@ -17,7 +17,8 @@ class QueryDetailScopeFixTest {
         private fun window() = if (mode == "false-restored") 7 else windows.getOrPut(fake.current!!.name) { windows.size + 1 }
         private inner class ApiNode(val node: UiNode, override val windowId: Int) : UiNode by node {
             override val packageName = "com.tencent.wework"
-            override val isVisibleToUser = true
+            // 底层节点显式给了可见性就沿用（511 的 ViewPager 离屏页 visible=false），否则按可见处理以通过守卫动作检查
+            override val isVisibleToUser: Boolean? get() = node.isVisibleToUser ?: true
             override val isEnabled = true
             override fun childAt(index: Int) = node.childAt(index)?.let { ApiNode(it, windowId) }
             override val parent get() = node.parent?.let { ApiNode(it, windowId) }
@@ -57,7 +58,7 @@ class QueryDetailScopeFixTest {
             d.onClick(calendar.screen, calendar.cell("5")!!) { push(list) }
             intent = CommandIntent.GetMeetingInfo("2026-11-05")
         }
-        val itemId = if (type == 508) "group_list_item_name" else "mme"
+        val itemId = if (type == 508) "group_list_item_name" else "n5g"
         fun item(name: String) = fakeNode(text = name, resId = "com.tencent.wework:id/$itemId", cls = TEXT_VIEW, clickable = true)
         fun detail(owner: String, key: String): FakeScreen = if (type == 508) {
             val f = GroupDetailFixture(groupName = if(key == "detail-second") "second-name" else "same-name", owner = owner, announcement = "synthetic", members = listOf("synthetic-member"))
@@ -99,7 +100,13 @@ class QueryDetailScopeFixTest {
                 true
             } else {
                 if (mode == "missing-container") container.detachFromParent()
-                if (mode == "multiple-containers") list.root.add(fakeNode(resId = container.viewIdResourceName, cls = container.className ?: VIEW_GROUP))
+                // 511 的容器选择器是 ViewPager lwz → 第 0 页 RecyclerView：诱饵也得是同形（ViewPager 带 RecyclerView 子节点）才算歧义
+                if (mode == "multiple-containers") list.root.add(
+                    if (type == 508) fakeNode(resId = container.viewIdResourceName, cls = container.className ?: VIEW_GROUP)
+                    else fakeNode(resId = "com.tencent.wework:id/lwz", cls = "androidx.viewpager.widget.ViewPager") {
+                        add(fakeNode(cls = "androidx.recyclerview.widget.RecyclerView", visible = true))
+                    },
+                )
                 if (mode == "missing-item") first.detachFromParent()
                 false
             }

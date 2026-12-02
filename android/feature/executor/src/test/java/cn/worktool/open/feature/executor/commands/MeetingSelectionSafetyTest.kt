@@ -17,7 +17,7 @@ class MeetingSelectionSafetyTest {
         val plan = GetMeetingInfoExecutor(sink).buildPlan(CommandIntent.GetMeetingInfo("2026-11-05"))
         val unique = CalendarMeetingFixture(listOf("same-name"))
         val duplicate = CalendarMeetingFixture(listOf("same-name"))
-        duplicate.listContainer.add(fakeNode(text = "same-name", resId = "com.tencent.wework:id/mme", cls = "android.widget.TextView", clickable = true))
+        duplicate.listContainer.add(fakeNode(text = "same-name", resId = "com.tencent.wework:id/n5g", cls = "android.widget.TextView", clickable = true))
         val fake = FakeUiDriver().apply { show(unique.screen) }
         assertEquals(StepOutcome.Success, plan.steps.first { it.id == "collect-meetings-1" }.action(fake))
         fake.show(duplicate.screen)

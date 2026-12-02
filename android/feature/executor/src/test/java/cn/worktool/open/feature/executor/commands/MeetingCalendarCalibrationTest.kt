@@ -14,6 +14,8 @@ import cn.worktool.open.feature.executor.fake.RecordingStructuredSink
 import cn.worktool.open.feature.executor.fake.TEXT_VIEW
 import cn.worktool.open.feature.executor.fake.VIEW_GROUP
 import cn.worktool.open.feature.executor.fake.fakeNode
+import cn.worktool.open.core.accessibility.tree.UiNode
+import cn.worktool.open.feature.executor.runtime.UiDriver
 import cn.worktool.open.feature.executor.fixture.CalendarMeetingFixture
 import cn.worktool.open.feature.executor.fixture.CalendarPageFixture
 import cn.worktool.open.feature.executor.fixture.HomeFixture
@@ -24,6 +26,9 @@ import cn.worktool.open.feature.executor.runtime.CommandRunner
 import cn.worktool.open.feature.executor.runtime.ExecutionReport
 import cn.worktool.open.feature.executor.runtime.ExecutionStatus
 import cn.worktool.open.feature.executor.runtime.StepTimeouts
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -61,7 +66,7 @@ class MeetingCalendarCalibrationTest {
         }
     }
 
-    private fun run(driver: FakeUiDriver, date: String): Pair<ExecutionReport, RecordingStructuredSink> {
+    private fun run(driver: UiDriver, date: String): Pair<ExecutionReport, RecordingStructuredSink> {
         val sink = RecordingStructuredSink()
         val report = CommandRunner(driver, FakePauseGate()).execute(
             CommandIntent.GetMeetingInfo(date),
@@ -74,10 +79,116 @@ class MeetingCalendarCalibrationTest {
     private fun CalendarPageFixture.nthCell(desc: String, n: Int): FakeExecutorNode =
         (visibleCells + hiddenCells).filter { it.contentDescription == desc }[n]
 
+    /** 会议日世界：点 12月2日 格进入带真实行的当日列表；点标题进详情（真机 2026-12-02 晚形态）。 */
+    private fun meetingWorld(
+        meetingPage: CalendarMeetingFixture,
+        detailFor: (String) -> MeetingDetailFixture? = {
+            MeetingDetailFixture("12月2日 周三 (今天) 下午 8:00 - 9:00", "", "哒哒哒", withActual = false)
+        },
+    ): FakeUiDriver = world(CalendarPageFixture(month = 12, day = 2, screenName = "calendar")) { page ->
+        onClick(page.screen, page.cell("2")!!) { push(meetingPage.screen) }
+        meetingPage.meetingNodes.values.forEach { node ->
+            val detail = detailFor(node.textValue!!)
+            onClick(meetingPage.screen, node) { detail?.let { push(it.screen) } }
+        }
+    }
+
+    @Test
+    fun `511会议日-首次读到加载期空态-间隔重读后出现日程行-进详情推送`() {
+        // 2026-12-02 晚真机推断：日历刚打开时列表先显示空态提示，数据到达后才换成真实行
+        val page = CalendarMeetingFixture(emptyList(), month = 12, day = 2, emptyHint = true)
+        val detail = MeetingDetailFixture("12月2日 周三 (今天) 下午 8:00 - 9:00", "", "哒哒哒", withActual = false)
+        val fake = world(CalendarPageFixture(month = 12, day = 2, screenName = "calendar")) { p ->
+            onClick(p.screen, p.cell("2")!!) { push(page.screen) }
+        }
+        val row = fakeNode(text = "WT-511-自测", resId = "com.tencent.wework:id/n5g", cls = TEXT_VIEW, clickable = true)
+        fake.onClick(page.screen, row) { push(detail.screen) }
+        var appeared = false
+        val driver = object : UiDriver by fake {
+            override fun sleep(ms: Long) {
+                fake.sleep(ms)
+                if (!appeared && ms == 1_500L && fake.current === page.screen) { appeared = true; page.listContainer.children.add(0, row); row.parent = page.listContainer }
+            }
+        }
+        val (report, sink) = run(driver, "2026-12-02")
+        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertTrue(appeared)
+        assertEquals("WT-511-自测", sink.results.single().second["meetingInfoList"]!!.jsonArray.single().jsonObject["meetingName"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `511会议日-日程行出现在 ViewPager 非第 0 页-页序不符如实失败不冒充空日`() {
+        val page = CalendarMeetingFixture(emptyList(), month = 12, day = 2, emptyHint = true, nextPageRows = listOf("WT-511-自测"))
+        val driver = world(CalendarPageFixture(month = 12, day = 2, screenName = "calendar")) { p ->
+            onClick(p.screen, p.cell("2")!!) { push(page.screen) }
+        }
+        val (report, sink) = run(driver, "2026-12-02")
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
+        assertTrue(report.errorReason.orEmpty().contains("页序与预期不符"))
+        assertTrue(sink.results.isEmpty())
+    }
+
+    @Test
+    fun `511会议日-列表区没有任何行-不能判为无会议-VERIFY_FAILED不推送`() {
+        // 2026-12-02 晚真机：有会议日被读空后回执成功却不推送——"空"必须有空态提示行在场才算确认
+        val page = CalendarMeetingFixture(emptyList(), month = 12, day = 2) // 第 0 页 RecyclerView 存在但零行
+        val driver = world(CalendarPageFixture(month = 12, day = 2, screenName = "calendar")) { p ->
+            onClick(p.screen, p.cell("2")!!) { push(page.screen) }
+        }
+        val (report, sink) = run(driver, "2026-12-02")
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
+        assertTrue(report.errorReason.orEmpty().contains("不能判为无会议"))
+        assertTrue(report.errorReason.orEmpty().contains("行数=0"))
+        assertTrue(sink.results.isEmpty())
+    }
+
+    @Test
+    fun `511会议日-真实行采集-进详情读三字段-推送meetingInfoList-提示行不被点击`() {
+        val page = CalendarMeetingFixture(listOf("WT-511-自测"), month = 12, day = 2)
+        page.listContainer.add(CalendarMeetingFixture.emptyStateRow()) // 真机：真实行下面仍是「预定会议...」提示行
+        val driver = meetingWorld(page)
+        val (report, sink) = run(driver, "2026-12-02")
+        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        val pushed = sink.results.single().second
+        assertEquals("2026-12-02", pushed["date"]!!.jsonPrimitive.content)
+        val item = pushed["meetingInfoList"]!!.jsonArray.single().jsonObject
+        assertEquals("WT-511-自测", item["meetingName"]!!.jsonPrimitive.content)
+        assertEquals("12月2日 周三 (今天) 下午 8:00 - 9:00", item["meetingTime"]!!.jsonPrimitive.content)
+        assertEquals("", item["actualMeetingTime"]!!.jsonPrimitive.content)
+        assertEquals("哒哒哒", item["orgName"]!!.jsonPrimitive.content)
+        assertFalse(driver.actionLog.any { it.contains("预定会议") })
+        assertEquals("calendar-meeting", driver.current?.name) // 详情后退回当日列表
+    }
+
+    @Test
+    fun `511会议日-次日页的同名条目不参与采集与定位`() {
+        // 真机 ViewPager 第 1 页 = 次日，同边界同形：采集与滚动必须只看第 0 页
+        val page = CalendarMeetingFixture(listOf("WT-511-自测"), month = 12, day = 2, nextPageRows = listOf("WT-511-自测"))
+        val driver = meetingWorld(page)
+        val (report, sink) = run(driver, "2026-12-02")
+        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(1, sink.results.single().second["meetingInfoList"]!!.jsonArray.size)
+    }
+
+    @Test
+    fun `511会议日-详情页组织人行缺失-如实空串不虚构`() {
+        val page = CalendarMeetingFixture(listOf("WT-511-自测"), month = 12, day = 2)
+        val driver = meetingWorld(page) {
+            MeetingDetailFixture("12月2日 周三 (今天) 下午 8:00 - 9:00", "", "哒哒哒", withActual = false, withOrganizer = false)
+        }
+        val (report, sink) = run(driver, "2026-12-02")
+        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        val item = sink.results.single().second["meetingInfoList"]!!.jsonArray.single().jsonObject
+        assertEquals("", item["orgName"]!!.jsonPrimitive.content)
+        assertEquals("12月2日 周三 (今天) 下午 8:00 - 9:00", item["meetingTime"]!!.jsonPrimitive.content)
+    }
+
     @Test
     fun `511入口-工作台日程标签本身不可点-经可点祖先进入并确认日历页标题`() {
         val entry = CalendarPageFixture(month = 11, day = 2, screenName = "calendar")
-        val emptyDay = CalendarMeetingFixture(emptyList(), month = 11, day = 5)
+        val emptyDay = CalendarMeetingFixture(emptyList(), emptyHint = true, month = 11, day = 5)
         val driver = world(entry) { page -> onClick(page.screen, page.cell("5")!!) { push(emptyDay.screen) } }
         val (report, sink) = run(driver, "2026-11-05")
         assertEquals(ExecutionStatus.SUCCEEDED, report.status)
@@ -90,7 +201,7 @@ class MeetingCalendarCalibrationTest {
     @Test
     fun `511入口-日程被横幅挤到折叠区-有界滚动工作台列表后找到并进入`() {
         // 真机 2026-12-02 晚：工作台顶部出现「AI 开放能力升级」横幅，「日程」掉到折叠区；懒加载列表里折叠区条目不在树上
-        val emptyDay = CalendarMeetingFixture(emptyList(), month = 11, day = 5)
+        val emptyDay = CalendarMeetingFixture(emptyList(), emptyHint = true, month = 11, day = 5)
         val wb = WorkbenchFixture(withCalendar = true)
         val group = wb.calendarEntryGroup!!
         group.detachFromParent()
@@ -126,7 +237,7 @@ class MeetingCalendarCalibrationTest {
     @Test
     fun `511空态-列表只有预定会议提示行-识别为无会议不推送且绝不点击`() {
         val entry = CalendarPageFixture(month = 11, day = 2, screenName = "calendar")
-        val emptyDay = CalendarMeetingFixture(emptyList(), month = 11, day = 5)
+        val emptyDay = CalendarMeetingFixture(emptyList(), emptyHint = true, month = 11, day = 5)
         // 真机：ViewPager 两页各一行「预定会议...」
         emptyDay.listContainer.add(CalendarMeetingFixture.emptyStateRow())
         emptyDay.listContainer.add(CalendarMeetingFixture.emptyStateRow())
@@ -144,7 +255,7 @@ class MeetingCalendarCalibrationTest {
             month = 11, day = 2, screenName = "calendar",
             hiddenDescs = listOf("27", "28", "29", "30", "31", "12月", "2", "3"),
         )
-        val nov30 = CalendarMeetingFixture(emptyList(), month = 11, day = 30)
+        val nov30 = CalendarMeetingFixture(emptyList(), emptyHint = true, month = 11, day = 30)
         var wrong = 0
         var scrolls = 0
         val driver = world(entry) { page ->
@@ -167,7 +278,7 @@ class MeetingCalendarCalibrationTest {
             month = 12, day = 1, screenName = "calendar",
             visibleDescs = listOf("29", "30", "12月") + (2..26).map(Int::toString) + listOf("27", "28", "29", "30", "31", "1月", "2", "3"),
         )
-        val dec2 = CalendarMeetingFixture(emptyList(), month = 12, day = 2)
+        val dec2 = CalendarMeetingFixture(emptyList(), emptyHint = true, month = 12, day = 2)
         var wrong = 0
         val driver = world(entry) { page ->
             onClick(page.screen, page.nthCell("2", 1)) { wrong++ } // 次年 1月2日
@@ -199,7 +310,7 @@ class MeetingCalendarCalibrationTest {
     @Test
     fun `511落点-点日期格后头部日期不符-VERIFY_FAILED不读列表且仍在日历页不BACK`() {
         val entry = CalendarPageFixture(month = 11, day = 2, screenName = "calendar")
-        val otherDay = CalendarMeetingFixture(emptyList(), month = 11, day = 6) // 头部「11月6日」
+        val otherDay = CalendarMeetingFixture(emptyList(), emptyHint = true, month = 11, day = 6) // 头部「11月6日」
         val driver = world(entry) { page -> onClick(page.screen, page.cell("5")!!) { push(otherDay.screen) } }
         val (report, sink) = run(driver, "2026-11-05")
         assertEquals(ExecutionStatus.FAILED, report.status)

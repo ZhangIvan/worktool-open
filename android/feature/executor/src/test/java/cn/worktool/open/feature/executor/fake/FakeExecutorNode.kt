@@ -22,6 +22,7 @@ class FakeExecutorNode(
     override val isScrollable: Boolean = false,
     override val isEditable: Boolean = false,
     override val bounds: NodeRect = NodeRect(0, 0, 100, 100),
+    override val isVisibleToUser: Boolean? = null,
 ) : UiNode {
 
     override val className: String? = cls
@@ -86,6 +87,7 @@ fun fakeNode(
     scrollable: Boolean = false,
     contentDesc: String? = null,
     bounds: NodeRect? = null,
+    visible: Boolean? = null,
     block: (FakeExecutorNode.() -> Unit)? = null,
 ): FakeExecutorNode = FakeExecutorNode(
     initialText = text,
@@ -96,6 +98,7 @@ fun fakeNode(
     isEditable = editable,
     isScrollable = scrollable,
     bounds = bounds ?: NodeRect(0, 0, 100, 100),
+    isVisibleToUser = visible,
 ).also { node -> block?.invoke(node) }
 
 const val TEXT_VIEW = "android.widget.TextView"

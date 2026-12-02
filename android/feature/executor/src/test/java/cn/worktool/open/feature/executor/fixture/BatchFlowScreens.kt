@@ -687,6 +687,10 @@ class CalendarMeetingFixture(
     pages: List<List<String>>? = null,
     month: Int = 11,
     day: Int = 5,
+    /** 次日页（ViewPager 第 1 页）里的条目：真机同边界同形，执行器必须只看第 0 页。 */
+    nextPageRows: List<String> = emptyList(),
+    /** 空日：第 0 页放一行「预定会议...」空态提示（真机形态；执行器据此*确认*无会议，零行则如实失败）。 */
+    emptyHint: Boolean = false,
 ) {
     private val pageData: List<List<String>> = if (withList) {
         pages ?: listOf(meetings)
@@ -696,22 +700,35 @@ class CalendarMeetingFixture(
 
     private var nextPage: Int = 1
 
-    /** 会议名 → 条目节点（可点击=详情导航生效锚点；511 逐会进详情）。 */
+    /** 会议名 → 条目标题节点（真机 TextView n5g；可点击=详情导航生效锚点；511 逐会进详情）。 */
     val meetingNodes: Map<String, FakeExecutorNode> = pageData.flatten().associateWith {
-        fakeNode(text = it, resId = "com.tencent.wework:id/mme", cls = TEXT_VIEW, clickable = true)
+        fakeNode(text = it, resId = "com.tencent.wework:id/n5g", cls = TEXT_VIEW, clickable = true)
     }
 
-    /** 会议列表滚动容器（CALENDAR_MEETING_LIST_CONTAINER 选择器锚点；真机=ViewPager lwz）。 */
+    /** 当前选中日（当天）的 RecyclerView：visible=true；容器选择器链到「第一个可见子页」，采集与滚动都限定在当天列表。 */
     val listContainer: FakeExecutorNode = fakeNode(
+        cls = "androidx.recyclerview.widget.RecyclerView",
+        scrollable = true,
+        visible = true,
+    ) {
+        pageData.firstOrNull()?.forEach { name -> add(meetingNodes.getValue(name)) }
+        if (emptyHint) add(emptyStateRow())
+    }
+
+    /** 外层 ViewPager lwz（真机可横向翻到次日；执行器不滚它，容器选择器链到其第 0 个子节点）。 */
+    val pager: FakeExecutorNode = fakeNode(
         cls = "androidx.viewpager.widget.ViewPager",
         resId = "com.tencent.wework:id/lwz",
         scrollable = true,
     ) {
-        pageData.firstOrNull()?.forEach { name -> add(meetingNodes.getValue(name)) }
+        // 真机：5 个离屏子页按日期升序，昨天 visible=false，当天与明天 visible=true（同边界）；「当前页」= 第一个可见子页
+        add(fakeNode(cls = "androidx.recyclerview.widget.RecyclerView", visible = false) { add(emptyStateRow()) })
+        add(listContainer)
+        nextPageRows.forEach { name -> add(fakeNode(cls = "androidx.recyclerview.widget.RecyclerView", visible = true) { add(fakeNode(text = name, resId = "com.tencent.wework:id/n5g", cls = TEXT_VIEW, clickable = true)) }) }
     }
 
-    /** 页面骨架：标题 + 网格 + 「M月D日」头部 + 列表区。 */
-    val page: CalendarPageFixture = CalendarPageFixture(month = month, day = day, list = listContainer, screenName = "calendar-meeting")
+    /** 页面骨架：标题 + 网格 + 「M月D日」头部 + 列表区（ViewPager）。 */
+    val page: CalendarPageFixture = CalendarPageFixture(month = month, day = day, list = pager, screenName = "calendar-meeting")
 
     /** 滚动追加下一页会议（页耗尽返回 false → 分页读取判「无新增」收敛）。 */
     fun appendNextMeetingPage(): Boolean {
@@ -738,8 +755,9 @@ class CalendarMeetingFixture(
 }
 
 /**
- * 会议详情页（511）：预定/实际时间 + 组织人三字段（选择器 NOT_CALIBRATED 占位，
- * resId 与 WeworkScreenRules.DEFAULTS 一一对应）。with*=false = 字段缺失（如实空串场景）。
+ * 会议/日程详情页（511，2026-12-02 晚真机形态 CalendarEventDetailActivity）：标题 + 预定时间行 nqf +
+ * 「组织人」行（标签 bza → 兄弟 RelativeLayout ＞ [头像, 名字 dka]）+「日历」行 +「提醒」行。
+ * 「实际时间」字段在日程详情页不存在（withActual=true 时才放一个占位 id 节点，模拟会议形态）。
  */
 class MeetingDetailFixture(
     scheduledTime: String,
@@ -750,35 +768,23 @@ class MeetingDetailFixture(
     withOrganizer: Boolean = true,
     screenName: String = "meeting-detail",
 ) {
+    val titleNode: FakeExecutorNode = fakeNode(text = "WT-511-自测", resId = "com.tencent.wework:id/bzt", cls = TEXT_VIEW)
+
     val scheduledNode: FakeExecutorNode? =
-        if (withScheduled) {
-            fakeNode(
-                text = scheduledTime,
-                resId = "com.tencent.wework:id/meeting_detail_scheduled_time",
-                cls = TEXT_VIEW,
-            )
-        } else {
-            null
-        }
+        if (withScheduled) fakeNode(text = scheduledTime, resId = "com.tencent.wework:id/nqf", cls = TEXT_VIEW) else null
 
     val actualNode: FakeExecutorNode? =
-        if (withActual) {
-            fakeNode(
-                text = actualTime,
-                resId = "com.tencent.wework:id/meeting_detail_actual_time",
-                cls = TEXT_VIEW,
-            )
-        } else {
-            null
-        }
+        if (withActual) fakeNode(text = actualTime, resId = "com.tencent.wework:id/meeting_detail_actual_time", cls = TEXT_VIEW) else null
 
     val organizerNode: FakeExecutorNode? =
         if (withOrganizer) {
-            fakeNode(
-                text = organizer,
-                resId = "com.tencent.wework:id/meeting_detail_organizer",
-                cls = TEXT_VIEW,
-            )
+            // 真机：RelativeLayout bz9 ＞ [bza「组织人」TextView, bz8 RelativeLayout＞pba 头像, ViewGroup＞dka 名字 TextView, k4h 箭头]
+            fakeNode(cls = RELATIVE_LAYOUT) {
+                add(fakeNode(text = "组织人", resId = "com.tencent.wework:id/bza", cls = TEXT_VIEW))
+                add(fakeNode(cls = RELATIVE_LAYOUT) { add(fakeNode(cls = "android.widget.ImageView", resId = "com.tencent.wework:id/pba")) })
+                add(fakeNode(cls = VIEW_GROUP) { add(fakeNode(text = organizer, resId = "com.tencent.wework:id/dka", cls = TEXT_VIEW)) })
+                add(fakeNode(cls = "android.widget.ImageView", resId = "com.tencent.wework:id/k4h"))
+            }
         } else {
             null
         }
@@ -786,11 +792,16 @@ class MeetingDetailFixture(
     val screen: FakeScreen = FakeScreen(
         name = screenName,
         root = fakeNode(cls = VIEW_GROUP) {
+            add(titleNode)
             scheduledNode?.let { add(it) }
             actualNode?.let { add(it) }
             organizerNode?.let { add(it) }
         },
     )
+
+    private companion object {
+        const val RELATIVE_LAYOUT = "android.widget.RelativeLayout"
+    }
 }
 
 /** 消息页左上抽屉（223/506）：企业条目。 */

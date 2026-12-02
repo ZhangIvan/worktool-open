@@ -77,7 +77,8 @@ class QueryWindowExecutionTest {
         private inner class ApiNode(val node: UiNode) : UiNode by node {
             override val packageName = "com.tencent.wework"
             override val windowId get() = window()
-            override val isVisibleToUser = true
+            // 底层节点显式给了可见性就沿用（511 的 ViewPager 离屏页 visible=false），否则按可见处理以通过守卫动作检查
+            override val isVisibleToUser: Boolean? get() = node.isVisibleToUser ?: true
             override val isEnabled = true
             override fun childAt(index: Int) = node.childAt(index)?.let(::ApiNode)
             override val parent get() = node.parent?.let(::ApiNode)

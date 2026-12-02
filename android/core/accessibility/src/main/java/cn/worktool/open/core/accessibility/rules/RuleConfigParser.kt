@@ -105,12 +105,16 @@ object RuleConfigParser {
                 throw RuleConfigException("match.$k 必须是字符串")
             }
         }
+        val visibleToUser = o.fields["visibleToUser"]?.let { v ->
+            (v as? JsonValue.JsonBool)?.value ?: throw RuleConfigException("match.visibleToUser 必须是布尔值")
+        }
         return MatchSpec(
             text = text,
             textContains = textContains,
             resourceId = resourceId,
             className = className,
             contentDesc = contentDesc,
+            visibleToUser = visibleToUser,
         )
     }
 
@@ -158,7 +162,7 @@ object RuleConfigParser {
         // 已知键集合按调用上下文宽松校验：解析器逐字段取值，此处只拦「完全不被识别」的键
         val known = setOf(
             "version", "selectors", "id", "match", "chain",
-            "text", "textContains", "resourceId", "className", "contentDesc",
+            "text", "textContains", "resourceId", "className", "contentDesc", "visibleToUser",
             "rel", "index", "offset",
         )
         val bad = unknown.filter { it !in known }

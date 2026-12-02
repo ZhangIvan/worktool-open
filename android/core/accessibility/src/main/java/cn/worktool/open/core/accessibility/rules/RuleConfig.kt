@@ -30,9 +30,14 @@ data class MatchSpec(
      * 「更多」desc=「更多，按钮」），text/resourceId 均空——无此字段则无法定位。
      */
     val contentDesc: String? = null,
+    /**
+     * 按 [UiNode.isVisibleToUser] 过滤（2026-12-02 真机校准新增）：ViewPager 等容器会把离屏页一并暴露在
+     * 无障碍树里（5 页同边界、子节点按位置升序），「当前页」= 第一个对用户可见的子页；null（未知）不命中 true。
+     */
+    val visibleToUser: Boolean? = null,
 ) {
     val isEmpty: Boolean
-        get() = text == null && textContains == null && resourceId == null && className == null && contentDesc == null
+        get() = text == null && textContains == null && resourceId == null && className == null && contentDesc == null && visibleToUser == null
 
     /** 空条件匹配一切节点（视为合法：便于「任意子节点」链步）。 */
     fun matches(node: UiNode): Boolean {
@@ -44,6 +49,7 @@ data class MatchSpec(
         if (resourceId != null && node.viewIdResourceName != resourceId) return false
         if (className != null && node.className != className) return false
         if (contentDesc != null && node.contentDescription != contentDesc) return false
+        if (visibleToUser != null && node.isVisibleToUser != visibleToUser) return false
         return true
     }
 }

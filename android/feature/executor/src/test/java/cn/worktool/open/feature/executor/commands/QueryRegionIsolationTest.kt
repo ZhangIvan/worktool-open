@@ -138,9 +138,9 @@ class QueryRegionIsolationTest {
         val home=HomeFixture(listOf("synthetic"));val wb=WorkbenchFixture(withCalendar=true)
         home.screen.root.children.last().add(wb.workbenchTab)
         val calendar=CalendarPageFixture(month=11,day=2,screenName="calendar")
-        val meetings=CalendarMeetingFixture(emptyList())
+        val meetings=CalendarMeetingFixture(emptyList(), emptyHint = true)
         if(missing) meetings.listContainer.detachFromParent()
-        if(decoy) meetings.screen.root.add(fakeNode(text="outside",resId="com.tencent.wework:id/mme",clickable=true))
+        if(decoy) meetings.screen.root.add(fakeNode(text="outside",resId="com.tencent.wework:id/n5g",clickable=true))
         val driver=FakeUiDriver().apply {
             show(home.screen);onClick(home.screen,wb.workbenchTab) {push(wb.screen)}
             onClick(wb.screen,wb.calendarEntryGroup!!) {push(calendar.screen)}

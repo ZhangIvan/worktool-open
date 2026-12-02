@@ -220,9 +220,10 @@ class GetGroupNameInfoExecutor(
  * **空态**：列表区两页各只有一行「预定会议...」提示行，点它会打开 CalendarCreateActivity
  * （新建表单，可写）——按文本识别为无会议、绝不点击。点击日期格后若选中日期头部不是
  * 「M月D日」（真机曾落到 AiAssistantSceneMessageListActivity），日历页已不在则 BACK 一次并如实失败。
- * 会议行与详情页三字段选择器仍 **NOT_CALIBRATED**：真实会议日上详情锚点读不到 = 先退出详情页、
- * 再如实 NODE_NOT_FOUND，**不虚构详情读取成功**。锚点就绪但某字段缺失（如未开始会议无
- * 「实际时间」）→ 如实空串。
+ * 会议行与详情页（2026-12-02 晚真机，自建测试日程校准）：真实行 = LinearLayout ＞ 时间列 + **n5g 标题**；容器链到
+ * ViewPager 第 0 页 RecyclerView（滚 ViewPager 会翻到次日）；详情页 CalendarEventDetailActivity 的预定时间 nqf、
+ * 组织人 =「组织人」标签 → 兄弟 → 名字；日程详情无「实际时间」= 如实空串。详情锚点读不到 = 先退出详情页、
+ * 再如实 NODE_NOT_FOUND，**不虚构详情读取成功**。
  */
 class GetMeetingInfoExecutor(
     private val structured: StructuredResultSink,
@@ -366,6 +367,13 @@ class GetMeetingInfoExecutor(
     private fun onCalendarPage(root: UiNode): Boolean =
         rules.find(root, WeworkSelectorIds.CALENDAR_PAGE_TITLE)?.text?.let { YEAR_MONTH.matches(it) } == true
 
+    /** 重新读一次第 0 页的日程标题（空态确认用；容器不可得返回空表）。 */
+    private fun rereadMeetingTitles(driver: UiDriver): List<String> {
+        val page = driver.currentRoot()?.let { rules.find(it, WeworkSelectorIds.CALENDAR_MEETING_LIST_CONTAINER) } ?: return emptyList()
+        return rules.findAll(page, WeworkSelectorIds.MEETING_LIST_ITEM).mapNotNull { it.text?.trim() }
+            .filter { it.isNotEmpty() && !EMPTY_DAY_HINT.matches(it) }
+    }
+
     /** 选中日期头部文本（drx 内第一个形如「M月D日」的文本；缺失返回 null）。 */
     private fun dayHeaderText(root: UiNode): String? {
         val header = rules.find(root, WeworkSelectorIds.CALENDAR_DAY_HEADER) ?: return null
@@ -420,9 +428,41 @@ class GetMeetingInfoExecutor(
     ) { driver ->
         // 2026-12-02 真机：空态列表只有「预定会议...」提示行——它是新建入口（点开是
         // CalendarCreateActivity 可写表单）。识别为无会议：不推送、绝不点击；出现任何非提示行才走详情路径。
-        val meetings = reader.collected.filterNot { EMPTY_DAY_HINT.matches(it) }.toList()
+        var meetings = reader.collected.filterNot { EMPTY_DAY_HINT.matches(it) }.toList()
         if (meetings.isEmpty()) {
-            return@PlanStep StepOutcome.Success // 指定日期无会议安排，无需回调
+            // 「无会议」必须被确认（2026-12-02 晚真机：有会议日也被读空过）：① 日历刚打开时列表可能还在加载，
+            // 间隔 [EMPTY_CONFIRM_DELAY_MS] 再读一次，两次都空才算；② 第 0 页要有空态提示行；③ 其它 ViewPager 页
+            // 若出现真实行 = 页序与预期不符（当日行不在第 0 页）→ 如实失败，不推送、不冒充空日。
+            driver.sleep(EMPTY_CONFIRM_DELAY_MS)
+            meetings = rereadMeetingTitles(driver)
+            if (meetings.isEmpty()) {
+                val root = driver.currentRoot()
+                val page = root?.let { rules.find(it, WeworkSelectorIds.CALENDAR_MEETING_LIST_CONTAINER) }
+                val hints = page?.let { rules.findAll(it, WeworkSelectorIds.MEETING_LIST_EMPTY_HINT) }?.size ?: 0
+                val pager = root?.let { rules.find(it, WeworkSelectorIds.CALENDAR_PAGER) }
+                val otherPages = pager?.childCount ?: 0
+                val rowsElsewhere = if (pager != null) {
+                    (1 until pager.childCount).mapNotNull { pager.childAt(it) }
+                        .sumOf { other -> rules.findAll(other, WeworkSelectorIds.MEETING_LIST_ITEM).size }
+                } else 0
+                if (rowsElsewhere > 0) {
+                    // 只记计数与可见性标志，不记页面文本
+                    val pageShape = if (pager != null) (0 until pager.childCount).mapNotNull { pager.childAt(it) }.mapIndexed { i, other ->
+                        "#$i rows=${other.childCount} items=${rules.findAll(other, WeworkSelectorIds.MEETING_LIST_ITEM).size} visible=${other.isVisibleToUser}"
+                    }.joinToString(" ") else ""
+                    return@PlanStep StepOutcome.Failure(
+                        ExecutorErrorCodes.VERIFY_FAILED,
+                        "当日列表第 0 页为空但 ViewPager 其它页出现 $rowsElsewhere 条日程行（页序与预期不符/页数=$otherPages；$pageShape），不能判为无会议；不推送",
+                    )
+                }
+                if (hints == 0) {
+                    return@PlanStep StepOutcome.Failure(
+                        ExecutorErrorCodes.VERIFY_FAILED,
+                        "当日列表既无日程行也无空态提示行（第 0 页行数=${page?.childCount ?: -1}），不能判为无会议；不推送",
+                    )
+                }
+                return@PlanStep StepOutcome.Success // 指定日期无会议安排（空态提示行在场，重读仍空），无需回调
+            }
         }
         val rows = mutableListOf<JsonObject>()
         for (name in meetings) {
@@ -455,7 +495,7 @@ class GetMeetingInfoExecutor(
                 driver.goBack()
                 return@PlanStep StepOutcome.Failure(
                     ExecutorErrorCodes.NODE_NOT_FOUND,
-                    "会议详情页未出现（详情族选择器 NOT_CALIBRATED 占位或界面不匹配）；已退回一步",
+                    "会议详情页未出现（预定时间行 nqf 未渲染或界面不匹配）；已退回一步",
                 )
             }
             rows += buildJsonObject {
@@ -557,6 +597,9 @@ class GetMeetingInfoExecutor(
 
         /** 点击日期格后的额外缓冲（守卫导航落定之外；见 clickDateCellStep 注释）。 */
         const val POST_TAP_SETTLE_MS = 2_000L
+
+        /** 空态确认前的间隔重读（日历刚打开时列表可能仍在加载；真机 2026-12-02 晚实证有会议日被读空）。 */
+        const val EMPTY_CONFIRM_DELAY_MS = 1_500L
 
         /** 空态提示行（2026-12-02 真机原文「预定会议...」，ASCII 三个点）。 */
         val EMPTY_DAY_HINT = Regex("^预定会议(?:\\.{3}|…)?$")

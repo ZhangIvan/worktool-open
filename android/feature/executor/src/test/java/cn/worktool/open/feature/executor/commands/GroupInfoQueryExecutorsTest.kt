@@ -319,6 +319,7 @@ class GroupInfoQueryExecutorsTest {
             pages = (listOf(meetings) + nextPages).takeIf { nextPages.isNotEmpty() },
             month = 11,
             day = 5,
+            emptyHint = true, // 真机：空日/真实行下方都有「预定会议...」提示行；有提示行才算确认空日
         )
         val driver = FakeUiDriver(clock).apply {
             show(home.screen)

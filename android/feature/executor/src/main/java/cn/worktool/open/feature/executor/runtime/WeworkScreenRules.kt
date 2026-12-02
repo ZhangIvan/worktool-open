@@ -312,35 +312,49 @@ object WeworkSelectorIds {
     const val CALENDAR_DAY_HEADER = "wework.calendar.day_header"
 
     /**
-     * 日历当日列表条目名称文本（511）。2026-12-02 真机：TextView mme（窄列，长标题被截断为
-     * 「预定会议...」形态的提示行也用它）。**空态提示行文本恰为「预定会议...」，点击它打开
-     * CalendarCreateActivity（新建表单，可写）**——执行器按文本识别为空态、绝不点击。
+     * 日历当日列表条目标题文本（511）。2026-12-02 晚真机（自建测试日程「WT-511-自测」后的真实行，
+     * 证据 local-private/evidence/2026-12-02/511-calendar/{mrow,mdetail}.xml）：真实行 = 可点 LinearLayout
+     * ＞ 时间列（mxj 开始 / er2 结束）+ 色条 b35 + LinearLayout dzu ＞ **TextView n5g 标题**。
+     * 空态提示行是另一种形态（RelativeLayout ＞ TextView mme「预定会议...」，点击打开 CalendarCreateActivity
+     * 新建表单）——用 n5g 只会采到真实行；执行器另按文本把提示行识别为空态、绝不点击。
      */
     const val MEETING_LIST_ITEM = "wework.calendar.meeting_item"
 
     /**
-     * 日历当日列表区域（511 分页读取）。2026-12-02 真机：ViewPager lwz
-     * （androidx.viewpager.widget.ViewPager，其内两个 RecyclerView 页同边界；空态两页都是提示行）。
-     * 会议行/详情页的真实形态仍 **NOT_CALIBRATED**（需受控会议日样本）。
+     * 空态提示行文本（511）。2026-12-02 晚真机：RelativeLayout ＞ TextView mme「预定会议...」，点它打开
+     * CalendarCreateActivity（可写表单）。只用来**确认**「无会议」（提示行在场=列表已渲染且为空），
+     * 绝不点击；没有它也没有真实行 = 列表未渲染/形态未知，不能判为无会议。
+     */
+    const val MEETING_LIST_EMPTY_HINT = "wework.calendar.meeting_empty_hint"
+
+    /**
+     * 日历当日列表区域（511 分页读取与滚动）。2026-12-02 晚真机：ViewPager lwz（androidx.viewpager.widget.ViewPager，
+     * 可滚动=横向翻到**次日**）内每页一个 RecyclerView（同边界）。采集与滚动都必须限定在**第 0 页（当天）的 RecyclerView**：
+     * 容器选择器 = lwz → CHILD index 0；直接滚 ViewPager 会把列表翻到次日、后续详情定位点错页。
      */
     const val CALENDAR_MEETING_LIST_CONTAINER = "wework.calendar.meeting_list_container"
 
     /**
-     * 会议详情「预定时间」值文本（511 详情页锚点：详情未渲染完不读字段）。
-     * **NOT_CALIBRATED（2026-11-04）**：resourceId 为占位，未经 D1 真机 dump 校准；
-     * 真机上锚点找不到 = 如实失败（NODE_NOT_FOUND），不虚构详情读取成功。
+     * 日历 ViewPager 本体（511 空态确认用）：lwz（androidx.viewpager.widget.ViewPager）。空态结论前要核对
+     * 「其它页是否出现真实行」——ViewPager 子节点顺序不是「第 0 页=当天」的保证（2026-12-02 晚真机：有会议日被读成空日）。
+     */
+    const val CALENDAR_PAGER = "wework.calendar.pager"
+
+    /**
+     * 会议/日程详情「预定时间」文本（511 详情页锚点：详情未渲染完不读字段）。2026-12-02 晚真机
+     * （CalendarEventDetailActivity）：TextView nqf，例「12月2日 周三 (今天) 下午 8:00 - 9:00」。
      */
     const val MEETING_DETAIL_SCHEDULED_TIME = "wework.calendar.meeting_detail_scheduled_time"
 
     /**
-     * 会议详情「实际时间」值文本（511；未开始的会议页面可无此字段 → 如实空串）。
-     * **NOT_CALIBRATED（2026-11-04）**：同上，待真机校准。
+     * 会议详情「实际时间」值文本（511；未开始的会议/日程页面无此字段 → 如实空串）。
+     * 2026-12-02 晚真机的日程详情页没有该字段，resourceId 仍为占位（永不命中=如实空串）；会议形态待样本。
      */
     const val MEETING_DETAIL_ACTUAL_TIME = "wework.calendar.meeting_detail_actual_time"
 
     /**
-     * 会议详情「组织人」值文本（511）。
-     * **NOT_CALIBRATED（2026-11-04）**：同上，待真机校准。
+     * 会议/日程详情「组织人」值文本（511）。2026-12-02 晚真机：行 RelativeLayout bz9 ＞ TextView bza「组织人」
+     * + 兄弟 RelativeLayout bz8 ＞ [ImageView 头像, TextView dka 名字]——按「组织人」标签 → 兄弟 +1 → 子节点 1 定位。
      */
     const val MEETING_DETAIL_ORGANIZER = "wework.calendar.meeting_detail_organizer"
 
@@ -896,25 +910,40 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
                 resourceId = "com.tencent.wework:id/drx",
                 className = "android.widget.RelativeLayout",
             ),
+            // 2026-12-02 晚真机（自建测试日程后的真实行/详情页，证据 local-private/evidence/2026-12-02/511-calendar/）：
+            // 条目标题 n5g；容器 = ViewPager lwz → 第 0 页 RecyclerView；详情预定时间 nqf；组织人 = 「组织人」标签 → 兄弟 +1 → 子节点 1。
             WeworkSelectorIds.MEETING_LIST_ITEM to sel(
+                resourceId = "com.tencent.wework:id/n5g",
+                className = TEXT_VIEW,
+            ),
+            WeworkSelectorIds.MEETING_LIST_EMPTY_HINT to sel(
                 resourceId = "com.tencent.wework:id/mme",
                 className = TEXT_VIEW,
             ),
             WeworkSelectorIds.CALENDAR_MEETING_LIST_CONTAINER to sel(
                 resourceId = "com.tencent.wework:id/lwz",
                 className = "androidx.viewpager.widget.ViewPager",
+                // 2026-12-02 晚真机：ViewPager 暴露 5 个离屏子页（子节点按日期升序），当前选中日 = 第一个可见子页
+                chain = listOf(ChainStep(ChainRelation.CHILD, match = MatchSpec(
+                    className = "androidx.recyclerview.widget.RecyclerView", visibleToUser = true))),
+            ),
+            WeworkSelectorIds.CALENDAR_PAGER to sel(
+                resourceId = "com.tencent.wework:id/lwz",
+                className = "androidx.viewpager.widget.ViewPager",
             ),
             WeworkSelectorIds.MEETING_DETAIL_SCHEDULED_TIME to sel(
-                resourceId = "com.tencent.wework:id/meeting_detail_scheduled_time",
+                resourceId = "com.tencent.wework:id/nqf",
                 className = TEXT_VIEW,
             ),
             WeworkSelectorIds.MEETING_DETAIL_ACTUAL_TIME to sel(
-                resourceId = "com.tencent.wework:id/meeting_detail_actual_time",
+                resourceId = "com.tencent.wework:id/meeting_detail_actual_time", // 占位：日程详情无此字段=如实空串
                 className = TEXT_VIEW,
             ),
             WeworkSelectorIds.MEETING_DETAIL_ORGANIZER to sel(
-                resourceId = "com.tencent.wework:id/meeting_detail_organizer",
+                text = "组织人",
                 className = TEXT_VIEW,
+                // 真机：行 bz9 ＞ [bza「组织人」, bz8＞头像, ViewGroup＞dka 名字, k4h 箭头]——名字容器是标签的第 2 个兄弟
+                chain = listOf(ChainStep(ChainRelation.SIBLING, offset = 2), ChainStep(ChainRelation.CHILD, index = 0)),
             ),
             // 2026-11-24 真机校准（Redmi K30 / 企微 5.0.13(84802)，证据
             // local-private/evidence/2026-11-24/uitree-after-506-fail.xml 与
@@ -1028,6 +1057,7 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
             resourceId: String? = null,
             className: String? = null,
             contentDesc: String? = null,
+            visibleToUser: Boolean? = null,
             chain: List<ChainStep> = emptyList(),
         ) = SelectorDef(
             id = "",
@@ -1037,6 +1067,7 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
                 resourceId = resourceId,
                 className = className,
                 contentDesc = contentDesc,
+                visibleToUser = visibleToUser,
             ),
             chain = chain,
         )

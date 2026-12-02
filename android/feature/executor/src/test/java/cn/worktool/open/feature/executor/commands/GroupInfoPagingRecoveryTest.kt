@@ -12,6 +12,7 @@ import cn.worktool.open.feature.executor.fake.RecordingStructuredSink
 import cn.worktool.open.feature.executor.fake.VIEW_GROUP
 import cn.worktool.open.feature.executor.fake.TEXT_VIEW
 import cn.worktool.open.feature.executor.fake.fakeNode
+import cn.worktool.open.feature.executor.fixture.CalendarMeetingFixture
 import cn.worktool.open.feature.executor.fixture.CalendarPageFixture
 import cn.worktool.open.feature.executor.fixture.HomeFixture
 import cn.worktool.open.feature.executor.fixture.MeetingDetailFixture
@@ -52,14 +53,18 @@ class GroupInfoPagingRecoveryTest {
             private set
         private var vanished = false
 
-        val container: FakeExecutorNode = fakeNode(
+        /** 第 0 页（当天）RecyclerView：容器选择器链到这里，采集与滚动都在当天列表内。 */
+        val container: FakeExecutorNode = fakeNode(cls = "androidx.recyclerview.widget.RecyclerView", scrollable = true, visible = true)
+
+        /** 外层 ViewPager lwz（真机可横向翻日；执行器不滚它）。 */
+        private val pager: FakeExecutorNode = fakeNode(
             cls = "androidx.viewpager.widget.ViewPager",
             resId = "com.tencent.wework:id/lwz",
             scrollable = true,
-        )
+        ) { add(fakeNode(cls = "androidx.recyclerview.widget.RecyclerView", visible = false) { add(CalendarMeetingFixture.emptyStateRow()) }); add(container) }
 
-        /** 选中 11月5日 后的页面：真机骨架（标题 o64 + 网格 l_8 + 头部 drx/mme「11月5日」）+ 当日列表区。 */
-        private val listScreen = CalendarPageFixture(month = 11, day = 5, list = container, screenName = "calendar-meeting").screen
+        /** 选中 11月5日 后的页面：真机骨架（标题 o64 + 网格 l_8 + 头部 drx/mme「11月5日 周四」）+ 当日列表区。 */
+        private val listScreen = CalendarPageFixture(month = 11, day = 5, list = pager, screenName = "calendar-meeting").screen
 
         init {
             val home = HomeFixture(conversations = listOf("synthetic-home"))
@@ -93,7 +98,7 @@ class GroupInfoPagingRecoveryTest {
         }
 
         private fun meetingNode(name: String) = fakeNode(
-            text = name, resId = "com.tencent.wework:id/mme",
+            text = name, resId = "com.tencent.wework:id/n5g",
             cls = TEXT_VIEW, clickable = true,
         )
 
@@ -120,7 +125,8 @@ class GroupInfoPagingRecoveryTest {
 
         private inner class ApiNode(val node: UiNode, override val windowId: Int) : UiNode by node {
             override val packageName = "com.tencent.wework"
-            override val isVisibleToUser = true
+            // 底层节点显式给了可见性就沿用（511 的 ViewPager 离屏页 visible=false），否则按可见处理以通过守卫动作检查
+            override val isVisibleToUser: Boolean? get() = node.isVisibleToUser ?: true
             override val isEnabled = true
             override fun childAt(index: Int) = node.childAt(index)?.let { ApiNode(it, windowId) }
             override val parent get() = node.parent?.let { ApiNode(it, windowId) }
