@@ -14,6 +14,7 @@ import { chromium } from 'playwright';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { execFileSync, spawn } from 'node:child_process';
 
 const BASE = process.env.WT_BASE || 'http://127.0.0.1:8471';
 const AT = process.env.WT_AT;
@@ -123,7 +124,45 @@ const clickAwait = async (loc, re, ms = 12000) => {
 };
 const rowFor = (needle) => page.locator('tbody tr', { hasText: needle }).first();
 
+
+// 第二实例用:同源生产服务端二进制(容器里在 /src/bin/*/worktool-open-server)
+function findServerBinary() {
+  if (process.env.WT_SERVER_BIN && fs.existsSync(process.env.WT_SERVER_BIN)) return process.env.WT_SERVER_BIN;
+  const repoRoot = path.resolve(SRC, '../..');
+  const binDir = path.join(repoRoot, 'bin');
+  if (fs.existsSync(binDir)) {
+    for (const entry of fs.readdirSync(binDir)) {
+      const candidate = path.join(binDir, entry, 'worktool-open-server');
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+const apiAt = (base, token) => async (p, method = 'GET', body = null) => {
+  const r = await fetch(base + p, {
+    method,
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: body === null ? undefined : JSON.stringify(body),
+  });
+  const text = await r.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch {}
+  return { status: r.status, json, text };
+};
+const loginAt = async (base, adminToken) => {
+  await page.goto(base + '/admin/', { waitUntil: 'networkidle' });
+  await page.waitForSelector('#tk-admin', { timeout: 15000 });
+  await page.fill('#tk-admin', adminToken);
+  await page.click('button.btn-primary');
+  await page.waitForSelector('h2:has-text("调度总览")', { timeout: 15000 });
+};
+const goAt = async (base, route) => {
+  await page.goto(base + '/admin/#' + route, { waitUntil: 'networkidle' });
+  await wait(600);
+};
+
 const DEV = 'e2e-rw-' + Date.now().toString(36);
+let rbProc = null;
 const DOMAIN = `device.${DEV}.runtime_window`;
 
 try {
@@ -355,6 +394,75 @@ try {
   await shot('04-runtime-window-v2-reconciled');
 
   // ---- hygiene -------------------------------------------------------------------------------------
+
+  // ---- RB: robot registry positive path on a second instance started with -enable-robot-registry --
+  const serverBin = findServerBinary();
+  check('RB0 找到同源生产服务端二进制以启动 -enable-robot-registry 实例', !!serverBin, String(serverBin));
+  if (serverBin) {
+    const rbPort = Number(process.env.WT_RB_PORT || 8473);
+    const rbBase = `http://127.0.0.1:${rbPort}`;
+    const rbDb = path.join(process.env.TMPDIR || '/tmp', `e2e-rb-${Date.now()}.db`);
+    const rbArgs = ['-listen', `127.0.0.1:${rbPort}`, '-db', rbDb, '-admin-ui', path.resolve(SRC, '../dist'), '-callback-secret', 'e2e-rb-secret', '-enable-robot-registry'];
+    const tokOut = execFileSync(serverBin, [...rbArgs, '-issue-admin-token'], { encoding: 'utf8' });
+    const rbToken = (/^ADMIN_TOKEN=(.+)$/m.exec(tokOut) || [])[1]?.trim();
+    if (!rbToken) throw new Error('failed to issue admin token for registry instance');
+    const rbLog = fs.openSync(path.join(OUT, 'server-rb.log'), 'a');
+    rbProc = spawn(serverBin, rbArgs, { stdio: ['ignore', rbLog, rbLog] });
+    const readyOk = await waitUntil(async () => {
+      try { const r = await fetch(rbBase + '/readyz'); return r.ok && /"readiness":"ready"/.test(await r.text()); } catch { return false; }
+    }, 15000, 250);
+    check('RB1 启用 -enable-robot-registry 的第二服务端实例就绪', readyOk === true, rbBase);
+    const rbApi = apiAt(rbBase, rbToken);
+    const rb0 = await rbApi('/api/v1/admin/robots');
+    check('RB2 注册表开启态 GET /robots 返回 200 且初始为空', rb0.status === 200 && Array.isArray(rb0.json?.robots) && rb0.json.robots.length === 0, `status=${rb0.status} count=${rb0.json?.count}`);
+    // 离线设备(供绑定)
+    const RBDEV = 'e2e-rb-' + Date.now().toString(36);
+    const codeR = await rbApi('/api/v1/admin/pairing-codes', 'POST', {});
+    const rbPair = await fetch(rbBase + '/api/v2/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pairingCode: codeR.json?.pairingCode, deviceId: RBDEV, deviceName: 'E2E 注册表离线机', ed25519PublicKey: randomBytes(32).toString('hex'), x25519EphemeralPublicKey: randomBytes(32).toString('hex') }) });
+    check('RB3 第二实例经公开配对接口建立离线设备', rbPair.status === 201 && rbApi !== null, `status=${rbPair.status}`);
+    // 登录第二实例管理台 → 设备页 → 机器人注册表
+    await loginAt(rbBase, rbToken);
+    await goAt(rbBase, ROUTES.Devices);
+    const robotsPanel = page.locator('[data-testid="robots-panel"]');
+    await waitUntil(async () => (await robotsPanel.locator('[data-testid="robot-register-input"]').count()) > 0, 15000);
+    const RBID = 'e2e-robot-' + Date.now().toString(36);
+    await robotsPanel.locator('[data-testid="robot-register-input"]').fill(RBID);
+    await clickAwait(robotsPanel.locator('[data-testid="robot-register-btn"]'), /已登记|登记成功/);
+    const rbAfterReg = await waitUntil(async () => { const r = await rbApi('/api/v1/admin/robots'); return r.json?.robots?.some((x) => x.robotId === RBID) ? r.json : ''; }, 8000);
+    check('RB4 界面登记机器人 → 服务端 GET /robots 含该 robotId 且未绑定设备', !!rbAfterReg && rbAfterReg.robots.find((x) => x.robotId === RBID)?.deviceId === '', `robots=${JSON.stringify((rbAfterReg?.robots || []).map((x) => [x.robotId, x.deviceId]))}`);
+    await robotsPanel.locator(`[data-testid="robot-bind-select-${RBID}"]`).selectOption(RBDEV);
+    await clickAwait(robotsPanel.locator(`[data-testid="robot-bind-btn-${RBID}"]`), /已绑定|绑定成功/);
+    const rbAfterBind = await waitUntil(async () => { const r = await rbApi('/api/v1/admin/robots'); return r.json?.robots?.find((x) => x.robotId === RBID)?.deviceId === RBDEV ? r.json : ''; }, 8000);
+    check('RB5 界面绑定到离线设备 → 服务端读回 deviceId 一致', !!rbAfterBind, JSON.stringify((rbAfterBind?.robots || []).find((x) => x.robotId === RBID)));
+    // 令牌:签发(只显示一次)→ 收起 → 服务端只见哈希 → 吊销
+    await robotsPanel.locator(`[data-testid="robot-tokens-btn-${RBID}"]`).click();
+    const tokensPanel = page.locator('[data-testid="robot-tokens-panel"]');
+    await waitUntil(async () => (await tokensPanel.locator('[data-testid="robot-token-issue"]').count()) > 0, 10000);
+    await clickAwait(tokensPanel.locator('[data-testid="robot-token-issue"]'), /已签发|签发成功/);
+    await waitUntil(async () => (await page.locator('[data-testid="issued-robot-token"]').count()) > 0, 10000);
+    const shown = (await page.locator('[data-testid="issued-robot-token"]').innerText()).trim();
+    const toksAfterIssue = await rbApi(`/api/v1/admin/robots/${RBID}/openapi-tokens`);
+    const tokRows = toksAfterIssue.json?.tokens ?? toksAfterIssue.json?.items ?? [];
+    check('RB6 界面签发令牌:原文当场显示一次;服务端列表只有 hashPrefix、不含原文', shown.length >= 16 && toksAfterIssue.status === 200 && tokRows.length === 1 && typeof tokRows[0]?.hashPrefix === 'string' && !JSON.stringify(tokRows).includes(shown), `shown=${shown.slice(0, 6)}… status=${toksAfterIssue.status} text=${(toksAfterIssue.text || '').slice(0, 200)}`);
+    await page.locator('[data-testid="issued-robot-token-dismiss"]').click();
+    const goneAfterDismiss = (await page.locator('[data-testid="issued-robot-token"]').count()) === 0;
+    await robotsPanel.locator(`[data-testid="robot-tokens-btn-${RBID}"]`).click();
+    await wait(500);
+    await robotsPanel.locator(`[data-testid="robot-tokens-btn-${RBID}"]`).click();
+    const goneAfterReopen = (await page.locator('[data-testid="issued-robot-token"]').count()) === 0;
+    check('RB7 原文「我已保存,收起」与重开面板后都不再显示', goneAfterDismiss && goneAfterReopen, `dismiss=${goneAfterDismiss} reopen=${goneAfterReopen}`);
+    await clickAwait(tokensPanel.locator('[data-testid="robot-token-revoke"]'), /已吊销|吊销/);
+    const toksAfterRevoke = await waitUntil(async () => { const r = await rbApi(`/api/v1/admin/robots/${RBID}/openapi-tokens`); const rows = r.json?.tokens ?? r.json?.items ?? []; return rows.length === 1 && (rows[0].revoked === true || rows[0].status === 'revoked') ? r.json : ''; }, 8000);
+    check('RB8 界面吊销 → 服务端该令牌标记 revoked', !!toksAfterRevoke, JSON.stringify(((toksAfterRevoke?.tokens) || (toksAfterRevoke?.items) || []).map((t) => [t.hashPrefix, t.status, t.revoked])));
+    // 解绑(确认弹窗由 page.on('dialog') 自动接受)
+    await clickAwait(robotsPanel.locator(`[data-testid="robot-unbind-btn-${RBID}"]`), /已解绑|解绑/);
+    const rbAfterUnbind = await waitUntil(async () => { const r = await rbApi('/api/v1/admin/robots'); return r.json?.robots?.find((x) => x.robotId === RBID)?.deviceId === '' ? r.json : ''; }, 8000);
+    check('RB9 界面解绑 → 服务端读回 deviceId 为空', !!rbAfterUnbind, JSON.stringify((rbAfterUnbind?.robots || []).find((x) => x.robotId === RBID)));
+    await shot('90-robots-enabled');
+    // 回到主实例页面,后续卫生检查基于同一 page
+    await goAt(BASE, ROUTES.Devices);
+  }
+
   check('Z1 全程无未捕获页面异常(pageerror)', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
   check('Z2 控制台无脚本错误(资源加载失败除外)', consoleErrors.length === 0, consoleErrors.slice(0, 3).join(' | '));
   const intended = (x) =>
@@ -370,6 +478,9 @@ try {
   check('FATAL 脚本中途异常', false, String(e && e.stack ? e.stack : e).slice(0, 600));
   try { await shot('99-fatal'); } catch {}
 } finally {
+  if (rbProc) {
+    try { rbProc.kill('SIGTERM'); } catch {}
+  }
   fs.mkdirSync(OUT, { recursive: true });
   const pass = results.filter((r) => r.ok).length;
   fs.writeFileSync(
