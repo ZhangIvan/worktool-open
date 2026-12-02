@@ -9,7 +9,17 @@ vi.mock('./client', () => ({
 }))
 
 import { api } from './client'
-import { getCommandDetail, getFileDomains, putFileDomains } from './endpoints'
+import {
+  getCommandDetail,
+  getCommandQueryItem,
+  getCommandQueryItems,
+  getCommandQueryResult,
+  getCommandQueryResultBody,
+  getFileDomains,
+  getObservationBody,
+  getRisk,
+  putFileDomains,
+} from './endpoints'
 
 const apiMock = vi.mocked(api)
 
@@ -162,5 +172,49 @@ describe('getCommandDetail:errorCode / lastError 由 results 推导', () => {
   it('results 含 null 行不崩', async () => {
     apiMock.mockResolvedValue({ command: { commandId: 'c' }, results: [null, { kind: 'exec_result', payload: { errorCode: 3 } }] })
     expect((await getCommandDetail('c')).errorCode).toBe(3)
+  })
+})
+
+describe('指令查询留存 / 观测正文 / 实时风险端点:必填 ?target= 与路径契约', () => {
+  it('getCommandQueryResult 必传 ?target=(契约 = query_retention.go)', async () => {
+    apiMock.mockResolvedValueOnce({ commandId: 'c-503', target: 'dev-1', dataState: 'confirmed' })
+    await getCommandQueryResult('c-503', 'dev-1')
+    expect(apiMock).toHaveBeenCalledWith('/api/v1/admin/commands/c-503/query-result', { query: { target: 'dev-1' } })
+  })
+
+  it('getCommandQueryResultBody 请求 /query-result/body 并传 ?target=', async () => {
+    apiMock.mockResolvedValueOnce({ commandId: 'c-503', target: 'dev-1', body: { ok: true } })
+    await getCommandQueryResultBody('c-503', 'dev-1')
+    expect(apiMock).toHaveBeenCalledWith('/api/v1/admin/commands/c-503/query-result/body', { query: { target: 'dev-1' } })
+  })
+
+  it('getCommandQueryItems 必传 ?target= 并透传分页 limit/offset(契约 = multi_query.go)', async () => {
+    apiMock.mockResolvedValueOnce({ items: [], nextOffset: null })
+    await getCommandQueryItems('c-508', 'dev-2')
+    expect(apiMock).toHaveBeenCalledWith('/api/v1/admin/commands/c-508/query-items', { query: { target: 'dev-2' } })
+
+    apiMock.mockResolvedValueOnce({ items: [], nextOffset: 40 })
+    await getCommandQueryItems('c-508', 'dev-2', { limit: 20, offset: 20 })
+    expect(apiMock).toHaveBeenLastCalledWith('/api/v1/admin/commands/c-508/query-items', {
+      query: { target: 'dev-2', limit: 20, offset: 20 },
+    })
+  })
+
+  it('getCommandQueryItem 请求 /query-items/{itemIndex} 并传 ?target=', async () => {
+    apiMock.mockResolvedValueOnce({ resultItemIndex: 3, body: { groupName: '研发群' } })
+    await getCommandQueryItem('c-508', 3, 'dev-2')
+    expect(apiMock).toHaveBeenCalledWith('/api/v1/admin/commands/c-508/query-items/3', { query: { target: 'dev-2' } })
+  })
+
+  it('getObservationBody 必传 ?target=(契约 = message_capture.go)', async () => {
+    apiMock.mockResolvedValueOnce({ eventId: 'ev-1', body: { messageList: [] } })
+    await getObservationBody('ev-1', 'dev-3')
+    expect(apiMock).toHaveBeenCalledWith('/api/v1/admin/message-observations/ev-1/body', { query: { target: 'dev-3' } })
+  })
+
+  it('getRisk 请求 GET /risk/{type}(契约 = console.go handleRiskQuery)', async () => {
+    apiMock.mockResolvedValueOnce({ type: 219, riskClass: 'L2' })
+    await expect(getRisk('219')).resolves.toEqual({ type: 219, riskClass: 'L2' })
+    expect(apiMock).toHaveBeenCalledWith('/api/v1/admin/risk/219')
   })
 })

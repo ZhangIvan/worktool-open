@@ -98,10 +98,10 @@ export const getCommandDetail = async (commandId: string): Promise<CommandDetail
     lastError,
   } as CommandDetail
 }
-export const getCommandQueryResult = (commandId: string) =>
-  api<Loose>(`${B}/commands/${commandId}/query-result`)
-export const getCommandQueryItems = (commandId: string, q: { limit?: number; offset?: number } = {}) =>
-  api<Loose>(`${B}/commands/${commandId}/query-items`, { query: q })
+export const getCommandQueryResult = (commandId: string, target: string) =>
+  api<Loose>(`${B}/commands/${commandId}/query-result`, { query: { target } })
+export const getCommandQueryItems = (commandId: string, target: string, q: { limit?: number; offset?: number } = {}) =>
+  api<Loose>(`${B}/commands/${commandId}/query-items`, { query: { target, ...q } })
 export interface SubmitCommandBody {
   target: string
   type: number
@@ -215,7 +215,8 @@ export const auditExport = (format: 'jsonl' | 'csv') => apiText(`${B}/audit/expo
 
 // —— 采集观测(message-observations;均须 ?target=,未启用时 503)——
 export const getObservations = (q: Loose = {}) => api<Loose>(`${B}/message-observations`, { query: q })
-export const getObservationBody = (eventId: string) => api<Loose>(`${B}/message-observations/${eventId}/body`)
+export const getObservationBody = (eventId: string, target: string) =>
+  api<Loose>(`${B}/message-observations/${eventId}/body`, { query: { target } })
 export const getCaptureGrants = (target: string) => api<Loose>(`${B}/message-observations/grants`, { query: { target } })
 /** 授权上下文:当前可信归属 + 已登记的 type11 接收器 + validUntil 上限(建授权的模板来源)。 */
 export const getCaptureGrantContext = (target: string) =>
@@ -274,3 +275,9 @@ export const putRobotBinding = (robotId: string, body: Loose) =>
   api<Loose>(`${B}/robots/${robotId}/binding`, { method: 'POST', body })
 export const deleteRobotBinding = (robotId: string) =>
   api<Loose>(`${B}/robots/${robotId}/binding`, { method: 'DELETE' })
+
+// —— 查询结果正文 / 508 多项单条正文(按需加载;均须 ?target=)——
+export const getCommandQueryResultBody = (commandId: string, target: string) =>
+  api<Loose>(`${B}/commands/${commandId}/query-result/body`, { query: { target } })
+export const getCommandQueryItem = (commandId: string, itemIndex: number, target: string) =>
+  api<Loose>(`${B}/commands/${commandId}/query-items/${itemIndex}`, { query: { target } })
