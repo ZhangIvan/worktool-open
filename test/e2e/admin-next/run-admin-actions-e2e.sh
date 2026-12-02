@@ -24,10 +24,11 @@ for _ in $(seq 1 60); do curl -sf --max-time 2 "http://127.0.0.1:$PORT/healthz" 
 curl -s --max-time 3 "http://127.0.0.1:$PORT/readyz" | grep -q '"readiness":"ready"' || { echo "FATAL: server not ready"; tail -n 5 "$OUT/server.log"; exit 1; }
 echo "server ready: binary=$BIN port=$PORT ui=$REPO/admin-next/dist"
 # ESM resolves `playwright` from the script's own directory: run the copy inside $PW (same as admin-e2e.mjs).
-cp "$REPO/test/e2e/admin-next/admin-actions-e2e.mjs" "$PW/admin-actions-e2e.mjs"
+E2E_SCRIPT="${WT_E2E_SCRIPT:-admin-actions-e2e.mjs}"
+cp "$REPO/test/e2e/admin-next/$E2E_SCRIPT" "$PW/$E2E_SCRIPT"
 cd "$PW"
 RC=0
 WT_BASE="http://127.0.0.1:$PORT" WT_AT="$AT" WT_APT="$APT" WT_CB_PORT="$CBPORT" \
-WT_SRC="$REPO/admin-next/src" WT_OUT="$OUT" node "$PW/admin-actions-e2e.mjs" || RC=$?
+WT_SRC="$REPO/admin-next/src" WT_OUT="$OUT" node "$PW/$E2E_SCRIPT" || RC=$?
 echo "e2e rc=$RC"
 exit $RC

@@ -181,7 +181,9 @@ try {
   await shot('01-devices');
   await clickAwait(rowFor(DEV.slice(0, 14)).locator('button', { hasText: '暂停' }), /已暂停/);
   await waitUntil(async () => (await devRow())?.status === 'paused', 8000);
-  check('P4 界面「暂停」→ 服务端设备状态 paused', (await devRow())?.status === 'paused');
+  // 暂停是服务端异步落库：等到状态翻成 paused 再断言（2026-12-02 容器复跑：点击后立刻读会抢在落库前 → 假红）
+  const pausedOk = await waitUntil(async () => (await devRow())?.status === 'paused' ? 'paused' : '', 8000);
+  check('P4 界面「暂停」→ 服务端设备状态 paused', pausedOk === 'paused');
   await waitUntil(async () => (await rowFor(DEV.slice(0, 14)).locator('button', { hasText: '恢复' }).count()) > 0, 10000);
   await clickAwait(rowFor(DEV.slice(0, 14)).locator('button', { hasText: '恢复' }), /已恢复/);
   await waitUntil(async () => (await devRow())?.status === 'active', 8000);
