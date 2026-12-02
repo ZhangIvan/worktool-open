@@ -13,15 +13,22 @@
 //     模板补上服务端上下文 advertised 的 captureMode(single_snapshot_v1 = 单次快照额度;删掉该字段 = 持续采集)。
 //  ④ 轮询不随设备作用域重启(state/live.ts usePolling 新增 deps):首次进入时 target 异步才到,首轮只拿到 null,
 //     授权上下文要等满 30s 周期才出现——模板空白、「创建授权」灰掉且 tooltip 把原因说错。
-import { useEffect, useState } from 'react'
-import { createCaptureGrant, getCaptureGrantContext, getCaptureGrants, getObservations, revokeCaptureGrant } from '../api/endpoints'
+import { Fragment, useEffect, useRef, useState } from 'react'
+import {
+  createCaptureGrant,
+  getCaptureGrantContext,
+  getCaptureGrants,
+  getObservationBody,
+  getObservations,
+  revokeCaptureGrant,
+} from '../api/endpoints'
 import { ApiError } from '../api/client'
 import type { CaptureGrantContext } from '../api/types'
 import { usePolling } from '../state/live'
 import { useTarget } from '../state/target'
 import { Freshness, Glyph } from '../ui/kit'
 import { useToast } from '../ui/Toast'
-import { errMessage, fmtMs } from '../ui/util'
+import { errMessage, fmtMs, shortId } from '../ui/util'
 
 /** 服务端认可的单次快照模式(sqlite.CaptureSingleSnapshot);模板只在上下文列出它时带上。 */
 const SINGLE_SNAPSHOT = 'single_snapshot_v1'
@@ -86,7 +93,13 @@ export default function Capture() {
   const [busy, setBusy] = useState(false)
   const [created, setCreated] = useState<CreatedGrant | null>(null)
 
-  const page = obs.data as { policyState?: string; enabled?: boolean; snapshotSemantics?: string } | null
+  const page = obs.data as {
+    policyState?: string
+    enabled?: boolean
+    snapshotSemantics?: string
+    items?: ObservationRow[]
+  } | null
+  const obsItems = Array.isArray(page?.items) ? page!.items! : []
   const policyState = page?.policyState
   // 三种「未启用」:留存面整体未开(各接口 503)/ 留开但采集旗标关(policyState=disabled)/ 上下文自报 enabled=false。
   const retention503 = grants.error instanceof ApiError && grants.error.status === 503
@@ -228,10 +241,194 @@ export default function Capture() {
       </div>
 
       <div className="section-gap" />
-      <div className="panel">
+      <div className="panel" data-testid="capture-observations-panel">
         <div className="panel-title">观测读回(近期)</div>
+        <ObservationList target={target} items={obsItems} />
+        <div className="field-hint" style={{ marginTop: 12, marginBottom: 6 }}>原始读回响应</div>
         <pre className="codeblock" style={{ maxHeight: 320, overflowY: 'auto' }}>{JSON.stringify(obs.data ?? {}, null, 2)}</pre>
       </div>
+    </div>
+  )
+}
+
+export interface ObservationRow {
+  eventId: string
+  deviceId?: string
+  observedAt?: number
+  receivedAt?: number
+  messageCount?: number
+  dataState?: string
+  deliveryState?: string
+  bodyExpires?: number
+  bodyAvailable?: boolean
+  profileId?: string
+  appVersion?: string
+  body?: unknown
+}
+
+interface ObsBodyState {
+  open: boolean
+  loading: boolean
+  loaded: boolean
+  hasBody: boolean
+  body?: unknown
+  dataState?: string
+  bodyAvailable?: boolean
+  error?: string
+}
+
+export function ObservationList({ target, items }: { target: string; items: ObservationRow[] }) {
+  const [expanded, setExpanded] = useState<Record<string, ObsBodyState>>({})
+  const scopeVer = useRef(0)
+
+  useEffect(() => {
+    scopeVer.current += 1
+    setExpanded({})
+  }, [target])
+
+  const loadBody = async (eventId: string) => {
+    if (!target) return
+    const ver = scopeVer.current
+    setExpanded((prev) => ({
+      ...prev,
+      [eventId]: {
+        open: true,
+        loading: true,
+        loaded: prev[eventId]?.loaded ?? false,
+        hasBody: prev[eventId]?.hasBody ?? false,
+        body: prev[eventId]?.body,
+      },
+    }))
+    try {
+      const r = (await getObservationBody(eventId, target)) as unknown as ObservationRow
+      if (scopeVer.current !== ver) return
+      const present = r !== null && typeof r === 'object' && 'body' in r && r.body !== undefined && r.body !== null
+      setExpanded((prev) => ({
+        ...prev,
+        [eventId]: {
+          open: true,
+          loading: false,
+          loaded: true,
+          hasBody: present,
+          body: present ? r.body : undefined,
+          dataState: r?.dataState,
+          bodyAvailable: r?.bodyAvailable,
+        },
+      }))
+    } catch (e) {
+      if (scopeVer.current !== ver) return
+      const msg = e instanceof ApiError ? `${e.code}：${e.message}` : errMessage(e)
+      setExpanded((prev) => ({
+        ...prev,
+        [eventId]: {
+          open: true,
+          loading: false,
+          loaded: false,
+          hasBody: false,
+          error: msg,
+        },
+      }))
+    }
+  }
+
+  const toggle = (eventId: string) => {
+    const cur = expanded[eventId]
+    if (cur?.open) {
+      setExpanded((prev) => ({ ...prev, [eventId]: { ...cur, open: false } }))
+      return
+    }
+    if (cur?.loaded && !cur.error) {
+      setExpanded((prev) => ({ ...prev, [eventId]: { ...cur, open: true } }))
+      return
+    }
+    void loadBody(eventId)
+  }
+
+  if (items.length === 0) {
+    return (
+      <div className="field-hint" data-testid="capture-observations-empty">
+        暂无采集观测记录。
+      </div>
+    )
+  }
+
+  return (
+    <div style={{ overflowX: 'auto' }}>
+      <table className="ledger" data-testid="capture-observations-table">
+        <thead>
+          <tr>
+            <th>事件 ID</th>
+            <th>观测时间</th>
+            <th className="num">消息数</th>
+            <th>数据态 / 投递态</th>
+            <th>正文</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((it) => {
+            const st = expanded[it.eventId]
+            return (
+              <Fragment key={it.eventId}>
+                <tr data-testid={`obs-row-${it.eventId}`}>
+                  <td className="mono" title={it.eventId}>{shortId(it.eventId, 12)}</td>
+                  <td className="num muted" style={{ fontSize: 12 }}>{fmtMs(it.observedAt)}</td>
+                  <td className="num">{it.messageCount ?? 0}</td>
+                  <td className="mono">
+                    {it.dataState ?? '—'} / {it.deliveryState ?? '—'}
+                  </td>
+                  <td>{it.bodyAvailable ? '可用' : '不可用'}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      data-testid={`obs-body-btn-${it.eventId}`}
+                      disabled={!target || st?.loading}
+                      onClick={() => toggle(it.eventId)}
+                    >
+                      {st?.loading ? '加载中…' : st?.open ? '收起正文' : '查看正文'}
+                    </button>
+                  </td>
+                </tr>
+                {st?.open && (
+                  <tr data-testid={`obs-body-row-${it.eventId}`}>
+                    <td colSpan={6}>
+                      {st.loading && <div className="field-hint">正在向服务端按需加载正文…</div>}
+                      {st.error && (
+                        <div className="notice is-fault" style={{ marginBottom: 0 }}>
+                          <span>正文加载失败：{st.error}</span>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            style={{ marginLeft: 8 }}
+                            onClick={() => void loadBody(it.eventId)}
+                          >
+                            重试
+                          </button>
+                        </div>
+                      )}
+                      {!st.loading && !st.error && st.hasBody && (
+                        <pre
+                          className="codeblock"
+                          data-testid={`obs-body-pre-${it.eventId}`}
+                          style={{ margin: 0, maxHeight: 260, overflowY: 'auto' }}
+                        >
+                          {JSON.stringify(st.body, null, 2)}
+                        </pre>
+                      )}
+                      {!st.loading && !st.error && !st.hasBody && (
+                        <div className="field-hint" data-testid={`obs-body-empty-${it.eventId}`}>
+                          服务端未返回正文（bodyAvailable={String(st.bodyAvailable ?? it.bodyAvailable ?? false)}，dataState={st.dataState ?? it.dataState ?? '—'}）。
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
+            )
+          })}
+        </tbody>
+      </table>
     </div>
   )
 }

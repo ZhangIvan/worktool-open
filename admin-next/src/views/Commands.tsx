@@ -1,9 +1,21 @@
 // 指令台账:过滤 + 分页 + 详情抽屉(E01→E18 轨迹)+ 下发面板(目录驱动参数表单)。
 // 2026-11-27 契约对齐:事件轨迹的标签用服务端的边沿名 edge(此前读 code/state → 显示成序号);
 // 设备执行码由 results 里的 exec_result 推导(见 endpoints.getCommandDetail)。
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { getCatalog, getCommandDetail, getCommands, resolveCommand, submitCommand } from '../api/endpoints'
+import {
+  getCatalog,
+  getCommandDetail,
+  getCommandQueryItem,
+  getCommandQueryItems,
+  getCommandQueryResult,
+  getCommandQueryResultBody,
+  getCommands,
+  getRisk,
+  resolveCommand,
+  submitCommand,
+} from '../api/endpoints'
+import { ApiError } from '../api/client'
 import type { CatalogEntry, CommandDetail, CommandItem } from '../api/types'
 import { useAuth } from '../state/auth'
 import { usePolling } from '../state/live'
@@ -15,7 +27,67 @@ import { errMessage, fmtMs, shortId, stateGlyph } from '../ui/util'
 
 const LIMIT = 25
 
-function SubmitPanel({ onDone }: { onDone: () => void }) {
+/** 服务端支持单值查询结果留存的类型集合(query_retention.go / extended_query_results.go)。 */
+export const SINGLE_QUERY_RETENTION_TYPES = new Set([239, 503, 505, 506, 507, 514])
+
+interface QueryResultRecord {
+  commandId?: string
+  target?: string
+  type?: number
+  mode?: string
+  policyVersion?: number
+  firstAdmit?: number
+  bodyExpires?: number
+  terminalAt?: number
+  dedupExpires?: number
+  dataState?: string
+  deliveryState?: string
+  httpStatus?: number
+  nextAttempt?: number
+  body?: unknown
+}
+
+interface MultiQueryItemRow {
+  resultItemIndex: number
+  dataState?: string
+  deliveryState?: string
+  itemOutcome?: string
+  bodyAvailable?: boolean
+  bodyBytes?: number
+  firstAdmit?: number
+  bodyExpires?: number
+  body?: unknown
+}
+
+interface MultiQueryPageData {
+  commandId?: string
+  target?: string
+  type?: number
+  queryResultVersion?: number
+  expectedItems?: number | null
+  receivedItems?: number
+  transportComplete?: boolean
+  coverage?: string
+  missingIndexes?: number[]
+  items?: MultiQueryItemRow[]
+  nextOffset?: number | null
+}
+
+function apiErrInfo(e: unknown): { status?: number; code?: string; message: string } {
+  if (e instanceof ApiError) {
+    return { status: e.status, code: e.code, message: e.message }
+  }
+  return { message: errMessage(e) }
+}
+
+function riskTagClass(riskClass: string): string {
+  const r = riskClass.toUpperCase()
+  if (r === 'L2' || r === 'L3') return 'tag tag-fault'
+  if (r === 'L1') return 'tag tag-warn'
+  return 'tag'
+}
+
+export function SubmitPanel({ onDone }: { onDone: () => void }) {
   const toast = useToast()
   const cat = useCatalog()
   const [entries, setEntries] = useState<CatalogEntry[] | null>(null)
@@ -25,6 +97,11 @@ function SubmitPanel({ onDone }: { onDone: () => void }) {
   const [paramsText, setParamsText] = useState('{}')
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<string | null>(null)
+  const [riskState, setRiskState] = useState<{
+    loading: boolean
+    riskClass: string | null
+    error: string | null
+  }>({ loading: false, riskClass: null, error: null })
 
   useEffect(() => {
     getCatalog()
@@ -36,6 +113,33 @@ function SubmitPanel({ onDone }: { onDone: () => void }) {
       .catch((e) => toast.say(`目录拉取失败:${errMessage(e)}`, 'fault'))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // 选中指令类型变化时实时向服务端查询风险分级(GET /api/v1/admin/risk/{type})。
+  useEffect(() => {
+    if (type === '' || !Number.isInteger(type)) {
+      setRiskState({ loading: false, riskClass: null, error: null })
+      return
+    }
+    let cancelled = false
+    setRiskState({ loading: true, riskClass: null, error: null })
+    getRisk(String(type))
+      .then((r) => {
+        if (cancelled) return
+        const rc = typeof r?.riskClass === 'string' && r.riskClass ? r.riskClass : null
+        if (rc) {
+          setRiskState({ loading: false, riskClass: rc, error: null })
+        } else {
+          setRiskState({ loading: false, riskClass: null, error: '服务端未返回 riskClass' })
+        }
+      })
+      .catch((e) => {
+        if (cancelled) return
+        setRiskState({ loading: false, riskClass: null, error: errMessage(e) })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [type])
 
   const selected = useMemo(() => (entries ?? []).find((c) => c.type === type) ?? null, [entries, type])
 
@@ -118,6 +222,35 @@ function SubmitPanel({ onDone }: { onDone: () => void }) {
           {selected.required && selected.required.length > 0 ? `;必填参数:${selected.required.join(', ')}` : ''}
         </div>
       )}
+      {type !== '' && (
+        <div data-testid="submit-risk-live" style={{ marginBottom: 12 }}>
+          {riskState.loading && <div className="field-hint">实时风险分级：查询中…</div>}
+          {riskState.error && (
+            <div className="notice is-fault" role="status" data-testid="submit-risk-error" style={{ marginBottom: 0 }}>
+              实时风险分级查询失败：{riskState.error}
+            </div>
+          )}
+          {riskState.riskClass && (
+            <>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span className="field-hint">实时风险分级</span>
+                <span
+                  className={riskTagClass(riskState.riskClass)}
+                  data-testid="submit-risk-badge"
+                  data-risk={riskState.riskClass}
+                >
+                  {riskState.riskClass} · {riskText(cat, riskState.riskClass)}
+                </span>
+              </div>
+              {riskState.riskClass === 'L2' && (
+                <div className="notice is-warn" role="status" data-testid="submit-risk-l2-notice" style={{ marginTop: 8, marginBottom: 0 }}>
+                  高风险指令（L2）：提交后不会直接执行，需审批令牌决议后方可放行。
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
       <div className="field">
         <label>参数 JSON</label>
         <textarea rows={5} value={paramsText} onChange={(e) => setParamsText(e.target.value)} className="mono" spellCheck={false} />
@@ -133,6 +266,485 @@ function SubmitPanel({ onDone }: { onDone: () => void }) {
         </button>
       </div>
       {result && <pre className="codeblock">{result}</pre>}
+    </div>
+  )
+}
+
+export function QueryResultSection({ commandId, target }: { commandId: string; target: string }) {
+  const [meta, setMeta] = useState<QueryResultRecord | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [err, setErr] = useState<{ status?: number; code?: string; message: string } | null>(null)
+  const [nonce, setNonce] = useState(0)
+
+  const [bodyOpen, setBodyOpen] = useState(false)
+  const [bodyLoading, setBodyLoading] = useState(false)
+  const [hasBody, setHasBody] = useState(false)
+  const [bodyData, setBodyData] = useState<unknown>(null)
+  const [bodyErr, setBodyErr] = useState<string | null>(null)
+  const bodyReqId = useRef(0)
+
+  useEffect(() => {
+    bodyReqId.current += 1
+    setMeta(null)
+    setErr(null)
+    setBodyOpen(false)
+    setBodyLoading(false)
+    setHasBody(false)
+    setBodyData(null)
+    setBodyErr(null)
+  }, [commandId, target])
+
+  useEffect(() => {
+    let stop = false
+    setLoading(true)
+    setErr(null)
+    getCommandQueryResult(commandId, target)
+      .then((r) => {
+        if (stop) return
+        setMeta((r ?? {}) as QueryResultRecord)
+        setLoading(false)
+      })
+      .catch((e) => {
+        if (stop) return
+        setErr(apiErrInfo(e))
+        setLoading(false)
+      })
+    return () => {
+      stop = true
+    }
+  }, [commandId, target, nonce])
+
+  const loadBody = async () => {
+    const reqId = ++bodyReqId.current
+    setBodyOpen(true)
+    setBodyLoading(true)
+    setBodyErr(null)
+    try {
+      const r = (await getCommandQueryResultBody(commandId, target)) as QueryResultRecord
+      if (bodyReqId.current !== reqId) return
+      setMeta((prev) => ({ ...(prev ?? {}), ...r }))
+      const present = r !== null && typeof r === 'object' && 'body' in r && r.body !== undefined && r.body !== null
+      setHasBody(present)
+      setBodyData(present ? r.body : null)
+    } catch (e) {
+      if (bodyReqId.current !== reqId) return
+      const info = apiErrInfo(e)
+      setBodyErr(info.code ? `${info.code}：${info.message}` : info.message)
+      setHasBody(false)
+      setBodyData(null)
+    } finally {
+      if (bodyReqId.current === reqId) setBodyLoading(false)
+    }
+  }
+
+  const disabledErr = err && (err.status === 503 || err.code === 'QUERY_RETENTION_DISABLED')
+  const notRetained = meta?.dataState === 'not_retained'
+
+  return (
+    <div className="panel" data-testid="query-result-section" style={{ marginTop: 16 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+        <div className="panel-title" style={{ margin: 0 }}>查询结果留存</div>
+        <button
+          type="button"
+          className="btn btn-sm btn-ghost"
+          data-testid="query-result-refresh"
+          disabled={loading}
+          onClick={() => setNonce((n) => n + 1)}
+        >
+          {loading ? '读取中…' : '刷新'}
+        </button>
+      </div>
+
+      {loading && !meta && !err && <div className="field-hint">读取留存元数据中…</div>}
+
+      {disabledErr && (
+        <div className="notice" role="status" data-testid="query-result-disabled" style={{ marginBottom: 0 }}>
+          服务端未开启查询结果留存（503 {err.code ?? 'QUERY_RETENTION_DISABLED'}）：{err.message}
+        </div>
+      )}
+
+      {err && !disabledErr && (
+        <div className="notice is-fault" role="status" data-testid="query-result-error" style={{ marginBottom: 0 }}>
+          留存元数据读取失败{err.code ? `（${err.code}）` : ''}：{err.message}
+        </div>
+      )}
+
+      {meta && !err && (
+        <>
+          <dl className="kv">
+            <dt>数据状态</dt>
+            <dd className="mono" data-testid="query-result-data-state">{meta.dataState ?? '—'}</dd>
+            <dt>投递状态</dt>
+            <dd className="mono" data-testid="query-result-delivery-state">{meta.deliveryState ?? '—'}</dd>
+            {meta.mode ? (
+              <>
+                <dt>留存模式</dt>
+                <dd className="mono">
+                  {meta.mode}
+                  {meta.policyVersion ? ` (v${meta.policyVersion})` : ''}
+                </dd>
+              </>
+            ) : null}
+            {meta.firstAdmit ? (
+              <>
+                <dt>首次接纳</dt>
+                <dd>{fmtMs(meta.firstAdmit)}</dd>
+              </>
+            ) : null}
+            {meta.bodyExpires ? (
+              <>
+                <dt>正文过期</dt>
+                <dd>{fmtMs(meta.bodyExpires)}</dd>
+              </>
+            ) : null}
+            {meta.terminalAt ? (
+              <>
+                <dt>留存终态</dt>
+                <dd>{fmtMs(meta.terminalAt)}</dd>
+              </>
+            ) : null}
+            {meta.httpStatus ? (
+              <>
+                <dt>回调 HTTP</dt>
+                <dd className="mono">{String(meta.httpStatus)}</dd>
+              </>
+            ) : null}
+          </dl>
+
+          {notRetained && (
+            <div className="field-hint" data-testid="query-result-not-retained" style={{ marginTop: 8 }}>
+              当前无留存记录（未写入留存或非留存指令）。
+            </div>
+          )}
+
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10 }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              data-testid="query-result-load-body"
+              disabled={bodyLoading || notRetained}
+              title={notRetained ? '当前无留存记录，无法加载正文' : undefined}
+              onClick={() => void loadBody()}
+            >
+              {bodyLoading ? '加载正文中…' : bodyOpen ? '重新加载正文' : '加载正文'}
+            </button>
+            {bodyOpen && (
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                data-testid="query-result-hide-body"
+                onClick={() => setBodyOpen(false)}
+              >
+                收起正文
+              </button>
+            )}
+          </div>
+
+          {bodyOpen && (
+            <div style={{ marginTop: 10 }}>
+              {bodyLoading && <div className="field-hint">正在向服务端按需加载正文…</div>}
+              {bodyErr && (
+                <div className="notice is-fault" role="status" data-testid="query-result-body-error" style={{ marginBottom: 0 }}>
+                  正文加载失败：{bodyErr}
+                </div>
+              )}
+              {!bodyLoading && !bodyErr && hasBody && (
+                <pre className="codeblock" data-testid="query-result-body" style={{ maxHeight: 280, overflowY: 'auto' }}>
+                  {JSON.stringify(bodyData, null, 2)}
+                </pre>
+              )}
+              {!bodyLoading && !bodyErr && !hasBody && (
+                <div className="field-hint" data-testid="query-result-body-empty">
+                  服务端未返回正文（可能已过期或清理，dataState={meta.dataState ?? '—'}）。
+                </div>
+              )}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+interface MultiItemBodyState {
+  open: boolean
+  loading: boolean
+  loaded: boolean
+  hasBody: boolean
+  body?: unknown
+  dataState?: string
+  bodyAvailable?: boolean
+  error?: string
+}
+
+export function MultiQueryItemsSection({
+  commandId,
+  target,
+  pageSize = 20,
+}: {
+  commandId: string
+  target: string
+  pageSize?: number
+}) {
+  const [offset, setOffset] = useState(0)
+  const [page, setPage] = useState<MultiQueryPageData | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [err, setErr] = useState<{ status?: number; code?: string; message: string } | null>(null)
+  const [nonce, setNonce] = useState(0)
+  const [expanded, setExpanded] = useState<Record<number, MultiItemBodyState>>({})
+  const scopeVersion = useRef(0)
+
+  useEffect(() => {
+    scopeVersion.current += 1
+    setOffset(0)
+    setPage(null)
+    setErr(null)
+    setExpanded({})
+  }, [commandId, target])
+
+  useEffect(() => {
+    let stop = false
+    setLoading(true)
+    setErr(null)
+    getCommandQueryItems(commandId, target, { limit: pageSize, offset })
+      .then((r) => {
+        if (stop) return
+        setPage((r ?? {}) as MultiQueryPageData)
+        setLoading(false)
+      })
+      .catch((e) => {
+        if (stop) return
+        setErr(apiErrInfo(e))
+        setLoading(false)
+      })
+    return () => {
+      stop = true
+    }
+  }, [commandId, target, offset, pageSize, nonce])
+
+  const fetchItemBody = async (itemIndex: number) => {
+    const ver = scopeVersion.current
+    setExpanded((prev) => ({
+      ...prev,
+      [itemIndex]: {
+        open: true,
+        loading: true,
+        loaded: prev[itemIndex]?.loaded ?? false,
+        hasBody: prev[itemIndex]?.hasBody ?? false,
+        body: prev[itemIndex]?.body,
+      },
+    }))
+    try {
+      const r = (await getCommandQueryItem(commandId, itemIndex, target)) as unknown as MultiQueryItemRow
+      if (scopeVersion.current !== ver) return
+      const present = r !== null && typeof r === 'object' && 'body' in r && r.body !== undefined && r.body !== null
+      setExpanded((prev) => ({
+        ...prev,
+        [itemIndex]: {
+          open: true,
+          loading: false,
+          loaded: true,
+          hasBody: present,
+          body: present ? r.body : undefined,
+          dataState: r?.dataState,
+          bodyAvailable: r?.bodyAvailable,
+        },
+      }))
+    } catch (e) {
+      if (scopeVersion.current !== ver) return
+      const info = apiErrInfo(e)
+      setExpanded((prev) => ({
+        ...prev,
+        [itemIndex]: {
+          open: true,
+          loading: false,
+          loaded: false,
+          hasBody: false,
+          error: info.code ? `${info.code}：${info.message}` : info.message,
+        },
+      }))
+    }
+  }
+
+  const toggleItemBody = (itemIndex: number) => {
+    const cur = expanded[itemIndex]
+    if (cur?.open) {
+      setExpanded((prev) => ({ ...prev, [itemIndex]: { ...cur, open: false } }))
+      return
+    }
+    if (cur?.loaded && !cur.error) {
+      setExpanded((prev) => ({ ...prev, [itemIndex]: { ...cur, open: true } }))
+      return
+    }
+    void fetchItemBody(itemIndex)
+  }
+
+  const disabledErr = err && (err.status === 503 || err.code === 'QUERY_RETENTION_DISABLED')
+  const notFoundErr = err && (err.status === 404 || err.code === 'NOT_FOUND')
+  const items = Array.isArray(page?.items) ? page!.items! : []
+  const missing = Array.isArray(page?.missingIndexes) ? page!.missingIndexes! : []
+  const hasPrev = offset > 0
+  const hasNext = typeof page?.nextOffset === 'number'
+
+  return (
+    <div className="panel" data-testid="multi-query-section" style={{ marginTop: 16 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+        <div className="panel-title" style={{ margin: 0 }}>多项查询留存 (508)</div>
+        <button
+          type="button"
+          className="btn btn-sm btn-ghost"
+          data-testid="multi-query-refresh"
+          disabled={loading}
+          onClick={() => setNonce((n) => n + 1)}
+        >
+          {loading ? '读取中…' : '刷新'}
+        </button>
+      </div>
+
+      {loading && !page && !err && <div className="field-hint">读取多项留存列表中…</div>}
+
+      {disabledErr && (
+        <div className="notice" role="status" data-testid="multi-query-disabled" style={{ marginBottom: 0 }}>
+          服务端未开启查询结果留存（503 {err.code ?? 'QUERY_RETENTION_DISABLED'}）：{err.message}
+        </div>
+      )}
+
+      {notFoundErr && (
+        <div className="notice" role="status" data-testid="multi-query-not-found" style={{ marginBottom: 0 }}>
+          暂无多项留存元数据（404 {err.code ?? 'NOT_FOUND'}）：{err.message}
+        </div>
+      )}
+
+      {err && !disabledErr && !notFoundErr && (
+        <div className="notice is-fault" role="status" data-testid="multi-query-error" style={{ marginBottom: 0 }}>
+          读取失败{err.code ? `（${err.code}）` : ''}：{err.message}
+        </div>
+      )}
+
+      {page && !err && (
+        <>
+          <dl className="kv" style={{ marginBottom: 10 }}>
+            <dt>已收 / 预期</dt>
+            <dd className="mono" data-testid="multi-query-counts">
+              {String(page.receivedItems ?? 0)} / {page.expectedItems === null || page.expectedItems === undefined ? '未知' : String(page.expectedItems)}
+            </dd>
+            <dt>传输完整</dt>
+            <dd>{page.transportComplete ? '是' : '否'}</dd>
+            <dt>覆盖声明</dt>
+            <dd className="mono">{page.coverage ?? '—'}</dd>
+            {missing.length > 0 && (
+              <>
+                <dt>缺口序号</dt>
+                <dd className="mono" data-testid="multi-query-missing" style={{ color: 'var(--warn)' }}>
+                  {missing.join(', ')}
+                </dd>
+              </>
+            )}
+          </dl>
+
+          {items.length === 0 ? (
+            <div className="field-hint" data-testid="multi-query-empty">暂无分项留存记录。</div>
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <table className="ledger" data-testid="multi-query-table">
+                <thead>
+                  <tr>
+                    <th className="num">序号</th>
+                    <th>结果</th>
+                    <th>数据态</th>
+                    <th>投递态</th>
+                    <th className="num">字节</th>
+                    <th>正文</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((it) => {
+                    const st = expanded[it.resultItemIndex]
+                    return (
+                      <Fragment key={it.resultItemIndex}>
+                        <tr data-testid={`multi-item-row-${it.resultItemIndex}`}>
+                          <td className="num">#{it.resultItemIndex}</td>
+                          <td className="mono">{it.itemOutcome ?? '—'}</td>
+                          <td className="mono">{it.dataState ?? '—'}</td>
+                          <td className="mono">{it.deliveryState ?? '—'}</td>
+                          <td className="num">{it.bodyBytes ?? 0}</td>
+                          <td>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              data-testid={`multi-item-body-btn-${it.resultItemIndex}`}
+                              disabled={st?.loading}
+                              onClick={() => toggleItemBody(it.resultItemIndex)}
+                            >
+                              {st?.loading ? '加载中…' : st?.open ? '收起正文' : '查看正文'}
+                            </button>
+                          </td>
+                        </tr>
+                        {st?.open && (
+                          <tr data-testid={`multi-item-body-row-${it.resultItemIndex}`}>
+                            <td colSpan={6}>
+                              {st.loading && <div className="field-hint">正在加载分项 #{it.resultItemIndex} 正文…</div>}
+                              {st.error && (
+                                <div className="notice is-fault" style={{ marginBottom: 0 }}>
+                                  <span>加载失败：{st.error}</span>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-ghost"
+                                    style={{ marginLeft: 8 }}
+                                    onClick={() => void fetchItemBody(it.resultItemIndex)}
+                                  >
+                                    重试
+                                  </button>
+                                </div>
+                              )}
+                              {!st.loading && !st.error && st.hasBody && (
+                                <pre className="codeblock" style={{ margin: 0, maxHeight: 240, overflowY: 'auto' }}>
+                                  {JSON.stringify(st.body, null, 2)}
+                                </pre>
+                              )}
+                              {!st.loading && !st.error && !st.hasBody && (
+                                <div className="field-hint">
+                                  服务端未返回正文（bodyAvailable={String(st.bodyAvailable ?? it.bodyAvailable ?? false)}，dataState={st.dataState ?? it.dataState ?? '—'}）。
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <div className="pager" data-testid="multi-query-pager" style={{ marginTop: 10 }}>
+            <span className="num">
+              {items.length === 0 ? '0' : `${offset + 1}–${offset + items.length}`} / 已收 {page.receivedItems ?? items.length}
+            </span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              data-testid="multi-query-prev"
+              disabled={loading || !hasPrev}
+              onClick={() => setOffset((o) => Math.max(0, o - pageSize))}
+            >
+              上一页
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              data-testid="multi-query-next"
+              disabled={loading || !hasNext}
+              onClick={() => {
+                if (typeof page.nextOffset === 'number') setOffset(page.nextOffset)
+              }}
+            >
+              下一页
+            </button>
+          </div>
+        </>
+      )}
     </div>
   )
 }
@@ -300,6 +912,12 @@ function DetailDrawer({ commandId, onClose }: { commandId: string; onClose: () =
                 </>
               )}
             </div>
+          )}
+          {d.target && typeof d.type === 'number' && SINGLE_QUERY_RETENTION_TYPES.has(d.type) && (
+            <QueryResultSection commandId={commandId} target={String(d.target)} />
+          )}
+          {d.target && d.type === 508 && (
+            <MultiQueryItemsSection commandId={commandId} target={String(d.target)} />
           )}
           <div className="panel-title" style={{ marginTop: 18 }}>载荷</div>
           <pre className="codeblock">{JSON.stringify(d.payload ?? {}, null, 2)}</pre>
