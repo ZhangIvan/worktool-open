@@ -274,3 +274,129 @@ export const putRobotBinding = (robotId: string, body: Loose) =>
   api<Loose>(`${B}/robots/${robotId}/binding`, { method: 'POST', body })
 export const deleteRobotBinding = (robotId: string) =>
   api<Loose>(`${B}/robots/${robotId}/binding`, { method: 'DELETE' })
+
+// —— 批次建批 / 草稿行编辑删行(batches_admin.go) + 定时任务创建对账(cron_creation.go)——
+export interface BatchRowDraftInput {
+  childKey: string
+  target: string
+  type: number
+  params?: Record<string, unknown>
+  payload?: Record<string, unknown>
+  approvalId?: string
+  dryRun?: boolean
+}
+
+export interface CreateBatchBody {
+  note?: string
+  rows: BatchRowDraftInput[]
+}
+
+export interface UpdateBatchRowBody {
+  target: string
+  type: number
+  params?: Record<string, unknown>
+  payload?: Record<string, unknown>
+  approvalId?: string
+  dryRun?: boolean
+}
+
+/** 仅用于携 If-Match 乐观锁头的批次行写入(不改 client.ts,与 sendText 同错误契约)。 */
+async function sendWithIfMatch<T>(
+  path: string,
+  opts: { method: 'PUT' | 'DELETE'; body?: unknown; ifMatch?: string; bearer?: string },
+): Promise<T> {
+  if (!opts.ifMatch) {
+    return api<T>(path, { method: opts.method, body: opts.body, bearer: opts.bearer })
+  }
+  const token =
+    opts.bearer ?? (typeof localStorage !== 'undefined' ? localStorage.getItem('wt-next.adminToken') : null)
+  const headers: Record<string, string> = { Accept: 'application/json', 'If-Match': opts.ifMatch }
+  if (token) headers['Authorization'] = `Bearer ${token}`
+  if (opts.body !== undefined) headers['Content-Type'] = 'application/json'
+
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), 15000)
+  let res: Response
+  try {
+    res = await fetch(path, {
+      method: opts.method,
+      headers,
+      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+      signal: ctrl.signal,
+    })
+  } catch (err) {
+    const e = Object.assign(
+      new Error(
+        err instanceof DOMException && err.name === 'AbortError' ? '请求超时(15s)' : `网络错误:${String(err)}`,
+      ),
+      {
+        name: 'ApiError',
+        status: 0,
+        code: err instanceof DOMException && err.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK',
+      },
+    )
+    throw e
+  } finally {
+    clearTimeout(timer)
+  }
+
+  if (res.status === 401) {
+    throw Object.assign(new Error('令牌无效或已过期'), { name: 'ApiError', status: 401, code: 'UNAUTHORIZED' })
+  }
+  const text = await res.text()
+  if (!res.ok) {
+    let parsed: unknown = undefined
+    if (text) {
+      try {
+        parsed = JSON.parse(text)
+      } catch {
+        parsed = text
+      }
+    }
+    const obj = (parsed ?? {}) as Record<string, unknown>
+    const code = typeof obj.error === 'string' ? obj.error : `HTTP_${res.status}`
+    const msg =
+      typeof obj.message === 'string' && obj.message
+        ? obj.message
+        : typeof obj.detail === 'string' && obj.detail
+          ? obj.detail
+          : typeof parsed === 'string' && parsed
+            ? parsed
+            : `HTTP ${res.status}`
+    throw Object.assign(new Error(msg), { name: 'ApiError', status: res.status, code, body: parsed })
+  }
+  if (!text) return undefined as T
+  try {
+    return JSON.parse(text) as T
+  } catch {
+    return text as unknown as T
+  }
+}
+
+/** POST /batches:建批(rows 1..100 行草稿,note ≤128 字符;重复 childKey 409)。 */
+export const createBatch = (body: CreateBatchBody) =>
+  api<Loose & { batchId: string; status?: string; rowCount?: number }>(`${B}/batches`, { method: 'POST', body })
+
+/** PUT /batches/{batchId}/rows/{childKey}:编辑未受理草稿行;携 draftRevision 时附 If-Match 乐观锁。 */
+export const updateBatchRow = (
+  batchId: string,
+  childKey: string,
+  body: UpdateBatchRowBody,
+  draftRevision?: string,
+  bearer?: string,
+) =>
+  sendWithIfMatch<Loose>(
+    `${B}/batches/${encodeURIComponent(batchId)}/rows/${encodeURIComponent(childKey)}`,
+    { method: 'PUT', body, ifMatch: draftRevision, bearer },
+  )
+
+/** DELETE /batches/{batchId}/rows/{childKey}:删除未提交草稿行;携 draftRevision 时附 If-Match 乐观锁。 */
+export const deleteBatchRow = (batchId: string, childKey: string, draftRevision?: string, bearer?: string) =>
+  sendWithIfMatch<Loose>(
+    `${B}/batches/${encodeURIComponent(batchId)}/rows/${encodeURIComponent(childKey)}`,
+    { method: 'DELETE', ifMatch: draftRevision, bearer },
+  )
+
+/** GET /cron-jobs/creation:?capabilities=1 查对账时间窗;?idempotencyKey= 查创建回执与当前任务态。 */
+export const getCronCreation = (q: { capabilities?: 1; idempotencyKey?: string }) =>
+  api<Loose>(`${B}/cron-jobs/creation`, { query: q })
