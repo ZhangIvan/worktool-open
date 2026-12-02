@@ -27,7 +27,7 @@ SSH=(ssh -i "$KEY" -o BatchMode=yes -o ConnectTimeout=15 "$HOST")
 
 if [[ "${1:-}" == "--cleanup" ]]; then
   # 容器以登录用户身份运行（见下），前缀内文件都归当前用户；若历史残留有 root 属主文件，用容器 root 兜底删一次。
-  "${SSH[@]}" "docker rm -f ${PFX##*/}-run >/dev/null 2>&1 || true; rm -rf '$PFX' 2>/dev/null; \
+  "${SSH[@]}" "docker rm -f ${PFX##*/}-run wtclaude-511-run >/dev/null 2>&1 || true; rm -rf '$PFX' /dev/shm/wtclaude-511 2>/dev/null; \
     if [ -e '$PFX' ]; then docker run --rm -v ${PFX%/*}:/shm eclipse-temurin:17-jdk bash -c 'rm -rf /shm/${PFX##*/}' >/dev/null; fi; \
     [ -e '$PFX' ] && echo 'cleanup FAILED: '$PFX || echo cleaned: $PFX; \
     echo \"wtclaude containers: \$(docker ps -a --format '{{.Names}}' | grep -c '${PFX##*/}' || true)\""
