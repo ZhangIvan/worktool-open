@@ -638,7 +638,9 @@ try {
   const intended = (x) =>
     /^503 GET \/api\/v1\/admin\/message-observations/.test(x) || // capture disabled (X1 asserts the page explains it)
     /^400 (POST|PUT) \/api\/v1\/admin\/callbacks$/.test(x) || // C4 negative path: dead callback URL refused by the server probe
-    /^400 POST \/api\/v1\/admin\/commands$/.test(x); // K6 negative path: 305 without originalContent refused at submit time
+    /^400 POST \/api\/v1\/admin\/commands$/.test(x) || // K6 negative path: 305 without originalContent refused at submit time
+    /^503 GET \/api\/v1\/admin\/settings\/query-retention$/.test(x) || // Settings page (12-03): retention disabled by default; the panel says so
+    /^409 GET \/api\/v1\/admin\/robots$/.test(x); // Devices page (12-03): registry disabled by default; the panel says so
   const unexpected = badResponses.filter((x) => !intended(x));
   check('Z3 全程无非预期的失败接口请求(仅采集未启用的 503 与刻意制造的回调探测失败 400)', unexpected.length === 0, unexpected.slice(0, 6).join(' | '));
 } catch (e) {
