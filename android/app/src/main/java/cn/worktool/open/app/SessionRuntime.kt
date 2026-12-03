@@ -465,8 +465,10 @@ class SessionRuntime(
             registry = registry,
             queryRegistryFactory = ::queryRegistry,
             driverProvider = { AccessibilityUiDriver() },
-            // 203 remains closed: no screen-only send authority is provisioned.
-            screenEvidenceSend = null,
+            // D1=③（2026-12-03）：203 的校准路径——持机人在设置页显式开启后，装配屏幕证据发送适配器
+            //（ScreenEvidenceTextSend：同一 durable claim 下发送 + 上屏校验；LOCAL_SENT 才成功，UNKNOWN 不重发）。
+            // 默认关 = 203 保持既有阻断语义（require-trusted-send-evidence）。
+            screenEvidenceSend = screenEvidenceSendConfigurationFor(AppSettings(appContext).screenEvidenceSendEnabled),
             // 配对设备 ID 和显示标题只描述请求，逐指令装配必须独立核验当前企微账号和会话。
             trustedSendV2 = trustedSendV2SessionConfiguration(
                 driverProvider = { AccessibilityUiDriver() },

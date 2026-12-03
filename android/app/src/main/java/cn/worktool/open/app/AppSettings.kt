@@ -127,6 +127,15 @@ class AppSettings(context: Context) {
         get() = prefs.getBoolean(K_SKIP_EXPIRED, true)
         set(value) = SecurityConfigurationWrites.submit { prefs.edit().putBoolean(K_SKIP_EXPIRED, value).commit() }
 
+    /**
+     * D1=③（所有者 2026-12-03 裁决「给校准路径」）：203 文本发送走屏幕证据适配器（durable claim 下发送 +
+     * 上屏校验 = LOCAL_SENT；对端送达 UNKNOWN，绝不自动重发）。默认关；开启是持机人的显式裁决
+     * （TrustedTextSendV2 E-1 条款：同账号并发同文无法归因），不是构建默认值。
+     */
+    var screenEvidenceSendEnabled: Boolean
+        get() = prefs.getBoolean(K_SCREEN_EVIDENCE_SEND, false)
+        set(value) = SecurityConfigurationWrites.submit { prefs.edit().putBoolean(K_SCREEN_EVIDENCE_SEND, value).commit() }
+
     /** U4 过期判定 TTL 小时数（默认 2h；对齐 APK「过期指令小时数」默认值）。 */
     var expiredTtlHours: Int
         get() = prefs.getInt(K_EXPIRED_TTL_HOURS, 2)
@@ -173,6 +182,7 @@ class AppSettings(context: Context) {
         const val K_RUNTIME_WINDOW_VERSION = "runtime_window_config_version"
         const val K_FLOAT_WINDOW = "float_window_enabled"
         const val K_SKIP_EXPIRED = "skip_expired_enabled"
+        const val K_SCREEN_EVIDENCE_SEND = "screen_evidence_send"
         const val K_EXPIRED_TTL_HOURS = "expired_ttl_hours"
         const val K_RETRY_COUNT = "retry_count"
         const val K_GUIDE_SKIP_A11Y = "guide_skip_accessibility"

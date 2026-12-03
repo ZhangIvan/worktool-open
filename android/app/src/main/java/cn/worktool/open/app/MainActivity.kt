@@ -816,6 +816,7 @@ class MainActivity : Activity() {
         bindRuntimeWindowSettings()
         bindFloatWindowSwitch()
         bindSkipExpiredSettings()
+        bindScreenEvidenceSendSettings()
         bindRetryCountSetting()
         findViewById<Button>(R.id.main_btn_start_session).setOnClickListener {
             if (!runtime.startStoredSessionByUser(startupOwner)) {
@@ -967,6 +968,31 @@ class MainActivity : Activity() {
             } else {
                 FloatControlService.stop(this)
             }
+        }
+    }
+
+    /**
+     * D1=③（2026-12-03）：203 文本发送（上屏校验）开关。默认关；打开前弹确认（LOCAL_SENT 只是本地证据、
+     * 对端送达未知不重发、同账号并发同文无法归因），取消则回弹。关闭不需要确认。
+     */
+    private fun bindScreenEvidenceSendSettings() {
+        val switch = findViewById<Switch>(R.id.main_settings_screen_evidence_send_switch)
+        switch.isChecked = settings.screenEvidenceSendEnabled
+        switch.setOnCheckedChangeListener { _, checked ->
+            if (!checked) {
+                settings.screenEvidenceSendEnabled = false
+                return@setOnCheckedChangeListener
+            }
+            AlertDialog.Builder(this)
+                .setTitle(R.string.settings_screen_evidence_send_confirm_title)
+                .setMessage(R.string.settings_screen_evidence_send_confirm_body)
+                .setPositiveButton(R.string.settings_screen_evidence_send_confirm_ok) { _, _ ->
+                    settings.screenEvidenceSendEnabled = true
+                    switch.isChecked = true
+                }
+                .setNegativeButton(android.R.string.cancel) { _, _ -> switch.isChecked = false }
+                .setOnCancelListener { switch.isChecked = false }
+                .show()
         }
     }
 

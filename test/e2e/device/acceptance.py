@@ -47,7 +47,9 @@ TERMINAL = ("succeeded", "failed", "rejected", "cancelled", "expired")
 # 或已知「点击真实发生而回执恒败」的副作用型（212/219/234/236/244）。要跑这些只能改这个文件并过评审。
 # 12-03 所有者放行：212（接受外部联系人申请，limit 兜底）、213（手机号加客户，号码须逐个 --allow-phone）进 WRITE；
 # 222 打卡 / 237 清缓存不可逆 → 进 IRREVERSIBLE，另需 --allow-irreversible（所有者在场时给）。
-DENY = {203, 229, 230, 234, 235, 236, 239, 240, 304}
+# 12-03 所有者裁决 D1=③：203 走屏幕证据（上屏校验）适配器（设备端设置页显式开启后才装配）→ 进 WRITE，
+# 接收会话须命中 --allow-room；设备未开开关时执行器仍 require-trusted-send-evidence 如实失败。
+DENY = {229, 230, 234, 235, 236, 239, 240, 304}
 IRREVERSIBLE = {222, 237}
 # 首步闸恒败、零 UI 动作的「门取证」探针（所有者 12-01 放行 A 批）：需要 --allow-gates。
 # 205/208/209/218=require-trusted-send-evidence；223=calibration-gate；243=require-calibrated-wechat。
@@ -56,7 +58,7 @@ GATED = {205, 208, 209, 218, 223, 243}
 # 2026-11-30 所有者裁决：「删除群/退群 → 先建群再删」放行：206 建群（selectList 走 --allow-name）、219 解散/244 退群
 #（groupName 走 --allow-room，只能对 206 刚建的群）进 WRITE；删除好友（234/236）不做；其余危险项仍 DENY（见 R16 手册）。
 # 12-01 所有者放行 B 批：220（校准闸在点「添加好友」之前 fail-closed）、221/227/228（止于占位选择器，不写入不发出）。
-WRITE = {204, 206, 207, 210, 211, 212, 213, 219, 220, 221, 224, 225, 226, 227, 228, 238, 244}
+WRITE = {203, 204, 206, 207, 210, 211, 212, 213, 219, 220, 221, 224, 225, 226, 227, 228, 238, 244}
 ROOM_KEYS = ("groupName", "targetRoom", "titleList", "groupNames", "chatRoomName", "receivedName", "memberName", "friendName", "name")
 # 人名键(会碰到具体的人):必须命中 --allow-name。2026-11-30 独立审计:此前 addMembers/removeMembers/at/atList 不在任何名单里,
 # 计划写 "removeMembers":["某某"] 只需 --allow-writes 就放行——与文件头「绝不放行测试群以外真人」自相矛盾。

@@ -15,3 +15,10 @@ data class ScreenEvidenceSendConfiguration(
     val rules: WeworkScreenRules = WeworkScreenRules(),
     val timeouts: StepTimeouts = StepTimeouts(),
 )
+
+/**
+ * 装配口径（D1=③）：开关开 → 默认规则/超时的屏幕证据配置；关 → null（203 阻断语义不变）。
+ * 纯函数便于单测锁定「默认关」。
+ */
+fun screenEvidenceSendConfigurationFor(enabled: Boolean): ScreenEvidenceSendConfiguration? =
+    if (enabled) ScreenEvidenceSendConfiguration() else null

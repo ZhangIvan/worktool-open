@@ -195,6 +195,11 @@
 
     <!-- U4 跳过过期指令 -->
     <string name="settings_skip_expired_switch">跳过过期指令（默认开）</string>
+    <string name="settings_screen_evidence_send_switch">203 文本发送（上屏校验）</string>
+    <string name="settings_screen_evidence_send_hint">默认关闭。开启后本机可执行 203 发送文本：以本地证据（上屏校验）为准，对端送达未知，不自动重发。改动在下次重连服务端后生效。</string>
+    <string name="settings_screen_evidence_send_confirm_title">开启 203 文本发送？</string>
+    <string name="settings_screen_evidence_send_confirm_body">开启后，服务端下发的 203 发送文本会在本机真实执行：执行器在持久认领下输入并发送，以消息上屏作为本地证据（LOCAL_SENT）；对端是否送达未知（UNKNOWN，不自动重发）；同一账号并发发送相同文本时无法归因到单条指令。请只在测试账号/测试群使用。确定开启？</string>
+    <string name="settings_screen_evidence_send_confirm_ok">开启</string>
     <string name="settings_ttl_button">过期阈值：%1$d 小时（超时指令记 SKIPPED 不执行）</string>
     <string name="settings_ttl_title">过期阈值（小时）</string>
 

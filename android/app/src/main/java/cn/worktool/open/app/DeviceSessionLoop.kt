@@ -1171,7 +1171,9 @@ class DeviceSessionLoop(
             try {
                 val config = ordinaryTrustedSendV2
                 if (withCurrent { true }) {
-                    val sender = config?.let {
+                    // D1=③（2026-12-03）：没有 V2 裁决装配时，持机人开启的屏幕证据适配器（上屏校验）复用同一
+                    // durable claim——claim 只消费一次、每个动作都受 withCurrent（时效/配置版本/暂停）约束；LOCAL_SENT 才算成功。
+                    val sender: cn.worktool.open.feature.executor.commands.TextSendEvidence? = config?.let {
                         makeTrustedV2Sender(it, intent, ctx.commandId,
                             active = { withCurrent { true } },
                             read = { snapshot ->
@@ -1181,6 +1183,17 @@ class DeviceSessionLoop(
                             },
                             consume = { withCurrent { if (consumed) false else { consumed = true; true } } },
                             mutate = { action -> withCurrent { consumed && action() } },
+                        )
+                    } ?: screenEvidenceSend?.let { se ->
+                        cn.worktool.open.feature.executor.commands.ScreenEvidenceTextSend(
+                            driver,
+                            object : cn.worktool.open.feature.executor.commands.ClaimedSendAuthority {
+                                override fun claim(request: cn.worktool.open.feature.executor.intent.CommandIntent.SendText): Boolean =
+                                    withCurrent { if (consumed) false else { consumed = true; true } }
+                                override fun <T : Any> act(action: () -> T): T? =
+                                    if (withCurrent { true }) action() else null
+                            },
+                            se.rules, se.timeouts,
                         )
                     }
                     result = when (sender?.execute(intent)?.observation) {

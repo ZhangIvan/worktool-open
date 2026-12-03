@@ -36,7 +36,10 @@ func (db *DB) ConfigureRobotRegistryRuntime(ctx context.Context, enabled bool) e
 		if n != 0 {
 			return errors.New("unresolved legacy commands lack immutable ownership; reconcile before activation")
 		}
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM outbox o WHERE o.status NOT IN ('delivered','dead','skipped') AND NOT (
+		// 2026-12-03 真机复验发现：device_log（设备诊断日志，无回调接收器时永远 pending）等非机器人路由的
+		// 出站行也被算作"未归属的遗留回调"，导致设备上传过一次日志后开启注册表的服务端再也无法重启。
+		// 只有机器人路由的五种 kind 才需要归属证明；其余 kind 与机器人所有权无关，不阻断激活。
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM outbox o WHERE o.kind IN ('exec_result','query_result','event_callback','image_callback','message_push') AND o.status NOT IN ('delivered','dead','skipped') AND NOT (
 		(o.kind IN ('exec_result','query_result') AND EXISTS (SELECT 1 FROM command_robot_owner_candidate p JOIN commands c ON c.command_id=p.command_id AND c.target=p.device_id WHERE p.command_id=o.command_id)) OR
 		(o.kind IN ('event_callback','image_callback','message_push') AND EXISTS (SELECT 1 FROM event_outbox_owner_candidate ep JOIN inbound_event_robot_owner_candidate p ON p.device_id=ep.device_id AND p.event_id=ep.event_id WHERE ep.outbox_id=o.id AND COALESCE(p.robot_id,'')<>'')))`).Scan(&n); err != nil {
 			return err

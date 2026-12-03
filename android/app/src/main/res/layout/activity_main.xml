@@ -682,6 +682,39 @@
                         android:text="@string/settings_ttl_button"
                         android:textColor="@color/wt_ink"
                         android:textSize="13sp" />
+
+                    <!-- 203 文本发送（上屏校验）：默认关；开启需持机人确认（D1=③，2026-12-03）。 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/settings_screen_evidence_send_switch"
+                            android:textColor="@color/wt_ink"
+                            android:textSize="13sp" />
+
+                        <Switch
+                            android:id="@+id/main_settings_screen_evidence_send_switch"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:track="@drawable/switch_track"
+                            android:thumb="@drawable/switch_thumb"
+                            android:textOn=""
+                            android:textOff="" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_screen_evidence_send_hint"
+                        android:textColor="@color/wt_graphite"
+                        android:textSize="11sp" />
                 </LinearLayout>
 
                 <!-- 诊断：采集重试 / 通知深链 / 采集同意 / 恢复历史 / lab 调试入口 -->
