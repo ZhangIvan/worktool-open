@@ -483,6 +483,8 @@ class MemberDetailFixture(
  */
 class ContactsFixture(
     withNewFriendsEntry: Boolean = true,
+    /** 真机 2026-12-03：通讯录页「添加客户」富行（212/213 入口）。 */
+    withAddCustomerEntry: Boolean = false,
     /** 联系人分页数据（502；首屏=第 1 页，滚动经 [appendNextFriendPage] 追加）。 */
     friendPages: List<List<String>>? = null,
     /** 「群聊」入口（501 导航第二步）。 */
@@ -493,6 +495,9 @@ class ContactsFixture(
 
     val newFriendsEntry: FakeExecutorNode? =
         if (withNewFriendsEntry) fakeNode(text = "新的朋友", cls = TEXT_VIEW, clickable = true) else null
+
+    val addCustomerEntry: FakeExecutorNode? =
+        if (withAddCustomerEntry) fakeNode(text = "添加客户", cls = TEXT_VIEW, clickable = true) else null
 
     val groupChatEntry: FakeExecutorNode? =
         if (withGroupChatEntry) fakeNode(text = "群聊", cls = TEXT_VIEW, clickable = true) else null
@@ -533,6 +538,7 @@ class ContactsFixture(
         root = fakeNode(cls = VIEW_GROUP) {
             add(fakeNode(text = "通讯录", cls = TEXT_VIEW))
             newFriendsEntry?.let { add(it) }
+            addCustomerEntry?.let { add(it) }
             groupChatEntry?.let { add(it) }
             friendList?.let { add(it) } ?: add(fakeNode(text = "张三", cls = TEXT_VIEW))
             // G5 校准 2026-11-12（02-contacts dump）：通讯录页同有底栏 `ibe`（消息/通讯录 Tab）。
@@ -601,7 +607,12 @@ class GroupListFixture(
 /** 好友请求页：请求行（姓名 + 接受按钮），接受后行消失。 */
 class FriendRequestsFixture(
     requesters: List<String>,
+    /** 真机 2026-12-03：「新的客户」空态文案 TextView enz（清空后验凭据）。 */
+    withEmptyHint: Boolean = true,
 ) {
+    val emptyHint: FakeExecutorNode? =
+        if (withEmptyHint) fakeNode(text = "新的客户添加申请将在此展示", resId = "com.tencent.wework:id/enz", cls = TEXT_VIEW) else null
+
 
     class RequestRow(requester: String) {
         val nameNode: FakeExecutorNode = fakeNode(text = requester, cls = TEXT_VIEW)
@@ -621,6 +632,7 @@ class FriendRequestsFixture(
         name = "friend-requests",
         root = fakeNode(cls = VIEW_GROUP) {
             rows.forEach { add(it.rowNode) }
+            emptyHint?.let { add(it) }
         },
     )
 }

@@ -316,6 +316,8 @@ class PassFriendWorld(
     requesters: List<String> = listOf("新好友甲", "新好友乙"),
     withContactsTab: Boolean = true,
     withNewFriendsEntry: Boolean = true,
+    /** false = 列表清空后没有空态文案（清空后验必须失败）。 */
+    withEmptyHint: Boolean = true,
 ) {
     val clock = FakeClock()
     val gate = FakePauseGate()
@@ -323,8 +325,15 @@ class PassFriendWorld(
         conversations = listOf("工作群"),
         withContactsTab = withContactsTab,
     )
-    val contacts = ContactsFixture(withNewFriendsEntry = withNewFriendsEntry)
-    val requests = FriendRequestsFixture(requesters = requesters)
+    // 真机 2026-12-03：通讯录 →「添加客户」→ FriendAddTabActivity「新的客户」页签 → 申请列表
+    val contacts = ContactsFixture(withNewFriendsEntry = false, withAddCustomerEntry = withNewFriendsEntry)
+    // 真机：ndg 文字不可点、可点祖先是右侧 RelativeLayout；产品驱动点文字有手势回退，假驱动直接给 clickable
+    val addCustomerTab = fakeNode(text = "新的客户", resId = "com.tencent.wework:id/ndg", cls = TEXT_VIEW, clickable = true)
+    val addCustomerPage = FakeScreen(
+        name = "add-customer",
+        root = fakeNode(cls = "android.widget.RelativeLayout", clickable = true) { add(addCustomerTab) },
+    )
+    val requests = FriendRequestsFixture(requesters = requesters, withEmptyHint = withEmptyHint)
 
     val driver = FakeUiDriver(clock).apply {
         show(home.screen)
@@ -332,7 +341,8 @@ class PassFriendWorld(
             onClick(home.screen, home.contactsTab!!) { push(contacts.screen) }
         }
         if (withNewFriendsEntry) {
-            onClick(contacts.screen, contacts.newFriendsEntry!!) { push(requests.screen) }
+            onClick(contacts.screen, contacts.addCustomerEntry!!) { push(addCustomerPage) }
+            onClick(addCustomerPage, addCustomerTab) { push(requests.screen) }
         }
         requests.rows.forEach { row ->
             onClick(requests.screen, row.acceptNode) { row.rowNode.detachFromParent() }

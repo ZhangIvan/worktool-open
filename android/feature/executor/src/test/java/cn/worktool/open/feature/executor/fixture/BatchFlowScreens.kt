@@ -337,31 +337,67 @@ class LiveQrFixture(
 }
 
 /** 通讯录操作面：添加朋友页（搜索框+结果+发送）。 */
+/**
+ * 213 真机链（2026-12-03，RIG78/5.0.13）：通讯录「添加客户」→ FriendAddTabActivity「搜索手机号添加」
+ * → WechatFriendAddSearchActivity（SearchView m0f；结果行 RelativeLayout lqs 内 TextView
+ * 「网络查找手机/邮箱：<号码>」）→ ContactDetailBaseContentActivity（外部微信用户：底部 bs7「添加为联系人」；
+ * 本企业同事/已是联系人：只有「发消息」）。点「添加为联系人」被风控拦下时是弹窗 dnb「当前功能暂时被限制…」+「我知道了」/「查看详情」。
+ */
 class AddFriendPageFixture(
     results: List<String> = emptyList(),
-    withSend: Boolean = true,
 ) {
     val searchInput: FakeExecutorNode = fakeNode(
         resId = "com.tencent.wework:id/m0f",
-        cls = EDIT_TEXT,
+        cls = "android.widget.SearchView",
         editable = true,
         clickable = true,
     )
 
-    val resultNodes: Map<String, FakeExecutorNode> = results.associateWith {
-        fakeNode(text = it, resId = "com.tencent.wework:id/search_result_item_name", cls = TEXT_VIEW, clickable = true)
+    /** 结果行 lqs（可点容器）→ 内含「网络查找手机/邮箱：<号码>」文字。 */
+    val resultRows: Map<String, FakeExecutorNode> = results.associateWith { phone ->
+        fakeNode(resId = "com.tencent.wework:id/lqs", cls = "android.widget.RelativeLayout", clickable = true) {
+            add(fakeNode(text = "网络查找手机/邮箱：$phone", cls = TEXT_VIEW))
+        }
     }
 
-    val sendNode: FakeExecutorNode? =
-        if (withSend) fakeNode(text = "发送", cls = TEXT_VIEW, clickable = true) else null
-
     val screen: FakeScreen = FakeScreen(
-        name = "add-friend",
+        name = "phone-search",
         root = fakeNode(cls = VIEW_GROUP) {
             add(searchInput)
-            resultNodes.values.forEach { add(it) }
-            sendNode?.let { add(it) }
+            resultRows.values.forEach { add(it) }
         },
+    )
+}
+
+/**
+ * 「添加客户」页（FriendAddTabActivity）：「搜索手机号添加」行——真机 p4g 文字节点不可点、可点祖先是 FrameLayout m0x；
+ * 产品驱动的 click 带 bounds 中心手势回退，点文字即点到祖先。假驱动没有祖先后退，这里文字节点直接 clickable。
+ */
+class AddCustomerPageFixture(
+    withPhoneSearch: Boolean = true,
+) {
+    val phoneSearchText: FakeExecutorNode? =
+        if (withPhoneSearch) fakeNode(text = "搜索手机号添加", resId = "com.tencent.wework:id/p4g", cls = TEXT_VIEW, clickable = true) else null
+
+    val screen: FakeScreen = FakeScreen(
+        name = "add-customer",
+        root = fakeNode(cls = VIEW_GROUP) {
+            add(fakeNode(text = "添加客户", resId = "com.tencent.wework:id/ndg", cls = TEXT_VIEW))
+            phoneSearchText?.let { t ->
+                add(fakeNode(resId = "com.tencent.wework:id/m0x", cls = "android.widget.FrameLayout", clickable = true) { add(t) })
+            }
+        },
+    )
+}
+
+/** 企微风控限制弹窗（点「添加为联系人」之后）。 */
+class RiskRestrictedDialogFixture {
+    val notice: FakeExecutorNode = fakeNode(text = "当前功能暂时被限制，详细原因请移动端查看企业微信团队推送消息", resId = "com.tencent.wework:id/dnb", cls = TEXT_VIEW)
+    val dismiss: FakeExecutorNode = fakeNode(text = "我知道了", resId = "com.tencent.wework:id/dnc", cls = TEXT_VIEW, clickable = true)
+    val detail: FakeExecutorNode = fakeNode(text = "查看详情", resId = "com.tencent.wework:id/dnf", cls = TEXT_VIEW, clickable = true)
+    val screen: FakeScreen = FakeScreen(
+        name = "risk-restricted",
+        root = fakeNode(cls = VIEW_GROUP) { add(notice); add(dismiss); add(detail) },
     )
 }
 
@@ -379,8 +415,13 @@ class ContactDetailFixture(
         cls = TEXT_VIEW,
     )
 
+    /** 真机 2026-12-03：资料页底部按钮 bs7「添加为联系人」（CONTACT_ADD_FRIEND_BUTTON 按 resourceId 取）。 */
     val addFriendNode: FakeExecutorNode? =
-        if (withAddButton) fakeNode(text = "添加好友", cls = TEXT_VIEW, clickable = true) else null
+        if (withAddButton) fakeNode(text = "添加为联系人", resId = "com.tencent.wework:id/bs7", cls = TEXT_VIEW, clickable = true) else null
+
+    /** 只有「发消息」（本企业同事/已是联系人）。 */
+    val sendMessageNode: FakeExecutorNode? =
+        if (withAddButton) null else fakeNode(text = "发消息", resId = "com.tencent.wework:id/bsc", cls = TEXT_VIEW, clickable = true)
 
     val markInput: FakeExecutorNode? =
         if (withMarkInput) {
@@ -404,6 +445,7 @@ class ContactDetailFixture(
         root = fakeNode(cls = VIEW_GROUP) {
             add(nameNode)
             addFriendNode?.let { add(it) }
+            sendMessageNode?.let { add(it) }
             markInput?.let { add(it) }
             markConfirm?.let { add(it) }
             moreNode?.let { add(it) }
@@ -586,7 +628,7 @@ class ClockPageFixture(
 
     val actionButton: FakeExecutorNode? =
         if (withActionButton) {
-            fakeNode(resId = "com.tencent.wework:id/clock_action_button", cls = TEXT_VIEW, clickable = true)
+            fakeNode(resId = "com.tencent.wework:id/cdh", cls = "android.widget.RelativeLayout", clickable = true)
         } else {
             null
         }

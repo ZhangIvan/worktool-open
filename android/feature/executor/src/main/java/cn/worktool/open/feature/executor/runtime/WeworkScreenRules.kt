@@ -126,6 +126,14 @@ object WeworkSelectorIds {
 
     /** 通讯录「新的朋友」入口。 */
     const val NEW_FRIENDS_ENTRY = "wework.contacts.new_friends_entry"
+    /** 「添加客户」页里的「搜索手机号添加」行（213 真机 2026-12-03）。 */
+    const val ADD_FRIEND_PHONE_SEARCH_ENTRY = "wework.contacts.add_friend_phone_search"
+    /** 「添加」页的「新的客户」页签（212 待处理外部联系人申请在这里；真机 2026-12-03）。 */
+    const val FRIEND_NEW_CUSTOMERS_TAB = "wework.contacts.friend_new_customers_tab"
+    /** 企微风控限制弹窗文案容器（「当前功能暂时被限制…」；真机 2026-12-03 添加外部联系人触发）。 */
+    const val WEWORK_RISK_RESTRICTED_NOTICE = "wework.common.risk_restricted_notice"
+    /** 「新的客户」列表空态文案（真机 2026-12-03，TextView enz）。 */
+    const val FRIEND_REQUEST_EMPTY_HINT = "wework.contacts.friend_request_empty_hint"
 
     /** 好友请求行「接受」按钮。 */
     const val FRIEND_ACCEPT_BUTTON = "wework.contacts.friend_accept"
@@ -804,9 +812,11 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
             WeworkSelectorIds.SEARCH_INPUT to sel(
                 resourceId = "com.tencent.wework:id/m0f",
             ),
+            // 2026-12-03 真机（RIG78/5.0.13，「添加客户」→「搜索手机号添加」→输入后的结果行）：
+            // 可点行是 RelativeLayout lqs，文字子节点无 id（「网络查找手机/邮箱：<号码>」）；按容器 id 取。
             WeworkSelectorIds.SEARCH_RESULT_ITEM to sel(
-                resourceId = "com.tencent.wework:id/search_result_item_name",
-                className = TEXT_VIEW,
+                resourceId = "com.tencent.wework:id/lqs",
+                className = "android.widget.RelativeLayout",
             ),
             WeworkSelectorIds.SETTINGS_DISMISS_ENTRY to sel(text = "解散群聊", className = TEXT_VIEW),
             WeworkSelectorIds.SETTINGS_EXIT_ENTRY to sel(text = "退出群聊", className = TEXT_VIEW),
@@ -869,7 +879,11 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
                 resourceId = "com.tencent.wework:id/contact_detail_name",
                 className = TEXT_VIEW,
             ),
-            WeworkSelectorIds.CONTACT_ADD_FRIEND_BUTTON to sel(text = "添加好友", className = TEXT_VIEW),
+            // 2026-12-03 真机：外部群成员资料页底部按钮是「添加为联系人」（TextView bs7），不是「添加好友」
+            WeworkSelectorIds.CONTACT_ADD_FRIEND_BUTTON to sel(
+                resourceId = "com.tencent.wework:id/bs7",
+                className = TEXT_VIEW,
+            ),
             WeworkSelectorIds.CONTACT_DETAIL_MORE to sel(
                 resourceId = "com.tencent.wework:id/contact_detail_more",
             ),
@@ -882,17 +896,31 @@ class WeworkScreenRules(private val config: RuleConfig? = null) {
                 resourceId = "com.tencent.wework:id/contact_mark_confirm",
                 className = TEXT_VIEW,
             ),
-            WeworkSelectorIds.ADD_FRIEND_ENTRY to sel(text = "添加朋友", className = TEXT_VIEW),
+            // 2026-12-03 真机：通讯录页入口是「添加客户」（富行 lqg 内 TextView mid1Txt，右侧 rightTxt「支持加微信」）
+            WeworkSelectorIds.ADD_FRIEND_ENTRY to sel(text = "添加客户", className = TEXT_VIEW),
             WeworkSelectorIds.ADD_FRIEND_SEND_BUTTON to sel(text = "发送", className = TEXT_VIEW),
+            WeworkSelectorIds.ADD_FRIEND_PHONE_SEARCH_ENTRY to sel(text = "搜索手机号添加", className = TEXT_VIEW),
+            WeworkSelectorIds.FRIEND_NEW_CUSTOMERS_TAB to sel(text = "新的客户", className = TEXT_VIEW),
+            WeworkSelectorIds.WEWORK_RISK_RESTRICTED_NOTICE to sel(
+                resourceId = "com.tencent.wework:id/dnb",
+                className = TEXT_VIEW,
+            ),
+            WeworkSelectorIds.FRIEND_REQUEST_EMPTY_HINT to sel(
+                text = "新的客户添加申请将在此展示",
+                className = TEXT_VIEW,
+            ),
             WeworkSelectorIds.WORKBENCH_TAB to sel(text = "工作台", className = TEXT_VIEW),
             WeworkSelectorIds.WORKBENCH_LIST to sel(
                 resourceId = "com.tencent.wework:id/l_8",
                 className = "androidx.recyclerview.widget.RecyclerView",
             ),
             WeworkSelectorIds.CLOCK_ENTRY to sel(text = "打卡", className = TEXT_VIEW),
+            // 2026-12-03 真机取证（RIG78，AttendanceActivity2）：打卡按钮是可点 RelativeLayout cdh，内含 TextView cdo
+            // 「上班打卡」+ 时间 + cdp「请09:00前打卡」；定位关时页顶 oe 是「定位失败」且点按钮无响应；定位开后 oe=「当前打卡位置」，
+            // 点按钮弹底部指引页「你已体验手机打卡」。入口：本企业工作台网格无「打卡」，走全局搜索「工作台应用 › 打卡」(mid1Txt)。
             WeworkSelectorIds.CLOCK_ACTION_BUTTON to sel(
-                resourceId = "com.tencent.wework:id/clock_action_button",
-                className = TEXT_VIEW,
+                resourceId = "com.tencent.wework:id/cdh",
+                className = "android.widget.RelativeLayout",
             ),
             // 2026-12-02 真机校准（Redmi K30 / 企微 5.0.13(84802)，证据
             // local-private/evidence/2026-12-02/511-calendar/）：工作台入口标签「日程」；

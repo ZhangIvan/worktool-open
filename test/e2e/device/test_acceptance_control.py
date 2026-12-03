@@ -84,6 +84,29 @@ class AcceptanceControlTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "allow-writes"):
             self.run_plan([{"type": 244}], ["--dry-run"])
 
+    def test_owner_released_212_213_are_writes_not_deny(self):
+        # 2026-12-03 所有者放行：212/213 从硬拒进 WRITE；213 的号码仍须逐个 --allow-phone
+        for typ in (212, 213):
+            with self.subTest(typ=typ), self.assertRaisesRegex(SystemExit, "allow-writes"):
+                self.run_plan([{"type": typ, "params": {"friend": {"phone": "13800000000"}}}], ["--dry-run"])
+        env = dict(self.ONLINE, WT_DEV="lab-test")
+        rc, mkdir, client, adb, _ = self.run_plan(
+            [{"type": 213, "params": {"friend": {"phone": "13800000000"}}}],
+            ["--allow-writes", "--allow-phone", "13800000000", "--dry-run"], env=env)
+        self.assertEqual(0, rc)
+        with self.assertRaisesRegex(SystemExit, "allow-phone"):
+            self.run_plan([{"type": 213, "params": {"friend": {"phone": "13800000000"}}}],
+                          ["--allow-writes", "--dry-run"], env=env)
+
+    def test_clock_and_cache_clear_need_allow_irreversible(self):
+        # 2026-12-03 所有者放行：222 打卡 / 237 清缓存不可逆，除 --allow-writes 外还要 --allow-irreversible
+        for typ in (222, 237):
+            with self.subTest(typ=typ), self.assertRaisesRegex(SystemExit, "allow-irreversible"):
+                self.run_plan([{"type": typ}], ["--allow-writes", "--dry-run"], env=dict(self.ONLINE, WT_DEV="lab-test"))
+            rc, *_ = self.run_plan([{"type": typ}], ["--allow-writes", "--allow-irreversible", "--dry-run"],
+                                   env=dict(self.ONLINE, WT_DEV="lab-test"))
+            self.assertEqual(0, rc)
+
     def test_stop_precedes_post_and_next_step_even_with_any_expectation(self):
         steps = [{"type": 513, "expect": "any", "pre": ["before"], "post": ["after"]}, {"type": 513}]
         for terminal, code in (("failed", 101003), ("execution_unknown", None), ("poll_timeout", None)):

@@ -11,6 +11,8 @@ import cn.worktool.open.feature.executor.fake.FakeClock
 import cn.worktool.open.feature.executor.fake.FakePauseGate
 import cn.worktool.open.feature.executor.fake.FakeUiDriver
 import cn.worktool.open.feature.executor.fixture.AddFriendPageFixture
+import cn.worktool.open.feature.executor.fixture.AddCustomerPageFixture
+import cn.worktool.open.feature.executor.fixture.RiskRestrictedDialogFixture
 import cn.worktool.open.feature.executor.fixture.ContactDetailFixture
 import cn.worktool.open.feature.executor.fixture.ContactsFixture
 import cn.worktool.open.feature.executor.fixture.GroupSettingsFixture
@@ -38,21 +40,32 @@ class AddFriendExecutorsTest {
 
     // ---- 213 ----
 
-    private fun addWorld(searchResults: List<String> = listOf("13010001000")): FakeUiDriver {
+    /**
+     * 真机 2026-12-03 链：通讯录（「添加客户」）→ FriendAddTabActivity（「搜索手机号添加」）→ 手机号搜索页
+     * （m0f + lqs 结果行）→ 资料页（bs7「添加为联系人」）→ 点后：风控弹窗 / 无变化 / 只有「发消息」。
+     */
+    private fun addWorld(
+        searchResults: List<String> = listOf("13010001000"),
+        restricted: Boolean = true,
+        profileAddable: Boolean = true,
+    ): FakeUiDriver {
         val home = HomeFixture(conversations = listOf("工作群"))
-        val contacts = ContactsFixture(withNewFriendsEntry = false)
+        val contacts = ContactsFixture(withNewFriendsEntry = false, withAddCustomerEntry = true)
+        val addCustomer = AddCustomerPageFixture()
         val addPage = AddFriendPageFixture(results = searchResults)
-        // 「添加朋友」入口挂到通讯录页（ContactsFixture 未内置该入口）
-        val addFriendEntry = cn.worktool.open.feature.executor.fake.fakeNode(
-            text = "添加朋友",
-            cls = cn.worktool.open.feature.executor.fake.TEXT_VIEW,
-            clickable = true,
-        )
-        contacts.screen.root.add(addFriendEntry)
+        val profile = ContactDetailFixture(name = "小白", withAddButton = profileAddable)
+        val dialog = RiskRestrictedDialogFixture()
         return FakeUiDriver(clock).apply {
             show(home.screen)
             onClick(home.screen, home.contactsTab!!) { push(contacts.screen) }
-            onClick(contacts.screen, addFriendEntry) { push(addPage.screen) }
+            onClick(contacts.screen, contacts.addCustomerEntry!!) { push(addCustomer.screen) }
+            onClick(addCustomer.screen, addCustomer.phoneSearchText!!) { push(addPage.screen) }
+            searchResults.firstOrNull()?.let { phone ->
+                onClick(addPage.screen, addPage.resultRows.getValue(phone)) { push(profile.screen) }
+            }
+            if (restricted && profileAddable) {
+                onClick(profile.screen, profile.addFriendNode!!) { push(dialog.screen) }
+            }
         }
     }
 
@@ -63,17 +76,49 @@ class AddFriendExecutorsTest {
     )
 
     @Test
-    fun `213成功-手机号搜索并发送申请`() {
-        val driver = addWorld()
+    fun `213-点添加为联系人被风控拦下则ACTION_REJECTED关弹窗退回不重试`() {
+        // 真机 2026-12-03（测试账号未实名）：弹窗 dnb「当前功能暂时被限制…」+「我知道了」；企业微信团队推送「需先进行安全验证」
+        val driver = addWorld(restricted = true)
         val registry = ExecutorRegistry.of(AddFriendByPhoneExecutor(timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(addIntent, registry)
 
-        assertEquals(ExecutionStatus.SUCCEEDED, report.status)
+        assertEquals(ExecutionStatus.FAILED, report.status)
         assertEquals(RiskLevel.L1, report.riskLevel)
+        assertEquals("send-request", report.errorStepId)
+        assertEquals(ExecutorErrorCodes.ACTION_REJECTED, report.errorCode)
         assertEquals(
-            listOf("open-contacts-tab", "open-add-friend", "input-phone", "send-request"),
+            listOf("open-contacts-tab", "open-add-friend", "open-phone-search", "input-phone", "await-contact-profile", "send-request"),
             report.executedSteps.map { it.id },
         )
+        assertEquals("只点一次「添加为联系人」", 1, driver.actionLog.count { it.contains("添加为联系人") })
+        assertEquals("关掉风控弹窗", 1, driver.actionLog.count { it.contains("我知道了") })
+        assertTrue("退回到带底栏的主界面", driver.actionLog.count { it == "back" } >= 1)
+        assertTrue("绝不点「查看详情」", driver.actionLog.none { it.contains("查看详情") })
+    }
+
+    @Test
+    fun `213-无风控但按钮未变化则VERIFY_FAILED不算发出`() {
+        // 点「添加为联系人」后既无风控弹窗、按钮也还在 → 申请没发出；不开表单、不盲点
+        val driver = addWorld(restricted = false)
+        val registry = ExecutorRegistry.of(AddFriendByPhoneExecutor(timeouts = timeouts))
+        val report = CommandRunner(driver, gate).execute(addIntent, registry)
+
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals("send-request", report.errorStepId)
+        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
+    }
+
+    @Test
+    fun `213-资料页只有发消息则如实失败不点发消息`() {
+        // 号码是本企业同事/已是联系人（真机：号码文件里是测试账号自己的号）→ 资料页底部「发消息」
+        val driver = addWorld(profileAddable = false)
+        val registry = ExecutorRegistry.of(AddFriendByPhoneExecutor(timeouts = timeouts))
+        val report = CommandRunner(driver, gate).execute(addIntent, registry)
+
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.ACTION_REJECTED, report.errorCode)
+        assertEquals("await-contact-profile", report.errorStepId)
+        assertTrue("不点「发消息」", driver.actionLog.none { it.contains("发消息") })
     }
 
     @Test
@@ -130,17 +175,25 @@ class AddFriendExecutorsTest {
 
     // ---- 220 ----
 
-    private fun groupWorld(members: List<String> = listOf("张三", "李四")): Triple<FakeUiDriver, ChatFixture, GroupSettingsFixture> {
+    private fun groupWorld(
+        members: List<String> = listOf("张三", "李四"),
+        restricted: Boolean = true,
+        addable: Boolean = true,
+    ): Triple<FakeUiDriver, ChatFixture, GroupSettingsFixture> {
         val home = HomeFixture(conversations = listOf("外部群10010"))
         val chat = ChatFixture(title = "外部群10010")
         val settings = GroupSettingsFixture(groupName = "外部群10010", members = members)
-        val detail = ContactDetailFixture(name = "张三", withAddButton = true)
+        val detail = ContactDetailFixture(name = "张三", withAddButton = addable)
+        val dialog = RiskRestrictedDialogFixture()
         val driver = FakeUiDriver(clock).apply {
             show(home.screen)
             onClick(home.screen, home.conversationNodes.getValue("外部群10010")) { push(chat.screen) }
             onClick(chat.screen, chat.titleNode) { push(settings.screen) }
             settings.memberNodes["张三"]?.let { member ->
                 onClick(settings.screen, member) { push(detail.screen) }
+            }
+            if (restricted && addable) {
+                onClick(detail.screen, detail.addFriendNode!!) { push(dialog.screen) }
             }
         }
         return Triple(driver, chat, settings)
@@ -153,18 +206,31 @@ class AddFriendExecutorsTest {
     )
 
     @Test
-    fun `220校准闸-导航到资料页为止-点添加好友之前 fail-closed`() {
-        // 2026-12-01 R16 B 批：点「添加好友」是开表单还是直接发申请未取证——校准前不点
-        val (driver, _, _) = groupWorld()
+    fun `220-点添加为联系人被风控拦下则如实ACTION_REJECTED不重试`() {
+        // 真机 2026-12-03（外部群「111」成员右耳资料页）：点「添加为联系人」→ 风控弹窗，不是开表单也不是直发
+        val (driver, _, _) = groupWorld(restricted = true)
         val registry = ExecutorRegistry.of(AddFriendByGroupExecutor(timeouts = timeouts))
         val report = CommandRunner(driver, gate).execute(groupIntent, registry)
 
         assertEquals(ExecutionStatus.FAILED, report.status)
         assertEquals(RiskLevel.L1, report.riskLevel)
-        assertEquals(ExecutorErrorCodes.VERIFY_FAILED, report.errorCode)
-        assertEquals("require-add-form-evidence", report.errorStepId)
+        assertEquals(ExecutorErrorCodes.ACTION_REJECTED, report.errorCode)
+        assertEquals("click-add-friend", report.errorStepId)
         assertEquals("open-member-detail 已执行（只读导航）", true, report.executedSteps.any { it.id == "open-member-detail" })
-        assertTrue("不得点击「添加好友」", driver.actionLog.none { it.contains("添加好友") })
+        assertEquals("只点一次「添加为联系人」", 1, driver.actionLog.count { it.contains("添加为联系人") })
+        assertEquals("关掉风控弹窗", 1, driver.actionLog.count { it.contains("我知道了") })
+    }
+
+    @Test
+    fun `220-资料页无添加为联系人按钮则NODE_NOT_FOUND不点发消息`() {
+        val (driver, _, _) = groupWorld(restricted = false, addable = false)
+        val registry = ExecutorRegistry.of(AddFriendByGroupExecutor(timeouts = timeouts))
+        val report = CommandRunner(driver, gate).execute(groupIntent, registry)
+
+        assertEquals(ExecutionStatus.FAILED, report.status)
+        assertEquals(ExecutorErrorCodes.NODE_NOT_FOUND, report.errorCode)
+        assertEquals("click-add-friend", report.errorStepId)
+        assertTrue("不点「发消息」", driver.actionLog.none { it.contains("发消息") })
     }
 
     @Test

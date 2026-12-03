@@ -19,7 +19,8 @@ import cn.worktool.open.feature.executor.runtime.WeworkSelectorIds
 
 /**
  * 指令 212 PASS_ALL_FRIEND_REQUEST（FR-15 新好友自动通过/批量通过）：
- * 通讯录 Tab → 新的朋友 → 逐个点击「接受」（单轮上限 [CommandIntent.PassFriend.limit]）
+ * 通讯录 Tab →「添加客户」→「新的客户」页签（外部联系人的申请在这里；真机 2026-12-03 的 5.0.13 没有
+ * 「新的朋友」入口）→ 逐个点击「接受」（单轮上限 [CommandIntent.PassFriend.limit]）→ 校验回到空态文案
  * → 校验无剩余待处理请求。
  *
  * 粒度（CR-t31-T31-R2，对齐 InitGroupExecutor 每成员一步）：**每个「接受」点击一步**
@@ -50,7 +51,8 @@ class PassFriendExecutor(
             paramsSummary = "acceptLimit=${intent.limit}",
             steps = listOf(
                 openContactsTabStep(),
-                openNewFriendsStep(),
+                openAddCustomerStep(),
+                openNewCustomersTabStep(),
             ) + (1..intent.limit).map { acceptRequestStep(it) } + listOf(
                 verifyNoPendingStep(intent.limit),
             ),
@@ -70,17 +72,33 @@ class PassFriendExecutor(
         clickOrReject(driver, tab, "「通讯录」Tab")
     }
 
-    private fun openNewFriendsStep(): PlanStep = PlanStep(
-        id = "open-new-friends",
-        description = "进入「新的朋友」待处理请求列表",
+    /** 真机 2026-12-03：通讯录页「添加客户」富行（TextView 不可点，可点祖先 lqg）→ FriendAddTabActivity。 */
+    private fun openAddCustomerStep(): PlanStep = PlanStep(
+        id = "open-add-customer",
+        description = "进入通讯录「添加客户」页",
     ) { driver ->
-        val entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "「新的朋友」入口") { root ->
-            rules.find(root, WeworkSelectorIds.NEW_FRIENDS_ENTRY)
+        val entry = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "「添加客户」入口") { root ->
+            rules.find(root, WeworkSelectorIds.ADD_FRIEND_ENTRY)
         } ?: return@PlanStep StepOutcome.Failure(
             ExecutorErrorCodes.STEP_TIMEOUT,
-            "「新的朋友」入口未在 ${timeouts.awaitNodeMs}ms 内出现（通讯录页未就绪？）",
+            "「添加客户」入口未在 ${timeouts.awaitNodeMs}ms 内出现（通讯录页未就绪？）",
         )
-        clickOrReject(driver, entry, "「新的朋友」入口")
+        clickOrReject(driver, entry, "「添加客户」入口")
+    }
+
+    /** 「新的客户」页签（右侧 RelativeLayout 540..1080；TextView ndg 不可点，经可点祖先）。旧版「新的朋友」兜底。 */
+    private fun openNewCustomersTabStep(): PlanStep = PlanStep(
+        id = "open-new-customers",
+        description = "切到「新的客户」待处理申请列表",
+    ) { driver ->
+        val tab = driver.awaitNode(timeouts.awaitNodeMs, timeouts.pollMs, "「新的客户」页签") { root ->
+            rules.find(root, WeworkSelectorIds.FRIEND_NEW_CUSTOMERS_TAB)
+                ?: rules.find(root, WeworkSelectorIds.NEW_FRIENDS_ENTRY)
+        } ?: return@PlanStep StepOutcome.Failure(
+            ExecutorErrorCodes.STEP_TIMEOUT,
+            "「新的客户」页签未在 ${timeouts.awaitNodeMs}ms 内出现（「添加客户」页未就绪？）",
+        )
+        clickOrReject(driver, tab, "「新的客户」页签")
     }
 
     /** 接受步骤 ID 前缀（`accept-request-N`，N=1..limit；报告/测试引用）。 */
@@ -112,8 +130,13 @@ class PassFriendExecutor(
                 "通过后仍存在待处理请求（超出单轮上限 $limit 或界面未清空，需分批重试）",
             )
         }
-        // No calibrated empty-request-page anchor exists. Missing buttons alone are not proof.
-        StepOutcome.Failure(ExecutorErrorCodes.VERIFY_FAILED, "未观察到已校准的请求清空凭据；接受动作不等于全部通过")
+        // 真机 2026-12-03：「新的客户」空态是 TextView enz「新的客户添加申请将在此展示」；只有它在场才算清空
+        val emptyHint = rules.find(root, WeworkSelectorIds.FRIEND_REQUEST_EMPTY_HINT)
+            ?: return@PlanStep StepOutcome.Failure(
+                ExecutorErrorCodes.VERIFY_FAILED,
+                "无「接受」按钮但也没有空态文案「新的客户添加申请将在此展示」——不能证明已清空",
+            )
+        StepOutcome.Success
     }
 
     private fun clickOrReject(driver: UiDriver, node: UiNode, what: String): StepOutcome =

@@ -45,7 +45,10 @@ TERMINAL = ("succeeded", "failed", "rejected", "cancelled", "expired")
 
 # 绝不放行：不可逆（解散/删除/退群/清缓存/清队列）、会碰到测试群以外真人（加好友/待办/打卡/切换企业/批量）、
 # 或已知「点击真实发生而回执恒败」的副作用型（212/219/234/236/244）。要跑这些只能改这个文件并过评审。
-DENY = {203, 212, 213, 222, 229, 230, 234, 235, 236, 237, 239, 240, 304}
+# 12-03 所有者放行：212（接受外部联系人申请，limit 兜底）、213（手机号加客户，号码须逐个 --allow-phone）进 WRITE；
+# 222 打卡 / 237 清缓存不可逆 → 进 IRREVERSIBLE，另需 --allow-irreversible（所有者在场时给）。
+DENY = {203, 229, 230, 234, 235, 236, 239, 240, 304}
+IRREVERSIBLE = {222, 237}
 # 首步闸恒败、零 UI 动作的「门取证」探针（所有者 12-01 放行 A 批）：需要 --allow-gates。
 # 205/208/209/218=require-trusted-send-evidence；223=calibration-gate；243=require-calibrated-wechat。
 GATED = {205, 208, 209, 218, 223, 243}
@@ -53,7 +56,7 @@ GATED = {205, 208, 209, 218, 223, 243}
 # 2026-11-30 所有者裁决：「删除群/退群 → 先建群再删」放行：206 建群（selectList 走 --allow-name）、219 解散/244 退群
 #（groupName 走 --allow-room，只能对 206 刚建的群）进 WRITE；删除好友（234/236）不做；其余危险项仍 DENY（见 R16 手册）。
 # 12-01 所有者放行 B 批：220（校准闸在点「添加好友」之前 fail-closed）、221/227/228（止于占位选择器，不写入不发出）。
-WRITE = {204, 206, 207, 210, 211, 219, 220, 221, 224, 225, 226, 227, 228, 238, 244}
+WRITE = {204, 206, 207, 210, 211, 212, 213, 219, 220, 221, 224, 225, 226, 227, 228, 238, 244}
 ROOM_KEYS = ("groupName", "targetRoom", "titleList", "groupNames", "chatRoomName", "receivedName", "memberName", "friendName", "name")
 # 人名键(会碰到具体的人):必须命中 --allow-name。2026-11-30 独立审计:此前 addMembers/removeMembers/at/atList 不在任何名单里,
 # 计划写 "removeMembers":["某某"] 只需 --allow-writes 就放行——与文件头「绝不放行测试群以外真人」自相矛盾。
@@ -217,6 +220,8 @@ def check_safety(step, args):
         raise SystemExit(f"拒绝：{name}（{typ}）在硬拒清单里（不可逆/会碰到测试群以外的人）——不放行")
     if typ in WRITE and not args.allow_writes:
         raise SystemExit(f"拒绝：{name}（{typ}）是写类型，需要 --allow-writes")
+    if typ in IRREVERSIBLE and not getattr(args, "allow_irreversible", False):
+        raise SystemExit(f"拒绝：{name}（{typ}）不可逆（真实打卡记录/清本地缓存），需要 --allow-irreversible")
     if typ in GATED and not args.allow_gates:
         raise SystemExit(f"拒绝：{name}（{typ}）是门取证探针（首步闸恒败），需要 --allow-gates")
     params = step.get("params", {})
@@ -251,6 +256,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--allow-writes", action="store_true")
     ap.add_argument("--allow-gates", action="store_true", help="放行门取证探针（执行器首步闸恒败、零 UI 动作）")
+    ap.add_argument("--allow-irreversible", action="store_true", help="放行不可逆型 222 打卡 / 237 清缓存（所有者在场时给；12-03 所有者放行）")
     ap.add_argument("--allow-room", action="append", default=[])
     ap.add_argument("--allow-name", action="append", default=[])
     ap.add_argument("--allow-phone", action="append", default=[], help="放行的手机号（213 用；须逐个显式给出）")
